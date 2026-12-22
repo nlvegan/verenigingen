@@ -514,7 +514,9 @@ class CancelFutureInvoicesOperation(TerminationOperation):
             return
 
         future_invoice_results = cancel_future_invoices_safe(
-            self.member_doc.customer, self.termination_request.termination_date or today()
+            self.member_doc.customer,
+            self.termination_request.termination_date or today(),
+            member_name=self.member_name,
         )
 
         results.invoices_cancelled = future_invoice_results.get("invoices_cancelled", 0)
@@ -528,6 +530,9 @@ class CancelFutureInvoicesOperation(TerminationOperation):
             results.record_action(
                 f"Deleted {results.invoices_deleted} draft invoice(s) with coverage after termination"
             )
+
+        for left in future_invoice_results.get("left_alone", []):
+            results.record_action(f"Left invoice {left['invoice']} untouched: {left['reason']}")
 
         for error in future_invoice_results.get("errors", []):
             results.record_error(error)

@@ -177,11 +177,15 @@ function show_termination_dialog(member_id, member_name) {
 					label: __('Cancel Outstanding Invoices'),
 					default: 1,
 					description:
-						impact_data.outstanding_invoices > 0
-							? __('⚠️ Will cancel {0} outstanding invoice(s) - cannot be undone', [
-									impact_data.outstanding_invoices
-								])
-							: __('No outstanding invoices found')
+						impact_data.cancellable_invoices > 0
+							? __(
+									'⚠️ Will cancel {0} open dues invoice(s) - cannot be undone. {1} other outstanding invoice(s) are left for you to handle',
+									[
+										impact_data.cancellable_invoices,
+										Math.max(0, impact_data.outstanding_invoices - impact_data.cancellable_invoices)
+									]
+								)
+							: __('No open dues invoices to cancel')
 				},
 				{
 					fieldtype: 'Section Break',

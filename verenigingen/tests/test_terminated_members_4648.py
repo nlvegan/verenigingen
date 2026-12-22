@@ -24,6 +24,7 @@ import frappe
 from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.payment.sepa_batch_loader_test_helpers import free_batch_date_for_create
 from verenigingen.tests.test_mail_body_escaping_2307 import MailBodyEscapingBase
 
 TERMINATIONS_4648 = {
@@ -68,7 +69,7 @@ class TerminatedMembersBase4648(MailBodyEscapingBase):
             mandate=mandate.name, invoice=invoice.name,
         )
 
-    def dues_invoice_4648(self, member, customer, schedule, amount=25.0, overdue=True):
+    def dues_invoice_4648(self, member, customer, schedule, amount=25.0, overdue=True, submit=True, **extra):
         return self.sepa_4648.create_test_sales_invoice(
             customer=customer,
             member=member.name,
@@ -77,7 +78,8 @@ class TerminatedMembersBase4648(MailBodyEscapingBase):
             status="Overdue" if overdue else "Unpaid",
             due_date=add_days(today(), -20) if overdue else add_days(today(), 10),
             posting_date=add_days(today(), -40) if overdue else today(),
-            submit=True,
+            submit=submit,
+            **extra,
         )
 
     def terminate_4648(self, who, reaches, **flags):
@@ -116,6 +118,21 @@ class TerminatedMembersBase4648(MailBodyEscapingBase):
             f"keys={[k for k, v in request.as_dict().items() if isinstance(v, list)]}",
         )
         return request
+
+    def audit_4648(self, request):
+        request.reload()
+        return [(r.action, r.details) for r in request.audit_trail]
+
+    def pay_4648(self, invoice, amount=None):
+        """A real Payment Entry against ``invoice`` (all of it, or ``amount``)."""
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        pe = get_payment_entry("Sales Invoice", invoice, party_amount=amount)
+        pe.reference_no = f"4648-{frappe.generate_hash(length=6)}"
+        pe.reference_date = today()
+        pe.insert()
+        pe.submit()
+        return pe.name
 
     def mails_to_4648(self, email_addr):
         """Mails queued to ``email_addr`` since ``mark`` (the termination itself mails the member)."""
@@ -398,25 +415,10 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
     """Part 3: termination cancels the member's OPEN DUES invoices by default, and leaves alone
     what the ruling does not settle (paid, partly paid, in a Direct Debit Batch, not dues), saying why."""
 
-    def audit_4648(self, request):
-        request.reload()
-        return [(r.action, r.details) for r in request.audit_trail]
-
     def extra_dues_invoice_4648(self, who, amount=30.0):
         member = frappe.get_doc("Member", who.member)
         schedule = frappe.get_doc("Membership Dues Schedule", who.schedule)
         return self.dues_invoice_4648(member, who.customer, schedule, amount).name
-
-    def pay_4648(self, invoice, amount=None):
-        """A real Payment Entry against ``invoice`` (all of it, or ``amount``)."""
-        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
-
-        pe = get_payment_entry("Sales Invoice", invoice, party_amount=amount)
-        pe.reference_no = f"4648-{frappe.generate_hash(length=6)}"
-        pe.reference_date = today()
-        pe.insert()
-        pe.submit()
-        return pe.name
 
     def test_the_request_defaults_to_cancelling_open_invoices(self):
         self.assertEqual(frappe.new_doc("Membership Termination Request").cancel_outstanding_invoices, 1)
@@ -532,7 +534,8 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         trail = [d for _a, d in self.audit_4648(request)]
         expected = {
             partly: "partly paid",
-            in_batch: "it is in an open Direct Debit Batch",
+            in_batch: "it is in an open Direct Debit Batch; remove it from the batch if the batch is still a "
+            "draft, then cancel it by hand",
             donation: "not a membership dues invoice",
         }
         for name, why in expected.items():
@@ -620,3 +623,315 @@ class TestPaymentFailureNoticesSkipTerminatedMembers4648(TerminatedMembersBase46
                 self.mark(who.email)
                 SEPAMandateNotificationManager().send_payment_retry_notification(record)
                 self.assertEqual(self.mails_to_4648(who.email), 1 if key == "Active" else 0, f"{status} {key}")
+
+
+class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
+    """Review R7 of 8538b022d: who OWNS the dues decides what a termination may cancel."""
+
+    def shared_customer_pair_4648(self):
+        """M (to be terminated) and O (stays Active) with ONE shared Customer, each with a real dues schedule.
+        ``Member.customer`` is not unique, so this is a state the app allows."""
+        m = self.member_with_dues_invoice_4648("OwnerM")
+        o = self.member_with_dues_invoice_4648("OwnerO")
+        return m, o
+
+    def invoice_on_customer_4648(self, owner, customer, **extra):
+        member = frappe.get_doc("Member", owner.member)
+        schedule = frappe.get_doc("Membership Dues Schedule", owner.schedule)
+        return self.dues_invoice_4648(member, customer, schedule, 26, **extra).name
+
+    def test_another_members_dues_on_a_shared_customer_survive(self):
+        m, o = self.shared_customer_pair_4648()
+        foreign = self.invoice_on_customer_4648(o, m.customer)
+        foreign_paid_by_m = self.invoice_on_customer_4648(o, m.customer, custom_paying_for_member=m.member)
+        mine_paid_by_o = self.invoice_on_customer_4648(m, m.customer, custom_paying_for_member=o.member)
+
+        request = self.terminate_4648(m, "Quit")  # request defaults
+
+        trail = [d for _a, d in self.audit_4648(request)]
+        self.assertEqual(self.invoice_state_4648(m.invoice).docstatus, 2, "control: M's own dues are cancelled")
+        self.assertEqual(self.invoice_state_4648(mine_paid_by_o).docstatus, 2, "M's dues paid by O are M's")
+        for name in (foreign, foreign_paid_by_m):
+            self.assertEqual(self.invoice_state_4648(name).docstatus, 1, f"{name} is O's dues")
+            self.assertIn(
+                f"Left invoice {name} untouched: dues of {o.member}, not of {m.member}", " | ".join(trail)
+            )
+        self.assertEqual(self.invoice_state_4648(o.invoice).docstatus, 1, "O's own invoice is on O's customer")
+
+    def test_an_invoice_with_no_schedule_falls_back_to_its_member_and_otherwise_stays(self):
+        """Probe shortcut: the owner fields are written with ``db.set_value`` to build each shape."""
+        m, o = self.shared_customer_pair_4648()
+        cover = {"custom_coverage_start_date": today()}
+        shapes = {}
+        for key, member_value in (("mine", m.member), ("theirs", o.member), ("nobody", None)):
+            name = self.sepa_4648.create_test_sales_invoice(
+                customer=m.customer, grand_total=11, status="Unpaid", submit=True
+            ).name
+            frappe.db.set_value("Sales Invoice", name, {**cover, "member": member_value}, update_modified=False)
+            shapes[key] = name
+        request = self.terminate_4648(m, "Quit")
+        trail = " | ".join(d for _a, d in self.audit_4648(request))
+        self.assertEqual(self.invoice_state_4648(shapes["mine"]).docstatus, 2, "invoice.member is M")
+        self.assertEqual(self.invoice_state_4648(shapes["theirs"]).docstatus, 1)
+        self.assertEqual(self.invoice_state_4648(shapes["nobody"]).docstatus, 1)
+        self.assertIn(f"Left invoice {shapes['theirs']} untouched: dues of {o.member}", trail)
+        self.assertIn(f"Left invoice {shapes['nobody']} untouched: nothing says whose dues", trail)
+
+    def test_a_draft_payment_entry_keeps_the_invoice(self):
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        who = self.member_with_dues_invoice_4648("DraftPE")
+        pe = get_payment_entry("Sales Invoice", who.invoice)
+        pe.reference_no = f"4648-{frappe.generate_hash(length=6)}"
+        pe.reference_date = today()
+        pe.insert()  # draft
+        self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 0)
+        request = self.terminate_4648(who, "Quit")
+        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
+        self.assertIn(
+            f"Left invoice {who.invoice} untouched: a Payment Entry references it",
+            [d for _a, d in self.audit_4648(request)],
+        )
+
+    def test_a_draft_dues_invoice_is_recorded_not_deleted(self):
+        who = self.member_with_dues_invoice_4648("DraftInv")
+        member = frappe.get_doc("Member", who.member)
+        schedule = frappe.get_doc("Membership Dues Schedule", who.schedule)
+        draft = self.dues_invoice_4648(member, who.customer, schedule, 27, submit=False).name
+        self.assertEqual(frappe.db.get_value("Sales Invoice", draft, "docstatus"), 0)
+        request = self.terminate_4648(who, "Quit")
+        self.assertEqual(frappe.db.get_value("Sales Invoice", draft, "docstatus"), 0, "not deleted here")
+        self.assertIn(
+            f"Left invoice {draft} untouched: a draft invoice, submit or delete it by hand",
+            [d for _a, d in self.audit_4648(request)],
+        )
+
+    def test_a_refused_cancel_is_stored_as_plain_text(self):
+        who = self.member_with_dues_invoice_4648("Html")
+        real_cancel = frappe.model.document.Document.cancel
+
+        def refuse(doc, *args, **kwargs):
+            if doc.doctype == "Sales Invoice" and doc.name == who.invoice:
+                frappe.throw('Cannot cancel: linked to <a href="/app/payment-entry/X">PE-X</a> ' + "y" * 400)
+            return real_cancel(doc, *args, **kwargs)
+
+        # Mock justified: fault injection at ERPNext's cancel, which is where the HTML message comes from.
+        with patch.object(frappe.model.document.Document, "cancel", refuse):
+            request = self.terminate_4648(who, "Quit")
+        line = next(d for _a, d in self.audit_4648(request) if who.invoice in d and "untouched" in d)
+        self.assertNotIn("<", line)
+        self.assertIn("PE-X", line)
+        self.assertLess(len(line), 400)
+
+    def test_a_batched_invoice_says_what_staff_must_do_next(self):
+        who = self.member_with_dues_invoice_4648("InBatch")
+        self.draft_batch_4648(who, who.invoice)
+        request = self.terminate_4648(who, "Quit")
+        self.assertIn(
+            f"Left invoice {who.invoice} untouched: it is in an open Direct Debit Batch; "
+            "remove it from the batch if the batch is still a draft, then cancel it by hand",
+            [d for _a, d in self.audit_4648(request)],
+        )
+
+    def test_the_staff_dialog_count_is_the_count_the_cancel_would_use(self):
+        from verenigingen.services.termination.termination_utils import validate_termination_readiness
+
+        m, o = self.shared_customer_pair_4648()
+        self.invoice_on_customer_4648(o, m.customer)  # O's dues on M's customer
+        donation = self.sepa_4648.create_test_sales_invoice(
+            customer=m.customer, grand_total=9, status="Unpaid", submit=True
+        )
+        self.assertTrue(donation.name)
+        impact = validate_termination_readiness(m.member)["impact"]
+        self.assertEqual(impact["cancellable_invoices"], 1, impact)
+        self.assertGreater(impact["outstanding_invoices"], impact["cancellable_invoices"])
+
+    def test_a_default_termination_from_a_fresh_new_doc_cancels(self):
+        """The default is proven on the document (``new_doc``), not only in the JSON file."""
+        who = self.member_with_dues_invoice_4648("NewDoc")
+        request = frappe.new_doc("Membership Termination Request")
+        request.update(
+            {
+                "member": who.member,
+                "termination_type": "Administrative",
+                "termination_reason": "Test reason 4648",
+                "termination_date": today(),
+            }
+        )
+        self.assertEqual(request.cancel_outstanding_invoices, 1)
+        request.insert()
+        request.approve_request("approved", notes="4648")
+        request.reload()
+        with patch("frappe.db.begin"), patch("frappe.db.commit"):
+            request.execute_termination()
+        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2)
+
+    # ---- the future-coverage operation (R7-F2) -------------------------------------------------
+
+    def future_invoice_4648(self, who, **extra):
+        member = frappe.get_doc("Member", who.member)
+        schedule = frappe.get_doc("Membership Dues Schedule", who.schedule)
+        return self.dues_invoice_4648(
+            member,
+            who.customer,
+            schedule,
+            28,
+            overdue=False,
+            custom_coverage_start_date=add_days(today(), 60),
+            custom_coverage_end_date=add_days(today(), 424),
+            **extra,
+        ).name
+
+    def test_future_coverage_cancel_leaves_a_paid_and_a_batched_invoice_alone(self):
+        who = self.member_with_dues_invoice_4648("Future")
+        paid = self.future_invoice_4648(who)
+        self.pay_4648(paid)
+        batched = self.future_invoice_4648(who)
+        self.draft_batch_4648(who, batched)
+        plain = self.future_invoice_4648(who)
+
+        request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0)
+
+        trail = [d for _a, d in self.audit_4648(request)]
+        self.assertEqual(self.invoice_state_4648(paid).docstatus, 1, "a paid invoice is not cancelled")
+        self.assertEqual(self.invoice_state_4648(batched).docstatus, 1, "a batched invoice is not cancelled")
+        self.assertEqual(self.invoice_state_4648(plain).docstatus, 2, "control: a plain future invoice goes")
+        self.assertTrue(any(paid in d and "untouched: already paid" in d for d in trail), trail)
+        self.assertTrue(any(batched in d and "open Direct Debit Batch" in d for d in trail), trail)
+
+    def test_future_coverage_cancel_leaves_another_members_invoice_alone(self):
+        m, o = self.shared_customer_pair_4648()
+        foreign = self.future_invoice_4648(frappe._dict(member=o.member, schedule=o.schedule, customer=m.customer))
+        self.terminate_4648(m, "Quit", cancel_outstanding_invoices=0)
+        self.assertEqual(self.invoice_state_4648(foreign).docstatus, 1)
+
+    def draft_batch_4648(self, who, invoice):
+        member = frappe.get_doc("Member", who.member)
+        batch = frappe.get_doc(self.batch_values_4648(who, invoice, member.full_name)).insert()
+        return batch
+
+    def batch_values_4648(self, who, invoice, member_name, row_member=None):
+        return {
+            "doctype": "Direct Debit Batch",
+            "batch_date": str(free_batch_date_for_create()),
+            "batch_description": f"Test Batch 4648 {frappe.generate_hash(length=6)}",
+            "currency": "EUR",
+            "status": "Draft",
+            "batch_type": "CORE",
+            "sequence_type": "FRST",
+            "total_amount": 25,
+            "entry_count": 1,
+            "invoices": [
+                {
+                    "invoice": invoice,
+                    "membership": frappe.db.get_value("Membership", {"member": who.member}, "name"),
+                    "member": row_member or who.member,
+                    "member_name": member_name,
+                    "amount": 25,
+                    "currency": "EUR",
+                    "iban": frappe.db.get_value("SEPA Mandate", who.mandate, "iban"),
+                    "mandate_reference": frappe.db.get_value("SEPA Mandate", who.mandate, "mandate_id"),
+                    "status": "Pending",
+                    "sequence_type": "FRST",
+                }
+            ],
+        }
+
+
+class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
+    """R7-F4: the loaders are not the only way into a batch; the batch document itself refuses."""
+
+    def terminated_with_mandate_4648(self, prefix="Gone"):
+        who = self.member_with_dues_invoice_4648(prefix)
+        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0, cancel_sepa_mandates=0)
+        return who
+
+    def values_4648(self, who, row_member=None, invoice=None):
+        return TestRound2SharedCustomerAndOutcomes4648.batch_values_4648(
+            self, who, invoice or who.invoice, frappe.db.get_value("Member", who.member, "full_name"), row_member
+        )
+
+    def assert_refused_4648(self, call, who):
+        with self.assertRaises(frappe.ValidationError) as caught:
+            call()
+        message = str(caught.exception)
+        self.assertIn(who.member, message)
+        self.assertIn("terminated", message.lower())
+
+    def test_a_hand_typed_row_for_a_terminated_member_is_refused(self):
+        who = self.terminated_with_mandate_4648()
+        self.assert_refused_4648(lambda: frappe.get_doc(self.values_4648(who)).insert(), who)
+
+    def test_a_row_naming_an_active_member_but_a_terminated_members_invoice_is_refused(self):
+        """The member is also resolved from the invoice's own dues schedule."""
+        who = self.terminated_with_mandate_4648()
+        active = self.member_with_dues_invoice_4648("RowOwner")
+        values = self.values_4648(who, row_member=active.member)
+        row = values["invoices"][0]
+        row["iban"] = frappe.db.get_value("SEPA Mandate", active.mandate, "iban")
+        row["mandate_reference"] = frappe.db.get_value("SEPA Mandate", active.mandate, "mandate_id")
+        self.assert_refused_4648(lambda: frappe.get_doc(values).insert(), who)
+
+    def test_a_draft_saved_before_the_termination_cannot_be_submitted(self):
+        who = self.member_with_dues_invoice_4648("Late")
+        batch = self.draft_batch_4648_local(who)
+        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0, cancel_sepa_mandates=0)
+        batch.reload()
+        self.assert_refused_4648(batch.submit, who)
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "docstatus"), 0)
+
+    def draft_batch_4648_local(self, who):
+        return frappe.get_doc(self.values_4648(who)).insert()
+
+    def test_create_sepa_batch_validated_refuses_a_terminated_member(self):
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import create_sepa_batch_validated
+
+        who = self.terminated_with_mandate_4648()
+        mandate = frappe.get_doc("SEPA Mandate", who.mandate)
+        params = {
+            "batch_date": str(free_batch_date_for_create()),
+            "batch_type": "CORE",
+            "invoice_list": [
+                {
+                    "invoice": who.invoice,
+                    "amount": 25.0,
+                    "iban": mandate.iban.replace(" ", ""),
+                    "member_name": frappe.db.get_value("Member", who.member, "full_name"),
+                    "mandate_reference": mandate.mandate_id,
+                    "currency": "EUR",
+                }
+            ],
+        }
+        before = frappe.db.count("Direct Debit Batch")
+        try:
+            result = create_sepa_batch_validated(**params)
+        except frappe.ValidationError as refusal:
+            result = {"success": False, "errors": [str(refusal)]}
+        self.assertFalse(result.get("success"), result)
+        self.assertIn("terminated", " ".join(map(str, result.get("errors", []))).lower())
+        self.assertEqual(frappe.db.count("Direct Debit Batch"), before)
+
+    def test_an_active_members_row_still_saves(self):
+        who = self.member_with_dues_invoice_4648("Fine")
+        batch = frappe.get_doc(self.values_4648(who)).insert()
+        self.assertTrue(batch.name)
+
+    def test_a_suspended_members_row_still_saves(self):
+        """Decided from what the loaders do: only the optimizer leaves Suspended out; the picker, the monthly
+        run and dd_batch_api still offer a Suspended member. The batch refuses what the ruling names."""
+        who = self.member_with_dues_invoice_4648("Susp")
+        frappe.get_doc("Member", who.member).suspend_member("4648 control", suspend_user=False, suspend_teams=False)
+        self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Suspended")
+        self.assertTrue(frappe.get_doc(self.values_4648(who)).insert().name)
+
+    def test_a_submitted_batch_of_a_member_who_later_quit_can_still_be_updated(self):
+        """The check guards the way IN (draft saves and the submit); a batch already with the bank must keep
+        saving, or its processing and reconciliation would break the day a member quits."""
+        who = self.member_with_dues_invoice_4648("Sent")
+        batch = frappe.get_doc(self.values_4648(who)).insert()
+        frappe.db.set_value("Direct Debit Batch", batch.name, "docstatus", 1)  # shortcut: as if submitted earlier
+        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0, cancel_sepa_mandates=0)
+        batch = frappe.get_doc("Direct Debit Batch", batch.name)
+        batch.batch_description = "edited after the member quit"
+        batch.flags.ignore_validate_update_after_submit = True
+        batch.save()

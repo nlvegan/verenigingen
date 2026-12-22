@@ -20,7 +20,7 @@ whether an exemption's stated reason is true, so the four exemptions in
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import flt, today
+from frappe.utils import flt, strip_html_tags, today
 
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
@@ -307,6 +307,20 @@ def update_invoice_safe(invoice_name, termination_note):
         return False
 
 
+_OPEN_INVOICE_STATUSES = ["Unpaid", "Overdue", "Partly Paid", "Partially Paid"]
+_INVOICE_FIELDS = [
+    "name",
+    "docstatus",
+    "grand_total",
+    "outstanding_amount",
+    "is_return",
+    "member",
+    "membership_dues_schedule_display",
+    "custom_coverage_start_date",
+    "custom_paying_for_member",
+]
+
+
 def cancel_outstanding_invoices_safe(customer_name, termination_reason=None, member_name=None):
     """
     Cancel a terminated member's OPEN DUES invoices (#4648).
@@ -314,62 +328,23 @@ def cancel_outstanding_invoices_safe(customer_name, termination_reason=None, mem
 
     The ruling (2026-12-22) settles one case: a submitted dues invoice nobody has touched is
     cancelled. Everything else is LEFT ALONE and reported in ``results["left_alone"]`` as
-    ``{"invoice", "reason"}`` so the caller can say why on the termination request:
-
-    * not a membership dues invoice (donation, general sale: no dues schedule, no coverage period);
-    * billed to this member for ANOTHER member's dues (``custom_paying_for_member``);
-    * partly paid, or holding a Payment Entry, or a return: money moved, a human decides;
-    * already in an open Direct Debit Batch: it may be on its way to the bank;
-    * ERPNext refused the cancel (rolled back to a savepoint, so the termination goes on).
+    ``{"invoice", "reason"}`` so the caller can say why on the termination request. See
+    ``_reason_to_leave_invoice_alone`` for the cases; the OWNER of the dues is the dues schedule's
+    member, because ``Member.customer`` is not unique and a customer can carry two members' invoices.
 
     Nothing here raises for one bad invoice: a termination never fails halfway on an invoice.
     """
     try:
+        plan = plan_invoice_cancellation(customer_name, member_name)
         results = {
             "invoices_cancelled": 0,
             "invoices_deleted": 0,
             "errors": [],
-            "left_alone": [],
+            "left_alone": list(plan["left_alone"]),
         }
-
-        # Submitted, unpaid or partly paid. (A Draft invoice has status "Draft" and was never matched.)
-        candidates = frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "customer": customer_name,
-                "docstatus": 1,
-                "status": ["in", ["Unpaid", "Overdue", "Partly Paid", "Partially Paid"]],
-            },
-            fields=[
-                "name",
-                "grand_total",
-                "outstanding_amount",
-                "is_return",
-                "membership_dues_schedule_display",
-                "custom_coverage_start_date",
-                "custom_paying_for_member",
-            ],
-        )
-
-        frappe.logger().info(
-            f"Found {len(candidates)} outstanding invoice(s) to consider for {customer_name}"
-        )
-
-        for invoice_data in candidates:
-            reason = _reason_to_leave_invoice_alone(invoice_data, member_name)
-            if reason:
-                results["left_alone"].append({"invoice": invoice_data.name, "reason": reason})
-            else:
-                try:
-                    _cancel_one_invoice(invoice_data.name, termination_reason)
-                except _InvoiceNotCancelled as not_cancelled:
-                    results["left_alone"].append({"invoice": invoice_data.name, "reason": str(not_cancelled)})
-                    continue
-                results["invoices_cancelled"] += 1
-                frappe.logger().info(
-                    f"Cancelled invoice {invoice_data.name} (Amount: {invoice_data.grand_total})"
-                )
-
+        frappe.logger().info(f"{len(plan['cancel'])} invoice(s) to cancel for {customer_name}")
+        for name in plan["cancel"]:
+            _cancel_and_record(name, termination_reason, results)
         return results
 
     except NON_RESUMABLE_DB_ERRORS:
@@ -379,32 +354,121 @@ def cancel_outstanding_invoices_safe(customer_name, termination_reason=None, mem
         return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)], "left_alone": []}
 
 
+def plan_invoice_cancellation(customer_name, member_name=None):
+    """What a termination of ``member_name`` would do to ``customer_name``'s open invoices.
+
+    ``{"cancel": [invoice names], "left_alone": [{"invoice", "reason"}]}``. The ONE place the rule lives:
+    the cancel itself and the staff dialog's count both read it.
+    """
+    rows = _open_invoice_rows(customer_name)
+    return _partition_invoices(rows, _terminating_member(customer_name, member_name))
+
+
+def _terminating_member(customer_name, member_name):
+    return member_name or frappe.db.get_value("Customer", customer_name, "member")
+
+
+def _open_invoice_rows(customer_name, extra_filters=None):
+    """Submitted open invoices and drafts of the customer, each with its ``dues_owner``."""
+    base = {"customer": customer_name, **(extra_filters or {})}
+    rows = frappe.get_all(
+        "Sales Invoice",
+        filters={**base, "docstatus": 1, "status": ["in", _OPEN_INVOICE_STATUSES]},
+        fields=_INVOICE_FIELDS,
+    ) + frappe.get_all("Sales Invoice", filters={**base, "docstatus": 0}, fields=_INVOICE_FIELDS)
+    _set_dues_owners(rows)
+    return rows
+
+
+def _set_dues_owners(rows):
+    """The member whose dues an invoice bills: its dues schedule's member, else the invoice's member.
+
+    ``custom_paying_for_member`` names the PAYER and nothing in the app writes it, so it never decides.
+    """
+    schedules = {r.membership_dues_schedule_display for r in rows if r.membership_dues_schedule_display}
+    owners = {}
+    if schedules:
+        owners = {
+            row.name: row.member
+            for row in frappe.get_all(
+                "Membership Dues Schedule",
+                filters={"name": ["in", list(schedules)]},
+                fields=["name", "member"],
+            )
+        }
+    for row in rows:
+        row.dues_owner = owners.get(row.membership_dues_schedule_display) or row.member or None
+
+
+def _partition_invoices(rows, member_name):
+    plan = {"cancel": [], "left_alone": []}
+    for row in rows:
+        reason = _reason_to_leave_invoice_alone(row, member_name)
+        if reason:
+            plan["left_alone"].append({"invoice": row.name, "reason": reason})
+        else:
+            plan["cancel"].append(row.name)
+    return plan
+
+
+def _cancel_and_record(invoice_name, termination_reason, results):
+    try:
+        _cancel_one_invoice(invoice_name, termination_reason)
+    except _InvoiceNotCancelled as not_cancelled:
+        results["left_alone"].append({"invoice": invoice_name, "reason": str(not_cancelled)})
+        return
+    results["invoices_cancelled"] += 1
+    frappe.logger().info(f"Cancelled invoice {invoice_name}")
+
+
 def _reason_to_leave_invoice_alone(invoice_data, member_name):
     """Why a candidate invoice must NOT be cancelled by a termination; None when it may be."""
     if not (invoice_data.membership_dues_schedule_display or invoice_data.custom_coverage_start_date):
         return "not a membership dues invoice"
-    if invoice_data.custom_paying_for_member and invoice_data.custom_paying_for_member != member_name:
-        return f"billed to this member for the dues of {invoice_data.custom_paying_for_member}"
+    owner = invoice_data.dues_owner
+    if not owner or not member_name:
+        return "nothing says whose dues these are (no dues schedule and no member on the invoice)"
+    if owner != member_name:
+        payer = invoice_data.custom_paying_for_member
+        billed = f" (billed to {payer})" if payer and payer != owner else ""
+        return f"dues of {owner}, not of {member_name}{billed}"
+    if invoice_data.docstatus == 0:
+        return "a draft invoice, submit or delete it by hand"
     if invoice_data.is_return:
         return "a credit note or return"
+    if flt(invoice_data.outstanding_amount) <= 0:
+        return "already paid"
     if flt(invoice_data.outstanding_amount) != flt(invoice_data.grand_total):
         return "partly paid"
     if frappe.db.exists(
         "Payment Entry Reference",
-        {"reference_doctype": "Sales Invoice", "reference_name": invoice_data.name, "docstatus": 1},
+        {"reference_doctype": "Sales Invoice", "reference_name": invoice_data.name, "docstatus": ["<", 2]},
     ):
         return "a Payment Entry references it"
+    return _batch_reason(invoice_data.name)
+
+
+def _batch_reason(invoice_name):
     try:
         from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
 
-        if get_open_batch_invoice_names(invoice=invoice_data.name):
-            return "it is in an open Direct Debit Batch"
+        if get_open_batch_invoice_names(invoice=invoice_name):
+            return (
+                "it is in an open Direct Debit Batch; remove it from the batch if the batch is still a "
+                "draft, then cancel it by hand"
+            )
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
         # Fail safe: when the batch check itself errors, the invoice is left alone
-        return f"could not check for an open Direct Debit Batch ({e})"
+        return f"could not check for an open Direct Debit Batch ({_plain(e)})"
     return None
+
+
+def _plain(error, limit=200):
+    """An error message as short plain text: ERPNext's refusals carry HTML links."""
+    text = " ".join(strip_html_tags(str(error)).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class _InvoiceNotCancelled(Exception):
@@ -435,13 +499,17 @@ def _cancel_one_invoice(invoice_name, termination_reason):
             title="Termination: invoice not cancelled",
             message=f"Invoice {invoice_name}: {e}\n{frappe.get_traceback()}",
         )
-        raise _InvoiceNotCancelled(f"it could not be cancelled: {e}") from e
+        raise _InvoiceNotCancelled(f"it could not be cancelled: {_plain(e)}") from e
 
 
-def cancel_future_invoices_safe(customer_name, termination_date):
+def cancel_future_invoices_safe(customer_name, termination_date, member_name=None):
     """
-    Cancel invoices whose coverage period starts after the termination date
-    Member shouldn't be invoiced for periods they won't be a member
+    Cancel the member's dues invoices whose coverage period starts after the termination date
+    (a member shouldn't be invoiced for periods they won't be a member).
+
+    Goes through the same rule as ``cancel_outstanding_invoices_safe`` (#4648): another member's dues, a
+    paid or partly paid invoice, one holding a Payment Entry or sitting in an open batch, and drafts
+    are left alone and reported in ``left_alone``. Drafts are no longer deleted here.
     """
     try:
         from frappe.utils import getdate
@@ -459,66 +527,15 @@ def cancel_future_invoices_safe(customer_name, termination_date):
                 "errors": ["Custom coverage fields not configured"],
             }
 
-        if not termination_date:
-            termination_date = today()
+        termination_date = getdate(termination_date or today())
+        results = {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [], "left_alone": []}
 
-        termination_date = getdate(termination_date)
-
-        results = {
-            "invoices_cancelled": 0,
-            "invoices_deleted": 0,
-            "errors": [],
-        }
-
-        # Find invoices with coverage start date after termination
-        future_invoices = frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "customer": customer_name,
-                "custom_coverage_start_date": [">", termination_date],
-                "docstatus": ["!=", 2],  # Not already cancelled
-            },
-            fields=[
-                "name",
-                "docstatus",
-                "custom_coverage_start_date",
-                "custom_coverage_end_date",
-                "grand_total",
-            ],
-        )
-
-        frappe.logger().info(
-            f"Found {len(future_invoices)} invoice(s) with coverage starting after {termination_date}"
-        )
-
-        for invoice_data in future_invoices:
-            try:
-                invoice = frappe.get_doc("Sales Invoice", invoice_data.name)
-
-                if invoice_data.docstatus == 1:
-                    # Submitted invoice - cancel it directly (can't modify submitted docs)
-                    invoice.cancel()
-
-                    results["invoices_cancelled"] += 1
-                    frappe.logger().info(
-                        f"Cancelled invoice {invoice_data.name} (coverage: {invoice_data.custom_coverage_start_date} to {invoice_data.custom_coverage_end_date})"
-                    )
-
-                elif invoice_data.docstatus == 0:
-                    # Draft invoice - delete it
-                    invoice.delete()
-
-                    results["invoices_deleted"] += 1
-                    frappe.logger().info(
-                        f"Deleted draft invoice {invoice_data.name} (coverage: {invoice_data.custom_coverage_start_date} to {invoice_data.custom_coverage_end_date})"
-                    )
-
-            except NON_RESUMABLE_DB_ERRORS:
-                raise
-            except Exception as e:
-                error_msg = f"Failed to cancel invoice {invoice_data.name}: {str(e)}"
-                results["errors"].append(error_msg)
-                frappe.logger().error(error_msg)
+        rows = _future_invoice_rows(customer_name, termination_date)
+        plan = _partition_invoices(rows, _terminating_member(customer_name, member_name))
+        results["left_alone"] = list(plan["left_alone"])
+        frappe.logger().info(f"Found {len(rows)} invoice(s) with coverage starting after {termination_date}")
+        for name in plan["cancel"]:
+            _cancel_and_record(name, "future coverage period", results)
 
         return results
 
@@ -526,7 +543,23 @@ def cancel_future_invoices_safe(customer_name, termination_date):
         raise
     except Exception as e:
         frappe.logger().error(f"Failed to cancel future invoices for {customer_name}: {str(e)}")
-        return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)]}
+        return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)], "left_alone": []}
+
+
+def _future_invoice_rows(customer_name, termination_date):
+    """Every non-cancelled invoice of the customer whose coverage starts after ``termination_date``
+    (paid ones too: the rule, not the status filter, decides what is left alone)."""
+    rows = frappe.get_all(
+        "Sales Invoice",
+        filters={
+            "customer": customer_name,
+            "custom_coverage_start_date": [">", termination_date],
+            "docstatus": ["!=", 2],
+        },
+        fields=_INVOICE_FIELDS,
+    )
+    _set_dues_owners(rows)
+    return rows
 
 
 @owned_by_status_flow("member_termination")
