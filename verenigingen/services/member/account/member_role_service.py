@@ -159,6 +159,11 @@ class MemberRoleService(StatelessService):
 
             return user.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213/1205 is not "member access could not be added, tell staff and carry on" (#3827's None is
+            # for ordinary failures): the unit of work is gone (1213) or half-applied (1205), and the caller
+            # owns the retry (#4573, #4535, #4485).
+            raise
         except Exception as e:
             self.logger.error(
                 f"Error adding roles to user {user_name}: {str(e)}\n\nTraceback: {frappe.get_traceback()}"
