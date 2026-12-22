@@ -259,7 +259,7 @@ class TestTwoConnectionOverlap1222(_CrossBatchBase1222):
     def _create_release_commit_1222(self):
         frappe.db.commit()
 
-    def _insert_on_second_connection_1222(self, site, row, outcome, started):
+    def _create_insert_on_second_connection_1222(self, site, row, outcome, started):
         frappe.init(site=site)
         frappe.connect()
         try:
@@ -297,7 +297,7 @@ class TestTwoConnectionOverlap1222(_CrossBatchBase1222):
 
         outcome, started = {}, threading.Event()
         worker = threading.Thread(
-            target=self._insert_on_second_connection_1222, args=(site, row, outcome, started), daemon=True
+            target=self._create_insert_on_second_connection_1222, args=(site, row, outcome, started), daemon=True
         )
         worker.start()
         self.assertTrue(started.wait(30))
@@ -324,7 +324,7 @@ class TestTwoConnectionOverlap1222(_CrossBatchBase1222):
 
         outcome, started = {}, threading.Event()
         worker = threading.Thread(
-            target=self._insert_on_second_connection_1222, args=(site, row, outcome, started), daemon=True
+            target=self._create_insert_on_second_connection_1222, args=(site, row, outcome, started), daemon=True
         )
         worker.start()
         self.assertTrue(started.wait(30))
