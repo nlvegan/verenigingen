@@ -621,6 +621,7 @@ def _process_member_batch(manager, batch_members, fix_issues, continue_on_error,
 
     for member_name in batch_members:
         counters_before = dict(manager.results)
+        lengths_before = {name: len(manager.results[name]) for name in _HEALTH_LISTS}
         try:
             # ✅ NEW: Use transaction-safe processing
             result = manager.process_member_with_transaction(member_name, fix_issues)
@@ -642,7 +643,9 @@ def _process_member_batch(manager, batch_members, fix_issues, continue_on_error,
         except NON_RESUMABLE_DB_ERRORS as lock_error:
             # Maintainer ruling 2026-12-22 (#4598, as #4147): skip the member, roll back, log AFTER
             # the rollback, count it failed, carry on. A savepoint is not enough: a 1213 kills them.
-            _skip_member_after_lock_error(manager, member_name, lock_error, counters_before, batch_result)
+            _skip_member_after_lock_error(
+                manager, member_name, lock_error, counters_before, lengths_before, batch_result
+            )
             if not continue_on_error:
                 break
 
@@ -669,13 +672,22 @@ _HEALTH_COUNTERS = (
 )
 
 
-def _skip_member_after_lock_error(manager, member_name, lock_error, counters_before, batch_result):
+_HEALTH_LISTS = ("actions_taken", "errors")
+
+
+def _skip_member_after_lock_error(
+    manager, member_name, lock_error, counters_before, lengths_before, batch_result
+):
     """Roll back the member a 1213/1205 hit, log it AFTER the rollback, count it failed (#4598).
 
-    The manager's tallies are restored: they counted work the rollback just undid."""
+    The manager's tallies are restored: they counted work the rollback just undid. The counters are
+    copied back; the ``actions_taken`` / ``errors`` lists are mutated in place, so they are truncated to
+    their length before the member (a copy of the dict would still point at the same lists)."""
     frappe.db.rollback()
     for counter in _HEALTH_COUNTERS:
         manager.results[counter] = counters_before[counter]
+    for name in _HEALTH_LISTS:
+        del manager.results[name][lengths_before[name] :]
     manager.results["transaction_failures"] += 1
     error_msg = f"Member {member_name} skipped after a database lock error: {str(lock_error)[:100]}"
     manager.results["errors"].append(error_msg)

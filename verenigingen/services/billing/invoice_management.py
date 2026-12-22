@@ -951,6 +951,11 @@ def cleanup_orphaned_membership_data(
                     )
                     schedule_info["action"] = "deleted"
                     results["orphaned_schedules"]["cleaned"] += 1
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #4598: all-or-nothing means a lock error ends the run. A 1213 has already
+                    # rolled the server back past our savepoint, so carrying on to the next item
+                    # would delete it with nothing left to roll back to.
+                    raise
                 except Exception as e:
                     schedule_info["action"] = "delete_failed"
                     schedule_info["error"] = str(e)
@@ -1041,6 +1046,11 @@ def cleanup_orphaned_membership_data(
                             frappe.delete_doc("Membership", membership_data["name"], ignore_permissions=True)
                             membership_info["action"] = "deleted"
                             results["invalid_memberships"]["cleaned"] += 1
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #4598: all-or-nothing means a lock error ends the run. A 1213 has already
+                    # rolled the server back past our savepoint, so carrying on to the next item
+                    # would delete it with nothing left to roll back to.
+                    raise
                 except Exception as e:
                     membership_info["action"] = "delete_failed"
                     membership_info["error"] = str(e)
@@ -1095,6 +1105,11 @@ def cleanup_orphaned_membership_data(
                     frappe.db.delete("Contribution Amendment Request", {"name": amendment_data["name"]})
                     amendment_info["action"] = "deleted"
                     results["orphaned_amendments"]["cleaned"] += 1
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #4598: all-or-nothing means a lock error ends the run. A 1213 has already
+                    # rolled the server back past our savepoint, so carrying on to the next item
+                    # would delete it with nothing left to roll back to.
+                    raise
                 except Exception as e:
                     amendment_info["action"] = "delete_failed"
                     amendment_info["error"] = str(e)

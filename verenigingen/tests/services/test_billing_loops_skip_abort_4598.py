@@ -19,6 +19,8 @@ Probe shortcut, stated: the health tests drift a Member's ``dues_rate`` / ``next
 state that code exists for, but it is written directly here, not produced by a flow.
 """
 
+import time
+
 import MySQLdb
 
 import frappe
@@ -55,6 +57,25 @@ def _error_log_count_4598(*titles):
     return sum(frappe.db.count("Error Log", {"method": title}) for title in titles)
 
 
+def _cleanup_leftover_members_4598(names):
+    """Delete the probe Members this module created, if the harness drain left any. By name only.
+
+    Seen on a developer_mode=0 site: a ``Skip4598x0`` Member survived a run. In the one run where it was
+    caught, the drain's own delete hit a REAL 1205 ("can not be deleted right now as it's being modified by
+    another user": another session held the row), which aborted the drain and stranded the Member. So retry
+    the delete after a rollback, a few times, instead of giving up on the first lock wait."""
+    for name in names:
+        for attempt in range(4):
+            try:
+                if frappe.db.exists("Member", name):
+                    frappe.delete_doc("Member", name, force=True, ignore_permissions=True)
+                break
+            except frappe.QueryTimeoutError:
+                frappe.db.rollback()
+                time.sleep(5 * (attempt + 1))
+    frappe.db.commit()
+
+
 def _assert_rolled_back_before_logged_4598(test, fired, log_title):
     """The Error Log insert must come AFTER a plain ROLLBACK that itself comes after the fault.
 
@@ -88,6 +109,7 @@ class _ScheduleRunMixin4598:
             frappe.db.set_value("Membership Dues Schedule", name, "next_invoice_date", add_days(today(), -1))
             schedules.append(name)
         self.schedules = schedules
+        self.member_names_4598 = [frappe.db.get_value("Membership Dues Schedule", n, "member") for n in schedules]
         self.customers = [
             frappe.db.get_value("Member", frappe.db.get_value("Membership Dues Schedule", s, "member"), "customer")
             for s in schedules
@@ -95,6 +117,12 @@ class _ScheduleRunMixin4598:
         self._create_committed_fixtures_4598()
         for title in LOCK_TITLES_4598 + ("Chunk 1 Validation", "Chunk 1 Error", "Membership Dues Generation"):
             self.expectErrorLog(title)
+
+    def tearDown(self):
+        try:
+            super().tearDown()
+        finally:
+            _cleanup_leftover_members_4598(getattr(self, "member_names_4598", []))
 
     def _create_committed_fixtures_4598(self):
         """`_create_*` keeps this commit a recognised fixture-helper commit."""
@@ -250,9 +278,16 @@ class _HealthRunMixin4598:
             )
             frappe.db.set_value("Member", name, "dues_rate", 999, update_modified=False)
             frappe.db.set_value("Member", name, "next_invoice_date", add_days(today(), 400), update_modified=False)
+        self.member_names_4598 = list(self.members)
         self._create_committed_drift_4598()
         self.expectErrorLog("Dues Health Check Lock Error")
         self.expectErrorLog("Dues Field Sync Lock Error")
+
+    def tearDown(self):
+        try:
+            super().tearDown()
+        finally:
+            _cleanup_leftover_members_4598(getattr(self, "member_names_4598", []))
 
     def _create_committed_drift_4598(self):
         """`_create_*` keeps this commit a recognised fixture-helper commit."""
@@ -303,6 +338,30 @@ class TestHealthCheckSkipsOnLockError4598(_HealthRunMixin4598, EnhancedTestCase)
     def test_lock_timeout_skips_the_member(self):
         results, before = self._run_4598(LOCK_TIMEOUT)
         self._assert_second_skipped_others_committed_4598(results, self.TITLE, before, None)
+
+    def _run_later_step_fault_4598(self, code):
+        """Fault the READ at the start of the LATER step (reconstruct_dues_schedule) for the 2nd member, after
+        sync_member_fields already tallied and recorded its field sync for that member."""
+        with _fault_4598(code, frames={"reconstruct_dues_schedule"}, match=self.members[1]) as fired:
+            results = comprehensive_dues_schedule_health_check(member_filter=self.members, fix_issues=True)
+        self.assertTrue(fired, "the fault never fired: the later step was not reached for the 2nd member")
+        return results
+
+    def _assert_rolled_back_work_is_not_reported_4598(self, results):
+        first, second, third = self.members
+        reported = [a for a in results["actions_taken"] if second in a]
+        self.assertEqual(reported, [], "the report still lists actions the rollback undid")
+        self.assertEqual([e for e in results["errors"] if second not in e], [], "an unrelated error appeared")
+        # CONTROL: the members around the faulted one are reported as synchronised, and counted.
+        for member in (first, third):
+            self.assertEqual(len([a for a in results["actions_taken"] if member in a]), 1)
+        self.assertEqual(results["fields_synchronized"], 2)
+
+    def test_deadlock_in_a_later_step_does_not_report_the_undone_actions(self):
+        self._assert_rolled_back_work_is_not_reported_4598(self._run_later_step_fault_4598(DEADLOCK))
+
+    def test_lock_timeout_in_a_later_step_does_not_report_the_undone_actions(self):
+        self._assert_rolled_back_work_is_not_reported_4598(self._run_later_step_fault_4598(LOCK_TIMEOUT))
 
     def test_ordinary_error_control_takes_the_old_path(self):
         results, before = self._run_4598(ORDINARY)
@@ -403,3 +462,121 @@ class TestAdminCleanupToolsAbortOnLockError4598(_invoice_management_tests_4598.T
         actions = {p["schedule"]: p["action"] for p in result["data"]["processed_schedules"]}
         self.assertEqual(actions[orphans[1]], "clear_failed")
         self.assertEqual(actions[orphans[0]], "reference_cleared")
+
+
+class TestMembershipDataCleanupIsAllOrNothingOnLockError4598(_invoice_management_tests_4598.TestInvoiceManagement):
+    """cleanup_orphaned_membership_data rolls EVERYTHING back on any item error, so a lock error ends the run.
+
+    A 1213 has already rolled the server back past the function's savepoint, so a handler that carries on to
+    the next item deletes it with nothing left to roll back to, and the caller then commits that one delete.
+    The three per-item handlers (schedules, invalid memberships, amendments) are each driven. The fault is
+    injected below ``frappe.db.sql`` (``driver_lock_fault``) on the write that deletes the SECOND item."""
+
+    for _name in [n for n in vars(_invoice_management_tests_4598.TestInvoiceManagement) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def _create_deletable_invalid_membership_4598(self):
+        """An invalid-type Membership whose Member is gone, with no dependants: the loop will really delete it."""
+        membership_name, member_name = self._make_membership_with_invalid_type()
+        # The still-live Member's back-link would make Frappe refuse the delete; in production the Member is gone.
+        frappe.db.set_value("Member", member_name, "current_membership_plan", None, update_modified=False)
+        frappe.db.set_value("Membership", membership_name, "docstatus", 0, update_modified=False)
+        frappe.db.set_value(
+            "Membership", membership_name, "member", "NONEXISTENT-MEMBER-" + frappe.generate_hash(length=12),
+            update_modified=False,
+        )
+        frappe.db.delete("Membership Dues Schedule", {"membership": membership_name})
+        frappe.db.commit()
+        return membership_name
+
+    KINDS = {
+        # kind: (doctype, factory, run kwargs, the frame that issues the faulted write)
+        "schedule": ("Membership Dues Schedule", "_make_orphaned_schedule", "delete_dues_schedule_with_backlink_cleanup"),
+        "membership": ("Membership", "_create_deletable_invalid_membership_4598", "cleanup_orphaned_membership_data"),
+        "amendment": ("Contribution Amendment Request", "_make_orphaned_amendment", "cleanup_orphaned_membership_data"),
+    }
+
+    def _two_items_4598(self, kind):
+        doctype, factory, frame = self.KINDS[kind]
+        newest_last = [getattr(self, factory)(), getattr(self, factory)()]
+        # The loops read ORDER BY creation DESC: the item made second is processed FIRST.
+        processed_first, processed_second = newest_last[1], newest_last[0]
+        return doctype, frame, processed_first, processed_second
+
+    def _run_cleanup_faulted_4598(self, kind, code):
+        """Fault the delete of the item processed FIRST; the item processed AFTER it is the control."""
+        doctype, frame, faulted, after = self._two_items_4598(kind)
+        with _fault_4598(code, frames={frame}, match=faulted, write_only=True) as fired:
+            outcome = None
+            try:
+                outcome = im.cleanup_orphaned_membership_data(dry_run=False, max_cleanup=100000)
+            except (frappe.QueryDeadlockError, frappe.QueryTimeoutError) as error:
+                outcome = error
+        self.assertTrue(fired, "the fault never fired: the item's delete was not reached")
+        return doctype, faulted, after, outcome
+
+    def _assert_fixtures_really_delete_4598(self, kind):
+        """Without a fault both items are deleted: the abort tests are not passing on undeletable fixtures."""
+        doctype, _frame, first, second = self._two_items_4598(kind)
+        data = im.cleanup_orphaned_membership_data(dry_run=False, max_cleanup=100000)["data"]
+        self.assertEqual([e for e in data["errors"] if first in e or second in e], [])
+        self.assertFalse(frappe.db.exists(doctype, first))
+        self.assertFalse(frappe.db.exists(doctype, second))
+
+    def test_schedule_fixtures_are_really_deleted(self):
+        self._assert_fixtures_really_delete_4598("schedule")
+
+    def test_membership_fixtures_are_really_deleted(self):
+        self._assert_fixtures_really_delete_4598("membership")
+
+    def test_amendment_fixtures_are_really_deleted(self):
+        self._assert_fixtures_really_delete_4598("amendment")
+
+    def _assert_aborted_4598(self, kind, code, expected_error):
+        doctype, faulted, after, outcome = self._run_cleanup_faulted_4598(kind, code)
+        self.assertIsInstance(outcome, expected_error, f"the run did not abort: {outcome!r}")
+        # Read on the SAME connection, before any rollback: a delete the run issued after the fault is
+        # still pending here, so the item after the faulted one must be untouched.
+        self.assertTrue(frappe.db.exists(doctype, after), "the run carried on and deleted the item after the fault")
+        frappe.db.rollback()
+        for name in (faulted, after):
+            self.assertTrue(frappe.db.exists(doctype, name))
+
+    def test_schedule_deadlock_aborts(self):
+        self._assert_aborted_4598("schedule", DEADLOCK, frappe.QueryDeadlockError)
+
+    def test_schedule_lock_timeout_aborts(self):
+        self._assert_aborted_4598("schedule", LOCK_TIMEOUT, frappe.QueryTimeoutError)
+
+    def test_membership_deadlock_aborts(self):
+        self._assert_aborted_4598("membership", DEADLOCK, frappe.QueryDeadlockError)
+
+    def test_membership_lock_timeout_aborts(self):
+        self._assert_aborted_4598("membership", LOCK_TIMEOUT, frappe.QueryTimeoutError)
+
+    def test_amendment_deadlock_aborts(self):
+        self._assert_aborted_4598("amendment", DEADLOCK, frappe.QueryDeadlockError)
+
+    def test_amendment_lock_timeout_aborts(self):
+        self._assert_aborted_4598("amendment", LOCK_TIMEOUT, frappe.QueryTimeoutError)
+
+    def _assert_ordinary_error_rolls_everything_back_4598(self, kind):
+        doctype, faulted, after, outcome = self._run_cleanup_faulted_4598(kind, ORDINARY)
+        data = outcome["data"]
+        self.assertEqual(len([e for e in data["errors"] if faulted in e]), 1)
+        # CONTROL (all-or-nothing, unchanged): the item AFTER the failed one WAS processed, and the
+        # savepoint rollback then undid it together with everything else.
+        self.assertTrue(any(i.get("name") == after for i in data["processed_items"]))
+        self.assertTrue(frappe.db.exists(doctype, after))
+        self.assertTrue(frappe.db.exists(doctype, faulted))
+
+    def test_schedule_ordinary_error_control(self):
+        self._assert_ordinary_error_rolls_everything_back_4598("schedule")
+
+    def test_membership_ordinary_error_control(self):
+        self._assert_ordinary_error_rolls_everything_back_4598("membership")
+
+    def test_amendment_ordinary_error_control(self):
+        self._assert_ordinary_error_rolls_everything_back_4598("amendment")
+
