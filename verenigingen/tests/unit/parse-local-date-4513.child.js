@@ -27,9 +27,16 @@ const ymd = (offsetDays) => ymdOf(localDay(0, offsetDays));
 const birthYmd = (years, offsetDays) => ymdOf(localDay(years, offsetDays));
 
 // --- page-source helpers ---
+// The SITE day the server renders into the page (#4583). null = the browser's own day, i.e. no
+// difference between the two clocks; a case sets it to model a site in another zone.
+let siteDayOverride = null;
+
 function dejinja(src) {
 	const out = src.replace(/\{\{((?:(?!\}\})[\s\S])*?)\}\}/g, (whole, inner) => {
 		const body = inner.trim();
+		if (/^frappe\.utils\.today\(\)\s*\|\s*tojson$/.test(body)) {
+			return JSON.stringify(siteDayOverride || ymd(0));
+		}
 		if (/\|\s*tojson$/.test(body)) {
 			return '""';
 		}
@@ -123,7 +130,8 @@ function bulkRetrieve(rel, fromYmd) {
 	return { alerts, daysBack: shown ? Number(shown[1]) : null };
 }
 
-function testPaymentDueDate(dueYmd) {
+function testPaymentDueDate(dueYmd, siteYmd) {
+	siteDayOverride = siteYmd || null;
 	const w = pageWindow(`
 		<input id="test-payment-amount" value="10"><input id="test-payment-description" value="test payment">
 		<input id="test-payment-customer-id" value=""><input id="test-payment-due-date">`);
@@ -143,6 +151,7 @@ function testPaymentDueDate(dueYmd) {
 			throw e;
 		}
 	}
+	siteDayOverride = null;
 	return { alerts, validated };
 }
 
@@ -344,6 +353,46 @@ async function main() {
 	});
 	add('mollie_payments_debug test payment due in 101 days is refused', testPaymentDueDate(ymd(101)), {
 		alerts: ['Due date cannot be more than 100 days from now'],
+		validated: false
+	});
+
+	// #4583: the browser's day and the site's day differ (a browser in another zone, or the hours
+	// around midnight between two zones). The input bounds and the server use the SITE day, so the
+	// pre-check must too. The existing cases above have both clocks on the same day.
+	const SITE_AHEAD = ymd(1);
+	const SITE_BEHIND = ymd(-1);
+	const DUE_REFUSED_EARLY = ['Due date must be at least tomorrow'];
+	const DUE_REFUSED_LATE = ['Due date cannot be more than 100 days from now'];
+	add(
+		'#4583 site a day ahead: the browser-tomorrow is the site today, refused',
+		testPaymentDueDate(ymd(1), SITE_AHEAD),
+		{
+			alerts: DUE_REFUSED_EARLY,
+			validated: false
+		}
+	);
+	add('#4583 site a day ahead: the site tomorrow is accepted', testPaymentDueDate(ymd(2), SITE_AHEAD), {
+		alerts: [],
+		validated: true
+	});
+	add('#4583 site a day ahead: site+100 days is accepted', testPaymentDueDate(ymd(101), SITE_AHEAD), {
+		alerts: [],
+		validated: true
+	});
+	add(
+		'#4583 site a day behind: the browser-today is the site tomorrow, accepted',
+		testPaymentDueDate(ymd(0), SITE_BEHIND),
+		{
+			alerts: [],
+			validated: true
+		}
+	);
+	add('#4583 site a day behind: site+100 days is accepted', testPaymentDueDate(ymd(99), SITE_BEHIND), {
+		alerts: [],
+		validated: true
+	});
+	add('#4583 site a day behind: site+101 days is refused', testPaymentDueDate(ymd(100), SITE_BEHIND), {
+		alerts: DUE_REFUSED_LATE,
 		validated: false
 	});
 

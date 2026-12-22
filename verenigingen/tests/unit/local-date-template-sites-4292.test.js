@@ -171,7 +171,7 @@ describe('templates no longer format a local-clock date as the UTC day (#4292)',
 	const sites = [
 		['templates/pages/chapter_dashboard.html', 1, []],
 		['templates/pages/mollie_payment_processing.html', 1, []],
-		['templates/pages/mollie_payments_debug.html', 3, ['const siteToday = {{ frappe.utils.today()|tojson }};']],
+		['templates/pages/mollie_payments_debug.html', 5, ['const siteToday = {{ frappe.utils.today()|tojson }};']],
 		['templates/pages/membership_adjustment.html', 0, ["$('#effective-date').attr('min')"]],
 		['templates/pages/volunteer/expense_claim_new.html', 0, ['return {{ frappe.utils.today()|tojson }};']],
 		['templates/pages/volunteer-portal/expense_claim_new.html', 0, ['return {{ frappe.utils.today()|tojson }};']],
