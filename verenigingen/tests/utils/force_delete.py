@@ -20,6 +20,9 @@ caller has to make knowingly.
 
 import frappe
 
+from verenigingen.tests.harness_logger import get_harness_logger
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 def force_delete(doctype: str, name: str) -> None:
     """Delete `name`, ignoring permissions and links; never raise."""
@@ -187,7 +190,7 @@ def release_single_links_to_chapter(chapter_name: str) -> None:
             frappe.db.set_single_value(field.parent, field.fieldname, None, update_modified=False)
 
 
-def vacate_board_seats_of_chapters(chapter_names, volunteer_names=()) -> None:
+def vacate_board_seats_of_chapters(chapter_names, volunteer_names=()) -> list:
     """Delete the board seats of Chapters about to be drained, while their people still exist.
 
     ``volunteer_names`` adds the seats of Volunteers about to be drained, wherever they sit
@@ -201,19 +204,39 @@ def vacate_board_seats_of_chapters(chapter_names, volunteer_names=()) -> None:
     BEFORE its Volunteer, and the row's ``after_delete`` then re-saves a Volunteer whose
     Member is already gone (``LinkValidationError``, a leak). Removing the rows first,
     through the normal delete, lets their hooks run against living records. A seat that
-    cannot be removed here is rolled back to its savepoint and left for the drains, which
-    record it as a leak with its reason.
-    """
-    from frappe.database import savepoint
+    cannot be removed here is rolled back to its savepoint and stays.
 
+    Returns the seats that stayed, one ``{"doctype", "name", "error"}`` each (the shape
+    ``_record_leak`` and ``leak_guard`` read), and logs each through the harness logger (#4392).
+    The delete used to run under ``savepoint(catch=Exception)``, which rolls back with no log and
+    no re-raise, so a seat whose delete threw (``after_delete`` re-saving a Volunteer whose
+    assignment starts in the future: "Assignment start date cannot be after end date") vanished
+    without a trace except where a drain happened to follow. Every caller must act on the list.
+    """
     seats = []
     for chapter_name in chapter_names:
         seats += frappe.get_all("Chapter Board Member", filters={"parent": chapter_name}, pluck="name")
     for volunteer_name in volunteer_names:
         seats += frappe.get_all("Chapter Board Member", filters={"volunteer": volunteer_name}, pluck="name")
-    for seat in dict.fromkeys(seats):
-        with savepoint(catch=Exception):
-            frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+    return [failure for failure in map(_delete_seat_or_report_4392, dict.fromkeys(seats)) if failure]
+
+
+def _delete_seat_or_report_4392(seat):
+    """Delete one Chapter Board Member through its hooks; return the failure record, or None."""
+    savepoint = f"vacate_seat_{frappe.generate_hash(length=8)}"
+    frappe.db.savepoint(savepoint)
+    try:
+        frappe.delete_doc("Chapter Board Member", seat, force=True, ignore_permissions=True)
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213 has already rolled the whole transaction back, savepoint included, so the rollback
+        # below would raise 1305 and hide the deadlock; a 1205 is not a seat that "stayed". Neither is a leak.
+        raise
+    except Exception as error:
+        frappe.db.rollback(save_point=savepoint)
+        get_harness_logger("force-delete").warning("Could not vacate Chapter Board Member %s: %s", seat, error)
+        return {"doctype": "Chapter Board Member", "name": seat, "error": str(error)}
+    frappe.db.release_savepoint(savepoint)
+    return None
 
 
 def vacate_board_rows_naming_3480(doctype: str, name: str) -> None:

@@ -2965,10 +2965,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
 
         # #4154: the tracked drain returns early when nothing is tracked, before it vacates
         # seats, so a captured-only Volunteer (or Chapter) must be vacated here too.
-        vacate_board_seats_of_chapters(
+        for stuck in vacate_board_seats_of_chapters(
             sorted(name for doctype, name in ordered if doctype == "Chapter"),
             sorted(name for doctype, name in ordered if doctype == "Volunteer"),
-        )
+        ):
+            self._record_leak(stuck["doctype"], stuck["name"], stuck["error"])  # #4392
 
         delete_failures = 0
         refused_chapters = []
@@ -3372,7 +3373,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         drained_chapters |= {name for doctype, name in captured_keys if doctype == "Chapter"}
         drained_volunteers = {name for doctype, name, _prio in unique if doctype == "Volunteer"}
         drained_volunteers |= {name for doctype, name in captured_keys if doctype == "Volunteer"}
-        vacate_board_seats_of_chapters(sorted(drained_chapters), sorted(drained_volunteers))
+        for stuck in vacate_board_seats_of_chapters(sorted(drained_chapters), sorted(drained_volunteers)):
+            self._record_leak(stuck["doctype"], stuck["name"], stuck["error"])  # #4392
 
         delete_failures = 0
         for doctype, name, _prio in unique:
