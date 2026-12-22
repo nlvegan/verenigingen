@@ -307,6 +307,52 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
             member=self.victim.name,
         )
 
+    LINKED_DONATION_PATHS_965 = (
+        "verenigingen.api.member.general_api.get_linked_donations",
+        MEMBER_MOD + "member.member_utils.get_linked_donations",
+        MEMBER_MOD + "member.member.get_linked_donations",  # the path the member form calls
+    )
+
+    def _donor_linked_to_victim_965(self):
+        donor, _donation = self._seed_donation(amount=77.31)
+        donor.db_set("member", self.victim.name)
+        return donor
+
+    def test_get_linked_donations_reads_by_member_record_scope(self):
+        """Both copies (and the path the form calls): own-chapter board, staff and admin get the donor; a board
+        of another chapter and a plain volunteer are refused. The member themselves is refused too, by the
+        endpoint's HIGH tier (unchanged by this fix: a plain member never clears it)."""
+        donor = self._donor_linked_to_victim_965()
+        owner = self._member_user_965(self.victim, "linkeddonor")  # PROBE SHORTCUT: Member.user set directly
+        for path in self.LINKED_DONATION_PATHS_965:
+            for label, user in (
+                ("own-chapter board", self.board_own.user),
+                ("staff", self.staff_user),
+                ("admin", self.admin_user),
+            ):
+                with self.subTest(endpoint=path, allowed=label):
+                    got = self._blob(user, path, member=self.victim.name)
+                    self.assertIsNotNone(got, f"{label} refused: {self.last_error_965}")
+                    self.assertEqual(json.loads(got), {"success": True, "donor": donor.name})
+            for label, user in (
+                ("board of another chapter", self.board_other.user),
+                ("volunteer", self.volunteer_user),
+                ("the member (tier)", owner),
+            ):
+                with self.subTest(endpoint=path, refused=label):
+                    self.assertIsNone(self._blob(user, path, member=self.victim.name), f"{label} was answered")
+                    self.assertIn("PermissionError", self.last_error_965)
+
+    def test_get_linked_donations_refuses_a_forbidden_and_an_unknown_member_alike(self):
+        self._donor_linked_to_victim_965()
+        for path in self.LINKED_DONATION_PATHS_965:
+            for label, user in (("board of another chapter", self.board_other.user), ("volunteer", self.volunteer_user)):
+                with self.subTest(endpoint=path, caller=label):
+                    foreign = self._refusal_signature(user, path, member=self.victim.name)
+                    unknown = self._refusal_signature(user, path, member="ZZ-NOPE-0001")
+                    self.assertEqual(foreign[0][0], "raised", foreign)
+                    self.assertEqual(foreign, unknown)
+
     def test_get_active_sepa_mandate(self):
         mandate = self._seed_mandate()
         self._assert_scoped_965(
