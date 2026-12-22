@@ -16,7 +16,10 @@ the current year to ``_Test Company``) are written, and everything is restored a
 import frappe
 from frappe.utils import getdate, nowdate
 
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.enhanced_test_factory import (
+    EnhancedTestCase,
+    suspend_insert_capture,
+)
 
 _YEAR = getdate().year
 
@@ -61,7 +64,7 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         self.owner_company, self.decoy_company = self._two_companies_4289()
         self.scoped = f"FY-{self.owner_company}-{_YEAR}"
         self.shared = f"FY-zzz-4289-{_YEAR}"
-        self._names_before = set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`"))
+        self._names_before = self._fiscal_year_names()
         self._saved = {
             name: (disabled, _fy_companies_4289(name))
             for name, disabled in frappe.db.sql(
@@ -104,6 +107,10 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         else:
             _write_fy_4289(self.scoped, [self.owner_company])
 
+    def _fiscal_year_names(self):
+        # sql_list, not get_all: a snapshot of every row, not a "reuse whatever is there" pick
+        return set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`"))
+
     def _two_companies_4289(self):
         """Any two companies do: they are only names listed on rows this test writes."""
         companies = frappe.get_all("Company", pluck="name", order_by="name asc", limit=2)
@@ -128,7 +135,7 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
                 frappe.delete_doc("Fiscal Year", name, force=True)
         if self._names_before is not None:
             # every row the code under test created (its name is not known up front)
-            for extra in set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`")) - self._names_before:
+            for extra in self._fiscal_year_names() - self._names_before:
                 frappe.delete_doc("Fiscal Year", extra, force=True)
         for name, (disabled, companies) in self._saved.items():
             if not frappe.db.exists("Fiscal Year", name):
@@ -173,7 +180,7 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
 
         ensure_test_fiscal_year_for_all_companies()
-        created = set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`")) - self._names_before - {self.scoped}
+        created = self._fiscal_year_names() - self._names_before - {self.scoped}
         self.assertTrue(created, "the helper created no Fiscal Year: precondition absent")
         # Registered after the restore, so it runs BEFORE it (cleanups are LIFO) and AFTER
         # tearDown's two drains: the row has to survive them (#4289 r2).
@@ -215,7 +222,7 @@ class TestFiscalYearStripKeepsScopedRows4289(EnhancedTestCase):
         # Injected precondition: the scoped row is disabled too, so nothing covers today.
         frappe.db.set_value("Fiscal Year", self.scoped, "disabled", 1, update_modified=False)
         ensure_test_fiscal_year_for_all_companies()
-        created = set(frappe.db.sql_list("SELECT name FROM `tabFiscal Year`")) - self._names_before - {self.scoped}
+        created = self._fiscal_year_names() - self._names_before - {self.scoped}
         self.assertTrue(created, "the production helper created no Fiscal Year: precondition absent")
         # LIFO: runs before the restore, after tearDown's two drains.
         self.addCleanup(self._cleanup_assert_created_fy_survived_drains, created)
@@ -225,17 +232,43 @@ class TestPreexistingScopedRowSurvivesTheModuleCycle4289(EnhancedTestCase):
     """The module's own setUp/restore must not delete a shared #3898 fixture (#4289 r3)."""
 
     def test_a_preexisting_scoped_row_and_its_company_survive_setup_and_restore(self):
-        inner = TestFiscalYearStripKeepsScopedRows4289("test_unrestrict_current_fiscal_years_keeps_the_scoped_row")
+        inner = TestFiscalYearStripKeepsScopedRows4289(
+            "test_unrestrict_current_fiscal_years_keeps_the_scoped_row"
+        )
         owner = inner._two_companies_4289()[0]  # the company the module's setUp picks
         name = f"FY-{owner}-{_YEAR}"
         if not frappe.db.exists("Fiscal Year", name):
-            _write_fy_4289(name, [owner])  # seed: the shared-fixture shape
-        before = (frappe.db.get_value("Fiscal Year", name, "disabled"), _fy_companies_4289(name))
-        self.assertEqual(before[1], [owner], "control: the row is scoped to the picked company")
+            self.addCleanup(self._cleanup_seeded_row, name)
+            with suspend_insert_capture():  # the drain must not claim the seed's parent or child
+                _write_fy_4289(name, [owner])  # seed: the shared-fixture shape
+        before = self._snapshot_fiscal_years()
+        self.assertEqual(before[name][1], [owner], "control: the row is scoped to the picked company")
+        # Runs AFTER tearDown's two drains (cleanups are LIFO and the drains sit in tearDown), so
+        # a drain that claims a row the inner restore re-inserted shows up as a failure here
+        # instead of being deleted after an inline assertion already passed.
+        self.addCleanup(self._cleanup_assert_fiscal_years_unchanged, before)
 
-        inner.setUp()
-        inner.doCleanups()
+        # The inner restore re-inserts children of EVERY Fiscal Year covering today (not only the
+        # scoped one); the outer capture would claim them and the drain would delete them.
+        with suspend_insert_capture():
+            inner.setUp()
+            inner.doCleanups()
 
-        self.assertTrue(frappe.db.exists("Fiscal Year", name), "the module deleted a pre-existing scoped row")
-        after = (frappe.db.get_value("Fiscal Year", name, "disabled"), _fy_companies_4289(name))
-        self.assertEqual(after, before)
+    def _snapshot_fiscal_years(self):
+        return {
+            name: (disabled, _fy_companies_4289(name))
+            for name, disabled in frappe.db.sql("SELECT name, disabled FROM `tabFiscal Year`")
+        }
+
+    def _cleanup_assert_fiscal_years_unchanged(self, before):
+        after = self._snapshot_fiscal_years()
+        missing = sorted(set(before) - set(after))
+        self.assertEqual(missing, [], "the module deleted a pre-existing Fiscal Year")
+        for name, state in before.items():
+            self.assertEqual(after[name], state, f"{name}: disabled flag or companies changed")
+
+    def _cleanup_seeded_row(self, name):
+        if frappe.db.exists("Fiscal Year", name):
+            frappe.delete_doc("Fiscal Year", name, force=True)
+        # the inner restore committed the seed, so its removal has to commit too
+        frappe.db.commit()
