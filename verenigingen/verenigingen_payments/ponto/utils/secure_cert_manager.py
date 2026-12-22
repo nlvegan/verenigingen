@@ -29,8 +29,12 @@ import tempfile
 from typing import Optional, Tuple
 
 import frappe
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from frappe import _
+
+from verenigingen.verenigingen_payments.ponto.exceptions import PontoMTLSConfigurationError
 
 
 class SecureCertManager:
@@ -45,11 +49,29 @@ class SecureCertManager:
     # Number of bytes for secure overwrite (matches typical cert/key sizes)
     SECURE_OVERWRITE_PASSES = 3
 
+    @staticmethod
+    def _refusal_text(reason: str) -> str:
+        """What is wrong, in words an operator can act on. Fixed strings: no key text."""
+        texts = {
+            "mtls_disabled": _("client certificates are not switched on"),
+            "certificate_missing": _("the client certificate is missing"),
+            "private_key_missing": _("the private key is missing or cannot be decrypted"),
+            "certificate_unreadable": _("the client certificate is not a readable PEM certificate"),
+            "private_key_unreadable": _("the private key is not a readable PEM key"),
+            "passphrase_missing": _("the private key is encrypted and no passphrase is set"),
+            "passphrase_wrong": _("the private key passphrase is wrong"),
+            "key_certificate_mismatch": _("the private key does not belong to the client certificate"),
+        }
+        return texts.get(reason, _("the client certificate and key could not be set up"))
+
     def __init__(self):
         """Initialize certificate manager."""
         self._cert_path: Optional[str] = None
         self._key_path: Optional[str] = None
         self._is_setup = False
+        # Why the last setup_from_settings() returned False: one of REFUSAL_TEXTS' keys, never
+        # exception text (a parser error must not be able to carry key material into a log).
+        self.failure_reason: Optional[str] = None
 
     def __enter__(self) -> "SecureCertManager":
         """Enter context manager - files created on demand."""
@@ -137,22 +159,32 @@ class SecureCertManager:
         """
         Set up certificate files from Ponto Settings.
 
-        Reads certificate and private key from settings, decrypts if needed,
-        and writes to secure temporary files.
+        Reads certificate and private key from settings, checks that they are usable (both
+        parse, the key matches the certificate, an encrypted key has its passphrase), decrypts
+        if needed, and writes to secure temporary files.
 
         Returns:
-            bool: True if mTLS is configured and files are set up
+            bool: True if mTLS is configured and files are set up. On False,
+            ``failure_reason`` says why (a fixed code, never key text).
         """
+        self.failure_reason = None
         try:
             settings = frappe.get_single("Ponto Settings")
 
             if not settings.use_ibanity_mtls:
+                self.failure_reason = "mtls_disabled"
                 return False
 
             # The key is a Password field: no document read returns it, only get_password does.
+            # None when never set, cleared, or stored under an encryption key this site no longer has.
             private_key = settings.get_password("ibanity_private_key", raise_exception=False)
-            if not settings.ibanity_certificate or not private_key:
-                frappe.logger().warning("mTLS enabled but certificate/key not configured")
+            # The passphrase is optional (Ibanity keys are usually unencrypted); get_password()
+            # raises when the Password field is empty, so suppress that and treat it as None.
+            passphrase = settings.get_password("ibanity_key_passphrase", raise_exception=False)
+
+            self.failure_reason = self._unusable_reason(settings.ibanity_certificate, private_key, passphrase)
+            if self.failure_reason:
+                frappe.logger().warning(f"mTLS enabled but not usable: {self.failure_reason}")
                 return False
 
             # Write certificate to temp file
@@ -163,11 +195,6 @@ class SecureCertManager:
                 os.close(cert_fd)
 
             # Prepare and write private key (decrypt if needed).
-            # The passphrase is optional (Ibanity keys are usually unencrypted);
-            # get_password() raises when the Password field is empty, so suppress
-            # that and treat a missing passphrase as None — otherwise mTLS setup
-            # would always fail for the common unencrypted-key case.
-            passphrase = settings.get_password("ibanity_key_passphrase", raise_exception=False)
             key_content = self._prepare_private_key(private_key, passphrase)
 
             key_fd, self._key_path = tempfile.mkstemp(suffix=".pem", prefix="ponto_key_")
@@ -184,9 +211,62 @@ class SecureCertManager:
             return True
 
         except Exception as e:
-            frappe.logger().error(f"Failed to setup mTLS certificates: {e}")
+            # The exception CLASS only: its text can come from a parser that saw the key.
+            self.failure_reason = "setup_failed"
+            frappe.logger().error(f"Failed to setup mTLS certificates: {type(e).__name__}")
             self._cleanup()
             return False
+
+    @staticmethod
+    def _unusable_reason(certificate_pem, private_key_pem, passphrase) -> Optional[str]:
+        """Why this certificate/key pair cannot be used for a client-certificate connection, or None.
+
+        "Present" is not "usable": a key that does not parse, one that belongs to another
+        certificate, or an encrypted one without (the right) passphrase would otherwise only
+        fail at the first handshake, or not at all.
+        """
+        if not (certificate_pem or "").strip():
+            return "certificate_missing"
+        if not (private_key_pem or "").strip():
+            return "private_key_missing"
+        try:
+            certificate = x509.load_pem_x509_certificate(certificate_pem.encode("utf-8"))
+        except Exception:
+            return "certificate_unreadable"
+
+        key_bytes = private_key_pem.encode("utf-8")
+        encrypted = b"ENCRYPTED" in key_bytes
+        if encrypted and not passphrase:
+            return "passphrase_missing"
+        try:
+            key = load_pem_private_key(key_bytes, password=passphrase.encode("utf-8") if encrypted else None)
+        except Exception:
+            return "passphrase_wrong" if encrypted else "private_key_unreadable"
+
+        spki = serialization.PublicFormat.SubjectPublicKeyInfo
+        der = serialization.Encoding.DER
+        if certificate.public_key().public_bytes(der, spki) != key.public_key().public_bytes(der, spki):
+            return "key_certificate_mismatch"
+        return None
+
+    def setup_or_refuse(self) -> None:
+        """Set up from settings, or raise ``PontoMTLSConfigurationError``.
+
+        For a caller that has established that mTLS is switched on: continuing without client
+        certificates would send the OAuth credentials to the plain endpoint, so there is no
+        "carry on" outcome. Raised before any request. Nothing here logs or returns key text.
+        """
+        if self.setup_from_settings():
+            return
+        reason = self.failure_reason or "setup_failed"
+        raise PontoMTLSConfigurationError(
+            _(
+                "Ponto client certificates (mTLS) are switched on in Ponto Settings "
+                "(Use Ibanity mTLS Authentication) but {0}. No connection was made. "
+                "Fix the certificate and key, or switch mTLS off."
+            ).format(self._refusal_text(reason)),
+            reason=reason,
+        )
 
     def setup_from_pem(
         self,
@@ -248,3 +328,20 @@ class SecureCertManager:
     def is_configured(self) -> bool:
         """Check if certificates are configured and ready."""
         return self._is_setup
+
+
+def refusal_message_for(error: Exception, fallback: str) -> str:
+    """The text to show a user for ``error`` when a payment could not be started.
+
+    An mTLS refusal names a setting and what is wrong with the key: that is for whoever can
+    change Ponto Settings. Anyone else (a member or donor paying, a guest) gets a generic
+    "temporarily unavailable"; the detail is in the Error Log row the caller writes.
+    Anything else keeps ``fallback``, unchanged.
+    """
+    if not isinstance(error, PontoMTLSConfigurationError):
+        return fallback
+    if frappe.has_permission("Ponto Settings", "write"):
+        return str(error.message)
+    return _(
+        "Payments through Ponto are temporarily unavailable. Please try again later or contact the office."
+    )

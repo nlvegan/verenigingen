@@ -93,29 +93,25 @@ class PontoTokenManager:
         """
         Set up mTLS certificate authentication if enabled.
 
-        Uses SecureCertManager for secure certificate file handling.
+        Uses SecureCertManager for secure certificate file handling. With mTLS switched on and no
+        usable certificate and key this RAISES (PontoMTLSConfigurationError): without client
+        certificates the OAuth credentials would go to the plain endpoint. The raise sits outside
+        the try below so it cannot be swallowed.
         """
         try:
-            settings = frappe.get_single("Ponto Settings")
-            if not settings.use_ibanity_mtls:
-                return
-
-            # Use SecureCertManager for certificate handling
-            self._cert_manager = SecureCertManager()
-            if not self._cert_manager.setup_from_settings():
-                self._cert_manager = None
-                return
-
-            self._use_mtls = True
-            self._cert_files = self._cert_manager.get_cert_files()
-            frappe.logger().debug("Ponto TokenManager mTLS configured")
-
+            mtls_enabled = bool(frappe.get_single("Ponto Settings").use_ibanity_mtls)
         except Exception as e:
-            frappe.logger().error(f"Failed to setup mTLS for token manager: {e}")
-            self._use_mtls = False
-            if self._cert_manager:
-                self._cert_manager._cleanup()
-                self._cert_manager = None
+            frappe.logger().error(f"Failed to read Ponto mTLS setting for token manager: {e}")
+            return
+        if not mtls_enabled:
+            return
+
+        cert_manager = SecureCertManager()
+        cert_manager.setup_or_refuse()
+        self._cert_manager = cert_manager
+        self._use_mtls = True
+        self._cert_files = cert_manager.get_cert_files()
+        frappe.logger().debug("Ponto TokenManager mTLS configured")
 
     def _get_credentials(self) -> Tuple[str, str]:
         """

@@ -36,6 +36,7 @@ from frappe.utils.password import get_decrypted_password, set_encrypted_password
 from verenigingen.tests.fixtures.singleton_backup import SingletonSnapshot
 from verenigingen.tests.payment.test_ponto_secure_cert_manager import _generate_cert_and_key
 from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient
+from verenigingen.verenigingen_payments.ponto.exceptions import PontoMTLSConfigurationError
 from verenigingen.verenigingen_payments.ponto.utils.secure_cert_manager import SecureCertManager
 
 DT = "Ponto Settings"
@@ -82,6 +83,30 @@ def _auth_ciphertext(fieldname):
 
 def _version_text():
     return " ".join(frappe.db.sql_list("SELECT data FROM `tabVersion`") or [""])
+
+
+def _self_signed_cert_for_key_f9(key_pem):
+    """A throwaway self-signed certificate for an existing PEM key (the helper only makes 2048-bit pairs)."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.x509.oid import NameOID
+
+    key = serialization.load_pem_private_key(key_pem.encode(), password=None)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ponto-test.local")])
+    now = datetime.datetime.utcnow()
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
 
 
 class _PontoKeyTestBase(FrappeTestCase):
@@ -223,19 +248,21 @@ class TestKeysAreNotReturnedByReads(_PontoKeyTestBase):
         for sentinel in self.sentinels.values():
             self.assertNotIn(sentinel, text)
 
-    def test_cleared_key_with_mtls_on_warns_and_the_client_runs_without_mtls(self):
+    def test_cleared_key_with_mtls_on_warns_and_the_client_refuses_to_connect(self):
+        """Maintainer ruling 2026-12-22: a cleared key with mTLS on no longer runs without mTLS.
+
+        This test used to assert the opposite ("warns and runs without mTLS"): the client went on
+        to the plain endpoint with the OAuth credentials. The ruling replaced that behaviour, so the
+        assertion changed; the refusal itself is covered in test_ponto_mtls_fail_closed.
+        """
         self._save_settings(use_ibanity_mtls=1, ibanity_certificate=self.cert_pem)
         frappe.local.message_log = []
         self._save_settings(ibanity_private_key="")
         messages = " ".join(str(m) for m in frappe.local.message_log)
         self.assertIn("mTLS key missing", messages)
         self.assertFalse(SecureCertManager().setup_from_settings())
-        token_manager = MagicMock()
-        client = PontoClient(token_manager=token_manager)
-        try:
-            self.assertFalse(client._use_mtls, "a cleared key must not leave mTLS active")
-        finally:
-            client.__del__()
+        with self.assertRaises(PontoMTLSConfigurationError):
+            PontoClient(token_manager=MagicMock())
 
     def test_no_warning_when_the_key_is_set_or_mtls_is_off(self):
         self._save_settings(use_ibanity_mtls=1, ibanity_certificate=self.cert_pem)  # key from setUp
@@ -290,9 +317,14 @@ class TestReadersUseTheProtectedStore(_PontoKeyTestBase):
             )
             .decode("utf-8")
         )
-        for label, key in (("4096-bit", big_key), ("CRLF", self.key_pem.replace("\n", "\r\n"))):
+        big_cert = _self_signed_cert_for_key_f9(big_key)
+        for label, key, cert in (
+            ("4096-bit", big_key, big_cert),
+            ("CRLF", self.key_pem.replace("\n", "\r\n"), self.cert_pem),
+        ):
             with self.subTest(label):
-                self._save_settings(ibanity_private_key=key)
+                # the certificate must belong to the key: a mismatched pair is refused (2026-12-22)
+                self._save_settings(ibanity_private_key=key, ibanity_certificate=cert)
                 manager = self._manager()
                 self.assertTrue(manager.setup_from_settings())
                 with open(manager.get_cert_files()[1], "rb") as f:
@@ -306,8 +338,10 @@ class TestReadersUseTheProtectedStore(_PontoKeyTestBase):
         self.assertFalse(self._manager().setup_from_settings())
 
     def test_encrypted_key_is_decrypted_with_the_stored_passphrase(self):
-        _cert, enc_key = _generate_cert_and_key(b"pass-for-test")
-        self._save_settings(ibanity_private_key=enc_key, ibanity_key_passphrase="pass-for-test")
+        enc_cert, enc_key = _generate_cert_and_key(b"pass-for-test")
+        self._save_settings(
+            ibanity_certificate=enc_cert, ibanity_private_key=enc_key, ibanity_key_passphrase="pass-for-test"
+        )
         manager = self._manager()
         self.assertTrue(manager.setup_from_settings())
         _cert_path, key_path = manager.get_cert_files()

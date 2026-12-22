@@ -121,39 +121,37 @@ class PontoClient:
         """
         Set up mTLS certificate authentication if enabled.
 
-        Uses SecureCertManager for secure certificate file handling.
+        Uses SecureCertManager for secure certificate file handling. With mTLS switched on and no
+        usable certificate and key this RAISES (PontoMTLSConfigurationError) instead of carrying on
+        without client certificates; the raise sits outside the try below so it cannot be swallowed.
         """
         try:
             settings = frappe.get_single("Ponto Settings")
-            if not settings.use_ibanity_mtls:
-                return
-
-            # Use SecureCertManager for certificate handling
-            self._cert_manager = SecureCertManager()
-            if not self._cert_manager.setup_from_settings():
-                self._cert_manager = None
-                return
-
-            self._use_mtls = True
-            self._cert_files = self._cert_manager.get_cert_files()
-
-            # Update base URL to Ibanity Ponto Connect API
-            ibanity_base = settings.ibanity_api_url or "https://api.ibanity.com"
-            self.BASE_URL = f"{ibanity_base.rstrip('/')}/ponto-connect"
-
-            frappe.logger().info(f"Ponto mTLS enabled, using {self.BASE_URL}")
-
+            mtls_enabled = bool(settings.use_ibanity_mtls)
         except Exception as e:
-            frappe.logger().error(f"Failed to setup mTLS: {e}")
-            self._use_mtls = False
-            if self._cert_manager:
-                self._cert_manager._cleanup()
-                self._cert_manager = None
+            frappe.logger().error(f"Failed to read Ponto mTLS setting: {e}")
+            return
+        if not mtls_enabled:
+            return
+
+        cert_manager = SecureCertManager()
+        cert_manager.setup_or_refuse()
+        self._cert_manager = cert_manager
+        self._use_mtls = True
+        self._cert_files = cert_manager.get_cert_files()
+
+        # Update base URL to Ibanity Ponto Connect API
+        ibanity_base = settings.ibanity_api_url or "https://api.ibanity.com"
+        self.BASE_URL = f"{ibanity_base.rstrip('/')}/ponto-connect"
+
+        frappe.logger().info(f"Ponto mTLS enabled, using {self.BASE_URL}")
 
     def __del__(self):
         """Clean up certificate files on object destruction."""
-        if self._cert_manager:
-            self._cert_manager._cleanup()
+        # getattr: __init__ can raise before the attribute exists (the mTLS refusal)
+        cert_manager = getattr(self, "_cert_manager", None)
+        if cert_manager:
+            cert_manager._cleanup()
             self._cert_manager = None
 
     def _get_headers(self) -> Dict[str, str]:
