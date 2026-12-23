@@ -10,6 +10,8 @@
 # already exist. Idempotency is asserted by running each seed twice and confirming
 # the row count does not grow.
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -402,6 +404,16 @@ class TestSetupDeprecatedAndVerifiers(FrappeTestCase):
     def test_check_termination_system_status(self):
         result = setup_mod.check_termination_system_status()
         self.assertIsInstance(result, dict)
+
+    def test_status_endpoint_reports_saved_settings_and_no_system_switch(self):
+        """#4658: both flags came from a field that never existed, so they were False on every site."""
+        for company, configured in (("Any Company", True), (None, False)):
+            with self.subTest(company=company):
+                # Mock justified: the saved/unsaved state of a site-wide Single, without rewriting the site's own
+                with patch.object(frappe.db, "get_singles_dict", return_value={"company": company}):
+                    status = setup_mod.check_termination_system_status()["status"]
+                self.assertIs(status["settings_configured"], configured)
+                self.assertNotIn("system_enabled", status)
 
     def test_verify_app_dependencies(self):
         result = setup_mod.verify_app_dependencies()

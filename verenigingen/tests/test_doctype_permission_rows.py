@@ -10,18 +10,26 @@ shipped JSON, so it does not depend on what a given site's DB happens to hold.
 The second class pins the Chapter Board Member rows that
 ``setup_chapter_board_permissions`` used to (re)create at runtime: that service
 was deleted (#1588), so the JSON is now the only thing that guarantees them.
+
+The last class walks the same JSON for display conditions (``depends_on`` and its
+siblings) that name a field the DocType does not have (#4658).
 """
 
 import json
+import re
 import unittest
 from collections import defaultdict
 from pathlib import Path
 
 import frappe
+from frappe.model import child_table_fields, default_fields, optional_fields
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 CBM_ROLE = "Verenigingen Chapter Board Member"
 DOCTYPES_WITH_DUPLICATE = ("Membership", "Membership Type", "Contribution Amendment Request")
+CONDITION_KEYS = ("depends_on", "mandatory_depends_on", "read_only_depends_on", "collapsible_depends_on")
+# On every document without being a DocField; the form script sets the two dunder flags.
+NON_DOCFIELD_ATTRIBUTES = {*default_fields, *child_table_fields, *optional_fields, "__islocal", "__unsaved"}
 
 
 def _own_doctype_jsons():
@@ -47,6 +55,25 @@ def _duplicate_rule_sets(data):
     for row in data.get("permissions") or []:
         seen[(row.get("role"), row.get("permlevel") or 0, row.get("if_owner") or 0)] += 1
     return {key: n for key, n in seen.items() if n > 1}
+
+
+def _conditions_naming_a_missing_field(data):
+    """Return (checked, offenders) for the display conditions of one DocType JSON.
+
+    Reads ``doc.<name>`` in an ``eval:`` expression; any other expression is a bare fieldname, as in
+    Frappe's ``evaluate_depends_on_value``.
+    """
+    known = {field.get("fieldname") for field in data["fields"]} | NON_DOCFIELD_ATTRIBUTES
+    checked, offenders = 0, []
+    for field in data["fields"]:
+        for key in CONDITION_KEYS:
+            expression = field.get(key)
+            if not expression:
+                continue
+            checked += 1
+            names = re.findall(r"\bdoc\.(\w+)", expression) if expression.startswith("eval:") else [expression]
+            offenders += [(field.get("fieldname"), key, name) for name in names if name not in known]
+    return checked, offenders
 
 
 class TestNoDuplicatePermissionRows(unittest.TestCase):
@@ -118,6 +145,61 @@ class TestChapterBoardMemberRowsShipInJson(unittest.TestCase):
             self.assertEqual(rows[0].get(ptype), 1, ptype)
         for ptype in ("delete", "cancel", "amend"):
             self.assertFalse(rows[0].get(ptype), ptype)
+
+
+class TestDisplayConditionsNameExistingFields(unittest.TestCase):
+    """A condition on a missing field is never true: the field, or a whole section, is hidden forever (#4658)."""
+
+    def test_every_shipped_condition_names_an_existing_field(self):
+        checked = 0
+        offenders = []
+        for _path, data in _own_doctype_jsons():
+            count, missing = _conditions_naming_a_missing_field(data)
+            checked += count
+            offenders += [(data["name"], *row) for row in missing]
+        # Control: a walk that found no conditions would pass vacuously.
+        self.assertGreater(checked, 200, f"walk found only {checked} display conditions")
+        self.assertEqual(offenders, [], "display conditions name a field their DocType does not have")
+
+    def test_the_detector_sees_a_missing_field(self):
+        """Control: every condition key and both spellings are flagged; valid ones are not."""
+        data = {
+            "fields": [
+                {"fieldname": "real"},
+                {"fieldname": "ok_eval", "depends_on": "eval:!doc.__islocal && doc.real && doc.docstatus == 1"},
+                {"fieldname": "ok_bare", "mandatory_depends_on": "real"},
+                {"fieldname": "a", "depends_on": "eval:doc.real && doc.gone"},
+                {"fieldname": "b", "mandatory_depends_on": "eval:['x'].includes(doc.gone)"},
+                {"fieldname": "c", "read_only_depends_on": "gone"},
+                {"fieldname": "d", "collapsible_depends_on": "eval:doc.gone.length"},
+            ]
+        }
+        checked, offenders = _conditions_naming_a_missing_field(data)
+        self.assertEqual(checked, 6)
+        self.assertEqual(
+            offenders,
+            [
+                ("a", "depends_on", "gone"),
+                ("b", "mandatory_depends_on", "gone"),
+                ("c", "read_only_depends_on", "gone"),
+                ("d", "collapsible_depends_on", "gone"),
+            ],
+        )
+
+    def test_automation_section_shows_the_switches_that_code_reads_and_only_those(self):
+        """Un-hiding the section must not offer an administrator a switch that does nothing (#4658, #4027)."""
+        fields = _shipped_doctype_json("Verenigingen Settings")["fields"]
+        by_name = {field["fieldname"]: field for field in fields}
+        self.assertNotIn("depends_on", by_name["automation_section"])
+        for fieldname in ("send_chapter_assignment_notifications", "enable_email_group_sync"):
+            self.assertFalse(by_name[fieldname].get("hidden"), fieldname)
+        for fieldname in (
+            "auto_cancel_sepa_mandates",
+            "auto_end_board_positions",
+            "send_termination_notifications",
+            "enable_email_analytics",
+        ):
+            self.assertEqual(by_name[fieldname].get("hidden"), 1, fieldname)
 
 
 if __name__ == "__main__":
