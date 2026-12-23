@@ -397,13 +397,6 @@ module.exports = [
 			'no-use-before-define': 'off'
 		}
 	},
-	{
-		files: ['verenigingen/public/js/member_counter.js'],
-		rules: {
-			camelcase: 'off'
-		}
-	},
-
 	// eBoekhouden cleanup backups / migration tooling: generated/utility scripts.
 	{
 		files: ['verenigingen/e_boekhouden/cleanup_backups/**/*.js'],

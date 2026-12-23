@@ -753,7 +753,11 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # `frappe.db.<m> = stub` to swap_db_attr/patch_db_attr, which this enforcer does not
         # see as a DATABASE MOCK. Both raise on one call and pass through otherwise (the
         # `# Mock justified:` class of #1493). Baseline shrink committed with the code.
-        # The enforcer's blindness to those helpers is #4588.
+        # The enforcer's blindness to those helpers was #4588: it now reads a call to
+        # swap_db_attr/patch_db_attr (first arg a string literal) as `frappe.db.<arg>`. That
+        # surfaced 6 findings / 5 keys (Procurios + DeleteAuditControl fault injections, 4 in
+        # test_db_attr_restore_4232.py, whose subject is the helper itself); each carries a
+        # per-site `# Mock justified:` marker, so the totals do NOT move (243 / 215).
         self.assertEqual(243, len(self.findings), "finding count moved")
         self.assertEqual(215, len(tqe.counts_of(self.findings)), "key count moved")
 
@@ -1501,6 +1505,123 @@ class ManualMonkeypatchDetectionTest(unittest.TestCase):
             "        frappe.local.form_dict = {}\n"
         )
         self.assertEqual([], _kinds(src, "test_thing.py"))
+
+
+class DbAttrHelperDetectionTest(unittest.TestCase):
+    """#4588: `swap_db_attr` / `patch_db_attr` / `patch_db_rollback`
+    (verenigingen/tests/support/attr_patching.py) stub `frappe.db.<name>` without a
+    `patch` call or an assignment, so they were a route around the DATABASE MOCK rule.
+    """
+
+    _IMPORT = "from verenigingen.tests.support.attr_patching import patch_db_attr, swap_db_attr, patch_db_rollback\n"
+
+    def _db(self, body: str, head: str = None):
+        return _findings((head or self._IMPORT) + "def test_x(self):\n" + body)
+
+    def test_patch_db_attr_with_a_literal_name_is_a_database_mock(self):
+        f = self._db('    with patch_db_attr("get_value", lambda *a, **k: 1):\n        pass\n')
+        self.assertEqual([("DATABASE MOCK", 3)], [(x.kind, x.lineno) for x in f])
+        self.assertIn("frappe.db.get_value", f[0].message)
+
+    def test_swap_db_attr_is_a_database_mock(self):
+        f = self._db('    self.addCleanup(swap_db_attr("set_value", lambda *a, **k: None))\n')
+        self.assertEqual(["DATABASE MOCK"], [x.kind for x in f])
+
+    def test_patch_db_rollback_is_judged_exactly_like_patch_object_on_rollback(self):
+        """`frappe.db.rollback`/`commit`/`savepoint` are not in database_mock_targets, so
+        `patch.object(frappe.db, "rollback")` is not a DATABASE MOCK today. The helpers
+        must match that (parity, not a new policy), and must resolve patch_db_rollback's
+        implicit name to "rollback" rather than skipping it."""
+        helper = self._db("    with patch_db_rollback(lambda: None):\n        pass\n")
+        via_patch = _findings(
+            "from unittest.mock import patch\nimport frappe\ndef test_x(self):\n"
+            '    with patch.object(frappe.db, "rollback", lambda: None):\n        pass\n'
+        )
+        self.assertEqual([], via_patch)
+        self.assertEqual([], helper)
+        self.assertEqual(
+            [(3, "frappe.db.rollback")],
+            tqe._db_attr_helper_targets(self._IMPORT + "def test_x(self):\n    patch_db_rollback(f)\n"),
+        )
+
+    def test_the_module_attribute_and_alias_forms_are_detected(self):
+        for head, call in (
+            ("from verenigingen.tests.support import attr_patching\n", "attr_patching.swap_db_attr"),
+            ("from verenigingen.tests.support import attr_patching as ap\n", "ap.swap_db_attr"),
+            (
+                "from verenigingen.tests.support.attr_patching import swap_db_attr as stub\n",
+                "stub",
+            ),
+        ):
+            f = self._db(f'    {call}("get_value", None)\n' if "stub" not in call
+                         else '    stub("get_value", None)\n', head)
+            self.assertEqual(["DATABASE MOCK"], [x.kind for x in f], head)
+
+    def test_a_justification_marker_suppresses_it(self):
+        trailing = self._db(
+            '    with patch_db_attr("get_value", boom):  # Mock justified: fault injection, calls through\n'
+            "        pass\n"
+        )
+        above = self._db(
+            "    # Mock justified: fault injection, calls through\n"
+            '    with patch_db_attr("get_value", boom):\n'
+            "        pass\n"
+        )
+        self.assertEqual([], trailing)
+        self.assertEqual([], above)
+
+    def test_one_marker_covers_one_site(self):
+        f = self._db(
+            '    with patch_db_attr("get_value", a), patch_db_attr("exists", b):  # Mock justified: x\n'
+            "        pass\n"
+        )
+        self.assertEqual(["DATABASE MOCK"], [x.kind for x in f])
+
+    def test_an_empty_marker_does_not_count(self):
+        f = self._db('    with patch_db_attr("get_value", a):  # Mock justified:\n        pass\n')
+        self.assertEqual(["DATABASE MOCK"], [x.kind for x in f])
+
+    def test_a_non_literal_name_is_not_statically_knowable(self):
+        """Known gap, pinned. The variable is literally NAMED `get_value` but holds a
+        different string, so a mutant that resolved variables by name would flag it."""
+        f = self._db('    get_value = "unrelated"\n    with patch_db_attr(get_value, a):\n        pass\n')
+        self.assertEqual([], f)
+
+    def test_the_keyword_forms_are_resolved(self):
+        for call in (
+            'swap_db_attr(name="get_value", replacement=a)',
+            'swap_db_attr(replacement=a, name="get_value")',
+            'swap_db_attr("get_value", replacement=a)',
+        ):
+            self.assertEqual(["DATABASE MOCK"], [x.kind for x in self._db(f"    {call}\n")], call)
+        self.assertEqual([], self._db('    swap_db_attr(name=NAME, replacement=a)\n'))
+
+    def test_the_unaliased_dotted_import_is_resolved(self):
+        head = "import verenigingen.tests.support.attr_patching\n"
+        f = self._db('    verenigingen.tests.support.attr_patching.swap_db_attr("get_value", a)\n', head)
+        self.assertEqual(["DATABASE MOCK"], [x.kind for x in f])
+        other = "import some.other.attr_patching_x\n"
+        self.assertEqual([], self._db('    some.other.attr_patching_x.swap_db_attr("get_value", a)\n', other))
+
+    def test_the_security_tier_sees_the_helpers_too(self):
+        """Tier 3 has its own check (`_check_all_mocks_blocked`); `frappe.db.get_value = f`
+        was flagged there but the helper form was not."""
+        body = '    with patch_db_attr("get_value", a):\n        pass\n'
+        src = self._IMPORT + "def test_x(self):\n" + body
+        name = "test_thing_security.py"
+        self.assertEqual(["MOCK"], [k for k in _kinds(src, name) if k == "MOCK"])
+        marked = self._IMPORT + "def test_x(self):\n    # Mock justified: fault injection\n" + body
+        self.assertEqual([], [k for k in _kinds(marked, name) if k == "MOCK"])
+
+    def test_a_same_named_helper_from_another_module_is_not_reported(self):
+        head = "from some.other.module import patch_db_attr\n"
+        self.assertEqual([], self._db('    with patch_db_attr("get_value", a):\n        pass\n', head))
+        local = "def swap_db_attr(name, v):\n    pass\n"
+        self.assertEqual([], self._db('    swap_db_attr("get_value", a)\n', local))
+
+    def test_a_non_db_helper_of_the_same_module_is_not_reported(self):
+        head = "from verenigingen.tests.support.attr_patching import patch_module_attr\n"
+        self.assertEqual([], self._db('    with patch_module_attr(m, "get_value", a):\n        pass\n', head))
 
 
 class BusinessWorkflowMockTierTest(unittest.TestCase):

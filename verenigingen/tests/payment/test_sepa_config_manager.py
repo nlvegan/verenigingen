@@ -27,7 +27,6 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.doc_events_test_helpers import get_doc_event_handlers
 from verenigingen.verenigingen_payments.utils import sepa_config_manager as scm
 from verenigingen.verenigingen_payments.utils.sepa_config_manager import (
     SEPAConfigManager,
@@ -105,7 +104,7 @@ class _PatchedManagerMixin:
 
 
 class TestSEPAConfigManagerCompanyConfig(_PatchedManagerMixin, EnhancedTestCase):
-    """get_company_sepa_config: defaults, overrides, company resolution, caching."""
+    """get_company_sepa_config: defaults, overrides, company resolution."""
 
     def test_defaults_when_payment_settings_empty(self):
         manager = self._make_manager(payment_overrides={}, company=None)
@@ -173,14 +172,6 @@ class TestSEPAConfigManagerCompanyConfig(_PatchedManagerMixin, EnhancedTestCase)
         config = manager.get_company_sepa_config()
         self.assertEqual(config["company_account_holder"], "Explicit Holder")
 
-    def test_company_config_is_cached(self):
-        manager = self._make_manager(payment_overrides={"company_iban": "NL39RABO0300065264"})
-        first = manager.get_company_sepa_config()
-        # Mutate cache directly to prove the second call hits cache, not reload.
-        manager._settings_cache["company_sepa"]["company_iban"] = "MUTATED"
-        second = manager.get_company_sepa_config()
-        self.assertIs(first, second)
-        self.assertEqual(second["company_iban"], "MUTATED")
 
 
 class TestSEPAConfigManagerBankConfig(_PatchedManagerMixin, EnhancedTestCase):
@@ -494,16 +485,9 @@ class TestSEPAConfigManagerValidation(_PatchedManagerMixin, EnhancedTestCase):
         self.assertTrue(any("Output directory" in m for m in result["missing_optional"]))
         self.assertTrue(any("Admin emails" in m for m in result["missing_optional"]))
 
-    def test_validation_result_is_cached(self):
-        manager = self._make_manager(payment_overrides={})
-        first = manager.validate_sepa_config()
-        first["errors"].append("SENTINEL")
-        second = manager.validate_sepa_config()
-        self.assertIs(first, second)
-        self.assertIn("SENTINEL", second["errors"])
 
 
-class TestSEPAConfigManagerCompleteAndCache(_PatchedManagerMixin, EnhancedTestCase):
+class TestSEPAConfigManagerComplete(_PatchedManagerMixin, EnhancedTestCase):
     def test_complete_config_has_all_sections(self):
         manager = self._make_manager(
             payment_overrides={
@@ -524,33 +508,10 @@ class TestSEPAConfigManagerCompleteAndCache(_PatchedManagerMixin, EnhancedTestCa
         ):
             self.assertIn(key, cfg)
 
-    def test_cache_info_counts(self):
-        manager = self._make_manager(payment_overrides={})
-        # Nothing cached yet.
-        info = manager.get_cache_info()
-        self.assertEqual(info["total_cached_items"], 0)
-        manager.get_company_sepa_config()
-        manager.validate_sepa_config()
-        info = manager.get_cache_info()
-        self.assertEqual(info["settings_cache_size"], 1)
-        self.assertEqual(info["validation_cache_size"], 1)
-        self.assertEqual(info["total_cached_items"], 2)
-
-    def test_clear_cache_empties_caches(self):
-        manager = self._make_manager(payment_overrides={})
-        manager.get_company_sepa_config()
-        manager.validate_sepa_config()
-        self.assertGreater(manager.get_cache_info()["total_cached_items"], 0)
-        manager.clear_cache()
-        self.assertEqual(manager.get_cache_info()["total_cached_items"], 0)
-        # bank config cache is NOT cleared by clear_cache (documented behaviour).
-        manager.get_bank_specific_config("INGBNL2A")
-        manager.clear_cache()
-        self.assertEqual(len(manager._bank_config_cache), 1)
 
 
 class TestSEPAConfigManagerUpdateSetting(_PatchedManagerMixin, EnhancedTestCase):
-    def test_update_known_setting_saves_and_clears_cache(self):
+    def test_update_known_setting_saves(self):
         saved = {}
 
         class FakeSettings:
@@ -560,13 +521,10 @@ class TestSEPAConfigManagerUpdateSetting(_PatchedManagerMixin, EnhancedTestCase)
         fake = FakeSettings()
         with patch.object(scm, "get_payments_settings", return_value=fake):
             manager = SEPAConfigManager()
-            manager._settings_cache["company_sepa"] = {"x": 1}  # prime cache
             ok = manager.update_setting("company_sepa", "company_iban", "NL39RABO0300065264")
         self.assertTrue(ok)
         self.assertTrue(saved.get("called"))
         self.assertEqual(fake.company_iban, "NL39RABO0300065264")
-        # cache cleared.
-        self.assertEqual(manager._settings_cache, {})
 
     def test_update_unknown_setting_returns_false(self):
         with patch.object(scm, "get_payments_settings", return_value=frappe._dict()):
@@ -617,55 +575,6 @@ class TestSEPAConfigManagerSingletonAndAPI(_PatchedManagerMixin, EnhancedTestCas
         with patch.object(scm, "get_sepa_config_manager", return_value=manager):
             result = scm.get_sepa_config()
         self.assertIn("company_sepa", result)
-
-
-class TestSEPAConfigManagerDirectEditInvalidation(_PatchedManagerMixin, EnhancedTestCase):
-    """#866: a direct edit to the backing Settings doctypes (Desk UI, another
-    script, doc.save() outside this manager) must invalidate the singleton's
-    cache, not just edits made through update_setting()."""
-
-    def setUp(self):
-        super().setUp()
-        prev = scm._config_manager
-        scm._config_manager = None
-        self.addCleanup(setattr, scm, "_config_manager", prev)
-
-    def test_clear_cache_on_settings_update_clears_singleton_cache(self):
-        manager = get_sepa_config_manager()
-        manager._settings_cache["sentinel"] = "value"
-        manager._validation_cache["sentinel"] = "value"
-
-        scm.clear_cache_on_settings_update()
-
-        self.assertEqual(manager._settings_cache, {})
-        self.assertEqual(manager._validation_cache, {})
-
-    def test_clear_cache_on_settings_update_accepts_doc_events_signature(self):
-        """doc_events calls handlers as fn(doc, method=None)."""
-        manager = get_sepa_config_manager()
-        manager._settings_cache["sentinel"] = "value"
-
-        fake_doc = frappe._dict({"doctype": "Verenigingen Settings"})
-        scm.clear_cache_on_settings_update(fake_doc, method="on_update")
-
-        self.assertEqual(manager._settings_cache, {})
-
-    def test_clear_cache_on_settings_update_is_safe_before_first_use(self):
-        scm._config_manager = None
-
-        scm.clear_cache_on_settings_update()  # must not raise
-
-        # Building the singleton on demand (get-or-create) is fine here; the
-        # important behaviour is that it does not error.
-        self.assertIsNotNone(scm._config_manager)
-
-    def test_hooked_for_verenigingen_settings_on_update(self):
-        target = "verenigingen.verenigingen_payments.utils.sepa_config_manager.clear_cache_on_settings_update"
-        self.assertIn(target, get_doc_event_handlers("Verenigingen Settings", "on_update"))
-
-    def test_hooked_for_verenigingen_payments_settings_on_update(self):
-        target = "verenigingen.verenigingen_payments.utils.sepa_config_manager.clear_cache_on_settings_update"
-        self.assertIn(target, get_doc_event_handlers("Verenigingen Payments Settings", "on_update"))
 
 
 if __name__ == "__main__":

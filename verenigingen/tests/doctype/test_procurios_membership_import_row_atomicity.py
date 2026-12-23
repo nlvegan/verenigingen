@@ -76,6 +76,7 @@ def _break_membership_tag_write(testcase, exc=None):
             raise error
         return real_set_value(dt, dn, field, *args, **kwargs)
 
+    # Mock justified: fault injection, raises for one (dt, field) pair and calls through to the real set_value otherwise
     testcase.addCleanup(swap_db_attr("set_value", _boom))
 
 

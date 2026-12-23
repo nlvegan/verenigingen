@@ -1373,6 +1373,7 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
 
         # Import the mutation
         from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import _process_single_mutation
+        from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
         from verenigingen.e_boekhouden.utils.processors.transaction_coordinator import TransactionCoordinator
 
         # Get cost center for the company
@@ -1445,6 +1446,10 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                 # #3061: a 1213/1205 is not a "new processor failed" to fall back from; legacy
                 # processing and the commit below would run on a transaction the server may have
                 # rolled back.
+                raise
+            except IncompleteMutationFetchError:
+                # #4584: e-Boekhouden is unreachable; the legacy fallback would fetch the same ledger
+                # again (and log a second row). The outer handler reports the outage once.
                 raise
             except Exception as e:
                 # Log processor failure but don't fail the import

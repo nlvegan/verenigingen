@@ -3262,8 +3262,12 @@ class ClassFixturesSurviveTheDrainRollbackTest(unittest.TestCase):
         )
 
 
-def _territory(name_prefix, parent="All Territories"):
-    """A cheap, real, deletable document. Same fixture the drain tests above use."""
+def _territory(name_prefix, parent="All Territories", is_group=0):
+    """A cheap, real, deletable document. Same fixture the drain tests above use.
+
+    A node that is to be somebody's parent must pass ``is_group=1``: frappe 16.68
+    (8d43b566dc) refuses a child under a leaf (#4675).
+    """
     if parent == "All Territories":
         # The callers below are plain `unittest.TestCase`, so nothing seeds the
         # root for them and a fresh reinstall has none (#516).
@@ -3273,6 +3277,7 @@ def _territory(name_prefix, parent="All Territories"):
             "doctype": "Territory",
             "territory_name": f"{name_prefix}-{frappe.generate_hash(length=6)}",
             "parent_territory": parent,
+            "is_group": is_group,
         }
     ).insert()
 
@@ -3320,7 +3325,7 @@ class CleanupManagerFinishesWhatItStartedTest(unittest.TestCase):
         """
         from verenigingen.tests.utils.factories import TestCleanupManager
 
-        parent = _territory("zzmgr-undeletable")
+        parent = _territory("zzmgr-undeletable", is_group=1)
         child = _territory("zzmgr-child", parent=parent.name)
         frappe.db.commit()
         self.created.append(("Territory", parent.name))
@@ -3368,7 +3373,7 @@ class CleanupManagerFinishesWhatItStartedTest(unittest.TestCase):
         from verenigingen.tests.harness_logger import LOGGER_NAME
         from verenigingen.tests.utils.factories import TestCleanupManager
 
-        parent = _territory("zzmgr-reported")
+        parent = _territory("zzmgr-reported", is_group=1)
         child = _territory("zzmgr-reported-child", parent=parent.name)
         frappe.db.commit()
         self.created.append(("Territory", parent.name))
@@ -3426,7 +3431,7 @@ class CleanupManagerDoesNotDiscardRowsItDoesNotOwnTest(unittest.TestCase):
         """
         from verenigingen.tests.utils.factories import TestCleanupManager
 
-        parent = _territory("zzmgr-bystander-blocker")
+        parent = _territory("zzmgr-bystander-blocker", is_group=1)
         child = _territory("zzmgr-bystander-child", parent=parent.name)
         frappe.db.commit()
         self.created.append(("Territory", parent.name))
