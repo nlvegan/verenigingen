@@ -562,6 +562,7 @@ class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
     """
 
     _PROBLEMS_TITLE = "Recurring Donation Charge Sweep Problems"
+    _CANNOT_START_TITLE = "Recurring Donation Charge Sweep Cannot Start"
 
     def _mollie_settings_read(self, **behaviour):
         """Patch the read of Mollie Settings only; ``behaviour`` is return_value or side_effect."""
@@ -614,19 +615,34 @@ class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
         self.assertIn("Mollie test API key not configured", summary["errors"][0]["error"])
         self.assertEqual(self._sweep_log_count_4690(title) - before, 1)
 
-    def test_another_construction_failure_reaches_the_error_log_with_its_cause(self):
-        self.expectErrorLog(self._PROBLEMS_TITLE)
-        marker = f"settings unreadable {frappe.generate_hash(length=8)}"
+    def _assert_logged_as_cannot_start_4690(self, broken_client, marker):
+        self.expectErrorLog(self._CANNOT_START_TITLE)
+        problems_before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
 
-        with self._mollie_settings_read(side_effect=ValueError(marker)):
+        with broken_client:
             summary = sweep_recurring_donation_charges()
 
         self.assertEqual(len(summary["errors"]), 1, summary)
-        self.assertEqual(
-            frappe.db.count(
-                "Error Log", {"method": self._PROBLEMS_TITLE, "error": ["like", f"%{marker}%"]}
-            ),
-            1,
+        rows = frappe.get_all(
+            "Error Log",
+            filters={"method": self._CANNOT_START_TITLE, "error": ["like", f"%{marker}%"]},
+            pluck="error",
+        )
+        self.assertEqual(len(rows), 1, "one row, under its own title")
+        self.assertIn("Traceback (most recent call last)", rows[0])
+        self.assertIn("in sweep_recurring_donation_charges", rows[0])
+        self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE), problems_before)
+
+    def test_unreadable_settings_get_their_own_title_and_a_traceback(self):
+        marker = f"Encryption key is invalid {frappe.generate_hash(length=8)}"
+        self._assert_logged_as_cannot_start_4690(
+            self._mollie_settings_read(side_effect=frappe.ValidationError(marker)), marker
+        )
+
+    def test_a_failure_the_client_does_not_wrap_gets_its_own_title_and_a_traceback(self):
+        marker = f"no attribute {frappe.generate_hash(length=8)}"
+        self._assert_logged_as_cannot_start_4690(
+            patch(f"{_MODULE}.MollieClient", side_effect=AttributeError(marker)), marker
         )
 
     def test_a_job_timeout_while_building_the_client_still_propagates(self):

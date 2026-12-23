@@ -31,6 +31,7 @@ from ...services.journal_entry_booking_support import (
     resolve_journal_entry_by_reference,
 )
 from ..core.client import MollieClient
+from ..exceptions import MolliePaymentError
 from ..utils.common_helpers import read_payment_field
 from .donation_processor import DonationProcessor
 
@@ -71,8 +72,9 @@ def sweep_recurring_donation_charges() -> Dict[str, Any]:
     and a database lock error (1205/1213) while the Mollie client is built:
     a subscription whose payments cannot be listed, or a charge
     that fails to book, is recorded in the summary and swept past, so one bad
-    row cannot stop every other subscription from being checked. A client that
-    cannot be built (Mollie not configured) is recorded once and nothing is swept.
+    row cannot stop every other subscription from being checked. When the
+    client cannot be built, whether no API key is configured or something is broken,
+    nothing is swept and it is recorded and logged once (see _log_unusable_client).
     """
     summary = {
         "subscriptions_checked": 0,
@@ -93,13 +95,12 @@ def sweep_recurring_donation_charges() -> Dict[str, Any]:
         if any(isinstance(cause, NON_RESUMABLE_DB_ERRORS) for cause in exception_chain(e)):
             raise
         summary["errors"].append({"error": f"could not build the Mollie client: {e}"})
-        origins = []
-    else:
-        origins = _active_donation_subscriptions()
+        _log_unusable_client(e)
+        return summary
 
     donation_processor = DonationProcessor()
 
-    for origin in origins:
+    for origin in _active_donation_subscriptions():
         summary["subscriptions_checked"] += 1
         try:
             for payment in _iter_subscription_payments(client, origin):
@@ -134,6 +135,19 @@ def sweep_recurring_donation_charges() -> Dict[str, Any]:
         )
 
     return summary
+
+
+def _log_unusable_client(error: Exception) -> None:
+    """Write the one Error Log row for a run that had no MollieClient. Call inside ``except``.
+
+    MollieClient sets ``original_error`` on every failure it wraps and leaves it empty only when
+    the API key is missing. Anything but a missing key is a defect, so it gets its own title and
+    the traceback.
+    """
+    if isinstance(error, MolliePaymentError) and error.original_error is None:
+        frappe.log_error(title="Recurring Donation Charge Sweep Problems", message=str(error))
+        return
+    frappe.log_error(title="Recurring Donation Charge Sweep Cannot Start", message=frappe.get_traceback())
 
 
 def _iter_subscription_payments(client: MollieClient, origin: Any):
