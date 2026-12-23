@@ -1363,11 +1363,20 @@ class TestSepaReturnParsing(ReconBase):
 
     def test_parse_csv_refuses_an_amount_it_cannot_read_with_certainty(self):
         """#4720: '1,250' and '1.250' are 1250 or 1.25; neither may be guessed."""
-        for text in ("1,250", "1.250", "1.25,00", "1.250.000", "-25,00", "-25.00", "0,00", "", "abc"):
+        for text in ("1,250", "1.250", "1.25,00", "1.250.000", "25_00", "-25,00", "-25.00", "0,00", "", "abc"):
             with self.subTest(text):
                 rows = recon.parse_sepa_return_csv(f'Member_ID,Amount,Reason\nMEM-1,"{text}",x\n')
                 self.assertIsNone(rows[0]["amount"], msg=rows)
                 self.assertTrue(rows[0]["amount_error"], msg=rows)
+
+    def test_a_return_file_without_an_amount_column_says_so_4720(self):
+        self.expectErrorLog("SEPA Return File Processing Failed")
+        for separator in (";", "\t"):
+            with self.subTest(separator):
+                content = "Member_ID,Amount,Reason\nMEM-1,25.00,x\n".replace(",", separator)
+                result = recon.process_sepa_return_file(content, file_type="csv")
+                self.assertFalse(result["success"], msg=result)
+                self.assertIn("'Amount' column was not found", result.get("error") or "", msg=result)
 
     def test_process_return_file_unsupported_type(self):
         result = recon.process_sepa_return_file("ignored", file_type="pdf")
@@ -1863,7 +1872,7 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
         second is an unquoted decimal comma, which the CSV reader splits into two fields.
         """
         bundle = self._settled_return_fixture("UnreadableReturn")
-        for text, named in (("42.000", "line 2: '42.000'"), ("42,50", "line 2: the row has more fields")):
+        for text, named in (("42.000", "line 2: '42.000'"), ("42,50", "line 2: the row has 5 fields")):
             with self.subTest(text):
                 result = recon.process_sepa_return_file(
                     self._return_file(bundle).replace("42.00", text), file_type="csv"
@@ -1871,7 +1880,35 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
                 self.assertFalse(result["success"], msg=result)
                 self.assertEqual(result["status_counts"], {"invalid_amount": 1}, msg=result)
                 self.assertIn(named, result["message"])
+                self.assertIn("only the refused lines", result["message"])
                 self._assert_the_fixture_invoice_is_still_settled(bundle)
+
+    def test_a_split_decimal_comma_never_reverses_the_whole_euro_payment_4720(self):
+        """An unquoted '42,50' may leave the row no longer than the header; it was read as 42.
+
+        One settled payment per shape: a shared one is cancelled by the first failure, which
+        would make every later shape fail without testing it.
+        """
+        header = "Member_ID,Amount,Return_Reason,Return_Code"
+        for i, (label, head, rest) in enumerate(
+            (
+                ("last column omitted", header, "42,50,Insufficient funds"),
+                ("trailing comma in header", f"{header},", "42,50,Insufficient funds,AM04"),
+                ("two trailing commas in header", f"{header},,", "42,50,Insufficient funds,AM04,"),
+                ("unnamed column holds a value", f"{header},", "42,x,Insufficient funds,AM04"),
+                ("two columns omitted", header, "42,50"),
+                ("row shorter than header", header, "42,Insufficient funds"),
+            )
+        ):
+            with self.subTest(label):
+                bundle = self._settled_return_fixture(f"SplitReturn{i}")
+                result = recon.process_sepa_return_file(
+                    f"{head}\n{bundle['member_id']},{rest}\n", file_type="csv"
+                )
+                self._assert_the_fixture_invoice_is_still_settled(bundle)
+                self.assertFalse(result["success"], msg=result)
+                self.assertEqual(result["status_counts"], {"invalid_amount": 1}, msg=result)
+                self.assertIn("line 2", result["message"])
 
     def test_a_row_that_names_no_invoice_also_costs_the_file_its_success(self):
         """CONTROL that `success` means APPLIED, not merely "nothing threw".

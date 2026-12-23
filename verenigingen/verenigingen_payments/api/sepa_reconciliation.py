@@ -986,9 +986,10 @@ def process_sepa_return_file(file_content, file_type="csv"):
         refused = [r["action"] for r in processed_returns if r.get("status") == "invalid_amount"]
         if refused:
             partial_messages.append(
-                _("{0} returns were not processed because the amount could not be read: {1}").format(
-                    len(refused), "; ".join(refused)
-                )
+                _(
+                    "{0} returns were not processed because the amount could not be read: {1}. "
+                    "Correct and upload only the refused lines, not the whole file again."
+                ).format(len(refused), "; ".join(refused))
             )
         partial = {"message": " ".join(partial_messages)} if partial_messages else {}
 
@@ -1001,9 +1002,10 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # "not_reversed" matched an invoice no direct debit settled, "ambiguous"
             # refused to choose between two, "invalid_amount" could not read the amount
             # (#4720), and "not_found" could not identify the member at all.
-            # Only "ambiguous" writes an Error Log row of its own (log_ambiguous_refusal); "not_found" records nothing anywhere, which is
-            # exactly why it may not be counted as a success. status_counts is what tells
-            # the operator which of the five they are looking at.
+            # Only "ambiguous" writes an Error Log row of its own (log_ambiguous_refusal);
+            # "not_found" records nothing anywhere, which is exactly why it may not be
+            # counted as a success. status_counts is what tells the operator
+            # which of the five they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
             "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
             "dunning_failed": dunning_failed,
@@ -1046,10 +1048,35 @@ def _read_return_amount(raw):
     elif re.fullmatch(r"\d{1,3}(,\d{3})+\.\d{1,2}", text):
         text = text.replace(",", "")
 
+    if "_" in text:  # Decimal() reads '25_00' as 2500
+        return None, _("'{0}' is not an amount").format(text)
+
     result = SEPAInputValidator.validate_amount(text)
     if not result["valid"]:
         return None, f"'{text}': " + "; ".join(result["errors"])
     return flt(result["cleaned_amount"]), None
+
+
+def _split_amount_reason(header, fields):
+    """Why this row may hold an unquoted decimal comma ('42,50' split in two), or None.
+
+    Such an amount would be read as 42. Usually it leaves the row longer than the header, but
+    not when a trailing column is omitted or the header ends in a comma.
+    """
+    import re
+
+    if len(fields) != len(header):
+        return _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
+    if any(value.strip() for name, value in zip(header, fields) if not name.strip()):
+        return _("the row has a value in a column without a name")
+
+    position = header.index("Amount")
+    amount, following = (fields[position : position + 2] + [""])[:2]
+    if re.fullmatch(r"[+-]?\d+", amount.strip()) and re.fullmatch(
+        r"\d{1,3}([.,]\d*)?(\s*(EUR|€))?", following.strip()
+    ):
+        return _("the amount may be split by a comma: '{0},{1}'").format(amount, following)
+    return None
 
 
 def parse_sepa_return_csv(csv_content):
@@ -1062,13 +1089,19 @@ def parse_sepa_return_csv(csv_content):
     import io
 
     returns = []
-    csv_reader = csv.DictReader(io.StringIO(csv_content))
+    csv_reader = csv.reader(io.StringIO(csv_content))
+    header = next(csv_reader, [])
+    if "Amount" not in header:
+        raise ValueError(
+            _("The 'Amount' column was not found. The file must be comma-separated, with a header line.")
+        )
 
-    for row in csv_reader:
-        if None in row:
-            # An unquoted decimal comma ('42,50') is split in two and would be read as 42.
-            amount, amount_error = None, _("the row has more fields than the header")
-        else:
+    for fields in csv_reader:
+        if not fields:
+            continue
+        row = dict(zip(header, fields))
+        amount, amount_error = None, _split_amount_reason(header, fields)
+        if not amount_error:
             amount, amount_error = _read_return_amount(row.get("Amount"))
         returns.append(
             {
