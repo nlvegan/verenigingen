@@ -37,7 +37,9 @@ after_install = [
 # created with no roles and Verenigingen Payments Settings.webhook_user stays unset. That was
 # harmless while get_service_user fell back to Administrator; #1876 removed the fallback, so every
 # gateway webhook would refuse. `bench migrate` does not run after_sync (it has after_migrate), and a
-# CI site is a fresh install that never migrates, so this is the only convergence point there.
+# CI site is a fresh install that never migrates, so this is the only convergence point there for the
+# membership types. The webhook user waits for the setup wizard on a fresh site (#4730): the
+# setup_wizard_success hook creates it, and before_tests does on a CI site.
 after_sync = [
     "verenigingen.setup.webhook_user_setup.ensure_webhook_user",
     # The default membership types need the `Verenigingen Member` Role Profile, also a fixture (#1956).

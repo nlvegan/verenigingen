@@ -91,12 +91,19 @@ class TestWebhookUserWaitsForTheSetupWizard(FrappeTestCase):
         self._quietly_4730(webhook_mod.ensure_webhook_user)
         self.assertEqual(self._configured_webhook_user_4730(), self.email)
 
+    def test_the_wizard_without_a_company_is_enough(self):
+        self._fresh_site_state_4730(wizard_done=True, company=None)
+        self._quietly_4730(webhook_mod.ensure_webhook_user)
+        self.assertEqual(self._configured_webhook_user_4730(), self.email)
+
     def test_an_existing_account_keeps_converging_while_the_wizard_is_pending(self):
         # Sites installed before #4730 already hold the account: re-enabling it must still work.
         self._fresh_site_state_4730(wizard_done=True, company="Any Company")
         self._quietly_4730(webhook_mod.ensure_webhook_user)
         frappe.db.set_value("User", self.email, "enabled", 0)
         self._fresh_site_state_4730(wizard_done=False, company=None)
-        result = self._quietly_4730(webhook_mod.ensure_webhook_user)
+        # Mock justified: re-enabling writes an Error Log row, which the rollback cannot undo (MyISAM).
+        with mock.patch.object(frappe, "log_error"):
+            result = self._quietly_4730(webhook_mod.ensure_webhook_user)
         self.assertFalse(result.get("deferred"), result)
         self.assertEqual(frappe.db.get_value("User", self.email, "enabled"), 1)
