@@ -20,7 +20,7 @@ def ensure_company_scoped_fiscal_year(company: str) -> str:
     Returns its name. The row is this company's own (``FY-<company>-<year>``) and no
     other Fiscal Year is ever modified. A restricted Fiscal Year is required because
     erpnext's ``get_fiscal_year`` only offers a row whose ``companies`` table is empty
-    or lists the company, and erpnext's own test setup restricts the current year to
+    or lists the company, and erpnext's own test setup restricts the current year to (inherited claim, unverified)
     ``_Test Company``.
 
     The company must be on the row BEFORE the first insert: ``validate_overlap``
