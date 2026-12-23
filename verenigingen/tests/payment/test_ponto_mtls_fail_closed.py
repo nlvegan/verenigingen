@@ -507,6 +507,10 @@ class TestEntryPointsRefuseVisibly(_PollBase):
     def setUpClass(cls):
         super().setUpClass()
         require_password_key_fields()
+        # Built here, never borrowed from the site: a runner with no Bank Account stops the import job
+        # at "No Bank Account linked" before it reaches the refusal. On a bare runner the helper
+        # commits while building, so it runs before the snapshot and before any per-test setUp.
+        cls.mapped_bank_account = get_eur_bank_account(get_eur_test_company())
         from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 
         # Committing flavour: the poll, the settings saves and the Payment Link submit commit inside
@@ -795,9 +799,6 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         )
 
         self.expectErrorLog("Ponto transaction import failed")
-        # Built here, never borrowed from the site: a runner with no Bank Account stops the job at
-        # "No Bank Account linked" before it reaches the refusal this test is about.
-        self.mapped_bank_account = get_eur_bank_account(get_eur_test_company())
         self._break_the_key()
         settings = frappe.get_single(DT)
         settings.set("bank_account_mappings", [])
