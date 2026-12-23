@@ -129,6 +129,7 @@ class TestFeeOverrideMigration(VereningingenTestCase):
             }
         )
         amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)  # #4708
         if amendment.status == "Pending Approval":
             amendment.approve_amendment("Approved for test")
         self.assertEqual(amendment.status, "Approved")

@@ -7,7 +7,7 @@ the template that ``Membership Type.after_insert`` makes per type, and the per-t
 (with its Item Price) that ``create_dues_invoice`` makes.
 
 Runs those three tests as throwaway probes and compares row NAMES before and after each.
-``test_fee_override_migration`` had the same untracked template; its whole class is probed too.
+``test_fee_override_migration`` had the same untracked template; its two committing tests are probed too.
 """
 
 import io
@@ -29,6 +29,7 @@ WATCHED_4708 = {
     "SEPA Mandate": {},
     "Sales Invoice": {},
     "Direct Debit Batch": {},
+    "Contribution Amendment Request": {},
     "Item": {"item_code": _DUES_ITEM_4708},
     "Item Price": {"item_code": _DUES_ITEM_4708},
 }
@@ -62,5 +63,7 @@ class TestEnhancedSEPAProcessingLeaves4708(unittest.TestCase):
         self._assert_probe_leaves_nothing(sepa_module.TestEnhancedSEPAProcessing, ["test_scheduled_collection_task"])
 
     def test_fee_override_migration_leaves_nothing(self):
-        test_class = fee_module.TestFeeOverrideMigration
-        self._assert_probe_leaves_nothing(test_class, unittest.defaultTestLoader.getTestCaseNames(test_class))
+        self._assert_probe_leaves_nothing(
+            fee_module.TestFeeOverrideMigration,
+            ["test_membership_type_change_amendment_applies_cleanly", "test_enhanced_fee_calculation_api"],
+        )
