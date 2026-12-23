@@ -2737,3 +2737,55 @@ def has_application_permission(doc, user=None, ptype=None):
         return False
     chapter = frappe.db.get_value("Membership Application Submission", doc.name, "chapter")
     return bool(chapter) and chapter in chapters
+
+
+# Contact scope ------------------------------------------------------------------------------
+# Self-service and board profiles carry roles that reach Contact (a user-type `select` grant, and
+# the board role's own read row). Holding one of those roles does not make every Contact theirs:
+# such a user sees their own Contact only. Users who hold any role below keep the access they
+# have always had, and so does everyone who holds neither of the two scoped roles.
+_CONTACT_SCOPED_ROLES = frozenset({"Employee Self Service", Roles.CHAPTER_BOARD_MEMBER})
+_CONTACT_FULL_ACCESS_ROLES = Roles.ADMIN_ROLES | frozenset(
+    {
+        Roles.WEBHOOK_USER,
+        "Verenigingen Public Document Creator",
+        "Accounts Manager",
+        "Sales Manager",
+        "Sales Master Manager",
+        "Purchase Manager",
+        "Purchase Master Manager",
+        "Maintenance Manager",
+    }
+)
+
+
+def _contact_access_is_own_only(user):
+    roles = set(frappe.get_roles(user))
+    return bool(roles & _CONTACT_SCOPED_ROLES) and not roles & _CONTACT_FULL_ACCESS_ROLES
+
+
+def get_contact_permission_query(user):
+    """List scope for Contact: unchanged for everyone except users limited to their own Contact."""
+    if not user:
+        user = frappe.session.user
+    if not _contact_access_is_own_only(user):
+        return ""
+    escaped_user = frappe.db.escape(user)
+    return (
+        f"(`tabContact`.`user` = {escaped_user} OR `tabContact`.`name` IN "
+        f"(SELECT `contact` FROM `tabMember` WHERE `user` = {escaped_user} "
+        "AND IFNULL(`contact`, '') != ''))"
+    )
+
+
+def has_contact_permission(doc, user=None, ptype=None):
+    """Document scope for Contact; agrees with get_contact_permission_query. It can only refuse."""
+    if not user:
+        user = frappe.session.user
+    if not _contact_access_is_own_only(user):
+        return True
+    if not doc.get("name") or doc.is_new():
+        return True  # nothing stored yet: the doctype's own create rule decides
+    if doc.get("user") == user:
+        return True
+    return bool(frappe.db.exists("Member", {"user": user, "contact": doc.name}))
