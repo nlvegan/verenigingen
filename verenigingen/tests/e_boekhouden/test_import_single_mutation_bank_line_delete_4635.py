@@ -28,22 +28,22 @@ from verenigingen.e_boekhouden.utils.security_helper import DEFER_COMMIT_FLAG
 from verenigingen.tests.e_boekhouden.test_import_single_mutation_rebook_payments_4635 import (
     _EXPECTED_ERROR_LOGS_4635,
     _books_state_4635,
+    _delete_of_4635,
     _RebookBase,
 )
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 
-BANK_LINE_DELETE = "DELETE FROM `tabBank Transaction`"
 
-
-def _bank_line_fault_4635(code=None):
-    """Fail every delete of a Bank Transaction row (an ordinary error by default, else a lock error)."""
+def _bank_line_fault_4635(line, code=None):
+    """Fail the delete of the Bank Transaction ``line`` (an ordinary error by default, else a lock error)."""
+    only_this_line = _delete_of_4635("Bank Transaction", line)
     if code:
         return driver_fault(
-            code, match=BANK_LINE_DELETE, write_only=True, rollback_sql="ROLLBACK" if code == 1213 else None
+            code, predicate=only_this_line, write_only=True, rollback_sql="ROLLBACK" if code == 1213 else None
         )
     return driver_fault(
         1064,
-        match=BANK_LINE_DELETE,
+        predicate=only_this_line,
         write_only=True,
         persistent=True,
         error_class=MySQLdb.ProgrammingError,
@@ -76,7 +76,7 @@ class TestAnOrdinaryFailedBankLineDeleteFailsTheOverwrite(_BankLineBase):
         payment_mutation["rows"][0]["amount"] = 70.0  # the provider corrected the amount
         self.expectErrorLog(*_EXPECTED_ERROR_LOGS_4635)
 
-        with _bank_line_fault_4635() as fired:
+        with _bank_line_fault_4635(self._bank_line_4635(payment_mutation)) as fired:
             result = self._import(payment_mutation, overwrite_existing=True)
 
         self.assertTrue(fired)
@@ -91,7 +91,7 @@ class TestAnOrdinaryFailedBankLineDeleteFailsTheOverwrite(_BankLineBase):
         payment_mutation["rows"][0]["amount"] = 70.0
         self.expectErrorLog(*_EXPECTED_ERROR_LOGS_4635)
 
-        with _bank_line_fault_4635() as fired:
+        with _bank_line_fault_4635(self._bank_line_4635(payment_mutation)) as fired:
             result = self._import(payment_mutation, overwrite_existing=True)
 
         self.assertTrue(fired)
@@ -139,7 +139,7 @@ class TestALockErrorOnABankLineDeleteReachesTheRequestLayer(_BankLineBase):
         before = _books_state_4635(self.company)
         payment_mutation["rows"][0]["amount"] = 70.0
 
-        with _bank_line_fault_4635(code) as fired:
+        with _bank_line_fault_4635(self._bank_line_4635(payment_mutation), code) as fired:
             with self.assertRaises(error_class):
                 self._import(payment_mutation, overwrite_existing=True)
 
@@ -179,11 +179,12 @@ class TestTheTwoHandlersThatReportAFailedOverwrite(_BankLineBase):
     def _delete_handler_4635(self, rollback_works):
         """The per-document delete handler: the old invoice cannot be deleted."""
         mutation = self._unpaid_invoice_4635()
+        invoice_name = self._doc("Sales Invoice", mutation).name
         before = _books_state_4635(self.company)
         self.expectErrorLog(*_EXPECTED_ERROR_LOGS_4635)
         fault = driver_fault(
             1064,
-            match="DELETE FROM `tabSales Invoice`",
+            predicate=_delete_of_4635("Sales Invoice", invoice_name),
             write_only=True,
             persistent=True,
             error_class=MySQLdb.ProgrammingError,
@@ -220,7 +221,7 @@ class TestTheTwoHandlersThatReportAFailedOverwrite(_BankLineBase):
         orphan = self._orphan_the_bank_line_4635(payment_mutation)
         self.assertTrue(orphan)
         before = _books_state_4635(self.company)
-        with _bank_line_fault_4635() as fired:
+        with _bank_line_fault_4635(self._bank_line_4635(payment_mutation)) as fired:
             if rollback_works:
                 result = self._import(payment_mutation, overwrite_existing=True)
             else:

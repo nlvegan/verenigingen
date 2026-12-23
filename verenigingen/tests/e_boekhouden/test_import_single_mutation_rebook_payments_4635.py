@@ -89,6 +89,20 @@ def _books_state_4635(company):
     return state
 
 
+def _delete_of_4635(doctype, name):
+    """Driver-fault predicate: the ONE statement that deletes row ``name`` of ``doctype`` (Frappe issues
+    ``... WHERE `name`=%(param1)s`` with the name as a bound value). Narrower than a table-wide pattern: a
+    delete of any other row of that table cannot satisfy it, so the fault cannot land on a row the test did
+    not mean, and no statement text here is a table-wide delete for the #2904 source scan to mistake."""
+    statement = f"DELETE FROM `tab{doctype}` WHERE `name`"
+
+    def predicate(text, args):
+        bound = args.values() if isinstance(args, dict) else (args or ())
+        return text.startswith(statement) and name in bound
+
+    return predicate
+
+
 class _RebookBase(_OverwriteBase):
     """Scenario builders: an invoice from one mutation, its payments from others, all through the importer."""
 
@@ -605,7 +619,7 @@ class TestTheGatewaySkipNeverLeavesAnOverwrittenDocumentWithoutReplacement(_Rebo
 # already done when it fires.
 _FAULTS_4635 = {
     "payments_cancelled_invoice_delete": (
-        "DELETE FROM `tabSales Invoice`",
+        ("delete", "Sales Invoice"),
         0,
         "both payments and the invoice are cancelled; the invoice delete fails",
     ),
@@ -639,10 +653,20 @@ class TestEveryStepOfTheUnitFailsClosed(_RebookBase):
         invoice_mutation, payment_mutations, doctype, invoice = self._book_invoice_with_payments_4635(
             amounts=(40.0, 60.0)
         )
+        self._invoice_name_4635 = invoice.name
         return invoice_mutation, payment_mutations, _books_state_4635(self.company)
 
     def _fault_4635(self, step, code, persistent=False, **extra):
         match, skip, _ = _FAULTS_4635[step]
+        if isinstance(match, tuple):  # ("delete", doctype): the delete of the invoice this scenario booked
+            return driver_fault(
+                code,
+                predicate=_delete_of_4635(match[1], self._invoice_name_4635),
+                write_only=True,
+                skip=skip,
+                persistent=persistent,
+                **extra,
+            )
         if skip is None:  # fire on the first ledger insert after the SECOND payment was inserted
             seen = {"payments": 0}
 
