@@ -570,6 +570,12 @@ class TestSepaDuesInvoiceReceivable4667(CommittingSingletonBackupMixin, Enhanced
         )
         frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
         schedule = self.create_test_dues_schedule_for_collection()
+        # The borrowed _ensure_active_membership tracks the Membership at priority 0, so the
+        # tracked drain deletes the Membership Type (priority 1) first; cancelling the Membership
+        # then saves its dues schedule, which cannot validate against a type that is gone, and
+        # the Membership leaks ("Could not cancel dues schedule ..."). Re-track it above the type
+        # (the drain keeps the highest priority per record), as the factory does for its own.
+        self.factory.track_document("Membership", schedule.membership, priority=5)
         invoice = processor.create_dues_invoice(schedule, frappe.utils.today())
         self.assertTrue(invoice, "dues invoice must be created")
         self.track_doc("Sales Invoice", invoice.name)
