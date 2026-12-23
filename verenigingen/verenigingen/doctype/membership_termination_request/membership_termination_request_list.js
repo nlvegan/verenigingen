@@ -235,24 +235,48 @@ function show_bulk_process_dialog(listview) {
 			// Process each approved item
 			let processed = 0;
 			const total = approved_items.length;
+			const failures = [];
 
 			approved_items.forEach((item, index) => {
+				let succeeded = false;
 				frappe.call({
 					method: 'verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request.execute_termination_request',
 					args: {
 						request_name: item.name
 					},
-					callback(r) {
+					callback() {
+						succeeded = true;
+					},
+					// Not `error`: frappe skips it for a deadlock, a timed-out query and some
+					// 403s. `always` runs for every outcome, and after `callback` (#4664).
+					always(body) {
 						processed++;
+						if (!succeeded) {
+							const reason = verenigingen.utils.getHttpErrorMessage(body, __('Unknown error'));
+							failures.push(
+								`${frappe.utils.escape_html(item.name)}: ${frappe.utils.escape_html(reason)}`
+							);
+						}
 						if (processed === total) {
 							// All done
-							frappe.show_alert(
-								{
-									message: __('Processed {0} termination requests', [total]),
-									indicator: 'green'
-								},
-								5
-							);
+							if (failures.length) {
+								frappe.msgprint({
+									title: __('Bulk Process Terminations'),
+									message: `${__('{0} done, {1} failed', [
+										total - failures.length,
+										failures.length
+									])}<br><br>${failures.join('<br>')}`,
+									indicator: 'orange'
+								});
+							} else {
+								frappe.show_alert(
+									{
+										message: __('Processed {0} termination requests', [total]),
+										indicator: 'green'
+									},
+									5
+								);
+							}
 							listview.refresh();
 							dialog.hide();
 						}
