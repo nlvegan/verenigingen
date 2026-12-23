@@ -33,7 +33,7 @@ class TestMollieGatewayCustomerSource(EnhancedTestCase):
             frappe.db.set_value("Donation", donation.name, "mollie_customer_id", own_customer)
         return donation
 
-    def _submit(self, donation, form_data):
+    def _post_customer_source_probe(self, donation, form_data):
         """Drive the real whitelisted endpoint with the gateway's SDK client stubbed."""
         gw = _bare_gateway(client=_StubClient(payments=_CreatePayments(created=_StubPayment(id="tr_src"))))
         with patch.object(pg.PaymentGatewayFactory, "get_gateway", return_value=gw):
@@ -44,19 +44,19 @@ class TestMollieGatewayCustomerSource(EnhancedTestCase):
 
     def test_recurring_request_with_a_supplied_customer_creates_no_payment(self):
         donation = self._donation_for_customer_source()
-        result, sent = self._submit(donation, {"recurring_payment": True, "customer_id": FOREIGN_CUSTOMER})
+        result, sent = self._post_customer_source_probe(donation, {"recurring_payment": True, "customer_id": FOREIGN_CUSTOMER})
         self.assertIsNone(sent, "no Mollie payment may be created from a request-supplied customer")
         self.assertEqual(result["payment_result"]["status"], "error")
 
     def test_recurring_request_never_reaches_mollie_even_for_the_donations_own_customer(self):
         donation = self._donation_for_customer_source(own_customer=OWN_CUSTOMER)
-        result, sent = self._submit(donation, {"recurring_payment": True, "customer_id": OWN_CUSTOMER})
+        result, sent = self._post_customer_source_probe(donation, {"recurring_payment": True, "customer_id": OWN_CUSTOMER})
         self.assertIsNone(sent)
         self.assertEqual(result["payment_result"]["status"], "error")
 
     def test_first_payment_ignores_a_supplied_customer(self):
         donation = self._donation_for_customer_source(own_customer=OWN_CUSTOMER)
-        _result, sent = self._submit(
+        _result, sent = self._post_customer_source_probe(
             donation,
             {"subscription_setup": True, "subscription_interval": "1 month", "customer_id": FOREIGN_CUSTOMER},
         )
@@ -66,7 +66,7 @@ class TestMollieGatewayCustomerSource(EnhancedTestCase):
 
     def test_first_payment_without_a_stored_customer_carries_no_customer(self):
         donation = self._donation_for_customer_source()
-        _result, sent = self._submit(
+        _result, sent = self._post_customer_source_probe(
             donation,
             {"subscription_setup": True, "subscription_interval": "1 month", "customer_id": FOREIGN_CUSTOMER},
         )
@@ -77,7 +77,7 @@ class TestMollieGatewayCustomerSource(EnhancedTestCase):
 
     def test_one_off_payment_is_unchanged(self):
         donation = self._donation_for_customer_source(own_customer=OWN_CUSTOMER)
-        result, sent = self._submit(donation, {"customer_id": FOREIGN_CUSTOMER})
+        result, sent = self._post_customer_source_probe(donation, {"customer_id": FOREIGN_CUSTOMER})
         self.assertEqual(result["payment_result"]["status"], "redirect_required")
         self.assertNotIn("customerId", sent)
         self.assertNotIn("sequenceType", sent)
