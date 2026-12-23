@@ -333,15 +333,16 @@ class SecureCertManager:
 def refusal_message_for(error: Exception, fallback: str) -> str:
     """The text to show a user for ``error`` when a payment could not be started.
 
-    An mTLS refusal names a setting and what is wrong with the key: that is for whoever can
-    change Ponto Settings. Anyone else (a member or donor paying, a guest) gets a generic
-    "temporarily unavailable"; the detail is in the Error Log row the caller writes.
-    Anything else keeps ``fallback``, unchanged.
+    Whoever can change Ponto Settings sees what is wrong: an mTLS refusal names a setting and the
+    problem with the key; any other failure keeps ``fallback`` (which carries the error text).
+    Anyone else (a member or donor paying, a guest) gets a generic "temporarily unavailable" for
+    ANY failure, because a database or transport error string can carry internals. The detail is
+    in the Error Log row the caller writes before it calls this.
     """
-    if not isinstance(error, PontoMTLSConfigurationError):
-        return fallback
-    if frappe.has_permission("Ponto Settings", "write"):
+    if not frappe.has_permission("Ponto Settings", "write"):
+        return _(
+            "Payments through Ponto are temporarily unavailable. Please try again later or contact the office."
+        )
+    if isinstance(error, PontoMTLSConfigurationError):
         return str(error.message)
-    return _(
-        "Payments through Ponto are temporarily unavailable. Please try again later or contact the office."
-    )
+    return fallback

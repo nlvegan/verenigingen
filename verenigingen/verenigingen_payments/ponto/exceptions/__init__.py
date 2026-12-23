@@ -126,7 +126,8 @@ class PontoMTLSConfigurationError(PontoAuthenticationError):
     It is an authentication error on purpose: the status poll already treats those as an outage
     and stops after a few consecutive ones instead of working through every row.
 
-    ``details["reason"]`` is one of a fixed set of codes. Neither the message nor the details ever
+    ``details["reason"]`` is one of a fixed set of codes (the ``SecureCertManager`` ones, plus
+    ``token_manager_mismatch`` when the client and its token manager disagree on mTLS). Neither the message nor the details ever
     contain key, certificate or passphrase text.
     """
 

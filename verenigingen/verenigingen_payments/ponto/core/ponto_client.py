@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import frappe
 import requests
 import urllib3
+from frappe import _
 
 from verenigingen.utils.error_handling import sanitize_error_for_display
 from verenigingen.verenigingen_payments.core.resilience import (
@@ -35,6 +36,7 @@ from verenigingen.verenigingen_payments.core.resilience import (
 from verenigingen.verenigingen_payments.ponto.exceptions import (
     PontoAPIError,
     PontoAuthenticationError,
+    PontoMTLSConfigurationError,
     PontoRateLimitError,
 )
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import get_ponto_config
@@ -130,6 +132,7 @@ class PontoClient:
         # propagates as itself (a lock timeout or deadlock included).
         settings = frappe.get_single("Ponto Settings")
         if not settings.use_ibanity_mtls:
+            self._refuse_if_token_manager_decided_otherwise()
             return
 
         cert_manager = SecureCertManager()
@@ -137,12 +140,32 @@ class PontoClient:
         self._cert_manager = cert_manager
         self._use_mtls = True
         self._cert_files = cert_manager.get_cert_files()
+        self._refuse_if_token_manager_decided_otherwise()
 
         # Update base URL to Ibanity Ponto Connect API
         ibanity_base = settings.ibanity_api_url or "https://api.ibanity.com"
         self.BASE_URL = f"{ibanity_base.rstrip('/')}/ponto-connect"
 
         frappe.logger().info(f"Ponto mTLS enabled, using {self.BASE_URL}")
+
+    def _refuse_if_token_manager_decided_otherwise(self):
+        """Refuse when the token manager and this client disagree on mTLS (both read the flag themselves).
+
+        If the setting changed between the two reads, or a token manager built under another
+        setting was injected, one side would use client certificates and the other not: the OAuth
+        credentials would go to the plain token URL while this client believed it was using mTLS.
+        A token manager that does not carry a boolean decision (a test double) is not compared.
+        """
+        decided = getattr(self._token_manager, "_use_mtls", None)
+        if not isinstance(decided, bool) or decided == self._use_mtls:
+            return
+        raise PontoMTLSConfigurationError(
+            _(
+                "The Ponto client and its token manager disagree on whether client certificates "
+                "(mTLS) are used. No connection was made; try again."
+            ),
+            reason="token_manager_mismatch",
+        )
 
     def __del__(self):
         """Clean up certificate files on object destruction."""

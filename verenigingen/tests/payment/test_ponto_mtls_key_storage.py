@@ -114,13 +114,17 @@ def require_password_key_fields():
 
     These tests only mean something with the key fields stored as Password (in `__Auth`). A site still
     on the plain `Code` schema fails them for a reason that looks like a product bug; load the branch
-    schema instead: `bench --site <site> reload-doctype "Ponto Settings"`.
+    schema instead: `bench --site <site> reload-doctype "Ponto Settings"`; from a git worktree put the
+    worktree first on the path, or the command loads develop's schema again:
+    `PYTHONPATH=<worktree> bench --site <site> reload-doctype "Ponto Settings"`.
     """
     fieldtype = frappe.get_meta(DT).get_field("ibanity_private_key").fieldtype
     if fieldtype != "Password":
         raise AssertionError(
             f"Ponto Settings.ibanity_private_key is a {fieldtype} field on this site, not Password: the site "
-            'has not loaded this branch\'s schema. Run `bench --site <site> reload-doctype "Ponto Settings"`.'
+            'has not loaded this branch\'s schema. Run `bench --site <site> reload-doctype "Ponto Settings"`; '
+            "from a git worktree put the worktree first: `PYTHONPATH=<worktree> bench --site <site> "
+            'reload-doctype "Ponto Settings"`, or develop\'s schema is loaded again.'
         )
 
 

@@ -356,6 +356,86 @@ class TestUnreadableFlagIsNotOff(_MtlsOnBase):
         self.assertEqual(edge.call_count, 0)
 
 
+class TestClientAndTokenManagerDecideTogether(_MtlsOnBase):
+    """The client and its token manager must never act on different mTLS decisions (review R9d, A).
+
+    Each reads the flag itself. If the setting changes between the two reads, or a token manager is
+    injected that was built under another setting, one would use client certificates and the other
+    not: the OAuth POST would go to the plain token URL without a certificate while the client itself
+    used mTLS. Now such a pair is refused before any request.
+    """
+
+    def _read_flag_as_off_on(self, nth):
+        """A `frappe.get_single` whose `nth` read from a `_setup_mtls` returns a settings object with the flag off."""
+        import inspect
+        import types
+
+        real, seen = frappe.get_single, {"n": 0}
+
+        def stale_off(doctype, *args, **kwargs):
+            if doctype == DT and inspect.stack()[1].function == "_setup_mtls":
+                seen["n"] += 1
+                if seen["n"] == nth:
+                    return types.SimpleNamespace(use_ibanity_mtls=0)
+            return real(doctype, *args, **kwargs)
+
+        return patch.object(frappe, "get_single", stale_off), seen
+
+    TOKEN_BODY = {"access_token": "throwaway-token", "expires_in": 3600, "data": []}
+
+    def _forget_token(self):
+        frappe.cache().delete_value("ponto_access_token")
+        frappe.cache().delete_value("ponto_token_expiry")
+
+    def test_token_manager_sees_off_and_client_sees_on_is_refused(self):
+        self._save_mtls()
+        self._forget_token()
+        stale, seen = self._read_flag_as_off_on(1)  # read 1 is the token manager's
+        with stale, transport_edge(self.TOKEN_BODY) as edge, self.assertRaises(PontoMTLSConfigurationError) as ctx:
+            PontoClient().get("/accounts")
+        self.assertEqual(seen["n"], 2, "both reads must have happened for the pair to disagree")
+        self.assertEqual(ctx.exception.reason, "token_manager_mismatch")
+        self.assertEqual(edge.call_count, 0, "a request left although the two decisions differed")
+
+    def test_token_manager_sees_on_and_client_sees_off_is_refused(self):
+        self._save_mtls()
+        self._forget_token()
+        stale, seen = self._read_flag_as_off_on(2)  # read 2 is the client's own
+        with stale, transport_edge(self.TOKEN_BODY) as edge, self.assertRaises(PontoMTLSConfigurationError):
+            PontoClient().get("/accounts")
+        self.assertEqual(seen["n"], 2)
+        self.assertEqual(edge.call_count, 0)
+
+    def test_an_injected_token_manager_built_under_the_other_setting_is_refused(self):
+        for label, built_on, now_on in (("built off, now on", 0, 1), ("built on, now off", 1, 0)):
+            with self.subTest(label):
+                self._save_mtls(use_ibanity_mtls=built_on)
+                self._forget_token()
+                token_manager = PontoTokenManager()
+                self.assertEqual(token_manager._use_mtls, bool(built_on), "precondition: how it was built")
+                self._save_mtls(use_ibanity_mtls=now_on)
+                with transport_edge(self.TOKEN_BODY) as edge, self.assertRaises(PontoMTLSConfigurationError):
+                    PontoClient(token_manager=token_manager).get("/accounts")
+                self.assertEqual(edge.call_count, 0)
+
+    def test_control_a_consistent_pair_is_built_in_both_modes(self):
+        for label, flag in (("mTLS on", 1), ("mTLS off", 0)):
+            with self.subTest(label):
+                self._save_mtls(use_ibanity_mtls=flag)
+                self._forget_token()
+                with transport_edge(self.TOKEN_BODY) as edge:
+                    client = PontoClient()
+                    try:
+                        self.assertEqual(client._use_mtls, bool(flag))
+                        self.assertEqual(client._token_manager._use_mtls, bool(flag))
+                        if not flag:
+                            # mTLS on needs a stored authorization (not part of this fixture); off needs none
+                            client.get("/accounts")
+                            self.assertGreaterEqual(edge.call_count, 2, "token POST and the API call")
+                            self.assertFalse(any(call.kwargs.get("cert") for call in edge.call_args_list))
+                    finally:
+                        client.__del__()
+
 class TestUsableKeyAndPlainPathAreUnchanged(_MtlsOnBase):
     """Controls: the refusal is not over-broad."""
 
@@ -561,6 +641,110 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         self.assertTrue(can_write, "precondition: this user cannot edit Ponto Settings")
         self.assertIn("mTLS", shown)
         self.assertNotIn("temporarily unavailable", shown)
+
+    def _usable_key_with_failing_flag_read(self, error):
+        """mTLS ticked with a usable key; the first flag read made by a `_setup_mtls` raises `error`."""
+        import inspect
+
+        settings = frappe.get_single(DT)
+        settings.use_ibanity_mtls = 1
+        settings.ibanity_certificate = self.cert_pem
+        settings.ibanity_private_key = self.key_pem
+        settings.flags.ignore_validate = True
+        settings.flags.ignore_links = True
+        settings.flags.ignore_mandatory = True
+        settings.save()
+        frappe.clear_document_cache(DT, DT)
+        real, seen = frappe.get_single, {"n": 0}
+
+        def flaky(doctype, *args, **kwargs):
+            if doctype == DT and inspect.stack()[1].function == "_setup_mtls":
+                seen["n"] += 1
+                if seen["n"] == 1:
+                    raise error
+            return real(doctype, *args, **kwargs)
+
+        return patch.object(frappe, "get_single", flaky), seen
+
+    def _member_facing_payment_start(self, roles, error, detail):
+        """`PontoGateway.process_payment` as a user with `roles` while the flag read fails with `error`.
+
+        Returns (can write Ponto Settings, text the browser would show, Error Log text).
+        """
+        import types
+
+        from verenigingen.verenigingen_payments.utils import payment_gateways as pg
+
+        failing, seen = self._usable_key_with_failing_flag_read(error)
+        payer = self.create_test_user_with_roles(roles=roles)
+        donor = self.create_test_donor(donor_name="Ponto flag read donor")
+        donation = self.create_test_donation(
+            amount=12.0, mode_of_payment="Bank Transfer", donor=donor.name, paid=0
+        )
+        self.expectErrorLog("Ponto payment link creation failed", "Ponto Gateway Error", detail)
+        payments_settings = types.SimpleNamespace(company_account_holder="Org", company_iban="NL39RABO0300065264")
+        started = now_datetime()
+        original_user = frappe.session.user
+        self.addCleanup(frappe.set_user, original_user)
+        frappe.set_user(payer.name)
+        frappe.local.message_log = []
+        can_write = bool(frappe.has_permission(DT, "write"))
+        with patch.object(pg, "get_payments_settings", return_value=payments_settings), failing, transport_edge() as edge:
+            result = pg.PontoGateway().process_payment(donation, {})
+        shown = json.dumps(frappe.local.message_log, default=str) + " " + result["message"]
+        frappe.set_user(original_user)
+        for name in frappe.get_all("Ponto Payment Link", filters={"reference_name": donation.name}, pluck="name"):
+            self.track_doc("Ponto Payment Link", name)
+        self.assertEqual(seen["n"], 1, "the injected failure did not fire where intended")
+        self.assertEqual(edge.call_count, 0)
+        self.assertEqual(result["status"], "error")
+        logged = " ".join(f"{e.method} {e.error}" for e in self._error_rows(started))
+        return can_write, shown, logged
+
+    def test_payment_start_flag_read_failure_shows_a_member_no_database_text(self):
+        """A flag read that fails with a database error must not put its text in front of a payer.
+
+        Probe shortcut, stated: the payer is a logged-in staff user who may start the payment but
+        may not write Ponto Settings (the Guest page cannot be driven here, as above).
+        """
+        for error in (RuntimeError("transient db error"), frappe.QueryDeadlockError("deadlock detail")):
+            with self.subTest(type(error).__name__):
+                can_write, shown, logged = self._member_facing_payment_start(
+                    ["Verenigingen Staff", "Accounts Manager"], error, str(error)
+                )
+                self.assertFalse(can_write, "precondition: this user can edit Ponto Settings")
+                self.assertIn("temporarily unavailable", shown)
+                self.assertNotIn(str(error), shown, "database error text reached the payer")
+                self.assertIn(str(error), logged, "the detail must still be in the Error Log for staff")
+
+    def test_payment_start_flag_read_failure_keeps_the_detail_for_whoever_can_edit_settings(self):
+        error = RuntimeError("transient db error")
+        can_write, shown, _logged = self._member_facing_payment_start(
+            ["Verenigingen Administrator"], error, str(error)
+        )
+        self.assertTrue(can_write, "precondition: this user cannot edit Ponto Settings")
+        self.assertIn(str(error), shown)
+        self.assertNotIn("temporarily unavailable", shown)
+
+    def test_payment_request_creation_hides_any_failure_text_from_a_user_without_write(self):
+        """Same rule on the Payment Request path, for a failure that is not an mTLS refusal at all."""
+        failing, seen = self._usable_key_with_failing_flag_read(RuntimeError("transient db error"))
+        user = self.create_test_user_with_roles(roles=["Verenigingen Staff", "Accounts Manager"])
+        request = self._make_poll_request("Pending", ponto_id=False)
+        self.expectErrorLog("Ponto payment creation failed")
+        original_user = frappe.session.user
+        self.addCleanup(frappe.set_user, original_user)
+        frappe.set_user(user.name)
+        frappe.local.message_log = []
+        self.assertFalse(frappe.has_permission(DT, "write"), "precondition: this user can edit Ponto Settings")
+        with failing, transport_edge() as edge, self.assertRaises(frappe.ValidationError) as raised:
+            request.create_ponto_payment()
+        shown = json.dumps(frappe.local.message_log, default=str) + " " + str(raised.exception)
+        frappe.set_user(original_user)
+        self.assertEqual(seen["n"], 1)
+        self.assertEqual(edge.call_count, 0)
+        self.assertIn("temporarily unavailable", shown)
+        self.assertNotIn("transient db error", shown)
 
     def test_test_connection_button_reports_the_refusal_without_connecting(self):
         self._break_the_key()
