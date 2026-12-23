@@ -1,6 +1,6 @@
 """Global maintenance operations, the Error Log read and the volunteer directory answer only who may use them.
 
-1. Thirteen global maintenance / bulk operations are for staff and administrators
+1. Twelve global maintenance / bulk operations are for staff and administrators
    (``Roles.ADMIN_ROLES``: System Manager, Verenigingen Administrator, Verenigingen Staff). A chapter board
    seat, a volunteer and a member are refused; a board member who is ALSO staff passes.
 2. The endpoint that returned recent Error Log text to volunteer-level callers is gone (it had no caller);
@@ -33,21 +33,16 @@ PKG = "verenigingen"
 STAFF_PROFILE = "Verenigingen Staff"
 
 
-def _claims_worker_scopes(stack):
-    """One overdue claim with an approver, so the reminder has a mail to send; returns the mail mock."""
-    real_get_all = frappe.get_all
-    claim = frappe._dict(
-        name="EXP-SCOPES-1", posting_date=frappe.utils.today(), total_claimed_amount=1,
-        employee_name="x", expense_approver="approver-scopes@example.org",
-    )
-
-    def get_all(dt, *a, **k):
-        return [claim] if dt == "Expense Claim" else real_get_all(dt, *a, **k)
-
-    # Mock justified: Infrastructure - one fixed claim row; every other read passes through to the real query
-    stack.enter_context(patch("frappe.get_all", side_effect=get_all))
-    # Mock justified: External Service - the mail boundary, whose call is the assertion
-    return stack.enter_context(patch("frappe.sendmail"))
+def _claim_matches_scopes(claim, or_filters):
+    """The chapter part of the query the reminder asks for (or_filters), applied to a fixed claim row."""
+    if not or_filters:
+        return True
+    for field, operator, value in or_filters:
+        if operator == "in" and claim.get(field) in value:
+            return True
+        if operator == "is" and value == "not set" and not claim.get(field):
+            return True
+    return False
 
 
 def _external_calls_off_scopes(stack):
@@ -108,12 +103,6 @@ OPERATIONS = [
         f"{PKG}.e_boekhouden.utils.eboekhouden_cost_center_fix.add_eboekhouden_id_field",
         {},
         [_column_exists_scopes],
-    ),
-    (
-        "send_overdue_reminders",
-        f"{PKG}.utils.expense_notifications.send_overdue_reminders",
-        {"days_overdue": 7},
-        [_claims_worker_scopes],
     ),
     (
         "check_all_active_alerts",
@@ -302,7 +291,7 @@ class TestInternalEndpointScopes(EnhancedTestCase):
     # ------------------------------------------------------------------ the thirteen operations
 
     def test_every_operation_is_still_dispatchable(self):
-        self.assertEqual(len(OPERATIONS), 13)
+        self.assertEqual(len(OPERATIONS), 12)
         for operation in OPERATIONS:
             with self.subTest(op=operation[0]):
                 fn = frappe.get_attr(operation[1])
@@ -351,26 +340,94 @@ class TestInternalEndpointScopes(EnhancedTestCase):
     def test_op_05_add_eboekhouden_id_field(self):
         self._check_operation_scopes(5)
 
-    def test_op_06_send_overdue_reminders(self):
+    def test_op_06_check_all_active_alerts(self):
         self._check_operation_scopes(6)
 
-    def test_op_07_check_all_active_alerts(self):
+    def test_op_07_sync_brand_settings_to_owl_theme(self):
         self._check_operation_scopes(7)
 
-    def test_op_08_sync_brand_settings_to_owl_theme(self):
+    def test_op_08_create_default_brand_settings(self):
         self._check_operation_scopes(8)
 
-    def test_op_09_create_default_brand_settings(self):
+    def test_op_09_optimize_sepa_batch_processing(self):
         self._check_operation_scopes(9)
 
-    def test_op_10_optimize_sepa_batch_processing(self):
+    def test_op_10_validate_all_role_profiles(self):
         self._check_operation_scopes(10)
 
-    def test_op_11_validate_all_role_profiles(self):
+    def test_op_11_e_boekhouden_dashboard_refresh_dashboard_data(self):
         self._check_operation_scopes(11)
 
-    def test_op_12_e_boekhouden_dashboard_refresh_dashboard_data(self):
-        self._check_operation_scopes(12)
+    # ------------------------------------------------------------------ the overdue reminder (#1809 scope)
+
+    def _reminder_claims_scopes(self, chapter_a, chapter_b):
+        """One overdue claim per chapter plus one with no chapter, each with its own approver."""
+        rows = {}
+        for key, chapter in (("a", chapter_a), ("b", chapter_b), ("none", None)):
+            rows[key] = frappe._dict(
+                name=f"EXP-SCOPES-{key}", posting_date=frappe.utils.today(), total_claimed_amount=1,
+                employee_name="x", custom_chapter=chapter,
+                expense_approver=f"approver-{key}-{self.suffix_scopes}@example.org",
+            )
+        return rows
+
+    def _run_reminder_scopes(self, user, rows):
+        """Dispatch the reminder as ``user`` over fixed claim rows; the query's chapter filter is applied
+        to the rows. Returns (result, set of approvers mailed)."""
+        real_get_all = frappe.get_all
+        mailed = []
+
+        def get_all(dt, *a, **k):
+            if dt != "Expense Claim":
+                return real_get_all(dt, *a, **k)
+            return [r for r in rows.values() if _claim_matches_scopes(r, k.get("or_filters"))]
+
+        # Mock justified: Infrastructure - fixed claim rows; the chapter filter the function asks for is applied
+        with patch("frappe.get_all", side_effect=get_all):
+            # Mock justified: External Service - no real mail leaves the test; recipients are recorded
+            with patch("frappe.sendmail", side_effect=lambda **kw: mailed.extend(kw["recipients"])):
+                result = self._dispatch_scopes(
+                    user, f"{PKG}.utils.expense_notifications.send_overdue_reminders", {"days_overdue": 7}
+                )
+        return result, {m.split("-")[1] for m in mailed}
+
+    def test_reminder_runs_org_wide_for_staff_and_administrators(self):
+        a, b = self.create_test_chapter(), self.create_test_chapter()
+        rows = self._reminder_claims_scopes(a.name, b.name)
+        p = self._all_personas_scopes()
+        for who in (p.staff, p.sysman, "Administrator", self._staff_board_scopes()):
+            with self.subTest(user=who):
+                result, mailed = self._run_reminder_scopes(who, rows)
+                self.assertEqual(result[0], "ok", result)
+                self.assertEqual(mailed, {"a", "b", "none"})
+
+    def test_reminder_for_a_board_seat_covers_only_its_own_chapter(self):
+        a, b = self.create_test_chapter(), self.create_test_chapter()
+        rows = self._reminder_claims_scopes(a.name, b.name)
+        seat = self.create_test_board_member(a.name).user
+        result, mailed = self._run_reminder_scopes(seat, rows)
+        self.assertEqual(result[0], "ok", result)
+        self.assertEqual(mailed, {"a"})
+
+    def test_reminder_for_the_national_board_seat_also_covers_chapterless_claims(self):
+        a, b = self.create_test_chapter(), self.create_test_chapter()
+        national = self.create_test_chapter()
+        rows = self._reminder_claims_scopes(a.name, b.name)
+        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", national.name)
+        seat = self.create_test_board_member(national.name).user
+        result, mailed = self._run_reminder_scopes(seat, rows)
+        self.assertEqual(result[0], "ok", result)
+        self.assertEqual(mailed, {"none"})
+
+    def test_reminder_refuses_volunteer_and_member(self):
+        a, b = self.create_test_chapter(), self.create_test_chapter()
+        rows = self._reminder_claims_scopes(a.name, b.name)
+        p = self._all_personas_scopes()
+        for who in (p.volunteer, p.member):
+            with self.subTest(user=who):
+                result, mailed = self._run_reminder_scopes(who, rows)
+                self.assertNotEqual(result[0], "ok", result)
+                self.assertEqual(mailed, set())
 
     # ------------------------------------------------------------------ the Error Log read
 
