@@ -415,10 +415,13 @@ class TestMembershipGoalChapterScope(EnhancedTestCase):
 
 
 class TestUpdateAllGoals4640(EnhancedTestCase):
-    """The daily scheduler job selects the Active and In Progress goals.
+    """HOLD: the daily scheduler job updates no goal, on purpose, until goal scoring is settled.
 
-    It found no goal at all: QueryBuilder's fallback replaced the job's status filter with
-    "Active" and added docstatus=1, which a non-submittable DocType never has.
+    It never found a goal (QueryBuilder added docstatus=1, which no Membership Goal has). Now that
+    the helper is fixed, update_all_goals carries that filter itself. Before removing it, fix:
+    - Churn Reduction: zero churn scores 0% and ends Missed, churn above target scores Achieved;
+    - a running goal (e.g. Retention Rate) becomes Achieved early and is never rechecked.
+    Then turn this test around: open goals are recalculated, Draft/Achieved/Missed ones are not.
     """
 
     STALE = 987
@@ -440,22 +443,16 @@ class TestUpdateAllGoals4640(EnhancedTestCase):
         frappe.db.set_value("Membership Goal", goal.name, {"status": status, "current_value": self.STALE})
         return goal.name
 
-    def test_job_updates_open_goals_and_leaves_the_others(self):
-        future = self._stale_goal_4640("Active", 3650, 3660)
-        running = self._stale_goal_4640("In Progress", -3, 3)
-        ended = self._stale_goal_4640("In Progress", -9, -5)
-        untouched = {
-            self._stale_goal_4640(status, -9, -5): status for status in ("Draft", "Achieved", "Missed")
+    def test_job_is_held_and_leaves_open_goals_alone(self):
+        goals = {
+            self._stale_goal_4640("Active", 3650, 3660): "Active",
+            self._stale_goal_4640("In Progress", -3, 3): "In Progress",
+            self._stale_goal_4640("In Progress", -9, -5): "In Progress",  # ended: would become Missed
         }
 
         with patch("frappe.db.commit"):  # Mock justified: keep the job's writes in the test transaction
             update_all_goals()
 
-        def stored(name):
-            return frappe.db.get_value("Membership Goal", name, ["status", "current_value"])
-
-        for name, status in ((future, "Active"), (running, "In Progress"), (ended, "Missed")):
-            self.assertEqual(stored(name)[0], status)
-            self.assertNotEqual(stored(name)[1], self.STALE, f"{status} goal was not recalculated")
-        for name, status in untouched.items():
-            self.assertEqual(stored(name), (status, self.STALE))
+        for name, status in goals.items():
+            stored = frappe.db.get_value("Membership Goal", name, ["status", "current_value"])
+            self.assertEqual(stored, (status, self.STALE), "the held job updated an open goal")

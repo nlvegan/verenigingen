@@ -313,7 +313,15 @@ class MembershipGoal(Document):
 def update_all_goals() -> str:
     """Update achievement for all active goals"""
     goals = QueryBuilder.get_all_active_records(
-        "Membership Goal", filters={"status": ["in", ["Active", "In Progress"]]}
+        "Membership Goal",
+        filters={
+            "status": ["in", ["Active", "In Progress"]],
+            # HELD (#4640): deliberately matches no goal (never submittable), so this job stays the
+            # no-op it has always been. The scoring must be settled first: zero churn scores 0% and
+            # ends Missed, churn above target scores Achieved, and a running goal (e.g. Retention
+            # Rate) becomes Achieved early and is never rechecked.
+            "docstatus": 1,
+        },
     )
 
     for goal in goals:
