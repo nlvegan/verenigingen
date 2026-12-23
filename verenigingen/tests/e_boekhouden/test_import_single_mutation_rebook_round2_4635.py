@@ -40,6 +40,9 @@ class TestTheDeferCommitFlagIsRestored(_RebookBase):
         from unittest.mock import patch
 
         self.assertIsNone(frappe.flags.get(DEFER_COMMIT_FLAG), "the flag must be gone after the overwrite")
+        from verenigingen.e_boekhouden.utils.overwrite_rebook import _hold_state
+
+        self.assertIsNone(_hold_state(), "no link-cleanup hold may outlive the overwrite")
         invoice_mutation = self._sales_invoice_mutation(f"EBOW-{self._new_id()}")
         self.assertTrue(self._import(invoice_mutation)["success"])
         payment_mutation = self._customer_payment_mutation(invoice_mutation["invoiceNumber"])
@@ -76,6 +79,24 @@ class TestTheDeferCommitFlagIsRestored(_RebookBase):
                 self._import(invoice_mutation, overwrite_existing=True)
         self.assertTrue(fired)
         frappe.db.rollback()  # what the request layer does with the propagated error
+
+        self._assert_a_later_import_commits_4635()
+
+    def test_after_a_deadlock(self):
+        invoice_mutation, _payments, _doctype, _invoice = self._book_invoice_with_payments_4635(
+            amounts=(40.0, 60.0)
+        )
+        with driver_fault(
+            1213,
+            match="INSERT INTO `tabPayment Entry`",
+            write_only=True,
+            skip=1,
+            rollback_sql="ROLLBACK",
+        ) as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                self._import(invoice_mutation, overwrite_existing=True)
+        self.assertTrue(fired)
+        frappe.db.rollback()
 
         self._assert_a_later_import_commits_4635()
 
