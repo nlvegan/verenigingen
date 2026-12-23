@@ -15,6 +15,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.settings_utils import populate_mollie_context
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.mollie.services import bulk_payment_admin_service
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
 
@@ -559,6 +560,10 @@ def process_recent_balance_transactions(days, limit=250):
             limit=int(limit),
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Booking writes: a 1213/1205 must reach the request's transaction owner, not become an
+        # {'error'} reply that lets the request-end commit persist a partial write (#4090).
+        raise
     except Exception as e:
         frappe.log_error(
             message=f"Process recent balance transactions error: {str(e)}",
@@ -581,6 +586,10 @@ def process_balance_date_range(from_date, until_date, limit=250):
 
         return process_balance_transactions(from_date=from_date, until_date=until_date, limit=int(limit))
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Booking writes: a 1213/1205 must reach the request's transaction owner, not become an
+        # {'error'} reply that lets the request-end commit persist a partial write (#4090).
+        raise
     except Exception as e:
         frappe.log_error(
             message=f"Process balance date range error: {str(e)}", title="Process balance date range error"
@@ -602,6 +611,10 @@ def process_balance_historical_data(months_back, batch_size=250):
 
         return process_historical_data(months_back=int(months_back), batch_size=int(batch_size))
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Booking writes: a 1213/1205 must reach the request's transaction owner, not become an
+        # {'error'} reply that lets the request-end commit persist a partial write (#4090).
+        raise
     except Exception as e:
         frappe.log_error(
             message=f"Process historical balance data error: {str(e)}",
@@ -669,6 +682,10 @@ def fetch_recent_for_search(limit=100):
 
         return fetch_recent_transactions_for_search(limit=int(limit))
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Booking writes: a 1213/1205 must reach the request's transaction owner, not become an
+        # {'error'} reply that lets the request-end commit persist a partial write (#4090).
+        raise
     except Exception as e:
         frappe.log_error(
             message=f"Fetch recent transactions error: {str(e)}", title="Fetch recent transactions error"

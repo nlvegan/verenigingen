@@ -528,6 +528,32 @@ def ensure_erpnext_base_masters():
     ensure_netherlands_territory()
 
 
+def _insert_tree_root(doctype, name_field, root_name):
+    """Insert a tree ROOT that is really parentless (#4675).
+
+    erpnext's Territory / Customer Group / Supplier Group ``validate()`` runs
+    ``set_root_as_default_parent``: an empty parent becomes ``get_root_of(doctype)``
+    unless that is the doc itself. With the root absent but its children still
+    present (a savepoint probe's raw DELETE, or a rolled-back root), ``get_root_of``
+    returns whichever top-level survivor the query yields first -- on a CI-shaped
+    site ``India`` / ``Donors``, both LEAVES -- so the "root" was inserted as a child
+    of a leaf. frappe's newer ``validate_nsm_parent`` refuses that ("... must be a
+    group node"); older frappe accepts it silently and leaves a tree with no root.
+
+    ``ignore_validate`` skips only the controller ``validate()`` (the defaulting);
+    the field/mandatory checks still run. When other rows survive, their lft/rgt
+    no longer nest inside the new root, so the tree is rebuilt from the
+    ``parent_*`` fields, which a raw DELETE leaves intact (a no-op rebuild on an
+    empty tree).
+    """
+    from frappe.utils.nestedset import rebuild_tree
+
+    root = frappe.get_doc({"doctype": doctype, name_field: root_name, "is_group": 1})
+    root.flags.ignore_validate = True
+    root.insert(ignore_permissions=True)
+    rebuild_tree(doctype)
+
+
 def ensure_root_territory():
     """Guarantee the root ``All Territories`` exists, named exactly that. Idempotent.
 
@@ -553,9 +579,7 @@ def ensure_root_territory():
     if frappe.db.exists("Territory", "All Territories"):
         return
 
-    frappe.get_doc({"doctype": "Territory", "territory_name": "All Territories", "is_group": 1}).insert(
-        ignore_permissions=True
-    )
+    _insert_tree_root("Territory", "territory_name", "All Territories")
 
     # "It did not raise" is not evidence the row landed under the name every
     # caller hardcodes -- that is exactly how the company-suffixed
@@ -722,9 +746,7 @@ def ensure_root_customer_group():
     if frappe.db.exists("Customer Group", "All Customer Groups"):
         return
 
-    frappe.get_doc(
-        {"doctype": "Customer Group", "customer_group_name": "All Customer Groups", "is_group": 1}
-    ).insert(ignore_permissions=True)
+    _insert_tree_root("Customer Group", "customer_group_name", "All Customer Groups")
 
     if not frappe.db.exists("Customer Group", "All Customer Groups"):
         raise RuntimeError(
@@ -743,9 +765,7 @@ def ensure_root_supplier_group():
     if frappe.db.exists("Supplier Group", "All Supplier Groups"):
         return
 
-    frappe.get_doc(
-        {"doctype": "Supplier Group", "supplier_group_name": "All Supplier Groups", "is_group": 1}
-    ).insert(ignore_permissions=True)
+    _insert_tree_root("Supplier Group", "supplier_group_name", "All Supplier Groups")
 
     if not frappe.db.exists("Supplier Group", "All Supplier Groups"):
         raise RuntimeError(

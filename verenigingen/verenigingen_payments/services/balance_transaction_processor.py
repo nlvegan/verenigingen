@@ -29,6 +29,7 @@ from frappe import _
 from frappe.utils import getdate
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.clients.balances_client import BalancesClient
 from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import build_reversal_key
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
@@ -157,6 +158,10 @@ class BalanceTransactionProcessor:
                     elif tx_result["status"] == "error":
                         result["errors"] += 1
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    # A deadlock/lock timeout is not one transaction's error: the unit of work is gone,
+                    # so it goes to the transaction-boundary owner (#2983, #4343, #4090).
+                    raise
                 except Exception as e:
                     error_msg = f"Error processing balance transaction {transaction.id}: {str(e)}"
                     frappe.logger().error(error_msg)
@@ -180,6 +185,8 @@ class BalanceTransactionProcessor:
                 f"{result['errors']} errors"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Balance Transaction Processing Error",
@@ -470,6 +477,8 @@ class BalanceTransactionProcessor:
                     result["status"] = "error"
                     result["error"] = "Duplicate entry error occurred but existing Bank Transaction not found"
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             result["status"] = "error"
             result["error"] = str(e)
@@ -720,6 +729,8 @@ class BalanceTransactionProcessor:
                 f"{overall_result['total_errors']} errors"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 title="Balance Historical Processing Error",
