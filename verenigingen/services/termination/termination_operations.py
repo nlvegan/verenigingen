@@ -99,6 +99,16 @@ class TerminationResults:
         }
 
 
+class MemberStatusUpdateFailed(Exception):
+    """The commit-point status write was refused: the termination did not happen.
+
+    Not an ordinary operation failure. The other operations may be skipped and reported
+    (partial execution), but a request must never read Executed while the member is not
+    terminated (#4681), so the executor lets this one out and the execution service rolls
+    the whole unit of work back.
+    """
+
+
 class TerminationOperation(ABC):
     """Base class for termination operations"""
 
@@ -569,11 +579,13 @@ class UpdateMemberStatusOperation(TerminationOperation):
 
         from verenigingen.services.termination.termination_integration import update_member_status_safe
 
+        failures = []
         if update_member_status_safe(
             self.member_name,
             self.termination_request.termination_type,
             self.termination_request.termination_date or today(),
             self.termination_request.name,
+            failures=failures,
         ):
             results.member_updated = True
             results.record_action("Updated member status to Terminated")
@@ -582,6 +594,9 @@ class UpdateMemberStatusOperation(TerminationOperation):
             # Recalculate total membership duration after termination
             try:
                 member_doc = frappe.get_doc("Member", self.member_name)
+                # Same status-only write as above: the member is already terminated.
+                member_doc._termination_in_progress = True
+                member_doc._termination_final_status = member_doc.status
                 member_doc.calculate_cumulative_membership_duration()
                 member_doc.save(ignore_permissions=False)
                 results.record_action("Recalculated total membership duration")
@@ -596,10 +611,11 @@ class UpdateMemberStatusOperation(TerminationOperation):
                 results.record_error(error_msg)
                 frappe.logger().error(f"Member {self.member_name} duration calculation failed: {error_msg}")
         else:
-            results.record_error("Failed to update member status")
             frappe.logger().error(
                 f"CRITICAL: Failed to update member {self.member_name} status - termination incomplete"
             )
+            reason = "; ".join(failures) or "the member could not be saved"
+            raise MemberStatusUpdateFailed(f"Failed to update member status: {reason}")
 
 
 class TerminationExecutor:
@@ -651,7 +667,7 @@ class TerminationExecutor:
 
             try:
                 operation.execute(results)
-            except NON_RESUMABLE_DB_ERRORS:
+            except (*NON_RESUMABLE_DB_ERRORS, MemberStatusUpdateFailed):
                 raise
             except Exception as e:
                 error_msg = f"{operation.operation_name} failed: {str(e)}"

@@ -222,6 +222,12 @@ class MemberValidationService(StatelessService):
         Returns:
             dict: Validation result
         """
+        # A termination changes the member's status; it is not a payment edit, so a missing
+        # direct-debit holder name or IBAN must not veto it (#4681). The flag is set only by
+        # the termination's own status write (update_member_status_safe).
+        if getattr(member_doc, "_termination_in_progress", False):
+            return {"success": True, "skipped": True, "reason": "termination_in_progress"}
+
         try:
             # These methods are on the member doc itself (from mixins)
             member_doc.set_payment_reference()
