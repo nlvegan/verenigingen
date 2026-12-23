@@ -22,6 +22,7 @@ from verenigingen.services.payment.sepa_upload_guard import (
     get_sepa_upload_guard,
 )
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.support.non_resumable_errors import deadlock, lock_wait_timeout
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import (
     SEPAXMLGenerationService,
@@ -58,6 +59,20 @@ def _ensure_sepa_settings_for_xml_generation():
     frappe.clear_document_cache("Verenigingen Settings", "Verenigingen Settings")
 
 
+def _seed_sepa_settings_until_class_end(test_class):
+    """Seed the settings from `setUpClass` and put the site's own values back after the class (#4706).
+
+    Call after `super().setUpClass()`: class cleanups run LIFO, so the committed restore then runs
+    before the framework's rollback. The rollback registered here runs before the restore, so the
+    restore's commit does not also keep rows the last test left uncommitted (#4381).
+    """
+    backup = CommittingSingletonBackup("Verenigingen Settings", "Verenigingen Payments Settings")
+    backup.backup()
+    test_class.addClassCleanup(backup.restore)
+    test_class.addClassCleanup(frappe.db.rollback)
+    _ensure_sepa_settings_for_xml_generation()
+
+
 class TestSEPAUploadIntegration(FrappeTestCase):
     """
     Integration tests for SEPA upload guard in XML generation flow.
@@ -71,7 +86,7 @@ class TestSEPAUploadIntegration(FrappeTestCase):
         """Set up test fixtures once for all tests in this class."""
         super().setUpClass()
         cls.factory = SEPATestDataFactory(seed=54321)
-        _ensure_sepa_settings_for_xml_generation()
+        _seed_sepa_settings_until_class_end(cls)
 
     def setUp(self):
         """Set up test fixtures for each test."""
@@ -365,7 +380,7 @@ class TestPhantomHashRetry(FrappeTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.factory = SEPATestDataFactory(seed=90210)
-        _ensure_sepa_settings_for_xml_generation()
+        _seed_sepa_settings_until_class_end(cls)
 
     def setUp(self):
         super().setUp()
@@ -546,7 +561,7 @@ class TestSEPABatchStatusRollbackOnFailure(FrappeTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.factory = SEPATestDataFactory(seed=13579)
-        _ensure_sepa_settings_for_xml_generation()
+        _seed_sepa_settings_until_class_end(cls)
 
     def setUp(self):
         super().setUp()
@@ -702,7 +717,7 @@ class TestGenerateSepaXmlPreservesNonResumableErrors(FrappeTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.factory = SEPATestDataFactory(seed=24680)
-        _ensure_sepa_settings_for_xml_generation()
+        _seed_sepa_settings_until_class_end(cls)
 
     def setUp(self):
         super().setUp()
