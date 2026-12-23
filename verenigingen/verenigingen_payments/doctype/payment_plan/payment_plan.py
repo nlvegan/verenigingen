@@ -21,6 +21,7 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
 )
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 # Roles that may set Paid / re-assign a plan by hand; the booking path uses a flag instead.
@@ -602,6 +603,7 @@ class PaymentPlan(Document):
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)  # the daily job must stop, not go on to the next member
             frappe.log_error(f"Error sending overdue notification: {str(e)}")
 
     def cancel_plan(self, reason=None):
@@ -713,7 +715,8 @@ def process_overdue_installments():
         except NON_RESUMABLE_DB_ERRORS:
             # The transaction, savepoints included, may be gone: its owner must abandon the whole run.
             raise
-        except Exception:
+        except Exception as e:
+            reraise_if_job_timeout(e)  # RQ raises it once: it ends the job, it is not this plan's failure
             failed.append(plan_name)
             frappe.log_error(
                 title=f"Overdue installments not processed: {plan_name}", message=frappe.get_traceback()

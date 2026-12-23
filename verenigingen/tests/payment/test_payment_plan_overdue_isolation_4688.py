@@ -6,9 +6,11 @@ from unittest import mock
 import frappe
 import MySQLdb
 from frappe.utils import add_days, today
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below, driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.verenigingen_payments.doctype.payment_plan import payment_plan as payment_plan_module
 from verenigingen.verenigingen_payments.doctype.payment_plan.payment_plan import (
     PaymentPlan,
     process_overdue_installments,
@@ -31,14 +33,14 @@ class TestPaymentPlanOverdueIsolation(VereningingenTestCase):
 
         # No mail in these tests; the recorder shows which (plan, installment) would be notified.
         self.notified = []
-        patcher = mock.patch.object(
+        self.mail_recorder = mock.patch.object(
             PaymentPlan,
             "send_overdue_notification",
             autospec=True,
             side_effect=lambda plan, number: self.notified.append((plan.name, number)),
         )
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.mail_recorder.start()
+        self.addCleanup(self.mail_recorder.stop)
 
         # Plans another test left on the site are processed first, so later counts are about ours.
         process_overdue_installments()
@@ -162,3 +164,41 @@ class TestPaymentPlanOverdueIsolation(VereningingenTestCase):
                 self.assertTrue(fired, "the injected lock error never fired")
                 self.assertEqual(self._error_logs(self.second), [])
                 self.assertEqual(self.notified, [])
+
+    def test_job_timeout_while_marking_ends_the_run(self):
+        """RQ raises its timeout once: treating it as one plan's failure would run past the limit."""
+        with mock.patch.object(PaymentPlan, "save", side_effect=JobTimeoutException("300s")) as save:
+            with self.assertRaises(JobTimeoutException):
+                process_overdue_installments()
+
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(self._error_logs(self.first), [])
+        self.assertEqual(self.notified, [])
+
+    def test_job_timeout_while_notifying_ends_the_run(self):
+        self.mail_recorder.stop()
+        with mock.patch.object(
+            payment_plan_module, "get_mollie_config", side_effect=JobTimeoutException("300s")
+        ) as config:
+            with self.assertRaises(JobTimeoutException):
+                process_overdue_installments()
+
+        self.assertEqual(config.call_count, 1)
+
+    def test_failing_plan_query_is_not_reported_as_nothing_overdue(self):
+        with driver_fault(
+            1064,
+            frames={"process_overdue_installments"},
+            match="`tabPayment Plan`",
+            error_class=MySQLdb.ProgrammingError,
+            message="plan query fails #4688",
+        ) as fired:
+            with self.assertRaises(MySQLdb.ProgrammingError):
+                process_overdue_installments()
+        self.assertTrue(fired, "the injected query error never fired")
+
+    def test_marking_a_single_installment_notifies_the_member(self):
+        frappe.get_doc("Payment Plan", self.first).mark_installment_overdue(1)
+
+        self.assertEqual(self._statuses(self.first), ["Overdue", "Pending", "Pending"])
+        self.assertEqual(self.notified, [(self.first, 1)])
