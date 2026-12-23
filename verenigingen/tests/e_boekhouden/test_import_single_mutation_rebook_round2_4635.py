@@ -143,7 +143,27 @@ class TestStaffAreToldWhatTheRebookChanged(_RebookBase):
         self.assertNotIn("differs", result["message"])
         self.assertEqual(result["invoice_outstanding"], {"before": 0.0, "after": 0.0})
 
-    def test_the_dialog_escapes_what_it_shows(self):
+    @staticmethod
+    def _unescaped_interpolations_4635(block):
+        """Every value the import dialog puts into HTML that does not go through ``escape_html``: each
+        ``${...}`` of a template literal, each argument of ``__('...', [args])`` and each ``message: <expr>``
+        that is not a translated literal. ``frappe.msgprint`` and ``show_alert`` render HTML."""
+        import re
+
+        found = []
+        for expression in re.findall(r"\$\{(.*?)\}", block):
+            if not expression.startswith("frappe.utils.escape_html("):
+                found.append(expression)
+        for arguments in re.findall(r"__\('[^']*',\s*\[(.*?)\]\)", block, re.DOTALL):
+            for argument in arguments.split(","):
+                if not argument.strip().startswith("frappe.utils.escape_html("):
+                    found.append(argument.strip())
+        for expression in re.findall(r"message:\s*([^\n]+?),?\n", block):
+            if not expression.startswith(("__(", "frappe.utils.escape_html(")):
+                found.append(expression)
+        return found
+
+    def _import_dialog_block_4635(self):
         import os
 
         from verenigingen.e_boekhouden.doctype.e_boekhouden_migration import e_boekhouden_migration
@@ -151,8 +171,37 @@ class TestStaffAreToldWhatTheRebookChanged(_RebookBase):
         js_path = os.path.join(os.path.dirname(e_boekhouden_migration.__file__), "e_boekhouden_migration.js")
         with open(js_path) as handle:
             source = handle.read()
-        start = source.index("rebook_notes.forEach")
-        self.assertIn("frappe.utils.escape_html", source[start : start + 200])
+        call = source.index("e_boekhouden_migration.import_single_mutation'")
+        start = source.rindex("primary_action(values) {", 0, call)
+        end = source.index("primary_action_label: __('Import Mutation')", start)
+        return source[start:end]
+
+    def test_the_dialog_escapes_every_value_it_shows(self):
+        """Round 3, C. Hand-checked only (no Jest suite exists for this file): this reads the dialog's
+        source. It fails when ANY interpolation of the dialog is not escaped, not just the one near
+        ``rebook_notes``; the control below proves the scan can see an unescaped one."""
+        block = self._import_dialog_block_4635()
+
+        self.assertEqual(self._unescaped_interpolations_4635(block), [])
+
+        # control: the same block with one escape taken off must be reported
+        for escaped, raw in (
+            ("frappe.utils.escape_html(result.document_name || 'None')", "result.document_name || 'None'"),
+            ("frappe.utils.escape_html(info)", "info"),
+            ("frappe.utils.escape_html(note)", "note"),
+            ("frappe.utils.escape_html(result.mutation_id)", "result.mutation_id"),
+            ("[frappe.utils.escape_html(values.mutation_id)]", "[values.mutation_id]"),
+            ("message: frappe.utils.escape_html(r.message.error)", "message: r.message.error"),
+        ):
+            self.assertIn(escaped, block)
+            self.assertTrue(
+                self._unescaped_interpolations_4635(block.replace(escaped, raw, 1)),
+                f"the scan did not notice an unescaped {raw}",
+            )
+
+    def test_the_dialog_shows_the_rebook_notes_escaped(self):
+        block = self._import_dialog_block_4635()
+        self.assertIn("frappe.utils.escape_html(note)", block)
 
 
 class TestAnOverPaymentSaysWhatItIs(_RebookBase):
@@ -171,6 +220,32 @@ class TestAnOverPaymentSaysWhatItIs(_RebookBase):
         self.assertNotIn("Unexpected error", result["error"])
         self.assertNotIn("returned None", result["error"])
         self._assert_unrefused_state_unchanged_4635(before, "after an over-payment")
+
+    def test_the_wording_uses_what_the_importer_books_not_a_top_level_amount(self):
+        """Round 3, B. The importer books the sum of the rows. A top-level ``amount`` of 500 next to rows of
+        100 made an unrelated database fault read "its payment of 500.0 is larger than the 100.0 ..."."""
+        invoice_mutation, payment_mutations, doctype, invoice = self._book_invoice_with_payments_4635()
+        before = _books_state_4635(self.company)
+        payment_mutations[0]["amount"] = 500.0
+        row_total = sum(flt(row["amount"]) for row in payment_mutations[0]["rows"])
+        self.assertLess(row_total, 500.0, "precondition: the top-level amount differs from the rows")
+        self.expectErrorLog(*_EXPECTED_ERROR_LOGS_4635, "eBoekhouden Processing Error")
+
+        with driver_fault(
+            1064,
+            match="INSERT INTO `tabPayment Entry`",
+            write_only=True,
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertTrue(fired)
+        self.assertFalse(result["success"], result)
+        self.assertNotIn("500", result["error"])
+        self.assertNotIn("is larger than", result["error"])
+        self.assertIn(str(payment_mutations[0]["id"]), result["error"])
+        self._assert_unrefused_state_unchanged_4635(before, "after an unrelated fault with a top-level amount")
 
 
 class TestTheGuardsTheFirstModuleCouldNotTell(_RebookBase):
@@ -293,3 +368,126 @@ class TestAFailedOverwriteLeavesNoDeferredCleanupBehind(_RebookBase):
         self._create_commit_point_4635()  # the next commit anyone issues
         for comment in comments:
             self.assertTrue(frappe.db.exists("Comment", comment), "a restored document lost its comment")
+
+
+class TestAFailedOverwriteLeavesTheRestOfTheRequestAlone(_RebookBase):
+    """Round 3, A. Frappe registers callbacks that the REST of the request relies on (the realtime flush,
+    the release of the payment-history drain claims) once per transaction. Dropping every after-commit
+    callback registered since the overwrite's savepoint also dropped those, so a later
+    ``publish_realtime(after_commit=True)`` was never sent and later vouchers of the same member skipped
+    their drain."""
+
+    def _fail_an_overwrite_4635(self):
+        invoice_mutation, _payments, _doctype, _invoice = self._book_invoice_with_payments_4635(
+            amounts=(40.0, 60.0)
+        )
+        self.expectErrorLog(*_EXPECTED_ERROR_LOGS_4635, "eBoekhouden Processing Error")
+        with driver_fault(
+            1064,
+            match="INSERT INTO `tabPayment Entry`",
+            write_only=True,
+            skip=1,
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            result = self._import(invoice_mutation, overwrite_existing=True)
+        self.assertTrue(fired)
+        self.assertFalse(result["success"], result)
+
+    def test_a_realtime_message_published_after_the_failure_is_sent_at_the_next_commit(self):
+        from unittest.mock import patch
+
+        self._fail_an_overwrite_4635()
+        emitted = []
+        with patch("frappe.realtime.emit_via_redis", side_effect=lambda *args: emitted.append(args[0])):
+            frappe.publish_realtime("round3_probe_event_4635", {"x": 1}, after_commit=True)
+            self._create_commit_point_4635()
+        self.assertIn("round3_probe_event_4635", emitted)
+
+    def test_the_payment_history_drain_claims_are_released_at_the_next_commit(self):
+        self._fail_an_overwrite_4635()
+        self.assertIsNotNone(
+            frappe.local.flags.get("payment_history_drain_claims"),
+            "precondition: the unit claimed a drain before it failed (else this test proves nothing)",
+        )
+        self._create_commit_point_4635()
+        self.assertIsNone(
+            frappe.local.flags.get("payment_history_drain_claims"),
+            "the claims outlived the commit: a later voucher of the same member skips its drain",
+        )
+
+
+class TestTheLinkCleanupOfASuccessfulOverwriteSparesReusedNames(_RebookBase):
+    """Round 3, D. ``delete_dynamic_links`` runs on a worker after the commit and deletes the Comments,
+    Versions and ToDos of a NAME. Frappe hands the deleted invoice's number out again, so the job queued
+    for the old invoice removed a note staff added to the NEW invoice between the commit and the worker."""
+
+    def _queue_like_production_4635(self):
+        """Production: the job is queued at delete time and a worker runs it some time after the commit.
+        Record what reaches the queue; the test runs it later, as the worker would."""
+        from unittest.mock import patch
+
+        queued = []
+        real_enqueue = frappe.enqueue
+
+        def enqueue(method, *args, **kwargs):
+            if method == "frappe.model.delete_doc.delete_dynamic_links":
+                queued.append({"doctype": kwargs["doctype"], "name": kwargs["name"]})
+                return None
+            return real_enqueue(method, *args, **kwargs)
+
+        patcher = patch.object(frappe, "enqueue", side_effect=enqueue)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return queued
+
+    def _note_on_4635(self, doctype, name, text):
+        return frappe.get_doc(doctype, name).add_comment("Comment", text).name
+
+    def _comment_rows_4635(self, doctype, name):
+        return frappe.db.count("Comment", {"reference_doctype": doctype, "reference_name": name})
+
+    def _run_the_worker_4635(self, queued):
+        from frappe.model.delete_doc import delete_dynamic_links
+
+        for job in queued:
+            delete_dynamic_links(**job)
+
+    def test_a_note_added_to_the_new_invoice_survives_the_old_invoices_cleanup_job(self):
+        invoice_mutation, payment_mutations, doctype, invoice = self._book_invoice_with_payments_4635()
+        old_name = invoice.name
+        queued = self._queue_like_production_4635()
+
+        result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(
+            self._doc(doctype, invoice_mutation).name,
+            old_name,
+            "precondition: Frappe reused the number, else the reuse cannot be tested",
+        )
+        self._create_commit_point_4635()
+        note = self._note_on_4635(doctype, old_name, "staff note on the NEW invoice")
+        self._run_the_worker_4635(queued)  # a worker picks the job up after the note was added
+        self.assertTrue(frappe.db.exists("Comment", note), "the cleanup of the old invoice ate the new one's note")
+
+    def test_the_links_of_a_name_that_is_not_reused_are_still_cleaned_up(self):
+        """With two payments Frappe reuses only the number of the LAST deleted document of a series, so one
+        of the old payment names is gone for good: its links must still go."""
+        invoice_mutation, payment_mutations, doctype, invoice = self._book_invoice_with_payments_4635(
+            amounts=(40.0, 60.0)
+        )
+        old_names = list(self._payment_names_4635(payment_mutations).values())
+        notes = {name: self._note_on_4635("Payment Entry", name, "note on an old payment") for name in old_names}
+        self._create_commit_point_4635()
+        queued = self._queue_like_production_4635()
+
+        result = self._import(invoice_mutation, overwrite_existing=True)
+
+        self.assertTrue(result["success"], result)
+        gone = [name for name in old_names if not frappe.db.exists("Payment Entry", name)]
+        self.assertTrue(gone, "precondition: some old payment name is not reused, else this control has nothing to find")
+        self._create_commit_point_4635()
+        self._run_the_worker_4635(queued)
+        for name in gone:
+            self.assertFalse(frappe.db.exists("Comment", notes[name]), "the links of a really deleted name remain")

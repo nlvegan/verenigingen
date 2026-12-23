@@ -241,12 +241,77 @@ def describe_rebook(report, invoice, outstanding_before):
     return notes, {"before": outstanding_before, "after": outstanding_after}
 
 
+_LINK_CLEANUP_METHOD = "frappe.model.delete_doc.delete_dynamic_links"
+_LINK_CLEANUP_STATE = "eb_overwrite_link_cleanup"
+
+
+def start_link_cleanup_hold(savepoint):
+    """Hold back the ``delete_dynamic_links`` jobs that ``frappe.delete_doc`` queues while an overwrite runs.
+
+    The job removes the Comments, Versions, ToDos, shares of a deleted NAME after the commit. Two harms:
+    after a rollback to ``savepoint`` the restored documents lose theirs, and after a success the job
+    removes what staff add to a NEW document that reuses the name (Frappe hands the number out again).
+    A savepoint rollback cannot unqueue a callback, and dropping every after-commit callback since the
+    savepoint (``after_commit.cut``) also dropped the register-once callbacks that other code in the same
+    request relies on (the realtime flush, the release of the payment-history drain claims). So the jobs
+    never reach the queue until the unit has succeeded: this wraps ``frappe.enqueue`` for that one method,
+    which is all it depends on (``delete_doc`` calls ``frappe.enqueue(<that method>, doctype=, name=, ...)``
+    in frappe 16.68.0, ``frappe/model/delete_doc.py:214``).
+
+    Returns True when this call installed the hold (the caller must call ``stop_link_cleanup_hold``); a nested
+    unit only records its own mark.
+    """
+    state = frappe.flags.get(_LINK_CLEANUP_STATE)
+    installed = state is None
+    if installed:
+        real_enqueue = frappe.enqueue
+        state = {"jobs": [], "marks": {}, "real_enqueue": real_enqueue}
+
+        def enqueue_holding_link_cleanup(method, *args, **kwargs):
+            if method == _LINK_CLEANUP_METHOD:
+                state["jobs"].append((method, args, kwargs))
+                return None
+            return real_enqueue(method, *args, **kwargs)
+
+        state["wrapper"] = enqueue_holding_link_cleanup
+        frappe.flags[_LINK_CLEANUP_STATE] = state
+        frappe.enqueue = enqueue_holding_link_cleanup
+    state["marks"][savepoint] = len(state["jobs"])
+    return installed
+
+
+def discard_link_cleanup_since(savepoint):
+    """The unit rolled back to ``savepoint``: its deletions never happened, so neither do their jobs."""
+    state = frappe.flags.get(_LINK_CLEANUP_STATE)
+    mark = state["marks"].pop(savepoint, None) if state else None
+    if mark is not None:
+        del state["jobs"][mark:]
+
+
+def release_link_cleanup_for_gone_names():
+    """The unit succeeded and is about to commit: queue the held jobs, except for a (doctype, name) that
+    exists again (the new document reuses the number; its links are not the old document's)."""
+    state = frappe.flags.get(_LINK_CLEANUP_STATE)
+    if not state:
+        return
+    jobs, state["jobs"] = state["jobs"], []
+    for method, args, kwargs in jobs:
+        if not frappe.db.exists(kwargs["doctype"], kwargs["name"]):
+            state["real_enqueue"](method, *args, **kwargs)
+
+
+def stop_link_cleanup_hold():
+    """Remove the hold. Whatever it still holds belongs to a unit that did not succeed, so it is dropped."""
+    state = frappe.flags.pop(_LINK_CLEANUP_STATE, None)
+    if state and frappe.enqueue is state["wrapper"]:
+        frappe.enqueue = state["real_enqueue"]
+
+
 def _failure_text(item, new_invoice, result):
     """Wording only: the decision to refuse was already taken by the booking that failed. A payment larger
     than what the replacement invoice leaves open is said so; anything else keeps the importer's words."""
-    provider_amount = flt(item["mutation"].get("amount")) or sum(
-        flt(row.get("amount")) for row in item["mutation"].get("rows") or []
-    )
+    # The sum of the rows is what the importer books; a top-level ``amount`` is not used by it.
+    provider_amount = sum(flt(row.get("amount")) for row in item["mutation"].get("rows") or [])
     open_amount = flt(frappe.db.get_value(new_invoice.doctype, new_invoice.name, "outstanding_amount"))
     if provider_amount > open_amount + 0.005:
         return (

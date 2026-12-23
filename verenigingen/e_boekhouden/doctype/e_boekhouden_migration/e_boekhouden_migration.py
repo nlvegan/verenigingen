@@ -16,9 +16,13 @@ from verenigingen.e_boekhouden.utils.overwrite_rebook import (
     RebookFailed,
     cancel_planned_payments,
     describe_rebook,
+    discard_link_cleanup_since,
     invoice_outstanding,
     plan_payment_rebook,
     rebook_planned_payments,
+    release_link_cleanup_for_gone_names,
+    start_link_cleanup_hold,
+    stop_link_cleanup_hold,
 )
 from verenigingen.e_boekhouden.utils.security_helper import (
     DEFER_COMMIT_FLAG,
@@ -1171,23 +1175,6 @@ def cleanup_chart_of_accounts(company: str, delete_all_accounts: bool = False):
     return cleanup_impl(company, delete_all_accounts)
 
 
-_AFTER_COMMIT_MARKS = "eb_overwrite_after_commit_marks"
-
-
-def _mark_deferred_jobs(savepoint):
-    """Remember how many after-commit callbacks existed when the overwrite savepoint was taken."""
-    frappe.flags.setdefault(_AFTER_COMMIT_MARKS, {})[savepoint] = len(frappe.db.after_commit)
-
-
-def _drop_deferred_jobs_since(savepoint):
-    """``frappe.delete_doc`` queues ``delete_dynamic_links`` (comments, versions, ToDos of the deleted name)
-    to run after the next commit, and ROLLBACK TO SAVEPOINT does not unqueue it: the document the rollback
-    just brought back would lose them at the next commit. Drop what the unit queued."""
-    mark = frappe.flags.get(_AFTER_COMMIT_MARKS, {}).pop(savepoint, None)
-    if mark is not None:
-        frappe.db.after_commit.cut(mark)
-
-
 def _rollback_overwrite(savepoint, mutation_id):
     """Restore what an overwrite removed. None when restored, else the failure result to return.
 
@@ -1195,7 +1182,7 @@ def _rollback_overwrite(savepoint, mutation_id):
     reporting the plain failure then would claim the old documents are back when they are not.
     """
     if rollback_to_savepoint(savepoint):
-        _drop_deferred_jobs_since(savepoint)
+        discard_link_cleanup_since(savepoint)
         return None
     frappe.log_error(
         title=f"Overwrite of mutation {mutation_id} could not be rolled back",
@@ -1250,6 +1237,7 @@ def _import_mutation_unit(
     """
     debug_info = []  # Initialize early to avoid UnboundLocalError
     overwrite_savepoint = None
+    holds_link_cleanup = False
     rebook_plan = []
     rebooked_payments = []
     rebook_notes = []
@@ -1342,7 +1330,7 @@ def _import_mutation_unit(
             # Transactions and everything else touched below are restored (#3129 shape).
             overwrite_savepoint = safe_savepoint_name("eb_overwrite", mutation_id)
             frappe.db.savepoint(overwrite_savepoint)
-            _mark_deferred_jobs(overwrite_savepoint)
+            holds_link_cleanup = start_link_cleanup_hold(overwrite_savepoint) or holds_link_cleanup
             # One transaction: no atomic operation inside may commit (a commit clears the savepoint,
             # and with it the only way back). The unit commits once, at its very end.
             frappe.flags[DEFER_COMMIT_FLAG] = True
@@ -1572,6 +1560,7 @@ def _import_mutation_unit(
                 )
 
             if not _in_unit:
+                release_link_cleanup_for_gone_names()
                 frappe.db.commit()
 
             message = f"Successfully imported mutation {mutation_id} as {doc_type} {doc_name} (via {processing_method})"
@@ -1627,6 +1616,8 @@ def _import_mutation_unit(
             "error": f"Unexpected error importing mutation {mutation_id}: {str(e)}",
         }
     finally:
+        if holds_link_cleanup:
+            stop_link_cleanup_hold()
         if previous_defer_flag is None:
             frappe.flags.pop(DEFER_COMMIT_FLAG, None)
         else:
