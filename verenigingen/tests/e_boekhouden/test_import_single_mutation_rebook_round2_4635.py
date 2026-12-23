@@ -444,9 +444,6 @@ class TestTheLinkCleanupOfASuccessfulOverwriteSparesReusedNames(_RebookBase):
     def _note_on_4635(self, doctype, name, text):
         return frappe.get_doc(doctype, name).add_comment("Comment", text).name
 
-    def _comment_rows_4635(self, doctype, name):
-        return frappe.db.count("Comment", {"reference_doctype": doctype, "reference_name": name})
-
     def _run_the_worker_4635(self, queued):
         from frappe.model.delete_doc import delete_dynamic_links
 
