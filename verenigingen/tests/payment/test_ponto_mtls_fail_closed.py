@@ -26,6 +26,7 @@ import json
 import uuid
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
 
 import frappe
 import requests
@@ -450,7 +451,8 @@ class TestUsableKeyAndPlainPathAreUnchanged(_MtlsOnBase):
                 client.get("/accounts")
             self.assertEqual(edge.call_count, 1)
             request = edge.call_args.args[0]
-            self.assertTrue(request.url.startswith("https://api.myponto.com"), request.url)
+            # plain endpoint, compared on the parsed host (not a substring or prefix of the URL)
+            self.assertEqual(urlparse(request.url).hostname, "api.myponto.com", request.url)
             self.assertFalse(edge.call_args.kwargs.get("cert"))
         finally:
             client.__del__()
@@ -468,7 +470,8 @@ class TestUsableKeyAndPlainPathAreUnchanged(_MtlsOnBase):
             with transport_edge() as edge:
                 client.get("/accounts")
             self.assertEqual(edge.call_count, 1)
-            self.assertIn("api.ibanity.com", edge.call_args.args[0].url)
+            # the mTLS endpoint, compared on the parsed host
+            self.assertEqual(urlparse(edge.call_args.args[0].url).hostname, "api.ibanity.com")
             cert = edge.call_args.kwargs["cert"]
             self.assertEqual(len(cert), 2)
         finally:
