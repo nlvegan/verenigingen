@@ -419,6 +419,8 @@ scheduled_session_cleanup()
 
 Old security audit logs are cleaned daily by `cleanup_old_audit_logs`. This is automatic and requires no manual intervention under normal operation.
 
+One run deletes in committed batches for at most four minutes; a larger backlog shrinks over the following days. Each run records an `audit_log_cleanup` event in API Audit Log for every severity it worked on, with `complete: false` when expired rows are left. Rows that could not be deleted are reported in Error Log ("... Audit Log cleanup failed").
+
 ---
 
 ## Logs

@@ -16,7 +16,7 @@ Run on test_site_2:
 import json
 
 import frappe
-from frappe.utils import add_days, add_to_date, now, now_datetime, today
+from frappe.utils import add_to_date, now, now_datetime
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.security.audit_logging import (
@@ -431,7 +431,6 @@ class TestCleanup(VereningingenTestCase):
         return eid
 
     def test_cleanup_api_logs_deletes_expired_keeps_recent(self):
-        logger = get_audit_logger()
         # INFO retention is 30 days. One old (deleted), one recent (kept).
         old_ts = add_to_date(now_datetime(), days=-400)
         recent_ts = now()
@@ -440,9 +439,7 @@ class TestCleanup(VereningingenTestCase):
         self.track_doc("API Audit Log", recent_id)
         frappe.db.commit()
 
-        cutoff = add_days(today(), -30)
-        deleted = logger._cleanup_api_logs("info", cutoff)
-        self.assertGreaterEqual(deleted, 1)
+        cleanup_old_audit_logs()
         self.assertFalse(frappe.db.exists("API Audit Log", {"event_id": old_id}))
         self.assertTrue(frappe.db.exists("API Audit Log", {"event_id": recent_id}))
 
