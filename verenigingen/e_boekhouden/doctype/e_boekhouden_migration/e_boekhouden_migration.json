@@ -81,7 +81,7 @@
       "in_standard_filter": 1,
       "label": "Transaction Import Status",
       "no_copy": 1,
-      "options": "Draft\nCompleted\nPartial\nFailed",
+      "options": "Draft\nIn Progress\nCompleted\nPartial\nFailed",
       "read_only": 1
     },
     {

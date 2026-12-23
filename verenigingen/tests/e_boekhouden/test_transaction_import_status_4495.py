@@ -47,7 +47,7 @@ class TestTransactionImportHasItsOwnStatus4495(_StartImportBase):
         """Run what was enqueued, in-process, as the RQ worker would."""
         call = enqueue.call_args
         method = call.args[0] if call.args else call.kwargs["method"]
-        kwargs = {k: v for k, v in call.kwargs.items() if k in ("migration_name", "mutation_types", "setup_only")}
+        kwargs = {k: v for k, v in call.kwargs.items() if k in ("migration_name", "mutation_types", "setup_only", "prior_status")}
         with patch(ITERATOR_TARGET, new=fake or _FakeIterator()):
             return frappe.get_attr(method)(**kwargs)
 

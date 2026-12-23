@@ -460,16 +460,20 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         )
 
         membership_name = None
-        any_membership = []
+        submitted_here = False
+        draft_membership = []
         if not existing_membership:
-            # Check for any existing membership that could be activated
-            any_membership = frappe.get_all(
+            # A DRAFT is the pending membership, so it wins over an expired/non-active
+            # submitted one; a new membership is created only when there is no draft (#4458).
+            draft_membership = frappe.get_all(
                 "Membership",
-                filters={"member": member_id, "docstatus": ["!=", 2]},
+                filters={"member": member_id, "docstatus": 0},
                 fields=["name", "status", "docstatus", "membership_type"],
-                limit=1,
+                order_by="creation desc",
             )
-        draft_membership = [m for m in any_membership if m.docstatus == 0]
+        # The newest draft is used; any older ones are left untouched and named in the result.
+        leftover_drafts = [m.name for m in draft_membership[1:]]
+        draft_membership = draft_membership[:1]
         skip_reason = _lifetime_skip_reason(
             existing_membership or draft_membership, default_membership_type_info
         )
@@ -477,10 +481,10 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         if existing_membership:
             membership_name = existing_membership[0].name
         else:
-            if any_membership and any_membership[0].docstatus == 0:
+            if draft_membership:
                 # Update and submit existing draft membership
                 try:
-                    membership = frappe.get_doc("Membership", any_membership[0].name)
+                    membership = frappe.get_doc("Membership", draft_membership[0].name)
                     membership.status = "Active"
                     membership.start_date = today()
                     membership.renewal_date = add_months(today(), 12)
@@ -488,6 +492,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                     # The membership's on_submit hook would create the schedule we are skipping.
                     membership.flags.skip_dues_schedule_creation = bool(skip_reason)
                     membership.submit()
+                    submitted_here = True
                     membership_name = membership.name
                 except frappe.TimestampMismatchError:
                     return {
@@ -509,6 +514,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                     membership.save()
                     membership.flags.skip_dues_schedule_creation = bool(skip_reason)
                     membership.submit()  # Submit to make docstatus = 1
+                    submitted_here = True
                     membership_name = membership.name
                 except frappe.TimestampMismatchError:
                     return {
@@ -523,7 +529,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 "membership": membership_name,
                 "success": False,
                 "skipped": True,
-                "message": f"{member_id}: {skip_reason}",
+                "message": f"{member_id}: {skip_reason}" + _leftover_drafts_note(leftover_drafts),
             }
 
         # An existing membership (active or draft) keeps its own type, frequency and
@@ -550,6 +556,11 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         schedule.billing_frequency = (
             schedule_type_info["billing_frequency"] if schedule_type_info else "Monthly"
         )  # Required field
+        if schedule.billing_frequency == "Custom":
+            # The schedule sizes a Custom period by its own number + unit; the type
+            # stores the length in months (#4459).
+            schedule.custom_frequency_number = schedule_type_info["billing_period_in_months"]
+            schedule.custom_frequency_unit = "Months"
         schedule.currency = "EUR"  # Required field
 
         # Use the correct dues rate from the template (already in the right period)
@@ -569,6 +580,16 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         )
 
         if existing_schedule:
+            # The membership submitted above builds its own schedule in on_submit, so
+            # finding it linked to that membership is this action's success (#4456).
+            if (
+                submitted_here
+                and frappe.db.get_value("Membership Dues Schedule", existing_schedule, "membership")
+                == membership_name
+            ):
+                return _submit_built_schedule_result(
+                    member_id, membership_name, existing_schedule, schedule_type_info, leftover_drafts
+                )
             return {
                 "member": member_id,
                 "success": False,
@@ -622,7 +643,8 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             "membership": membership_name,
             "schedule": schedule.name,
             "success": True,
-            "message": f"Created membership and {schedule.billing_frequency.lower()} schedule ({display_text})",
+            "message": f"Created membership and {schedule.billing_frequency.lower()} schedule ({display_text})"
+            + _leftover_drafts_note(leftover_drafts),
         }
 
     except Exception as e:
@@ -633,6 +655,53 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
         }
 
 
+def _leftover_drafts_note(leftover_drafts):
+    """Older drafts the action did not touch (only the newest draft is submitted)."""
+    if not leftover_drafts:
+        return ""
+    return " " + _("Older draft membership(s) left unsubmitted: {0}").format(", ".join(leftover_drafts))
+
+
+def _submit_built_schedule_result(
+    member_id, membership_name, schedule_name, schedule_type_info, leftover_drafts
+):
+    """Success entry for a schedule the membership's own on_submit built (#4456).
+
+    That hook always uses the type's template, which is Annual (#4450), so say
+    plainly when the schedule's frequency is not the membership type's.
+    """
+    schedule_frequency = frappe.db.get_value("Membership Dues Schedule", schedule_name, "billing_frequency")
+    type_frequency = schedule_type_info.get("billing_frequency") if schedule_type_info else None
+    entry = {
+        "member": member_id,
+        "membership": membership_name,
+        "schedule": schedule_name,
+        "success": True,
+    }
+    if type_frequency and schedule_frequency != type_frequency:
+        entry["warning"] = True
+        entry["message"] = _(
+            "Created membership; its dues schedule {0} was created by the membership submit as {1}, "
+            "but the membership type is {2}: check this schedule (#4450)"
+        ).format(schedule_name, schedule_frequency, type_frequency)
+    else:
+        entry["message"] = _(
+            "Created membership; its {0} dues schedule was created by the membership submit"
+        ).format(schedule_frequency)
+    entry["message"] += _leftover_drafts_note(leftover_drafts)
+    return entry
+
+
+# billing_period_in_months is what a Custom billing_period is sized by (#4459).
+_TYPE_DUES_FIELDS = [
+    "name",
+    "billing_period",
+    "billing_period_in_months",
+    "dues_schedule_template",
+    "minimum_amount",
+]
+
+
 def _get_default_membership_type_with_dues_info():
     """Get default membership type with correct dues information from template"""
     try:
@@ -640,7 +709,7 @@ def _get_default_membership_type_with_dues_info():
         membership_type = frappe.db.get_value(
             "Membership Type",
             {"is_active": 1, "default_for_new_members": 1},
-            ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+            _TYPE_DUES_FIELDS,
             as_dict=True,
         )
 
@@ -649,7 +718,7 @@ def _get_default_membership_type_with_dues_info():
             membership_type = frappe.db.get_value(
                 "Membership Type",
                 {"is_active": 1},
-                ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+                _TYPE_DUES_FIELDS,
                 as_dict=True,
             )
 
@@ -674,7 +743,7 @@ def _membership_type_dues_info(membership_type_name):
     membership_type = frappe.db.get_value(
         "Membership Type",
         membership_type_name,
-        ["name", "billing_period", "dues_schedule_template", "minimum_amount"],
+        _TYPE_DUES_FIELDS,
         as_dict=True,
     )
     return _dues_info_from_type_row(membership_type) if membership_type else None
@@ -702,6 +771,7 @@ def _dues_info_from_type_row(membership_type):
         "billing_period": billing_period,
         # Lifetime has no frequency; callers skip it before using this.
         "billing_frequency": BILLING_PERIOD_TO_FREQUENCY.get(billing_period),
+        "billing_period_in_months": membership_type.get("billing_period_in_months"),
         "dues_rate": float(dues_rate),
         "minimum_amount": float(membership_type.minimum_amount or 0),
     }

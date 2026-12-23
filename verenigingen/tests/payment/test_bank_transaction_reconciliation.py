@@ -917,12 +917,6 @@ class TestMatchByDescription(BTRBase):
         )
         match = self.mgr.match_by_description(self._txn_dict(bt))
 
-        if match is not None:
-            self.assertNotEqual(
-                match["reference"],
-                second.name,
-                "the newest invoice must not win by creation order alone",
-            )
         self.assertIsNone(
             match,
             "with two candidate invoices and nothing to choose between them, this "

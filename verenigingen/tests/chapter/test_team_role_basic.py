@@ -35,10 +35,9 @@ class TestTeamRoleBasic(EnhancedTestCase):
         for role_name in required_roles:
             exists = frappe.db.exists("Team Role", role_name)
             self.assertTrue(exists, f"Team Role '{role_name}' should exist")
-            
-            if exists:
-                role = frappe.get_doc("Team Role", role_name)
-                self.assertEqual(role.is_active, 1, f"{role_name} should be active")
+
+            role = frappe.get_doc("Team Role", role_name)
+            self.assertEqual(role.is_active, 1, f"{role_name} should be active")
         
         print("✅ Team Role fixtures exist and are active")
     

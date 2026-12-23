@@ -477,6 +477,10 @@ def cleanup_orphaned_schedules(
                         )
                         schedule_result["action"] = "deleted"
                         results["cleaned_up"] += 1
+                    except NON_RESUMABLE_DB_ERRORS:
+                        # #4598 (maintainer, 2026-12-22): this loop commits once, at the end, so a 1213/1205
+                        # has already thrown away the earlier items. Abort the run, do not report them as done.
+                        raise
                     except Exception as e:
                         schedule_result["action"] = "delete_failed"
                         schedule_result["error"] = str(e)
@@ -498,6 +502,10 @@ def cleanup_orphaned_schedules(
 
                 processed += 1
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4598 (maintainer, 2026-12-22): this loop commits once, at the end, so a 1213/1205
+                # has already thrown away the earlier items. Abort the run, do not report them as done.
+                raise
             except Exception as e:
                 error_msg = f"Error processing orphaned schedule {schedule_data['name']}: {str(e)}"
                 results["errors"].append(error_msg)
@@ -520,6 +528,10 @@ def cleanup_orphaned_schedules(
             )
 
         return OperationResult.ok(results, message=results["message"])
+
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4598 (maintainer, 2026-12-22, as #3002): a lock error is not an OperationResult.fail.
+        raise
 
     except Exception as e:
         frappe.log_error(
@@ -796,6 +808,11 @@ def cleanup_orphaned_membership_data(
                     )
                     schedule_info["action"] = "deleted"
                     results["orphaned_schedules"]["cleaned"] += 1
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #4598: all-or-nothing means a lock error ends the run. A 1213 has already
+                    # rolled the server back past our savepoint, so carrying on to the next item
+                    # would delete it with nothing left to roll back to.
+                    raise
                 except Exception as e:
                     schedule_info["action"] = "delete_failed"
                     schedule_info["error"] = str(e)
@@ -886,6 +903,11 @@ def cleanup_orphaned_membership_data(
                             frappe.delete_doc("Membership", membership_data["name"], ignore_permissions=True)
                             membership_info["action"] = "deleted"
                             results["invalid_memberships"]["cleaned"] += 1
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #4598: all-or-nothing means a lock error ends the run. A 1213 has already
+                    # rolled the server back past our savepoint, so carrying on to the next item
+                    # would delete it with nothing left to roll back to.
+                    raise
                 except Exception as e:
                     membership_info["action"] = "delete_failed"
                     membership_info["error"] = str(e)
@@ -940,6 +962,11 @@ def cleanup_orphaned_membership_data(
                     frappe.db.delete("Contribution Amendment Request", {"name": amendment_data["name"]})
                     amendment_info["action"] = "deleted"
                     results["orphaned_amendments"]["cleaned"] += 1
+                except NON_RESUMABLE_DB_ERRORS:
+                    # #4598: all-or-nothing means a lock error ends the run. A 1213 has already
+                    # rolled the server back past our savepoint, so carrying on to the next item
+                    # would delete it with nothing left to roll back to.
+                    raise
                 except Exception as e:
                     amendment_info["action"] = "delete_failed"
                     amendment_info["error"] = str(e)

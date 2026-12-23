@@ -13,6 +13,7 @@ from frappe.utils import getdate
 from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import (
     get_default_cost_center,
 )
+from verenigingen.e_boekhouden.utils.consolidated.ledger_utils import _raise_ledger_fetch_failed
 from verenigingen.e_boekhouden.utils.eboekhouden_payment_naming import (
     enhance_journal_entry_fields,
     get_journal_entry_title,
@@ -1948,6 +1949,9 @@ def _get_ledger_code_from_id(ledger_id, company, debug_info):
             # #3199: a 1213/1205 is not "mapping missing"; the throw below would raise a
             # ValidationError on a transaction the server may already have rolled back.
             raise
+        except IncompleteMutationFetchError:
+            # #4483: an e-Boekhouden outage is not "mapping missing" either
+            raise
         except Exception as e:
             debug_info.append(f"Failed to create missing ledger mapping: {str(e)}")
 
@@ -2004,25 +2008,43 @@ def _fetch_and_create_missing_ledger_mapping(ledger_id, company, debug_info):
         debug_info: List to append debug messages to
 
     Returns:
-        ERPNext account name or None if not found
+        ERPNext account name, or None when the ledger does not exist (404), has no code, or has no
+        matching account.
+
+    Raises:
+        IncompleteMutationFetchError: the fetch did not complete (no session token, timeout or
+            other transport error, 5xx, 401/403, any other non-200, unreadable JSON). None for
+            those read as "not mapped" to every caller: a type 7 memorial failed one mutation
+            instead of aborting the type (#4521), and an opening balance was "skipping" the
+            ledger and submitted without it (#4483; siblings #3923, #4435).
     """
     try:
         from .eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 
-        iterator = EBoekhoudenRESTIterator()
-        session_token = iterator._get_session_token()
+        try:
+            iterator = EBoekhoudenRESTIterator()
+            session_token = iterator._get_session_token()
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            _raise_ledger_fetch_failed(ledger_id, f"error obtaining a session token: {str(e)}", debug_info, e)
 
         if not session_token:
-            debug_info.append(f"Failed to get session token for ledger {ledger_id}")
-            return None
+            _raise_ledger_fetch_failed(ledger_id, "no session token", debug_info)
 
         headers = {"Authorization": session_token, "Accept": "application/json"}
         ledger_url = f"{iterator.base_url}/v1/ledger/{ledger_id}"
 
-        response = requests.get(ledger_url, headers=headers, timeout=30)
+        try:
+            response = requests.get(ledger_url, headers=headers, timeout=30)
+        except requests.exceptions.RequestException as e:
+            _raise_ledger_fetch_failed(ledger_id, f"request failed: {str(e)}", debug_info, e)
 
         if response.status_code == 200:
-            ledger_data = response.json()
+            try:
+                ledger_data = response.json()
+            except ValueError as e:
+                _raise_ledger_fetch_failed(ledger_id, f"unreadable response: {str(e)}", debug_info, e)
             ledger_code = ledger_data.get("code")
             ledger_name = ledger_data.get("description", "")
 
@@ -2097,11 +2119,15 @@ def _fetch_and_create_missing_ledger_mapping(ledger_id, company, debug_info):
                         f"account_number, and name pattern."
                     )
 
+        elif response.status_code == 404:
+            debug_info.append(f"Ledger {ledger_id} not found in E-Boekhouden (HTTP 404)")
         else:
-            debug_info.append(f"API error fetching ledger {ledger_id}: {response.status_code}")
+            _raise_ledger_fetch_failed(ledger_id, f"HTTP {response.status_code}", debug_info)
 
     except NON_RESUMABLE_DB_ERRORS:
         raise  # #3060: None here reads as "skipping" in _build_opening_balance_je
+    except IncompleteMutationFetchError:
+        raise  # #4483
     except Exception as e:
         debug_info.append(f"Error fetching ledger {ledger_id}: {str(e)}")
 

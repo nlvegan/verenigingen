@@ -5,6 +5,7 @@ import json
 import time
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import getdate
 
@@ -16,6 +17,7 @@ from verenigingen.e_boekhouden.utils.security_helper import (
     validate_and_insert,
     validate_and_save,
 )
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -1478,7 +1480,7 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
         }
 
 
-def run_full_rest_import_job(migration_name, mutation_types=None):
+def run_full_rest_import_job(migration_name, mutation_types=None, prior_status=None):
     """Background job behind start_transaction_import (#3927).
 
     start_full_rest_import reports its outcome only in its return value, and a queued
@@ -1498,6 +1500,14 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     document and are processed (and counted) again on every run, so the counts may
     include them. imported_records is accumulated across runs, since the importer only
     counts what one run imported.
+
+    start_transaction_import writes In Progress before it enqueues this job (#4492), so the
+    status found here is no longer the one the run started from; it passes that as
+    prior_status. Every path that returns leaves a terminal status. A lock error or lost
+    connection is re-raised instead, and leaves In Progress ON PURPOSE: Frappe's execute_job
+    retries the job and the retry finishes the run. If the retries run out, In Progress stays
+    and the System Manager "Reset stuck transaction import" action (reset_transaction_import)
+    is the manual way out; there is no automatic staleness window (maintainer, 2026-12-22).
     """
     from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
         _is_connection_lost,
@@ -1508,10 +1518,11 @@ def run_full_rest_import_job(migration_name, mutation_types=None):
     # Only a Partial run imported something; a Failed one imported nothing by definition (R1).
     # imported_records is shared with Step 1 and the opening-balance import (#4495 review), so
     # after a Failed run it may hold their count, which is not this import's.
-    if (
-        frappe.db.get_value("E-Boekhouden Migration", migration_name, "transaction_import_status")
-        == "Partial"
-    ):
+    if prior_status is None:
+        prior_status = frappe.db.get_value(
+            "E-Boekhouden Migration", migration_name, "transaction_import_status"
+        )
+    if prior_status == "Partial":
         prior_imported = (
             frappe.db.get_value("E-Boekhouden Migration", migration_name, "imported_records") or 0
         )
@@ -1611,19 +1622,9 @@ def start_transaction_import(
             }
         # #4495: Step 2 is gated on its own status, so a Completed Step 1 does not block it.
         import_status = migration.transaction_import_status or "Draft"
-        if import_status == "Completed":
-            # R2 (#3927): a Completed transaction import had nothing fail; it is not re-run.
-            return {
-                "success": False,
-                "error": "The transaction import is Completed; a new migration document is needed "
-                "to import again.",
-            }
-        if import_status != "Draft" and import_status not in RERUNNABLE_STATUSES:
-            return {
-                "success": False,
-                "error": f"The transaction import is {import_status}; it must be Draft, Partial or Failed "
-                "to start again.",
-            }
+        refusal = _transaction_import_start_refusal(import_status)
+        if refusal:
+            return {"success": False, "error": refusal}
 
         # Check if REST API is configured and verify connection
         settings = frappe.get_single("E-Boekhouden Settings")
@@ -1648,36 +1649,6 @@ def start_transaction_import(
                 "error_code": "API_CONNECTION_FAILED",
             }
 
-        # Configure migration for transaction import
-        migration.db_set(
-            {
-                "migrate_accounts": 0,  # Skip accounts
-                "migrate_cost_centers": 0,  # Skip cost centers
-                "migrate_customers": 1,  # Import any new customers found
-                "migrate_suppliers": 1,  # Import any new suppliers found
-                "migrate_transactions": 1,  # Import transactions
-            }
-        )
-
-        # Set date range based on import type
-        # Only set default dates if user hasn't already specified custom dates
-        if import_type == "recent":
-            # Import last 90 days of transactions (unless custom dates are set)
-            from frappe.utils import add_days, today
-
-            # Check if user has set custom dates
-            if not migration.date_from or not migration.date_to:
-                migration.db_set({"date_from": add_days(today(), -90), "date_to": today()})
-                message = "Recent transactions import started (last 90 days) via REST API"
-            else:
-                # User has set custom dates, respect them
-                message = f"Transaction import started for custom date range ({migration.date_from} to {migration.date_to}) via REST API"
-        else:
-            # Full import - dates should already be set or will use full range
-            message = "Full transaction import started via REST API"
-
-        frappe.db.commit()
-
         # Parse mutation_types if it's a string (from JSON)
         if mutation_types and isinstance(mutation_types, str):
             import json
@@ -1687,20 +1658,165 @@ def start_transaction_import(
             except (json.JSONDecodeError, ValueError):
                 mutation_types = None
 
-        # Always use REST API import
-        frappe.enqueue(
-            "verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration.run_full_rest_import_job",
-            migration_name=migration_name,
-            mutation_types=mutation_types,
-            queue="long",
-            timeout=7200 if import_type == "all" else 3600,  # 2 hours for full, 1 hour for recent
-        )
+        # #4492: claim the run before anything is written, so a second click (or a second
+        # caller) while the job runs is refused instead of enqueueing a second job.
+        claimed_from, refusal = _claim_transaction_import(migration_name)
+        if refusal:
+            return {"success": False, "error": refusal}
+
+        try:
+            message = _configure_transaction_import(migration, import_type)
+            frappe.db.commit()
+
+            # Always use REST API import
+            frappe.enqueue(
+                "verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration.run_full_rest_import_job",
+                migration_name=migration_name,
+                mutation_types=mutation_types,
+                prior_status=claimed_from[0],
+                queue="long",
+                timeout=7200 if import_type == "all" else 3600,  # 2 hours for full, 1 hour for recent
+            )
+        except Exception:
+            # no job will run, so do not leave In Progress behind (the outer handler reports it)
+            frappe.db.rollback()
+            _release_transaction_import(migration_name, claimed_from)
+            raise
 
         return {"success": True, "message": message}
 
     except Exception as e:
         frappe.log_error(f"Error starting transaction import: {str(e)}")
         return {"success": False, "error": str(e)}
+
+
+def _configure_transaction_import(migration, import_type):
+    """Switch the migration to a transactions-only run; returns the message for the caller."""
+    migration.db_set(
+        {
+            "migrate_accounts": 0,  # Skip accounts
+            "migrate_cost_centers": 0,  # Skip cost centers
+            "migrate_customers": 1,  # Import any new customers found
+            "migrate_suppliers": 1,  # Import any new suppliers found
+            "migrate_transactions": 1,  # Import transactions
+        }
+    )
+
+    # Set date range based on import type
+    # Only set default dates if user hasn't already specified custom dates
+    if import_type == "recent":
+        # Import last 90 days of transactions (unless custom dates are set)
+        from frappe.utils import add_days, today
+
+        # Check if user has set custom dates
+        if not migration.date_from or not migration.date_to:
+            migration.db_set({"date_from": add_days(today(), -90), "date_to": today()})
+            return "Recent transactions import started (last 90 days) via REST API"
+        # User has set custom dates, respect them
+        return f"Transaction import started for custom date range ({migration.date_from} to {migration.date_to}) via REST API"
+    # Full import - dates should already be set or will use full range
+    return "Full transaction import started via REST API"
+
+
+def _transaction_import_start_refusal(status):
+    """Why a transaction import in `status` may not start, or None if it may.
+
+    One predicate for the early gate in start_transaction_import and for the claim, which
+    re-applies it to the status read under the row lock (a concurrent run may have moved
+    the row since the early read).
+    """
+    if status == "Completed":
+        # R2 (#3927): a Completed transaction import had nothing fail; it is not re-run.
+        return "The transaction import is Completed; a new migration document is needed to import again."
+    if status == "In Progress":
+        return (
+            "The transaction import is already In Progress. If its job died, a System Manager can use "
+            "'Reset stuck transaction import'."
+        )
+    if status != "Draft" and status not in RERUNNABLE_STATUSES:
+        return f"The transaction import is {status}; it must be Draft, Partial or Failed to start again."
+    return None
+
+
+def _claim_transaction_import(migration_name):
+    """Mark the transaction import In Progress (#4492); returns (previous, refusal).
+
+    previous is (status, start_time) as they were, for _release_transaction_import.
+
+    refusal is None when the claim succeeded, else the reason it was refused (the status read
+    under the lock fails _transaction_import_start_refusal).
+
+    The row lock makes the check-and-write atomic: a concurrent claim waits here, then
+    sees the new status. The status is read by the locking SELECT itself, because a plain read
+    in this transaction could return the snapshot taken before the lock. The job needs the
+    previous status to count a Partial run's earlier imports.
+    """
+    rows = frappe.db.sql(
+        "SELECT transaction_import_status FROM `tabE-Boekhouden Migration` WHERE name = %s FOR UPDATE",
+        (migration_name,),
+    )
+    status = (rows[0][0] if rows else None) or "Draft"
+    refusal = _transaction_import_start_refusal(status)
+    if refusal:
+        frappe.db.commit()  # release the row lock; nothing was written
+        return None, refusal
+    start_time = frappe.db.get_value("E-Boekhouden Migration", migration_name, "start_time")
+    frappe.db.set_value(
+        "E-Boekhouden Migration",
+        migration_name,
+        {"transaction_import_status": "In Progress", "start_time": frappe.utils.now_datetime()},
+    )
+    frappe.db.commit()
+    return (status, start_time), None
+
+
+def _release_transaction_import(migration_name, previous):
+    """Put back the (status, start_time) a claim replaced, when no job will run."""
+    status, start_time = previous
+    frappe.db.set_value(
+        "E-Boekhouden Migration",
+        migration_name,
+        {"transaction_import_status": status, "start_time": start_time},
+    )
+    frappe.db.commit()
+
+
+@frappe.whitelist(methods=["POST"])
+@critical_api(operation_type=OperationType.ADMIN)
+def reset_transaction_import(migration_name: str):
+    """Admin escape for a Step-2 import stuck In Progress (#4492, maintainer ruling 2026-12-22).
+
+    A job that died (worker OOM, restart) leaves In Progress behind and nothing else resets
+    it; this sets Failed so "2. Import Transactions" can run again. System Manager only, and
+    only while the status is In Progress. There is no staleness window and no check of the
+    RQ job: the admin decides the job is dead. Resetting a job that is still running would
+    allow a second one next to it.
+    """
+    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
+        frappe.throw(_("Only System Managers can reset a transaction import."), frappe.PermissionError)
+
+    rows = frappe.db.sql(
+        "SELECT transaction_import_status FROM `tabE-Boekhouden Migration` WHERE name = %s FOR UPDATE",
+        (migration_name,),
+    )
+    if not rows or rows[0][0] != "In Progress":
+        frappe.db.commit()  # release the row lock; nothing was written
+        frappe.throw(_("The transaction import is not In Progress; there is nothing to reset."))
+
+    frappe.db.set_value(
+        "E-Boekhouden Migration",
+        migration_name,
+        {
+            "transaction_import_status": "Failed",
+            "end_time": frappe.utils.now_datetime(),
+            "current_operation": f"Reset by {frappe.session.user} while In Progress"[:140],
+        },
+    )
+    frappe.get_doc("E-Boekhouden Migration", migration_name).add_comment(
+        "Info", _("Stuck transaction import reset to Failed by {0}.").format(frappe.session.user)
+    )
+    frappe.db.commit()
+    return {"success": True, "message": _("The transaction import was reset to Failed.")}
 
 
 @frappe.whitelist()

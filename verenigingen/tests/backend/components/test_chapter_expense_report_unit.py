@@ -499,16 +499,12 @@ class TestChapterExpenseReport(VereningingenTestCase):
         """Test error handling when expense data retrieval fails"""
         # Mock justified: ERPNext external service - error handling testing
         with patch("frappe.get_list", side_effect=Exception("Database error")):
-            # The function may either handle errors gracefully (return empty list)
-            # or propagate the exception - both are acceptable behaviors
-            try:
-                result = get_erpnext_expense_data(self.test_filters)
-                # If it handles gracefully, should return a list
-                self.assertIsInstance(result, list)
-            except Exception:
-                # Propagating the error is also acceptable behavior
-                # The test passes if either behavior is observed
-                pass
+            # Measured on develop (#4202): the error PROPAGATES; it is never swallowed into an
+            # empty list. The old try/except accepted either outcome, so its `assertIsInstance(result,
+            # list)` branch was dead and the test could not fail. Pin the real behaviour: a database
+            # failure must reach the caller instead of rendering a report that silently shows no claims.
+            with self.assertRaisesRegex(Exception, "Database error"):
+                get_erpnext_expense_data(self.test_filters)
 
 
 class TestChapterExpenseReportIntegration(VereningingenTestCase):

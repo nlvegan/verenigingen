@@ -152,10 +152,14 @@ class TestCleanupChartOfAccountsHttpMethodSecW1(EnhancedTestCase):
 
     def test_control_user_without_account_delete_is_refused_on_get(self):
         account, gle = self._seed_leaf_with_gl("04")
-        result, _refusal = self._dispatch_outcome(
+        result, refusal = self._dispatch_outcome(
             IMPL, "GET", self.plain, company=self.company, delete_all_accounts="0", force_delete="1"
         )
         self._restore_admin_session()
-        if result is not None:
-            self.assertFalse(result.get("success"), result)
+        # Either refusal is a pass: a PermissionError, or a result reporting failure. Stated as one
+        # unconditional assertion (#4202: `if result is not None:` skipped the check on a refusal).
+        self.assertTrue(
+            refusal is not None or (result is not None and not result.get("success")),
+            f"a user without Account delete must be refused on GET; got {result}",
+        )
         self._assert_intact(account, gle)

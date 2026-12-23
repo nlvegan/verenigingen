@@ -35,6 +35,7 @@ class TestPaymentHistoryLockErrors4303(EnhancedTestCase):
         )
         invoice.submit()
         self.track_doc("Sales Invoice", invoice.name)
+        self.invoice = invoice
         # Seed the child table through the real path so a wipe is observable.
         self.assertTrue(self.member.load_payment_history())
         self.member.reload()
@@ -64,12 +65,23 @@ class TestPaymentHistoryLockErrors4303(EnhancedTestCase):
                 self.assertEqual(self._persisted_rows(), self.rows_before)
 
     def test_refresh_payment_entry_propagates(self):
-        # Develop's "incremental" branch calls three Member methods that do not exist, so it always logs an
-        # AttributeError and falls through to the full refresh; that log is expected here.
-        self.expectErrorLog("Incremental payment update failed")
+        # The incremental path (#4438) reads the invoice inside its entry builder; a lock error there must
+        # reach the caller and must not start the full-refresh fallback on the broken transaction.
+        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+        pe = get_payment_entry("Sales Invoice", self.invoice.name)
+        pe.reference_no = f"PL4303-{frappe.generate_hash(length=6)}"
+        pe.reference_date = frappe.utils.today()
+        pe.save()
+        pe.submit()
+        self.track_doc("Payment Entry", pe.name)
         for code in LOCK_CODES:
             with self.subTest(code=code):
-                self._assert_lock_propagates(code, lambda: self.member.refresh_payment_entry("PE-NONE-4303"))
+                with persistent_select_fault(("build_invoice_entry",), "Sales Invoice", code) as fired:
+                    with self.assertRaises(LOCK_CODES[code]):
+                        self.member.refresh_payment_entry(pe.name)
+                self.assertTrue(fired, "fault never reached the incremental invoice read")
+                self.assertEqual(fired.after, [], "work was repeated on the broken transaction (fallback ran)")
                 self.assertEqual(self._persisted_rows(), self.rows_before)
 
     def test_refresh_member_financial_history_optimized_propagates(self):

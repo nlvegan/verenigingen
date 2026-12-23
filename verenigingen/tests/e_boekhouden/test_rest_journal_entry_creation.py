@@ -38,9 +38,12 @@ Run with:
         --module verenigingen.tests.e_boekhouden.test_rest_journal_entry_creation
 """
 
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
+import requests
 from frappe.utils import flt, getdate, nowdate
 
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
@@ -53,10 +56,29 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _resolve_journal_row_account,
     _validate_memorial_booking,
 )
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.support.non_resumable_errors import deadlock
 from verenigingen.tests.utils.clock_race import assert_written_today
+
+
+@contextmanager
+def _ledger_404_4483():
+    """e-Boekhouden answers 404 for the ledger: "does not exist", as opposed to an outage.
+
+    #4483: with no credentials the REST ledger fetcher now raises IncompleteMutationFetchError (an
+    outage) instead of returning None, so "unmapped ledger" tests stub the HTTP layer only (the
+    credentials/session-token seam and ``requests.get``); the resolvers and builders stay real.
+    """
+    with (
+        patch.object(EBoekhoudenRESTIterator, "_init_http_client"),
+        patch.object(EBoekhoudenRESTIterator, "_get_session_token", return_value="tok"),
+        patch.object(EBoekhoudenRESTIterator, "base_url", "https://api.e-boekhouden.nl", create=True),
+        patch.object(requests, "get", return_value=SimpleNamespace(status_code=404)),
+    ):
+        yield
+
 
 ABBR = "EBJC"
 COMPANY = "TEST-EB-Journal-Company"
@@ -433,7 +455,7 @@ class TestBuildMemorialBalancingEntry(_JournalClusterBase):
         rows = [{"ledgerId": EXPENSE_LEDGER, "amount": 100.0, "quantity": 1}]
         # Tightened from Exception: prod raises ValueError. A future swallow-and-
         # return-None regression must fail loudly rather than pass any exception.
-        with self.assertRaises(ValueError) as ctx:
+        with _ledger_404_4483(), self.assertRaises(ValueError) as ctx:
             _build_memorial_balancing_entry(
                 700014, rows, "999999999", 100.0, 0.0, self.company, self.cost_center, "d", debug
             )
@@ -596,7 +618,7 @@ class TestAddPaymentOffsetEntry(_JournalClusterBase):
         je = self._new_je()
         mut = {"id": 700053, "type": 3, "description": "x"}
         # Tightened from Exception: prod raises ValueError mentioning the bank account.
-        with self.assertRaises(ValueError) as ctx:
+        with _ledger_404_4483(), self.assertRaises(ValueError) as ctx:
             _add_payment_offset_entry(
                 je, mut, "999999999", self.company, self.cost_center, 0.0, 100.0, "x", []
             )
