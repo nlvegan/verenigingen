@@ -28,7 +28,7 @@ FOREIGN_CUSTOMER = "cst_notThisDonors"
 
 class TestMollieGatewayCustomerSource(EnhancedTestCase):
     def _donation_for_customer_source(self, *, own_customer=None):
-        donation = self.create_test_donation_for_customer_source(amount=15.0, mode_of_payment="Mollie", paid=0)
+        donation = self.create_test_donation(amount=15.0, mode_of_payment="Mollie", paid=0)
         if own_customer:
             frappe.db.set_value("Donation", donation.name, "mollie_customer_id", own_customer)
         return donation
