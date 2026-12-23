@@ -226,3 +226,19 @@ class TestVerenigingenSettings(EnhancedTestCase):
         self.assertEqual(
             frappe.db.get_single_value("Verenigingen Settings", "creation_user"), valid_user.name
         )
+
+    def test_deprecation_warning_names_only_fields_an_admin_should_clear(self):
+        """#4658: clearing send_chapter_assignment_notifications stops live board mails, and
+        send_termination_notifications is hidden, so the warning must name neither."""
+        settings = frappe.new_doc("Verenigingen Settings")
+        settings.send_chapter_assignment_notifications = 1
+        settings.send_termination_notifications = 1
+        settings.stuck_schedule_notification_emails = "stuck-4658@example.invalid"
+        frappe.clear_messages()
+        settings._check_deprecated_email_fields()
+        shown = " ".join(str(message) for message in frappe.get_message_log())
+        frappe.clear_messages()
+
+        self.assertIn("stuck_schedule_notification_emails", shown)  # control: the warning still works
+        self.assertNotIn("send_chapter_assignment_notifications", shown)
+        self.assertNotIn("send_termination_notifications", shown)

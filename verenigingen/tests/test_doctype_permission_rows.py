@@ -61,7 +61,8 @@ def _conditions_naming_a_missing_field(data):
     """Return (checked, offenders) for the display conditions of one DocType JSON.
 
     Reads ``doc.<name>`` in an ``eval:`` expression; any other expression is a bare fieldname, as in
-    Frappe's ``evaluate_depends_on_value``.
+    Frappe's ``evaluate_depends_on_value``. Another use of ``doc`` or ``parent`` (``doc["x"]``,
+    ``doc?.x``, ``parent.x``) is reported as an offender instead of being skipped.
     """
     known = {field.get("fieldname") for field in data["fields"]} | NON_DOCFIELD_ATTRIBUTES
     checked, offenders = 0, []
@@ -71,7 +72,12 @@ def _conditions_naming_a_missing_field(data):
             if not expression:
                 continue
             checked += 1
-            names = re.findall(r"\bdoc\.(\w+)", expression) if expression.startswith("eval:") else [expression]
+            names = [expression]
+            if expression.startswith("eval:"):
+                code = re.sub(r"'[^']*'|\"[^\"]*\"", "''", expression)  # words inside a text are not code
+                names = re.findall(r"\bdoc\.(\w+)", code)
+                if re.search(r"\b(doc|parent)\b", re.sub(r"\bdoc\.\w+", "", code)):
+                    offenders.append((field.get("fieldname"), key, f"cannot parse: {expression}"))
             offenders += [(field.get("fieldname"), key, name) for name in names if name not in known]
     return checked, offenders
 
@@ -172,10 +178,14 @@ class TestDisplayConditionsNameExistingFields(unittest.TestCase):
                 {"fieldname": "b", "mandatory_depends_on": "eval:['x'].includes(doc.gone)"},
                 {"fieldname": "c", "read_only_depends_on": "gone"},
                 {"fieldname": "d", "collapsible_depends_on": "eval:doc.gone.length"},
+                {"fieldname": "ok_text", "depends_on": "eval:doc.real == 'the parent doc'"},
+                {"fieldname": "e", "depends_on": "eval:doc['real']"},
+                {"fieldname": "f", "depends_on": "eval:doc.real && doc?.real"},
+                {"fieldname": "g", "depends_on": "eval:parent.real"},
             ]
         }
         checked, offenders = _conditions_naming_a_missing_field(data)
-        self.assertEqual(checked, 6)
+        self.assertEqual(checked, 10)
         self.assertEqual(
             offenders,
             [
@@ -183,23 +193,27 @@ class TestDisplayConditionsNameExistingFields(unittest.TestCase):
                 ("b", "mandatory_depends_on", "gone"),
                 ("c", "read_only_depends_on", "gone"),
                 ("d", "collapsible_depends_on", "gone"),
+                ("e", "depends_on", "cannot parse: eval:doc['real']"),
+                ("f", "depends_on", "cannot parse: eval:doc.real && doc?.real"),
+                ("g", "depends_on", "cannot parse: eval:parent.real"),
             ],
         )
 
-    def test_automation_section_shows_the_switches_that_code_reads_and_only_those(self):
-        """Un-hiding the section must not offer an administrator a switch that does nothing (#4658, #4027)."""
+    def test_automation_section_shows_only_the_switch_that_is_safe_to_offer(self):
+        """Un-hiding the section must not offer an administrator a dead or harmful switch (#4658, #4027)."""
         fields = _shipped_doctype_json("Verenigingen Settings")["fields"]
         by_name = {field["fieldname"]: field for field in fields}
-        self.assertNotIn("depends_on", by_name["automation_section"])
-        for fieldname in ("send_chapter_assignment_notifications", "enable_email_group_sync"):
+        for fieldname in ("automation_section", "send_chapter_assignment_notifications"):
+            self.assertNotIn("depends_on", by_name[fieldname])
             self.assertFalse(by_name[fieldname].get("hidden"), fieldname)
-        for fieldname in (
-            "auto_cancel_sepa_mandates",
-            "auto_end_board_positions",
-            "send_termination_notifications",
-            "enable_email_analytics",
-        ):
-            self.assertEqual(by_name[fieldname].get("hidden"), 1, fieldname)
+        for fieldname, reason in {
+            "auto_cancel_sepa_mandates": "no code reads it",
+            "auto_end_board_positions": "no code reads it",
+            "send_termination_notifications": "no code acts on it",
+            "enable_email_analytics": "no code reads it",
+            "enable_email_group_sync": "the sync deletes and re-adds rows, which clears an unsubscribe",
+        }.items():
+            self.assertEqual(by_name[fieldname].get("hidden"), 1, f"{fieldname}: {reason}")
 
 
 if __name__ == "__main__":
