@@ -2740,10 +2740,8 @@ def has_application_permission(doc, user=None, ptype=None):
 
 
 # Contact scope ------------------------------------------------------------------------------
-# Self-service and board profiles carry roles that reach Contact (a user-type `select` grant, and
-# the board role's own read row). Holding one of those roles does not make every Contact theirs:
-# such a user sees their own Contact only. Users who hold any role below keep the access they
-# have always had, and so does everyone who holds neither of the two scoped roles.
+# Users who hold one of the two scoped roles list and read their own Contact, plus Contacts
+# linked to Members they may already read; everyone else keeps the access they have always had.
 _CONTACT_SCOPED_ROLES = frozenset({"Employee Self Service", Roles.CHAPTER_BOARD_MEMBER})
 _CONTACT_FULL_ACCESS_ROLES = Roles.ADMIN_ROLES | frozenset(
     {
@@ -2765,21 +2763,35 @@ def _contact_access_is_own_only(user):
 
 
 def get_contact_permission_query(user):
-    """List scope for Contact: unchanged for everyone except users limited to their own Contact."""
+    """List scope for Contact: unchanged for everyone except users limited to their own Contact.
+
+    A limited user lists (a) the Contact whose ``user`` is theirs and (b) a Contact linked by a
+    Dynamic Link row to a Member that the app's own Member list rule shows them. Neither leg
+    follows a field the caller can edit on their own records: ``Contact.user`` and the link rows
+    can only be written by someone who may write that Contact."""
     if not user:
         user = frappe.session.user
     if not _contact_access_is_own_only(user):
         return ""
-    escaped_user = frappe.db.escape(user)
-    return (
-        f"(`tabContact`.`user` = {escaped_user} OR `tabContact`.`name` IN "
-        f"(SELECT `contact` FROM `tabMember` WHERE `user` = {escaped_user} "
-        "AND IFNULL(`contact`, '') != ''))"
-    )
+    conditions = [f"`tabContact`.`user` = {frappe.db.escape(user)}"]
+    member_scope = get_member_permission_query(user)
+    if member_scope:
+        conditions.append(
+            "`tabContact`.`name` IN (SELECT dl.`parent` FROM `tabDynamic Link` dl "
+            "WHERE dl.`parenttype` = 'Contact' AND dl.`link_doctype` = 'Member' "
+            f"AND dl.`link_name` IN (SELECT `tabMember`.`name` FROM `tabMember` WHERE {member_scope}))"
+        )
+    return "(" + " OR ".join(conditions) + ")"
+
+
+_CONTACT_LINKED_READ_PTYPES = ("read", "select", "report")
 
 
 def has_contact_permission(doc, user=None, ptype=None):
-    """Document scope for Contact; agrees with get_contact_permission_query. It can only refuse."""
+    """Document scope for Contact; agrees with get_contact_permission_query. It can only refuse.
+
+    Own Contact (``user`` is the caller): every right the DocPerm gives. A Contact linked to a
+    Member the caller may read under the Member rules: read only. Anything else: refused."""
     if not user:
         user = frappe.session.user
     if not _contact_access_is_own_only(user):
@@ -2788,4 +2800,17 @@ def has_contact_permission(doc, user=None, ptype=None):
         return True  # nothing stored yet: the doctype's own create rule decides
     if doc.get("user") == user:
         return True
-    return bool(frappe.db.exists("Member", {"user": user, "contact": doc.name}))
+    if ptype not in _CONTACT_LINKED_READ_PTYPES:
+        return False
+    return any(
+        frappe.has_permission("Member", "read", doc=member, user=user)
+        for member in _members_linked_to_contact(doc.name)
+    )
+
+
+def _members_linked_to_contact(contact_name):
+    return frappe.get_all(
+        "Dynamic Link",
+        filters={"parenttype": "Contact", "parent": contact_name, "link_doctype": "Member"},
+        pluck="link_name",
+    )

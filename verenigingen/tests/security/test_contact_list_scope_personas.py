@@ -1,23 +1,24 @@
 # -*- coding: utf-8 -*-
 """Contact records are listed and read only by people entitled to them.
 
-A user provisioned as a volunteer, team lead or chapter board member carries the HR
-self-service role, and that role grants ``select`` on Contact at user-type level. Those
-personas may see their OWN Contact; every other Contact is for staff only. The check is run
-through each route a browser or API client can use, because Frappe consults the Contact
-``permission_query_conditions`` / ``has_permission`` hooks differently per route.
+Volunteer, team-lead and chapter-board users see their OWN Contact (the one whose ``user`` is
+theirs) and may READ a Contact linked to a Member they may already read under the Member rules;
+every other Contact is for staff. The check runs through each route a client can use, because
+Frappe consults the Contact ``permission_query_conditions`` / ``has_permission`` hooks
+differently per route.
 
 Personas are built by the app's own provisioning (``sync_user_role_profile``, a real board
-seat, a real Team save); no role is assigned by hand. Probe shortcut, stated up front: the
-Contact rows are inserted directly and linked with ``Member.contact`` / ``Contact.user``
-(the app's account-creation path does the same two writes), so the test controls the exact
-rows. Every route is filtered/searched by a per-run token so only rows built here are counted.
+seat, a real Team save). Probe shortcut, stated up front: the Contact rows are inserted directly
+(with ``Contact.user``, and for the linked cases a Dynamic Link row to a Member), so the test
+controls the exact rows. Every route is filtered/searched by a per-run token so only rows built
+here are counted.
 """
 
 import json
 
 import frappe
 import frappe.client
+import frappe.desk.form.load
 import frappe.desk.reportview
 import frappe.desk.search
 
@@ -32,14 +33,46 @@ class TestContactListScopePersonas(EnhancedTestCase):
         self.foreign_contact = self._contact("Foreign")
         self.chapter = self.create_test_chapter()
 
-        self.plain = self._persona("plain", volunteer=False)
-        self.volunteer = self._persona("volunteer")
-        self.lead = self._team_lead_persona()
+
+    # Personas and chapter targets are built on first use: each one is a user, a member, a
+    # volunteer and a role-profile sync, and most tests need only some of them.
+    _LAZY_PERSONAS = ("plain", "volunteer", "lead", "board", "staff")
+    _LAZY_TARGETS = (
+        "other_chapter", "in_chapter", "in_volunteer", "in_contact",
+        "out_chapter", "out_volunteer", "out_contact", "volunteer_card",
+    )
+
+    def __getattr__(self, name):
+        if name in self._LAZY_PERSONAS:
+            builders = {
+                "plain": lambda: self._persona("plain", volunteer=False),
+                "volunteer": lambda: self._persona("volunteer"),
+                "lead": self._team_lead_persona,
+                "board": self._board_persona,
+                "staff": self._staff_persona,
+            }
+            value = self._built_as_administrator(builders[name])
+            setattr(self, name, value)
+            return value
+        if name in self._LAZY_TARGETS:
+            self._built_as_administrator(self._build_chapter_targets)
+            return self.__dict__[name]
+        raise AttributeError(name)
+
+    def _built_as_administrator(self, build):
+        """A lazy build can be triggered inside an `as_user` block; fixtures are made as admin."""
+        caller = frappe.session.user
+        frappe.set_user("Administrator")
+        try:
+            return build()
+        finally:
+            frappe.set_user(caller)
+
+    def _board_persona(self):
         seat = self.create_test_board_member(
             self.chapter.name, permissions_level="Basic", role_name=f"Test CL Seat {self.uid[:6]}"
         )
-        self.board = self._persona_from_seat(seat)
-        self.staff = self._staff_persona()
+        return self._persona_from_seat(seat)
 
     # ------------------------------------------------------------------ builders
 
@@ -60,6 +93,35 @@ class TestContactListScopePersonas(EnhancedTestCase):
         contact = self._contact(label, user=email)
         frappe.db.set_value("Member", member.name, "contact", contact, update_modified=False)
         return contact
+
+    def _contact_linked_to_member(self, label, member_name):
+        doc = frappe.get_doc(
+            {
+                "doctype": "Contact",
+                "first_name": f"{self.token}{label}",
+                "email_ids": [{"email_id": f"{label.lower()}.{self.uid}@example.com", "is_primary": 1}],
+                "links": [{"link_doctype": "Member", "link_name": member_name}],
+            }
+        )
+        doc.insert()
+        self.factory.track_document("Contact", doc.name, priority=2)
+        return doc.name
+
+    def _build_chapter_targets(self):
+        """A member (with a Volunteer record and a linked Contact) in the board persona's
+        chapter, and one in another chapter."""
+        self.other_chapter = self.create_test_chapter()
+        self.in_chapter = self.create_test_member(first_name="InCh", last_name=f"Cl{self.uid}")
+        self.in_chapter.db_set("status", "Active")
+        self.add_member_to_test_chapter(self.in_chapter.name, self.chapter.name)
+        self.in_volunteer = self.create_test_volunteer(member_name=self.in_chapter.name)
+        self.in_contact = self._contact_linked_to_member("InChapterCard", self.in_chapter.name)
+        self.out_chapter = self.create_test_member(first_name="OutCh", last_name=f"Cl{self.uid}")
+        self.out_chapter.db_set("status", "Active")
+        self.add_member_to_test_chapter(self.out_chapter.name, self.other_chapter.name)
+        self.out_volunteer = self.create_test_volunteer(member_name=self.out_chapter.name)
+        self.out_contact = self._contact_linked_to_member("OutChapterCard", self.out_chapter.name)
+        self.volunteer_card = self._contact_linked_to_member("VolunteerOwnCard", self.volunteer.member)
 
     def _new_user(self, label):
         email = f"cl-{label}-{self.uid}0@example.com"
@@ -168,9 +230,6 @@ class TestContactListScopePersonas(EnhancedTestCase):
             "client.get_list": lambda: frappe.client.get_list(
                 "Contact", filters={"first_name": ["like", tok]}, fields=fields, limit_page_length=0
             ),
-            "client.get_value": lambda: frappe.client.get_value(
-                "Contact", "email_id", {"first_name": ["like", tok]}
-            ),
             "reportview": reportview,
             "search_link": lambda: frappe.desk.search.search_link("Contact", self.token, page_length=100),
         }
@@ -183,8 +242,6 @@ class TestContactListScopePersonas(EnhancedTestCase):
                 raw = self._routes()[route]()
             except frappe.PermissionError:
                 return set()
-        if route == "client.get_value":
-            return {"<value>"} if raw else set()
         if route == "reportview":
             return set(raw)
         key = "value" if route == "search_link" else "name"
@@ -198,7 +255,7 @@ class TestContactListScopePersonas(EnhancedTestCase):
     # ------------------------------------------------------------------ tests
 
     def test_personas_carry_the_self_service_grant(self):
-        """Control for the whole module: the vulnerable personas really hold the role, the plain
+        """Control for the whole module: the scoped personas really hold the role, the plain
         member and staff do not take that path."""
         for persona in (self.volunteer, self.lead, self.board):
             self.assertIn("Employee Self Service", frappe.get_roles(persona.user), persona.user)
@@ -252,11 +309,12 @@ class TestContactListScopePersonas(EnhancedTestCase):
         self.assertFalse(self._doc_read_allowed(email, self.foreign_contact))
 
     def test_staff_still_sees_every_contact_on_every_route(self):
+        staff_user, volunteer_contact = self.staff.user, self.volunteer.own_contact
         for route in ("get_list", "client.get_list", "reportview", "search_link"):
             with self.subTest(route=route):
-                seen = self._names_seen(self.staff.user, route)
+                seen = self._names_seen(staff_user, route)
                 self.assertIn(self.foreign_contact, seen)
-                self.assertIn(self.volunteer.own_contact, seen)
+                self.assertIn(volunteer_contact, seen)
         self.assertTrue(self._doc_read_allowed(self.staff.user, self.foreign_contact))
 
     def test_administrator_still_sees_every_contact(self):
@@ -270,3 +328,161 @@ class TestContactListScopePersonas(EnhancedTestCase):
             with self.subTest(route=route):
                 seen = self._names_seen(self.plain.user, route)
                 self.assertNotIn(self.foreign_contact, seen)
+
+    # ------------------------------------------------------------------ rewriting Member.contact
+
+    def _save_member_contact_as(self, persona, contact):
+        """The caller points the `contact` field of their OWN Member at `contact`, as a real save."""
+        with self.as_user(persona.user):
+            member = frappe.get_doc("Member", persona.member)
+            member.contact = contact
+            member.save()
+
+    def test_pointing_own_member_at_a_foreign_contact_does_not_widen_scope(self):
+        for label in ("volunteer", "lead", "board"):
+            persona = getattr(self, label)
+            with self.subTest(persona=label):
+                self._save_member_contact_as(persona, self.foreign_contact)
+                self.assertEqual(frappe.db.get_value("Member", persona.member, "contact"), self.foreign_contact)
+                for route in ("get_list", "client.get_list", "reportview", "search_link"):
+                    self.assertNotIn(self.foreign_contact, self._names_seen(persona.user, route), route)
+                self.assertFalse(self._doc_read_allowed(persona.user, self.foreign_contact))
+                with self.as_user(persona.user):
+                    with self.assertRaises(frappe.PermissionError):
+                        frappe.client.get("Contact", self.foreign_contact)
+                    with self.assertRaises(frappe.PermissionError):
+                        frappe.get_doc("Contact", self.foreign_contact).save()
+                self.assertIn(persona.own_contact, self._names_seen(persona.user, "get_list"))
+
+    # ------------------------------------------------------------------ other ways to widen scope
+
+    def test_a_scoped_user_cannot_take_over_or_create_a_contact(self):
+        for label in ("volunteer", "lead", "board"):
+            persona = getattr(self, label)
+            with self.subTest(persona=label):
+                with self.as_user(persona.user):
+                    foreign = frappe.get_doc("Contact", self.foreign_contact)
+                    foreign.user = persona.user
+                    with self.assertRaises(frappe.PermissionError):
+                        foreign.save()
+                    foreign = frappe.get_doc("Contact", self.foreign_contact)
+                    foreign.append("links", {"link_doctype": "Member", "link_name": persona.member})
+                    with self.assertRaises(frappe.PermissionError):
+                        foreign.save()
+                    claim = frappe.get_doc(
+                        {
+                            "doctype": "Contact",
+                            "first_name": f"{self.token}Claim{label}",
+                            "user": persona.user,
+                            "email_ids": [{"email_id": f"foreign.{self.uid}@example.com", "is_primary": 1}],
+                        }
+                    )
+                    with self.assertRaises(frappe.PermissionError):
+                        claim.insert()
+                self.assertNotIn(self.foreign_contact, self._names_seen(persona.user, "get_list"))
+                self.assertEqual(frappe.db.get_value("Contact", self.foreign_contact, "user"), None)
+
+    def test_linking_own_contact_to_an_unreadable_member_exposes_nothing_else(self):
+        """The board persona may write its own Contact. A link row to a Member of another chapter
+        does not make that member's Contact readable."""
+        with self.as_user(self.board.user):
+            own = frappe.get_doc("Contact", self.board.own_contact)
+            own.append("links", {"link_doctype": "Member", "link_name": self.out_chapter.name})
+            own.save()
+        seen = self._names_seen(self.board.user, "get_list")
+        self.assertNotIn(self.out_contact, seen)
+        self.assertIn(self.in_contact, seen)  # control: the in-chapter card is still listed
+
+    # ------------------------------------------------------------------ Contacts of readable members
+
+    def _volunteer_form_cards(self, user, volunteer):
+        with self.as_user(user):
+            frappe.clear_cache(user=user)
+            frappe.desk.form.load.getdoc("Volunteer", volunteer)
+            onload = frappe.response.docs[0].get("__onload") or {}
+            return {row["name"] for row in onload.get("contact_list") or []}
+
+    def test_board_member_sees_the_contact_card_of_a_chapter_members_volunteer_form(self):
+        self.assertIn(self.in_contact, self._volunteer_form_cards(self.board.user, self.in_volunteer.name))
+
+    def test_board_member_gets_no_card_for_another_chapters_member(self):
+        with self.as_user(self.board.user):
+            self.assertEqual(
+                {row["name"] for row in frappe.get_list(
+                    "Contact",
+                    filters=[["Dynamic Link", "link_doctype", "=", "Member"],
+                             ["Dynamic Link", "link_name", "=", self.out_chapter.name],
+                             ["Dynamic Link", "parenttype", "=", "Contact"]],
+                    fields=["name"])},
+                set(),
+            )
+        for route in ("get_list", "client.get_list", "reportview", "search_link"):
+            with self.subTest(route=route):
+                self.assertNotIn(self.out_contact, self._names_seen(self.board.user, route))
+        self.assertFalse(self._doc_read_allowed(self.board.user, self.out_contact))
+
+    def test_linked_contact_routes_agree_with_the_form_and_stay_read_only(self):
+        for route in ("get_list", "client.get_list", "reportview", "search_link"):
+            with self.subTest(route=route):
+                self.assertIn(self.in_contact, self._names_seen(self.board.user, route))
+        self.assertTrue(self._doc_read_allowed(self.board.user, self.in_contact))
+        with self.as_user(self.board.user):
+            self.assertEqual(frappe.client.get("Contact", self.in_contact)["name"], self.in_contact)
+            self.assertFalse(frappe.has_permission("Contact", "write", doc=self.in_contact))
+            doc = frappe.get_doc("Contact", self.in_contact)
+            doc.middle_name = "Edited"
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+
+    def test_volunteer_and_lead_get_what_the_member_rules_give_them(self):
+        """A select-only user lists the Contacts linked to their own Member and to no other."""
+        for label in ("volunteer", "lead"):
+            persona = getattr(self, label)
+            with self.subTest(persona=label):
+                self.assertNotIn(self.in_contact, self._names_seen(persona.user, "get_list"))
+                self.assertNotIn(self.out_contact, self._names_seen(persona.user, "get_list"))
+        self.assertIn(self.volunteer_card, self._names_seen(self.volunteer.user, "get_list"))
+        self.assertNotIn(self.volunteer_card, self._names_seen(self.lead.user, "get_list"))
+
+    # ------------------------------------------------------------------ get_value and refusals
+
+    def test_get_value_returns_only_a_readable_contacts_email(self):
+        for label in ("volunteer", "lead", "board"):
+            persona = getattr(self, label)
+            with self.subTest(persona=label):
+                with self.as_user(persona.user):
+                    frappe.clear_cache(user=persona.user)
+                    foreign = frappe.client.get_value("Contact", "email_id", {"name": self.foreign_contact})
+                    own = frappe.client.get_value("Contact", "email_id", {"name": persona.own_contact})
+                self.assertFalse(foreign and foreign.get("email_id"))
+                self.assertTrue(own and own.get("email_id"))
+
+    def _refusal_shape(self, user, call, name):
+        errors_before = frappe.db.count("Error Log")
+        with self.as_user(user):
+            frappe.clear_cache(user=user)
+            logged_before = len(frappe.local.message_log)
+            try:
+                call(name)
+            except Exception as exc:
+                shape = (type(exc).__name__, str(exc), list(frappe.local.message_log[logged_before:]))
+            else:
+                shape = ("returned", None, None)
+        return shape + (frappe.db.count("Error Log") - errors_before,)
+
+    def test_forbidden_contact_is_refused_without_data_or_error_log_rows(self):
+        """The forbidden id raises PermissionError, returns nothing and writes no Error Log row.
+        Probe note: the unknown id raises DoesNotExistError on the same routes (Frappe's own
+        get_doc behaviour for every doctype); that difference is not changed here."""
+        calls = {
+            "client.get": lambda n: frappe.client.get("Contact", n),
+            "getdoc": lambda n: frappe.desk.form.load.getdoc("Contact", n),
+        }
+        for label in ("volunteer", "board"):
+            persona = getattr(self, label)
+            for name, call in calls.items():
+                with self.subTest(persona=label, call=name):
+                    kind, message, log, errors = self._refusal_shape(persona.user, call, self.foreign_contact)
+                    self.assertEqual(kind, "PermissionError")
+                    self.assertNotIn(self.token, message + repr(log))
+                    self.assertEqual(errors, 0)
