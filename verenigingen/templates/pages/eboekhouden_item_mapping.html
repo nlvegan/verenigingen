@@ -309,8 +309,10 @@ frappe.ready(function() {
                                 message: 'All mappings created successfully!',
                                 indicator: 'green'
                             });
-                            pendingMappings = {};
-                            saveButton.hide();
+                            // A choice made while saving is still pending
+                            if (!Object.keys(pendingMappings).length) {
+                                saveButton.hide();
+                            }
                         }
                         saveButton.prop('disabled', false);
                         $('#progress-section').hide();

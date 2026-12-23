@@ -125,7 +125,7 @@ function openItemMappingPage(codes) {
 	document.body.innerHTML = PAGE.match(/<div class="container">[\s\S]*?(?=<style>)/)[0];
 
 	const screen = { alerts: [], messages: [] };
-	const server = { mapped: new Set() };
+	const server = { mapped: new Set(), reloadFails: false };
 	const creates = [];
 	const respond = (opts, { status, body }) => {
 		if (body._server_messages) screen.messages.push({ message: 'server message' });
@@ -141,6 +141,8 @@ function openItemMappingPage(codes) {
 		call: (opts) => {
 			if (opts.method === `${TOOL}.create_mapping`) {
 				creates.push(opts);
+			} else if (opts.method === `${TOOL}.get_unmapped_accounts` && server.reloadFails) {
+				respond(opts, malformed());
 			} else if (opts.method === `${TOOL}.get_unmapped_accounts`) {
 				const accounts = codes
 					.filter((code) => !server.mapped.has(code))
@@ -269,6 +271,36 @@ describe('Save All on the e-Boekhouden item-mapping page (#4660)', () => {
 		page.save();
 
 		expect(page.creates.slice(2).map((c) => c.args.account_code)).toEqual(['8001']);
+	});
+
+	test('a stored row is not sent again when the reload fails', () => {
+		const page = openItemMappingPage(['8000', '8001']);
+		page.server.reloadFails = true;
+		page.save();
+		page.answer(0, created(0));
+		page.answer(1, declined('no'));
+		page.save();
+
+		expect(page.creates.slice(2).map((c) => c.args.account_code)).toEqual(['8001']);
+	});
+
+	test.each([
+		['works', false],
+		['fails', true]
+	])('a choice made during a successful save stays pending when the reload %s', (_label, reloadFails) => {
+		const page = openItemMappingPage(['8000', '8001', '8002']);
+		page.choose('8002', '.item-select', '');
+		page.server.reloadFails = reloadFails;
+		page.save();
+		expect(page.creates).toHaveLength(2);
+		page.choose('8002', '.item-select', 'ITEM-B');
+		page.answer(0, created(0));
+		page.answer(1, created(1));
+
+		expect(page.greens()).toEqual(['All mappings created successfully!']);
+		expect(page.visible('save-all')).toBe(true);
+		page.save();
+		expect(page.creates.slice(2).map((c) => [c.args.account_code, c.args.item_code])).toEqual([['8002', 'ITEM-B']]);
 	});
 
 	test('a second click while saving does not send the rows again', () => {
