@@ -143,7 +143,6 @@ verenigingen/verenigingen_payments/utils/batch_performance_optimizer.py::clear_b
 verenigingen/verenigingen_payments/utils/mt940_enhanced_fields.py::get_field_creation_status::high_security_api(ADMIN)
 verenigingen/verenigingen_payments/utils/sepa_alerting_system.py::check_security_integration::high_security_api(ADMIN)
 verenigingen/verenigingen_payments/utils/sepa_alerting_system.py::toggle_security_integration::high_security_api(ADMIN)
-verenigingen/verenigingen_payments/utils/sepa_config_manager.py::clear_sepa_config_cache::high_security_api(ADMIN)
 verenigingen/verenigingen_payments/utils/sepa_config_manager.py::validate_sepa_configuration::high_security_api(ADMIN)
 verenigingen/verenigingen_payments/utils/sepa_error_handler.py::reset_sepa_circuit_breaker::high_security_api(ADMIN)
 verenigingen/verenigingen_payments/utils/sepa_mandate_service.py::clear_sepa_mandate_cache::high_security_api(ADMIN)

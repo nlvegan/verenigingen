@@ -6,7 +6,7 @@ and returned False. ``bulk_update_payment_history`` then set ``wrote_for_member`
 A 1213 has already rolled the whole transaction back, so that commit sealed a discarded unit
 of work; ``_save_with_retry`` made it worse by RETRYING a 1213 in place (savepoints are gone).
 
-Fault injection is BELOW every swallowing layer: at the ``for_update`` ``get_value`` (the
+Fault injection is BELOW every swallowing layer: at the driver, on the ``FOR UPDATE`` reload (the
 lock), at ``Document.update_child_table`` (the write) and in the entry builder -- never at
 ``add_or_update_entry`` itself, which is the layer under test.
 """
@@ -15,10 +15,12 @@ import traceback
 from unittest.mock import MagicMock, patch
 
 import frappe
+import MySQLdb
 
 from verenigingen.services.billing.bulk_invoice_generation_service import (
     get_bulk_invoice_generation_service,
 )
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.member_financial_history_manager import MemberFinancialHistoryManager
 
@@ -34,20 +36,19 @@ class TestHistoryManagerLockErrors4101(EnhancedTestCase):
         self.entry_4101 = {"invoice": "INV-4101-NEW"}
 
     def _lock_raising_4101(self, error):
-        """Raise ``error`` from the manager's FOR UPDATE read only; every other get_value is real."""
-        real = frappe.db.get_value
-        calls = []
+        """Raise ``error`` from the manager's locking read (the ``FOR UPDATE`` reload of #4597) only.
 
-        def get_value(*args, **kwargs):
-            if kwargs.get("for_update"):
-                calls.append(args)
-                raise error("injected at the history row lock (#4101)")
-            return real(*args, **kwargs)
-
-        # A real 1213 needs two connections locking in crossing order, not deterministic here.
-        # Mock justified: fault injection at the FOR UPDATE read, every other get_value calls through
-        patcher = patch.object(frappe.db, "get_value", side_effect=get_value)
-        return patcher, calls
+        Injected at the MariaDB driver by the shared fixture, below every layer under test; since
+        #4597 the lock is the reload's own ``SELECT ... FOR UPDATE``, no longer a ``get_value``.
+        Yields the ``Firings`` list."""
+        code = {frappe.QueryDeadlockError: 1213, frappe.QueryTimeoutError: 1205}.get(error, 1064)
+        return driver_fault(
+            code,
+            frames=("_lock_and_reload",),
+            match="`tabMember`",
+            predicate=lambda text, args: "FOR UPDATE" in text,
+            error_class=None if code != 1064 else MySQLdb.ProgrammingError,
+        )
 
     def _raised_through_manager_4101(self, error, call):
         """Run ``call`` expecting ``error``; return it with its traceback intact.
@@ -70,8 +71,7 @@ class TestHistoryManagerLockErrors4101(EnhancedTestCase):
     def test_lock_error_propagates_from_add_or_update_entry(self):
         for error in LOCK_ERRORS_4101:
             with self.subTest(error=error.__name__):
-                patcher, calls = self._lock_raising_4101(error)
-                with patcher:
+                with self._lock_raising_4101(error) as calls:
                     self._raised_through_manager_4101(
                         error,
                         lambda: self.manager.add_or_update_entry(
@@ -83,8 +83,7 @@ class TestHistoryManagerLockErrors4101(EnhancedTestCase):
     def test_ordinary_error_at_the_lock_is_still_false(self):
         """CONTROL: the same injection with a non-DB error keeps the logged-and-False contract."""
         self.expectErrorLog("Financial History Update Error")
-        patcher, calls = self._lock_raising_4101(frappe.ValidationError)
-        with patcher:
+        with self._lock_raising_4101(frappe.ValidationError) as calls:
             self.assertIs(
                 self.manager.add_or_update_entry("INV-4101-NEW", lambda: self.entry_4101, "invoice"), False
             )
@@ -132,6 +131,7 @@ class TestHistoryManagerLockErrors4101(EnhancedTestCase):
                 with self.subTest(error=error.__name__, method=name):
                     self.member.set("payment_history", [])
                     self.member.append("payment_history", {"invoice": "INV-4101-OLD"})
+                    self.member.update_child_table("payment_history")  # the manager re-reads the row (#4597)
                     args = ("INV-4101-OLD",) + (({"invoice": "INV-4101-OLD"},) if name == "update_entry_field" else ())
                     with patch.object(
                         self.member, "update_child_table", side_effect=error("injected at the write (#4101)")
@@ -146,6 +146,7 @@ class TestHistoryManagerLockErrors4101(EnhancedTestCase):
                 self.expectErrorLog()
                 self.member.set("payment_history", [])
                 self.member.append("payment_history", {"invoice": "INV-4101-OLD"})
+                self.member.update_child_table("payment_history")  # the manager re-reads the row (#4597)
                 args = ("INV-4101-OLD",) + (({"invoice": "INV-4101-OLD"},) if name == "update_entry_field" else ())
                 with patch.object(
                     self.member, "update_child_table", side_effect=frappe.ValidationError("ordinary")
@@ -157,9 +158,10 @@ class TestHistoryManagerLockErrors4101(EnhancedTestCase):
         service = get_bulk_invoice_generation_service()
         for error in LOCK_ERRORS_4101:
             with self.subTest(error=error.__name__):
-                patcher, calls = self._lock_raising_4101(error)
                 commit = MagicMock()
-                with patcher, patch.object(frappe.db, "commit", commit), self.assertRaises(error):
+                with self._lock_raising_4101(error) as calls, patch.object(
+                    frappe.db, "commit", commit
+                ), self.assertRaises(error):
                     service.bulk_update_payment_history(
                         {self.member.name}, [{"member_id": self.member.name, "invoice": "INV-4101-NEW"}]
                     )

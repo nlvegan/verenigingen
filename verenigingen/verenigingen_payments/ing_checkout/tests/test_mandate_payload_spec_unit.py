@@ -120,10 +120,22 @@ class TestMandatePayloadSpec(FrappeTestCase):
         self.assertEqual(self._build()["customer"]["ipAddress"], "203.0.113.7")
 
     def test_forged_leftmost_xff_is_not_sent_as_request_ip(self):
-        """Control: Frappe's request_ip is the forged leftmost XFF; the payload must not use it."""
+        """The payload carries the trusted client IP, never the forged leftmost XFF.
+
+        Version-independent (#4669): older frappe set ``request_ip`` to the forged leftmost
+        entry, frappe 16.68 (a3a4100730) resolves it from the right. So the control no
+        longer pins ``request_ip``; it pins that the forged value really is on the request
+        (a payload that used the raw leftmost header would then send it) and that the
+        payload is exactly the app's trusted ``get_client_ip()``.
+        """
+        from verenigingen.utils.security.client_ip import get_client_ip
+
         self._bind_mandate_payload_request("127.0.0.1", "198.51.100.9, 203.0.113.7")
-        self.assertEqual(frappe.local.request_ip, "198.51.100.9")  # the untrusted value exists
-        self.assertEqual(self._build()["customer"]["ipAddress"], "203.0.113.7")
+        self.assertEqual(frappe.local.request.headers["X-Forwarded-For"].split(",")[0].strip(), "198.51.100.9")
+        sent = self._build()["customer"]["ipAddress"]
+        self.assertEqual(sent, get_client_ip())
+        self.assertEqual(sent, "203.0.113.7")
+        self.assertNotEqual(sent, "198.51.100.9")
 
     def test_serviceid_and_uppercase_default(self):
         payload = self._build()
