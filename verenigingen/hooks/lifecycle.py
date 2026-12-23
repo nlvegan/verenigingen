@@ -44,6 +44,12 @@ after_sync = [
     "verenigingen.setup.ensure_default_membership_types",
 ]
 
+# Run when the setup wizard finishes. On a fresh site the webhook user waits for it: an earlier
+# System User makes Frappe skip the wizard's country page (#4730).
+setup_wizard_success = [
+    "verenigingen.setup.webhook_user_setup.ensure_webhook_user_after_wizard",
+]
+
 # Run before patches and schema sync. Records what our frozen DocTypes' JSON declares
 # before sync_all replaces it, so after_migrate can tell a JSON revocation from an
 # admin's grant (#1629).

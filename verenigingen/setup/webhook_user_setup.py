@@ -48,9 +48,13 @@ def setup_webhook_user():
             frappe.logger().info("Webhook user auto-setup disabled in Verenigingen Payments Settings")
             return {"success": True, "skipped": True, "message": "Auto-setup disabled in settings"}
 
-        print("🔐 Setting up secure webhook user...")
-
         webhook_user_email = generate_webhook_user_email()
+
+        if _setup_wizard_is_pending() and not frappe.db.exists("User", webhook_user_email):
+            print("   ⏭️ Webhook user setup deferred until the setup wizard is completed")
+            return {"success": True, "deferred": True, "message": "Deferred: setup wizard not completed"}
+
+        print("🔐 Setting up secure webhook user...")
 
         user_result = create_webhook_user_account(webhook_user_email)
         if not user_result["success"]:
@@ -81,6 +85,24 @@ def setup_webhook_user():
         frappe.logger().error(error_msg)
         print(f"❌ {error_msg}")
         return {"success": False, "message": error_msg}
+
+
+def _setup_wizard_is_pending():
+    """True on a fresh site: the setup wizard has not run and there is no Company yet (#4730).
+
+    The account's Role Profile carries roles with desk access, so Frappe makes it a System User.
+    On migrate, InstalledApplications.update_versions() reads any System User besides Administrator
+    as "Frappe's own setup is done", and the wizard then drops its country / currency page and fails.
+    A Company also counts as set up: scripted and CI sites get one without the wizard.
+    """
+    from verenigingen.setup import _resolve_install_company
+
+    return not frappe.is_setup_complete() and not _resolve_install_company()
+
+
+def ensure_webhook_user_after_wizard(args=None):
+    """setup_wizard_success hook: create the user that was deferred while the wizard was pending."""
+    ensure_webhook_user()
 
 
 def holds_system_manager(user):

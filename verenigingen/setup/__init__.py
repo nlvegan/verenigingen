@@ -432,6 +432,8 @@ def _install_webhook_user():
     result = setup_webhook_user()
     if not result.get("success"):
         raise RuntimeError(result.get("message"))
+    if result.get("deferred"):
+        return
     print("✅ Webhook user setup completed successfully")
 
 
