@@ -34,13 +34,15 @@ and commits. Whole row set rather than the fields written, for the reason given
 there.
 """
 
+import sys
 import unittest
 
 import frappe
+from cryptography.fernet import Fernet
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils.password import get_decrypted_password, set_encrypted_password
+from frappe.utils.password import encrypt, get_decrypted_password, set_encrypted_password
 
-from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup, singleton_snapshot
 
 DT = "Ponto Settings"
 LEAKED_ID = "test_client_id"
@@ -55,6 +57,18 @@ def _raw(field):
     pre-restore value; the row is the only ground truth here.
     """
     row = frappe.db.sql("select value from tabSingles where doctype=%s and field=%s", (DT, field))
+    return row[0][0] if row else None
+
+
+def _auth_ciphertext_4679():
+    """The stored `__Auth` value as is: `get_decrypted_password` cannot tell "no row" from "unreadable".
+
+    Assert on `is None` / `==` through `assertTrue`: a failure message must not print stored ciphertext.
+    """
+    row = frappe.db.sql(
+        "select password from `__Auth` where doctype=%s and name=%s and fieldname=%s",
+        (DT, DT, PASSWORD_FIELD),
+    )
     return row[0][0] if row else None
 
 
@@ -218,6 +232,85 @@ class TestSingletonBackupRestoresAStateSaveWouldReject(unittest.TestCase):
             "pristine-secret-537",
             "the Password field was not restored from __Auth",
         )
+
+    def _clear_secret_4679(self):
+        """No `__Auth` row and no placeholder, committed: the field as a fresh site has it."""
+        frappe.db.delete("__Auth", {"doctype": DT, "name": DT, "fieldname": PASSWORD_FIELD})
+        frappe.db.set_single_value(DT, PASSWORD_FIELD, None)
+        self._set_state(None)
+
+    def test_a_password_field_that_was_empty_is_empty_again(self):
+        """#4679: the restore only ever SET passwords, so a field empty at backup kept the test's value.
+
+        The placeholder counts too: `if settings.sandbox_client_secret` reads the `***` in `tabSingles`,
+        so leaving it would report a credential that is no longer there.
+        """
+        self._clear_secret_4679()
+
+        self._run_a_class_that_leaks(also_set_secret=True)
+
+        self.assertTrue(_auth_ciphertext_4679() is None, "the test's credential is still in __Auth (#4679)")
+        self.assertFalse(_raw(PASSWORD_FIELD), "the placeholder still says a credential is stored")
+
+    def test_the_snapshot_clears_it_too_when_something_commits(self):
+        """`SingletonSnapshot` shares the restore; a commit in its window persists the leak."""
+        self._clear_secret_4679()
+
+        with self.assertRaisesRegex(AssertionError, "while SingletonSnapshot"):
+            with singleton_snapshot(DT):
+                self._set_state(LEAKED_ID, secret=LEAKED_SECRET)
+                self.assertTrue(_auth_ciphertext_4679(), "staging: the window never set the secret")
+
+        self.assertTrue(_auth_ciphertext_4679() is None, "the test's credential is still in __Auth (#4679)")
+
+    def test_the_restore_does_not_import_the_test_factory(self):
+        """Importing `enhanced_test_factory` runs ERPNext's `BootStrapTestData()`, which COMMITS.
+
+        `restore()` used to import it between the scalars and the passwords, after `SingletonSnapshot` had
+        closed its window: the first restore of a process committed a half-restored Single, and the class
+        rollback then undid the rest (measured: `test_ponto_mtls_key_storage` left three secrets behind).
+        """
+        self._clear_secret_4679()
+        backup = CommittingSingletonBackup(DT)
+        backup.backup()
+        set_encrypted_password(DT, DT, LEAKED_SECRET, fieldname=PASSWORD_FIELD)
+
+        factory = "verenigingen.tests.fixtures.enhanced_test_factory"
+        loaded = sys.modules.get(factory)
+        sys.modules[factory] = None  # an import of it now raises ImportError
+        try:
+            backup.restore()
+        finally:
+            if loaded is None:
+                del sys.modules[factory]
+            else:
+                sys.modules[factory] = loaded
+
+        self.assertTrue(_auth_ciphertext_4679() is None, "restore() imported the factory and stopped half way")
+
+    def test_a_password_that_cannot_be_decrypted_is_not_deleted(self):
+        """Control for #4679: unreadable is not empty.
+
+        `get_decrypted_password(raise_exception=False)` answers None for both, so clearing every field it
+        reported as None would destroy a credential whose key is merely missing from this site's config.
+        """
+        self._clear_secret_4679()
+        foreign = encrypt("unreadable-4679", encryption_key=Fernet.generate_key().decode())
+        frappe.db.sql(
+            "insert into `__Auth` (doctype, name, fieldname, password, encrypted) values (%s, %s, %s, %s, 1)",
+            (DT, DT, PASSWORD_FIELD, foreign),
+        )
+        # With an empty placeholder the nested save() would delete the row itself.
+        frappe.db.set_single_value(DT, PASSWORD_FIELD, "*****")
+        self._set_state(None)
+        self.assertIsNone(
+            get_decrypted_password(DT, DT, PASSWORD_FIELD, raise_exception=False),
+            "staging: the planted value must be unreadable",
+        )
+
+        self._run_a_class_that_leaks()
+
+        self.assertTrue(_auth_ciphertext_4679() == foreign, "restore() deleted or changed an unreadable password")
 
     def test_the_caches_keyed_off_the_single_are_dropped(self):
         """Restoring the row is not enough while a stale cache still answers.
