@@ -819,8 +819,7 @@ def get_next_member_id_preview():
         current_counter = MemberIDManager._initialize_counter()
 
     # The counter is stored via raw ``frappe.cache().set()``, so Redis returns it
-    # as bytes; coerce to int (matching MemberIDManager.migrate_member_id_counter)
-    # before arithmetic, otherwise ``current_counter + 1`` raises TypeError.
+    # as bytes; coerce to int before arithmetic, otherwise ``current_counter + 1`` raises TypeError.
     current_counter = cint(current_counter)
 
     return {"next_id": current_counter + 1, "current_counter": current_counter}
