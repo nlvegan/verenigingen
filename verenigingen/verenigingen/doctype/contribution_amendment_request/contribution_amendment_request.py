@@ -16,6 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.status_transition_guard import (
     AMENDMENT_FLOW,
     AMENDMENT_PROTECTED,
@@ -922,6 +923,7 @@ def get_member_pending_contribution_amendments(member_name: str):
     Returns:
         list[dict]: List of amendment records
     """
+    require_record_permission("Member", member_name)  # #965: tier is not ownership
     amendments = frappe.get_all(
         "Contribution Amendment Request",
         filters={"member": member_name, "status": ["in", ["Draft", "Pending Approval", "Approved"]]},

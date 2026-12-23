@@ -18,6 +18,7 @@ from verenigingen.services.payment.sepa_mandate_consent import (
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import save_as_system_user, secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -2920,8 +2921,9 @@ def get_payment_status(donation_id):
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def create_member_subscription(member_id: str, amount, interval="1 month", description=None, start_date=None):
     """Create Mollie subscription for a member with optional start date"""
-    if not frappe.has_permission("Member", "write"):
-        frappe.throw(_("Insufficient permissions"))
+    # Write on THIS member (#965): the doctype-level form is a blanket grant any board member holds.
+    # Unknown and foreign ids are refused alike; the check precedes every read of the member.
+    require_record_permission("Member", member_id, "write", _("Insufficient permissions"))
 
     try:
         member = frappe.get_doc("Member", member_id)
