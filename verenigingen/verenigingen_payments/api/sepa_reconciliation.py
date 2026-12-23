@@ -983,6 +983,13 @@ def process_sepa_return_file(file_content, file_type="csv"):
                     "marked returned; see Error Log 'SEPA Return Batch Row Update Failed'"
                 ).format(row_update_failed)
             )
+        refused = [r["action"] for r in processed_returns if r.get("status") == "invalid_amount"]
+        if refused:
+            partial_messages.append(
+                _("{0} returns were not processed because the amount could not be read: {1}").format(
+                    len(refused), "; ".join(refused)
+                )
+            )
         partial = {"message": " ".join(partial_messages)} if partial_messages else {}
 
         return {
@@ -992,11 +999,11 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # stayed invisible. Any row that is not "processed" is money the bank has
             # clawed back with nothing reversed, and needs a human: "error" threw,
             # "not_reversed" matched an invoice no direct debit settled, "ambiguous"
-            # refused to choose between two, and "not_found" could not identify the
-            # member at all. Only "ambiguous" writes an Error Log row of its own
-            # (log_ambiguous_refusal); "not_found" records nothing anywhere, which is
+            # refused to choose between two, "invalid_amount" could not read the amount
+            # (#4720), and "not_found" could not identify the member at all.
+            # Only "ambiguous" writes an Error Log row of its own (log_ambiguous_refusal); "not_found" records nothing anywhere, which is
             # exactly why it may not be counted as a success. status_counts is what tells
-            # the operator which of the four they are looking at.
+            # the operator which of the five they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
             "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
             "dunning_failed": dunning_failed,
@@ -1022,8 +1029,35 @@ def process_sepa_return_file(file_content, file_type="csv"):
         return {"success": False, "error": str(e)}
 
 
+def _read_return_amount(raw):
+    """Read a return row's amount. Returns (amount, None), or (None, reason) when it is refused.
+
+    A lone separator before three digits ('1,250', '1.250') is 1250 or 1.25, and a wrong guess
+    can reverse the wrong payment, so SEPAInputValidator's two-decimals rule refuses it. With
+    both separators present the last one is the decimal mark, so only the other is dropped.
+    """
+    import re
+
+    from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
+
+    text = (raw or "").strip()
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+,\d{1,2}", text):
+        text = text.replace(".", "")
+    elif re.fullmatch(r"\d{1,3}(,\d{3})+\.\d{1,2}", text):
+        text = text.replace(",", "")
+
+    result = SEPAInputValidator.validate_amount(text)
+    if not result["valid"]:
+        return None, f"'{text}': " + "; ".join(result["errors"])
+    return flt(result["cleaned_amount"]), None
+
+
 def parse_sepa_return_csv(csv_content):
-    """Parse CSV return file"""
+    """Parse CSV return file
+
+    A row whose amount cannot be read with certainty gets `amount` None plus `amount_error`
+    and `line`; process_individual_return refuses it (#4720).
+    """
     import csv
     import io
 
@@ -1031,14 +1065,20 @@ def parse_sepa_return_csv(csv_content):
     csv_reader = csv.DictReader(io.StringIO(csv_content))
 
     for row in csv_reader:
+        if None in row:
+            # An unquoted decimal comma ('42,50') is split in two and would be read as 42.
+            amount, amount_error = None, _("the row has more fields than the header")
+        else:
+            amount, amount_error = _read_return_amount(row.get("Amount"))
         returns.append(
             {
                 "member_reference": row.get("Member_ID", row.get("Reference", "")),
-                "amount": flt(row.get("Amount", 0)),
+                "amount": amount,
                 "return_reason": row.get("Return_Reason", row.get("Reason", "")),
                 "return_code": row.get("Return_Code", ""),
                 "transaction_date": row.get("Transaction_Date", ""),
                 "mandate_reference": row.get("Mandate_Reference", ""),
+                **({"amount_error": amount_error, "line": csv_reader.line_num} if amount_error else {}),
             }
         )
 
@@ -1091,6 +1131,13 @@ def parse_sepa_return_xml(xml_content: str) -> List[Dict]:
 
 def process_individual_return(return_item):
     """Process a single returned payment"""
+    if return_item.get("amount_error"):
+        return {
+            "member_reference": return_item.get("member_reference"),
+            "status": "invalid_amount",
+            "action": _("line {0}: {1}").format(return_item["line"], return_item["amount_error"]),
+        }
+
     try:
         # Find the member and related invoice
         member = None

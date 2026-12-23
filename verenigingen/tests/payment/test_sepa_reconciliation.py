@@ -1343,6 +1343,32 @@ class TestSepaReturnParsing(ReconBase):
         rows = recon.parse_sepa_return_csv("Member_ID,Amount\n")
         self.assertEqual(rows, [])
 
+    def test_parse_csv_reads_dutch_and_english_amounts(self):
+        """#4720: flt() drops commas, so '25,00' was read as 2500.0 and '1.250,00' as 1.25."""
+        for text, expected in (
+            ("25.00", 25.0),
+            ("25,00", 25.0),
+            ("25,5", 25.5),
+            ("25", 25.0),
+            (" 25,00 ", 25.0),
+            ("1250,00", 1250.0),
+            ("1.250,00", 1250.0),
+            ("1,250.00", 1250.0),
+            ("1.234.567,89", 1234567.89),
+        ):
+            with self.subTest(text):
+                rows = recon.parse_sepa_return_csv(f'Member_ID,Amount,Reason\nMEM-1,"{text}",x\n')
+                self.assertEqual(rows[0]["amount"], expected, msg=rows)
+                self.assertFalse(rows[0].get("amount_error"), msg=rows)
+
+    def test_parse_csv_refuses_an_amount_it_cannot_read_with_certainty(self):
+        """#4720: '1,250' and '1.250' are 1250 or 1.25; neither may be guessed."""
+        for text in ("1,250", "1.250", "1.25,00", "1.250.000", "-25,00", "-25.00", "0,00", "", "abc"):
+            with self.subTest(text):
+                rows = recon.parse_sepa_return_csv(f'Member_ID,Amount,Reason\nMEM-1,"{text}",x\n')
+                self.assertIsNone(rows[0]["amount"], msg=rows)
+                self.assertTrue(rows[0]["amount_error"], msg=rows)
+
     def test_process_return_file_unsupported_type(self):
         result = recon.process_sepa_return_file("ignored", file_type="pdf")
         self.assertFalse(result["success"])
@@ -1819,6 +1845,33 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
             42.0,
             "the receivable the bank clawed back must be back on the books",
         )
+
+    def test_a_decimal_comma_return_reverses_the_payment_4720(self):
+        bundle = self._settled_return_fixture("CommaReturn")
+        result = recon.process_sepa_return_file(
+            self._return_file(bundle).replace("42.00", '"42,00"'), file_type="csv"
+        )
+        self.assertTrue(result["success"], msg=result)
+        self.assertEqual(result["status_counts"], {"processed": 1}, msg=result)
+        bundle["payment_entry"].reload()
+        self.assertEqual(bundle["payment_entry"].docstatus, 2)
+
+    def test_an_unreadable_return_amount_is_refused_and_named_4720(self):
+        """The refused row reverses nothing and is named in the message the dashboard shows.
+
+        Both texts used to be read as 42.0 and reversed this member's 42.00 payment. The
+        second is an unquoted decimal comma, which the CSV reader splits into two fields.
+        """
+        bundle = self._settled_return_fixture("UnreadableReturn")
+        for text, named in (("42.000", "line 2: '42.000'"), ("42,50", "line 2: the row has more fields")):
+            with self.subTest(text):
+                result = recon.process_sepa_return_file(
+                    self._return_file(bundle).replace("42.00", text), file_type="csv"
+                )
+                self.assertFalse(result["success"], msg=result)
+                self.assertEqual(result["status_counts"], {"invalid_amount": 1}, msg=result)
+                self.assertIn(named, result["message"])
+                self._assert_the_fixture_invoice_is_still_settled(bundle)
 
     def test_a_row_that_names_no_invoice_also_costs_the_file_its_success(self):
         """CONTROL that `success` means APPLIED, not merely "nothing threw".
