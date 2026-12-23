@@ -22,7 +22,11 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, today
 
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.sepa.test_dd_batch_duplicate_invoice_guard import _DuplicateInvoiceBase
+from verenigingen.tests.services.payment.test_sepa_upload_integration import (
+    _ensure_sepa_settings_for_xml_generation,
+)
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
     ROW_RETURNED_CODE,
@@ -30,6 +34,23 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
 
 
 class _CrossBatchBase1222(_DuplicateInvoiceBase):
+    """Submitting a batch generates its SEPA file, which refuses to run without a creditor
+    id, company BIC and IBAN. A CI site has none of them (a warm test site does), so the
+    module sets the configuration up itself and puts the two settings singletons back
+    afterwards (a committing window: the helper commits)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._create_sepa_settings_1222()
+
+    @classmethod
+    def _create_sepa_settings_1222(cls):
+        backup = CommittingSingletonBackup("Verenigingen Settings", "Verenigingen Payments Settings")
+        backup.backup()
+        cls.addClassCleanup(backup.restore)  # LIFO: runs before the framework's rollback cleanup
+        _ensure_sepa_settings_for_xml_generation()
+
     def _insert_batch_1222(self, rows, **overrides):
         batch = self._unsaved_batch(rows)
         batch.update(overrides)
