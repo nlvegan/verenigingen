@@ -20,6 +20,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import (
     EnhancedTestCase,
     suspend_insert_capture,
 )
+from verenigingen.tests.support.hand_driven_setup_flags import restoring_local_flags
 
 _YEAR = getdate().year
 
@@ -250,7 +251,9 @@ class TestPreexistingScopedRowSurvivesTheModuleCycle4289(EnhancedTestCase):
 
         # The inner restore re-inserts children of EVERY Fiscal Year covering today (not only the
         # scoped one); the outer capture would claim them and the drain would delete them.
-        with suspend_insert_capture():
+        # restoring_local_flags: a hand-driven setUp() outside the class lifecycle must not leave
+        # frappe.local.flags changed for the next test (#3961).
+        with suspend_insert_capture(), restoring_local_flags():
             inner.setUp()
             inner.doCleanups()
 
