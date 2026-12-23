@@ -22,6 +22,7 @@ import frappe.desk.reportview
 import frappe.desk.search
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.constants import Roles
 
 
 class TestContactListScopePersonas(EnhancedTestCase):
@@ -230,6 +231,25 @@ class TestContactListScopePersonas(EnhancedTestCase):
                 with self.as_user(persona.user):
                     with self.assertRaises(frappe.PermissionError):
                         frappe.client.get("Contact", self.foreign_contact)
+
+    def test_board_role_alone_is_scoped_without_the_self_service_role(self):
+        """The board role has its own Contact read row, independent of the self-service role
+        (whose removal from the board profile is planned). Scope must follow either role.
+        Probe shortcut: the user is given the role directly; no profile sync is involved."""
+        email = f"cl-boardonly-{self.uid}0@example.com"
+        user = self.create_test_user(email, roles=["Verenigingen Member", Roles.CHAPTER_BOARD_MEMBER])
+        self.assertNotIn("Employee Self Service", frappe.get_roles(user.name))
+        member = self.create_test_member(
+            first_name="Boardonly", last_name=f"Cl{self.uid}", email=email, birth_date="1990-01-01"
+        )
+        member.db_set("user", email)
+        own = self._link_own_contact(member, email, "OwnBoardOnly")
+        for route in ("get_list", "client.get_list", "reportview", "search_link"):
+            with self.subTest(route=route):
+                seen = self._names_seen(email, route)
+                self.assertNotIn(self.foreign_contact, seen)
+        self.assertIn(own, self._names_seen(email, "get_list"))
+        self.assertFalse(self._doc_read_allowed(email, self.foreign_contact))
 
     def test_staff_still_sees_every_contact_on_every_route(self):
         for route in ("get_list", "client.get_list", "reportview", "search_link"):
