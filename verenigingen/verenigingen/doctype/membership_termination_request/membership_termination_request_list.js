@@ -235,7 +235,9 @@ function show_bulk_process_dialog(listview) {
 			// Process each approved item
 			let processed = 0;
 			const total = approved_items.length;
-			const failures = [];
+			const problems = [];
+			let failed = 0;
+			let unconfirmed = 0;
 
 			approved_items.forEach((item, index) => {
 				let succeeded = false;
@@ -252,20 +254,34 @@ function show_bulk_process_dialog(listview) {
 					always(body) {
 						processed++;
 						if (!succeeded) {
-							const reason = verenigingen.utils.getHttpErrorMessage(body, __('Unknown error'));
-							failures.push(
+							let reason;
+							if (body?.exc_type) {
+								failed++;
+								// `_error_message` is frappe's own text for a permission error
+								reason = verenigingen.utils.getHttpErrorMessage(
+									body._error_message ? { message: body._error_message } : body,
+									__('Unknown error')
+								);
+							} else {
+								// Timeout, lost connection or unreadable answer: the server may
+								// have executed this termination, which cannot be undone.
+								unconfirmed++;
+								reason = __('No confirmation received. Check the record: it may have been executed.');
+							}
+							problems.push(
 								`${frappe.utils.escape_html(item.name)}: ${frappe.utils.escape_html(reason)}`
 							);
 						}
 						if (processed === total) {
 							// All done
-							if (failures.length) {
+							if (problems.length) {
+								const counts = [total - problems.length, failed, unconfirmed];
+								const summary = unconfirmed
+									? __('{0} done, {1} failed, {2} not confirmed', counts)
+									: __('{0} done, {1} failed', counts);
 								frappe.msgprint({
 									title: __('Bulk Process Terminations'),
-									message: `${__('{0} done, {1} failed', [
-										total - failures.length,
-										failures.length
-									])}<br><br>${failures.join('<br>')}`,
+									message: `${summary}<br><br>${problems.join('<br>')}`,
 									indicator: 'orange'
 								});
 							} else {

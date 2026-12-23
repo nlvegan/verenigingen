@@ -750,7 +750,11 @@ function validate_mandates(frm) {
 				processed++;
 				frappe.show_progress(__('Validating'), processed, frm.doc.invoices.length);
 				if (!succeeded) {
-					const reason = verenigingen.utils.getHttpErrorMessage(body, __('Unknown error'));
+					// `_error_message` is frappe's own text for a permission error
+					const reason = verenigingen.utils.getHttpErrorMessage(
+						body?._error_message ? { message: body._error_message } : body,
+						__('Unknown error')
+					);
 					failures.push(`${frappe.utils.escape_html(inv.invoice)}: ${frappe.utils.escape_html(reason)}`);
 				}
 

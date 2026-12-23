@@ -19,18 +19,29 @@ const ok = (message, serverMessage) => ({
 	status: 200,
 	body: { message, _server_messages: serverMessage && JSON.stringify([JSON.stringify({ message: serverMessage })]) }
 });
+// frappe always sets exc_type on an error answer; `exception` only when tracebacks are allowed.
 const refused = (text) => ({
 	status: 417,
-	body: {
-		exception: `frappe.exceptions.ValidationError: ${text}`,
-		_server_messages: JSON.stringify([JSON.stringify({ message: text })])
-	}
+	body: { exc_type: 'ValidationError', _server_messages: JSON.stringify([JSON.stringify({ message: text })]) }
 });
-const deadlock = () => ({ status: 508, skipsError: true, body: { exception: 'x.QueryDeadlockError: deadlock' } });
-const connectionLost = () => ({ status: 0, body: null });
+const notPermitted = (text) => ({
+	status: 403,
+	body: { exc_type: 'PermissionError', exception: 'frappe.exceptions.PermissionError', _error_message: text }
+});
+const deadlock = () => ({
+	status: 508,
+	skipsError: true,
+	body: { exc_type: 'QueryDeadlockError', exception: 'x.QueryDeadlockError: deadlock' }
+});
+// No parsable answer: `always` gets the jqXHR itself when there is no response text, else null.
+const connectionLost = () => ({
+	status: 0,
+	body: { readyState: 0, status: 0, statusText: 'error', getResponseHeader: () => null }
+});
+const unparsable = (status) => () => ({ status, unparsable: true, body: null });
 
 function loadShippedFile(relativePath) {
-	const screen = { messages: [], alerts: [], progress: null, dialogs: [] };
+	const screen = { messages: [], alerts: [], progress: null, dialogs: [], counts: {} };
 	const calls = [];
 	const formHandlers = {};
 	const helpers = { utils: {} };
@@ -51,7 +62,11 @@ function loadShippedFile(relativePath) {
 		}
 	}
 
-	const $chain = new Proxy(() => {}, { get: () => () => $chain, apply: () => $chain });
+	const found = (selector) => ({ on: () => {}, text: (value) => (screen.counts[selector] = value) });
+	const $chain = new Proxy(() => {}, {
+		get: (_target, key) => (key === 'find' ? found : () => $chain),
+		apply: () => $chain
+	});
 	const ctx = {
 		frappe: {
 			provide: () => {},
@@ -81,10 +96,10 @@ function loadShippedFile(relativePath) {
 	}
 
 	function respond(opts, response) {
-		if (response.status === 200) opts.callback?.(response.body);
+		if (response.status === 200 && !response.unparsable) opts.callback?.(response.body);
 		if (response.body?._server_messages) screen.messages = ['server message'];
 		opts.always?.(response.body);
-		if (response.status !== 200 && !response.skipsError) opts.error?.(response.body);
+		if ((response.status !== 200 || response.unparsable) && !response.skipsError) opts.error?.(response.body);
 	}
 
 	return { ctx, screen, calls, formHandlers, respond };
@@ -122,6 +137,7 @@ function runValidateMandates(responses, names = responses.map((_r, i) => `SINV-$
 			fields_dict: { invoices: { wrapper: {} } },
 			is_new: () => false,
 			refresh_field: jest.fn(),
+			dashboard: { set_headline_alert: jest.fn() },
 			add_custom_button: (label, fn) => {
 				buttons[label] = fn;
 				return page.ctx.$;
@@ -132,6 +148,8 @@ function runValidateMandates(responses, names = responses.map((_r, i) => `SINV-$
 	page.formHandlers['Direct Debit Batch'].refresh(frm);
 	page.calls.length = 0;
 	frm.refresh_field.mockClear();
+	frm.dashboard.set_headline_alert.mockClear();
+	page.screen.counts = {};
 	buttons['Validate Mandates']();
 	const validations = [...page.calls];
 	expect(validations.map((c) => c.args.invoice)).toEqual(invoices.map((row) => row.invoice));
@@ -141,7 +159,17 @@ function runValidateMandates(responses, names = responses.map((_r, i) => `SINV-$
 const FAILURES = [
 	['a refusal', () => refused('Only approved requests'), 'Only approved requests'],
 	['a deadlock, for which frappe skips `error`', deadlock, 'deadlock'],
-	['a lost connection', connectionLost, 'Unknown error']
+	[
+		'a frappe permission error',
+		() => notPermitted('No permission on <strong>Member</strong> 1 < 2'),
+		'No permission on Member 1 &lt; 2'
+	]
+];
+const NO_ANSWER = [
+	['a lost connection', connectionLost],
+	['a 502 page', unparsable(502)],
+	['a 504 page', unparsable(504)],
+	['a malformed 200', unparsable(200)]
 ];
 
 describe('Execute All on termination requests (#4664)', () => {
@@ -156,6 +184,19 @@ describe('Execute All on termination requests (#4664)', () => {
 		run.answer(2);
 
 		expect(summaryOf(run.screen)).toEqual([`2 done, 1 failed<br><br>TERM-2: ${reason}`]);
+		expect(run.screen.alerts).toEqual([]);
+		expect(run.listview.refresh).toHaveBeenCalledTimes(1);
+		expect(run.dialog.open).toBe(false);
+	});
+
+	test.each(NO_ANSWER)('%s is reported as not confirmed, not as failed', (_label, noAnswer) => {
+		const run = runExecuteAll([refused('no'), noAnswer(), executed()]);
+		[0, 1, 2].forEach(run.answer);
+
+		expect(summaryOf(run.screen)).toEqual([
+			'1 done, 1 failed, 1 not confirmed<br><br>TERM-1: no<br>' +
+				'TERM-2: No confirmation received. Check the record: it may have been executed.'
+		]);
 		expect(run.screen.alerts).toEqual([]);
 		expect(run.listview.refresh).toHaveBeenCalledTimes(1);
 		expect(run.dialog.open).toBe(false);
@@ -202,6 +243,18 @@ describe('Validate Mandates on a Direct Debit Batch (#4664)', () => {
 		expect(run.frm.refresh_field).toHaveBeenCalledWith('invoices');
 		expect(summaryOf(run.screen)).toEqual([`2 done, 1 failed<br><br>SINV-2: ${reason}`]);
 		expect(run.invoices.map((row) => row.mandate_reference)).toEqual(['MR', undefined, 'MR']);
+		// The batch summary and the filter counts are redrawn from the validated rows.
+		expect(run.frm.dashboard.set_headline_alert).toHaveBeenCalledTimes(1);
+		expect(run.frm.dashboard.set_headline_alert.mock.calls[0][0]).toContain('<div class="stat-value">2</div>');
+		expect(run.screen.counts).toEqual({ '.ready-count': 2, '.issue-count': 1, '.processed-count': 0 });
+	});
+
+	test.each(NO_ANSWER)('finishes when the second of three calls ends in %s', (_label, noAnswer) => {
+		const run = runValidateMandates([valid(), noAnswer(), valid()]);
+		[0, 1, 2].forEach(run.answer);
+
+		expect(run.screen.progress).toBeNull();
+		expect(summaryOf(run.screen)).toEqual(['2 done, 1 failed<br><br>SINV-2: Unknown error']);
 	});
 
 	test('escapes the invoice name and the server text', () => {
