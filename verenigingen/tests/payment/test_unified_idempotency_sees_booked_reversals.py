@@ -37,6 +37,7 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
     COMPANY,
     _RefundFixtureMixin,
 )
+from verenigingen.tests.support.mollie_refund_entry import book_refund_pe_4469
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
@@ -51,9 +52,6 @@ from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_
 from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import (
     build_reversal_key,
     find_booked_reversal,
-)
-from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
-    create_refund_payment_entry,
 )
 
 CLIENT = "verenigingen.verenigingen_payments.mollie.core.client.MollieClient"
@@ -217,7 +215,7 @@ class TestManagerSeesDonationReversals(_RefundFixtureMixin, EnhancedTestCase):
 
     def test_a_payment_entry_refund_without_history_row_is_still_history_missing(self):
         """Unchanged behaviour: a Payment Entry booking keeps its payment_history_missing route."""
-        pe = create_refund_payment_entry(
+        pe = book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=self.refund_id,
@@ -232,7 +230,7 @@ class TestManagerSeesDonationReversals(_RefundFixtureMixin, EnhancedTestCase):
     # -- #2384: a refund Payment Entry whose submit fails must not claim the key ----------
 
     def _book_refund_pe(self):
-        return create_refund_payment_entry(
+        return book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=self.refund_id,
