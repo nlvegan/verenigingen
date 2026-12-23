@@ -20,7 +20,11 @@ from typing import Any, Dict, List
 import frappe
 from frappe.utils import get_datetime
 
-from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
+    exception_chain,
+    reraise_if_job_timeout,
+)
 
 from ...services.journal_entry_booking_support import (
     mollie_amount_or_none,
@@ -63,10 +67,12 @@ _WEBHOOK_RETRY_WINDOW = timedelta(hours=27)
 def sweep_recurring_donation_charges() -> Dict[str, Any]:
     """Scheduled entry point (see hooks/scheduler.py, "daily").
 
-    Never raises, except an RQ job timeout, which it re-raises so the job stops:
+    Never raises, except an RQ job timeout, which it re-raises so the job stops,
+    and a database lock error (1205/1213) while the Mollie client is built:
     a subscription whose payments cannot be listed, or a charge
     that fails to book, is recorded in the summary and swept past, so one bad
-    row cannot stop every other subscription from being checked.
+    row cannot stop every other subscription from being checked. A client that
+    cannot be built (Mollie not configured) is recorded once and nothing is swept.
     """
     summary = {
         "subscriptions_checked": 0,
@@ -79,10 +85,21 @@ def sweep_recurring_donation_charges() -> Dict[str, Any]:
         "errors": [],
     }
 
-    client = MollieClient()
+    try:
+        client = MollieClient()
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        # MollieClient wraps whatever stopped it reading its settings, so look down the chain.
+        if any(isinstance(cause, NON_RESUMABLE_DB_ERRORS) for cause in exception_chain(e)):
+            raise
+        summary["errors"].append({"error": f"could not build the Mollie client: {e}"})
+        origins = []
+    else:
+        origins = _active_donation_subscriptions()
+
     donation_processor = DonationProcessor()
 
-    for origin in _active_donation_subscriptions():
+    for origin in origins:
         summary["subscriptions_checked"] += 1
         try:
             for payment in _iter_subscription_payments(client, origin):
