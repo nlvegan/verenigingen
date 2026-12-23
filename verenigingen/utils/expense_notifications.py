@@ -17,7 +17,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, hi
 # avoid locking those users out of the report's own action button).
 _REMINDER_ROLES = Roles.ADMIN_ROLES | {Roles.CHAPTER_BOARD_MEMBER}
 # Staff/admin roles run the reminder org-wide; a board member only for their own chapter(s) (#1809).
-_ORG_WIDE_REMINDER_ROLES = Roles.ADMIN_ROLES
+_ORG_WIDE_REMINDER_ROLES = Roles.ADMIN_PAIR
 
 
 @frappe.whitelist()
@@ -48,7 +48,7 @@ def send_overdue_reminders(days_overdue: int = 7):
         "posting_date": ["<=", cutoff],
     }
     or_filters = None
-    if not any(role in frappe.get_roles() for role in _ORG_WIDE_REMINDER_ROLES):
+    if not _runs_org_wide():
         # A board member answers for their own chapter(s) only: the counts and the mails must
         # not reach other chapters' claims. Claims with no chapter are national claims, covered
         # only by a seat on the national board chapter (as permissions.py attributes them).
@@ -98,6 +98,19 @@ def send_overdue_reminders(days_overdue: int = 7):
             approvers_notified, len(claims) - unassigned
         ),
     }
+
+
+def _runs_org_wide() -> bool:
+    """Admins, and staff registered through the Staff profile (a staff Team), run the reminder org-wide.
+
+    The Staff *profile* is checked, not the Staff role: the National Board Member profile also carries the
+    Staff role, and a national seat keeps the #1809 scope (own chapter plus chapter-less claims).
+    """
+    if any(role in frappe.get_roles() for role in _ORG_WIDE_REMINDER_ROLES):
+        return True
+    from verenigingen.services.member.account.user_role_profile_calculator import get_user_role_profiles
+
+    return Roles.VERENIGINGEN_STAFF in get_user_role_profiles(frappe.session.user)
 
 
 def _own_board_chapters_or_refuse() -> list:
