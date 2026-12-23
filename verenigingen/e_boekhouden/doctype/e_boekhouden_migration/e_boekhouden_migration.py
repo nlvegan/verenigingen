@@ -1348,19 +1348,17 @@ def _import_mutation_unit(
                 )
 
                 if not linked_payments:
-                    # Orphaned - safe to delete
-                    try:
-                        bt_doc = frappe.get_doc("Bank Transaction", orphaned_bt)
-                        if bt_doc.docstatus == 1:
-                            bt_doc.cancel()
-                        frappe.delete_doc("Bank Transaction", orphaned_bt, force=True)
-                        frappe.logger().info(
-                            f"Deleted orphaned Bank Transaction {orphaned_bt} for mutation {mutation_id}"
-                        )
-                    except Exception as e:
-                        frappe.logger().warning(
-                            f"Failed to delete orphaned Bank Transaction {orphaned_bt}: {str(e)}"
-                        )
+                    # Orphaned - safe to delete. No handler here: this is one unit, and a line that
+                    # stays behind is found again BY REFERENCE by the payment importer and linked to
+                    # the new payment with its old amount, so the failure must reach the handler
+                    # below, which restores the books and reports it (#4635).
+                    bt_doc = frappe.get_doc("Bank Transaction", orphaned_bt)
+                    if bt_doc.docstatus == 1:
+                        bt_doc.cancel()
+                    frappe.delete_doc("Bank Transaction", orphaned_bt, force=True)
+                    frappe.logger().info(
+                        f"Deleted orphaned Bank Transaction {orphaned_bt} for mutation {mutation_id}"
+                    )
 
             for doctype, docname in docs_to_delete:
                 if docname:
@@ -1382,25 +1380,22 @@ def _import_mutation_unit(
                                     fields=["parent"],
                                 )
 
+                                # No handler per line (#4635): a line left behind is reused by reference
+                                # for the new payment, so a failed delete goes to the handler below.
                                 for bt_ref in linked_bt_refs:
-                                    try:
-                                        bt_doc = frappe.get_doc("Bank Transaction", bt_ref.parent)
-                                        if bt_doc.docstatus == 1:
-                                            bt_doc.cancel()
-                                        # Security: Migration overwrite - protected by @critical_api + admin role checks
-                                        frappe.delete_doc(
-                                            "Bank Transaction",
-                                            bt_ref.parent,
-                                            force=True,
-                                            ignore_permissions=True,
-                                        )
-                                        frappe.logger().info(
-                                            f"Deleted linked Bank Transaction {bt_ref.parent} for Payment Entry {docname}"
-                                        )
-                                    except Exception as bt_error:
-                                        frappe.logger().warning(
-                                            f"Failed to delete Bank Transaction {bt_ref.parent}: {str(bt_error)}"
-                                        )
+                                    bt_doc = frappe.get_doc("Bank Transaction", bt_ref.parent)
+                                    if bt_doc.docstatus == 1:
+                                        bt_doc.cancel()
+                                    # Security: Migration overwrite - protected by @critical_api + admin role checks
+                                    frappe.delete_doc(
+                                        "Bank Transaction",
+                                        bt_ref.parent,
+                                        force=True,
+                                        ignore_permissions=True,
+                                    )
+                                    frappe.logger().info(
+                                        f"Deleted linked Bank Transaction {bt_ref.parent} for Payment Entry {docname}"
+                                    )
 
                             # Reload document to get fresh timestamp after linked document operations
                             doc.reload()
@@ -1416,9 +1411,11 @@ def _import_mutation_unit(
 
                     except NON_RESUMABLE_DB_ERRORS:
                         raise  # #3061: the server already discarded the transaction
-                    except Exception as e:
+                    except Exception as e:  # failed-write-ok: reported-elsewhere
                         # Put back whatever the overwrite already removed, then log (a rollback
-                        # would take the Error Log row with it).
+                        # would take the Error Log row with it). The validator reads ``return
+                        # unrestored`` (a local) as a real value; it is ``_rollback_overwrite``'s own
+                        # ``{"success": False}``, and the return below it is one too (#4635).
                         unrestored = _rollback_overwrite(overwrite_savepoint, mutation_id)
                         if unrestored:
                             return unrestored
@@ -1602,7 +1599,9 @@ def _import_mutation_unit(
             "success": False,
             "error": f"Mutation {mutation_id} was not overwritten, the books are as they were: {str(e).rstrip('.')}.",
         }
-    except Exception as e:
+    except Exception as e:  # failed-write-ok: reported-elsewhere
+        # ``return unrestored`` below is ``_rollback_overwrite``'s ``{"success": False}``, as is the
+        # final return; the validator cannot see through the local (#4635).
         if overwrite_savepoint:
             unrestored = _rollback_overwrite(overwrite_savepoint, mutation_id)
             if unrestored:
