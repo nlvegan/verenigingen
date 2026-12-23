@@ -16,6 +16,7 @@ from verenigingen.utils.status_transition_guard import (
 )
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     insert_and_submit_atomically,
     rollback_to_savepoint,
 )
@@ -548,7 +549,12 @@ class PaymentPlan(Document):
             frappe.log_error(f"Error sending payment confirmation: {str(e)}")
 
     def mark_installment_overdue(self, installment_number):
-        """Mark an installment as overdue"""
+        """Mark an installment as overdue and notify the member"""
+        self.set_installment_overdue(installment_number)
+        self.send_overdue_notification(installment_number)
+
+    def set_installment_overdue(self, installment_number):
+        """Mark an installment as overdue without notifying the member"""
         # update_tracking_fields below derives Suspended/Completed itself, before save().
         mark_doc_in_status_flow(self, PAYMENT_PLAN_LIFECYCLE_FLOW)
         for installment in self.installments:
@@ -559,9 +565,6 @@ class PaymentPlan(Document):
 
         self.update_tracking_fields()
         self.save()
-
-        # Send overdue notification
-        self.send_overdue_notification(installment_number)
 
     def send_overdue_notification(self, installment_number):
         """Send overdue payment notification"""
@@ -693,27 +696,46 @@ def approve_payment_plan(plan_name: str, approver_notes=None):
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def process_overdue_installments():
-    """Scheduled function to mark overdue installments"""
-    try:
-        # Get all active payment plans
-        active_plans = frappe.get_all(
-            "Payment Plan", filters={"status": ["in", ["Active", "Pending Approval"]]}, fields=["name"]
-        )
+    """Daily job: mark the overdue installments of every open plan and notify the members.
 
-        today_date = getdate(today())
-        updated_count = 0
+    Returns ``{"updated": installments marked, "failed": [plan names]}``. A failed plan is rolled
+    back, logged by name and does not stop the others (#4688). It is not re-raised: the scheduler
+    would then roll back the plans that succeeded. No commit here: the scheduler commits after the job.
+    """
+    plan_names = frappe.get_all(
+        "Payment Plan", filters={"status": ["in", ["Active", "Pending Approval"]]}, pluck="name"
+    )
 
-        for plan_data in active_plans:
-            plan = frappe.get_doc("Payment Plan", plan_data.name)
+    marked, failed = [], []
+    for plan_name in plan_names:
+        try:
+            marked.extend(_mark_overdue_installments_of_plan(plan_name))
+        except NON_RESUMABLE_DB_ERRORS:
+            # The transaction, savepoints included, may be gone: its owner must abandon the whole run.
+            raise
+        except Exception:
+            failed.append(plan_name)
+            frappe.log_error(
+                title=f"Overdue installments not processed: {plan_name}", message=frappe.get_traceback()
+            )
 
-            for installment in plan.installments:
-                if installment.status == "Pending" and getdate(installment.due_date) < today_date:
-                    plan.mark_installment_overdue(installment.installment_number)
-                    updated_count += 1
+    # Only after every plan is done: a sent notification starts a mail cooldown in Redis, which no
+    # rollback undoes, so mail for a mark that is then rolled back would silence the real one.
+    for plan, installment_number in marked:
+        plan.send_overdue_notification(installment_number)
 
-        frappe.logger().info(f"Marked {updated_count} installments as overdue")
-        return updated_count
+    frappe.logger().info(f"Marked {len(marked)} installments as overdue; {len(failed)} plans failed")
+    return {"updated": len(marked), "failed": failed}
 
-    except Exception as e:
-        frappe.log_error(f"Error processing overdue installments: {str(e)}")
-        return 0
+
+def _mark_overdue_installments_of_plan(plan_name):
+    """Mark one plan's overdue installments, all or none; returns the ``(plan, installment_number)`` pairs."""
+    today_date = getdate(today())
+    marked = []
+    with atomic_status_transition("overdue_plan"):
+        plan = frappe.get_doc("Payment Plan", plan_name)
+        for installment in plan.installments:
+            if installment.status == "Pending" and getdate(installment.due_date) < today_date:
+                plan.set_installment_overdue(installment.installment_number)
+                marked.append((plan, installment.installment_number))
+    return marked
