@@ -36,6 +36,7 @@ from verenigingen.services.member.account.role_profile_mapping_guard import (
 from verenigingen.utils.board_seat import count_live_seats, get_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Profile configuration cache (5 minute TTL)
@@ -1389,6 +1390,7 @@ _DEFAULT_SYNC_PROFILES = [PROFILE_MEMBER, PROFILE_VOLUNTEER, PROFILE_TEAM_LEADER
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def bulk_recalculate_role_profiles(filters: dict = None, dry_run: bool = True):
     """
     Recalculate role profiles for multiple users.
