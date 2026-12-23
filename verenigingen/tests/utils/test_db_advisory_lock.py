@@ -18,6 +18,7 @@ from verenigingen.utils.db_advisory_lock import (
     AdvisoryLockError,
     advisory_lock,
     advisory_lock_with_backend,
+    database_lock_name,
     get_lock,
     get_lock_with_backend,
     is_lock_held,
@@ -331,7 +332,7 @@ class TestRedisBackendMocked(EnhancedTestCase):
             # Verify Lua script was called with correct arguments
             self.mock_redis.eval.assert_called_once()
             call_args = self.mock_redis.eval.call_args
-            self.assertIn("advisory_lock:test_lock", call_args[0])
+            self.assertIn(f"advisory_lock:{frappe.conf['db_name']}:test_lock", call_args[0])
             self.assertIn(test_token, call_args[0])
 
     def test_redis_lock_release_without_token_fails(self):
@@ -392,7 +393,9 @@ class TestRedisBackendMocked(EnhancedTestCase):
             result = _is_redis_lock_held("test_lock")
 
             self.assertTrue(result)
-            self.mock_redis.exists.assert_called_with("advisory_lock:test_lock")
+            self.mock_redis.exists.assert_called_with(
+                f"advisory_lock:{frappe.conf['db_name']}:test_lock", shared=True
+            )
 
     def test_redis_lock_timeout_returns_false(self):
         """Test Redis lock returns False on timeout."""
@@ -459,8 +462,7 @@ class TestLockNameValidation(EnhancedTestCase):
     """Test suite for lock name handling."""
 
     def test_long_lock_name_handling(self):
-        """Test that long lock names are handled (max 64 chars in MySQL)."""
-        # MySQL GET_LOCK has 64 char limit
+        """Test that a name of MySQL's 64 character limit still works once the site is added."""
         long_name = "a" * 64
 
         try:
@@ -478,3 +480,132 @@ class TestLockNameValidation(EnhancedTestCase):
             self.assertTrue(result)
         finally:
             release_lock(lock_name)
+
+
+def _on_another_connection_4631(work, db_name=None):
+    """Run `work` in a thread with its own frappe context and its own real DB connection.
+
+    `db_name` gives that context another site's identity: MariaDB lock names and this Redis are shared by
+    every site on the server, so only the name the helper derives from the site can keep two sites apart.
+    """
+    site, sites_path = frappe.local.site, frappe.local.sites_path
+    results, errors = [], []
+
+    def other_worker():
+        try:
+            frappe.init(site=site, sites_path=sites_path, force=True)
+            frappe.connect()
+            if db_name:
+                frappe.local.conf["db_name"] = db_name
+            results.append(work())
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            frappe.destroy()
+
+    thread = threading.Thread(target=other_worker)
+    thread.start()
+    thread.join(60)
+    if errors:
+        raise errors[0]
+    if not results:
+        raise AssertionError("the other connection did not finish within 60s")
+    return results[0]
+
+
+class TestLocksAreScopedToTheSite4631(EnhancedTestCase):
+    """#4631: GET_LOCK names are server-wide and Redis lock keys are shared by the whole bench."""
+
+    OTHER_SITE_DB = "_other_site_4631"
+    BACKENDS = ("database", "redis")
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(_is_redis_available(), "these tests need the bench's real Redis")
+
+    def tearDown(self):
+        # The framework caches its own keys under the made-up site identity.
+        stray = frappe.cache.get_keys(f"{self.OTHER_SITE_DB}|", shared=True)
+        frappe.cache.delete_value(stray, make_keys=False)
+        super().tearDown()
+
+    def _name_4631(self, length=0):
+        return f"lock4631_{frappe.generate_hash(length=10)}".ljust(length, "x")
+
+    def _try_lock_elsewhere(self, lock_name, backend, db_name=None):
+        """Non-blocking attempt from another connection; releases what it got. Returns (acquired, seen held)."""
+
+        def attempt():
+            held = is_lock_held(lock_name, backend)
+            acquired = get_lock_with_backend(lock_name, timeout=0, backend=backend, ttl=60)
+            if acquired:
+                release_lock_with_backend(lock_name, backend)
+            return bool(acquired), bool(held)
+
+        return _on_another_connection_4631(attempt, db_name)
+
+    def test_another_site_can_take_the_same_name(self):
+        for backend in self.BACKENDS:
+            with self.subTest(backend=backend):
+                lock_name = self._name_4631()
+                with advisory_lock_with_backend(lock_name, timeout=0, backend=backend, ttl=60):
+                    self.assertEqual(
+                        self._try_lock_elsewhere(lock_name, backend, self.OTHER_SITE_DB), (True, False)
+                    )
+                    # The other site's release must not have freed ours.
+                    self.assertEqual(self._try_lock_elsewhere(lock_name, backend), (False, True))
+
+    def test_the_same_site_is_still_excluded_until_release(self):
+        for backend in self.BACKENDS:
+            for length in (0, 64, 150):
+                with self.subTest(backend=backend, length=length):
+                    lock_name = self._name_4631(length)
+                    with advisory_lock_with_backend(lock_name, timeout=0, backend=backend, ttl=60):
+                        self.assertEqual(self._try_lock_elsewhere(lock_name, backend), (False, True))
+                    self.assertEqual(self._try_lock_elsewhere(lock_name, backend), (True, False))
+
+    def test_a_nested_database_lock_is_held_until_the_outer_release(self):
+        lock_name = self._name_4631()
+        with advisory_lock(lock_name, timeout=0):
+            with advisory_lock(lock_name, timeout=0):
+                pass
+            self.assertEqual(self._try_lock_elsewhere(lock_name, "database"), (False, True))
+        self.assertEqual(self._try_lock_elsewhere(lock_name, "database"), (True, False))
+
+    def test_long_names_that_differ_only_at_the_end_stay_two_locks(self):
+        for length in (64, 150, 300):
+            with self.subTest(length=length):
+                stem = self._name_4631(length - 1)
+                with advisory_lock(stem + "a", timeout=0):
+                    self.assertEqual(self._try_lock_elsewhere(stem + "b", "database"), (True, False))
+                    self.assertEqual(self._try_lock_elsewhere(stem + "a", "database"), (False, True))
+
+    def test_the_server_side_name_fits_64_characters(self):
+        """MySQL refuses more than 64; MariaDB 11.8 takes 192."""
+        for length in (0, 40, 64, 150, 300):
+            self.assertLessEqual(len(database_lock_name(self._name_4631(length))), 64)
+
+    def test_clearing_the_site_cache_does_not_free_a_redis_lock(self):
+        """frappe.clear_cache() deletes every `<db_name>|*` key, so the lock key must not have that shape."""
+        lock_name = self._name_4631()
+        with advisory_lock_with_backend(lock_name, timeout=0, backend="redis", ttl=60):
+            frappe.cache.set_value("control4631", 1)
+            frappe.clear_cache()
+            self.assertIsNone(frappe.cache.get_value("control4631"), "control: clear_cache cleared nothing")
+            self.assertEqual(self._try_lock_elsewhere(lock_name, "redis"), (False, True))
+
+    def test_one_thread_serving_two_sites_releases_each_redis_lock_with_its_own_token(self):
+        lock_name = self._name_4631()
+
+        def both_sites():
+            own_db = frappe.local.conf["db_name"]
+            got = [get_lock_with_backend(lock_name, 0, "redis", 60)]
+            frappe.local.conf["db_name"] = self.OTHER_SITE_DB
+            got.append(get_lock_with_backend(lock_name, 0, "redis", 60))
+            frappe.local.conf["db_name"] = own_db
+            got.append(release_lock_with_backend(lock_name, "redis"))
+            frappe.local.conf["db_name"] = self.OTHER_SITE_DB
+            got.append(release_lock_with_backend(lock_name, "redis"))
+            return got
+
+        self.assertEqual(_on_another_connection_4631(both_sites), [True, True, True, True])

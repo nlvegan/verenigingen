@@ -9,6 +9,9 @@ Supports multiple backends:
 - MySQL/MariaDB: GET_LOCK() / RELEASE_LOCK() (session-scoped)
 - Redis: SET NX with token-based ownership (distributed, cross-process)
 
+Lock names are scoped to the site here (#4631): callers pass a plain name, and two sites on one
+database server or one bench never block each other.
+
 IMPORTANT BACKEND CONSIDERATIONS:
 
 MySQL/MariaDB Locks:
@@ -69,6 +72,7 @@ Production Recommendations:
 See: docs/patterns/ADVISORY_LOCK_PATTERN.md
 """
 
+import hashlib
 import threading
 from contextlib import contextmanager
 from typing import Generator, Literal, Optional
@@ -90,6 +94,28 @@ class AdvisoryLockError(Exception):
         self.lock_name = lock_name
 
 
+# MySQL refuses lock names over 64 characters (MariaDB 11.8: over 192).
+_MAX_DATABASE_LOCK_NAME = 64
+
+
+def database_lock_name(lock_name: str) -> str:
+    """
+    The name GET_LOCK really sees for `lock_name` on this site (#4631).
+
+    GET_LOCK names are shared by every site on the database server, so the site is part of the name.
+    The site is identified by its database: that is what the lock protects, and it stays the same when
+    one site is reached under two site names. A name that would not fit is hashed, never cut, so two
+    different names cannot become one lock.
+
+    Only for code that must read the lock on a raw connection; everything else passes the plain name
+    to the functions below.
+    """
+    scoped = f"{frappe.conf['db_name']}:{lock_name}"
+    if len(scoped) <= _MAX_DATABASE_LOCK_NAME:
+        return scoped
+    return "sha256:" + hashlib.sha256(scoped.encode()).hexdigest()[: _MAX_DATABASE_LOCK_NAME - 7]
+
+
 def get_lock(lock_name: str, timeout: int = 10) -> bool:
     """
     Acquire a database-level advisory lock.
@@ -99,7 +125,7 @@ def get_lock(lock_name: str, timeout: int = 10) -> bool:
     closes or when release_lock() is called.
 
     Args:
-        lock_name: Unique name for the lock (max 64 characters)
+        lock_name: Unique name for the lock within this site (any length)
         timeout: Seconds to wait for lock (0 = no wait, -1 = indefinite)
 
     Returns:
@@ -118,7 +144,7 @@ def get_lock(lock_name: str, timeout: int = 10) -> bool:
     db_type = frappe.conf.get("db_type", "mariadb")
 
     if db_type in ("mariadb", "mysql"):
-        result = frappe.db.sql("SELECT GET_LOCK(%s, %s)", (lock_name, timeout))
+        result = frappe.db.sql("SELECT GET_LOCK(%s, %s)", (database_lock_name(lock_name), timeout))
         return result and result[0][0] == 1
     elif db_type == "postgres":
         # PostgreSQL advisory locks use bigint keys, not strings
@@ -158,7 +184,7 @@ def release_lock(lock_name: str) -> bool:
 
     if db_type in ("mariadb", "mysql"):
         try:
-            result = frappe.db.sql("SELECT RELEASE_LOCK(%s)", (lock_name,))
+            result = frappe.db.sql("SELECT RELEASE_LOCK(%s)", (database_lock_name(lock_name),))
             released = result and result[0][0] == 1
             if released:
                 frappe.logger("advisory_lock").debug(f"Released lock: {lock_name}")
@@ -182,7 +208,7 @@ def advisory_lock(
     even if an exception occurs.
 
     Args:
-        lock_name: Unique name for the lock (max 64 characters)
+        lock_name: Unique name for the lock within this site (any length)
         timeout: Seconds to wait for lock (0 = no wait)
         raise_on_timeout: If True, raises AdvisoryLockError on timeout.
                           If False, yields False instead.
@@ -254,7 +280,7 @@ def is_lock_held(lock_name: str, backend: LockBackend = "database") -> bool:
     db_type = frappe.conf.get("db_type", "mariadb")
 
     if db_type in ("mariadb", "mysql"):
-        result = frappe.db.sql("SELECT IS_USED_LOCK(%s)", (lock_name,))
+        result = frappe.db.sql("SELECT IS_USED_LOCK(%s)", (database_lock_name(lock_name),))
         return result and result[0][0] is not None
     else:
         return False
@@ -264,7 +290,7 @@ def is_lock_held(lock_name: str, backend: LockBackend = "database") -> bool:
 # Redis Backend Implementation
 # =============================================================================
 
-# Thread-local storage for lock ownership tokens
+# Thread-local storage for lock ownership tokens, by Redis key: one thread can serve several sites
 _lock_tokens = threading.local()
 
 # Lua script for atomic compare-and-delete (safe lock release)
@@ -278,24 +304,33 @@ end
 """
 
 
+def _redis_lock_key(lock_name: str) -> str:
+    """
+    The Redis key of `lock_name` on this site; every site on the bench shares one Redis (#4631).
+
+    Not `redis.make_key()`: frappe.clear_cache() deletes every `<db_name>|*` key and would free a held lock.
+    """
+    return f"advisory_lock:{frappe.conf['db_name']}:{lock_name}"
+
+
 def _get_lock_token(lock_name: str) -> str:
     """Get the ownership token for a lock (if we hold it)."""
     if not hasattr(_lock_tokens, "tokens"):
         _lock_tokens.tokens = {}
-    return _lock_tokens.tokens.get(lock_name)
+    return _lock_tokens.tokens.get(_redis_lock_key(lock_name))
 
 
 def _set_lock_token(lock_name: str, token: str) -> None:
     """Store the ownership token for a lock we acquired."""
     if not hasattr(_lock_tokens, "tokens"):
         _lock_tokens.tokens = {}
-    _lock_tokens.tokens[lock_name] = token
+    _lock_tokens.tokens[_redis_lock_key(lock_name)] = token
 
 
 def _clear_lock_token(lock_name: str) -> None:
     """Clear the ownership token for a lock we released."""
-    if hasattr(_lock_tokens, "tokens") and lock_name in _lock_tokens.tokens:
-        del _lock_tokens.tokens[lock_name]
+    if hasattr(_lock_tokens, "tokens"):
+        _lock_tokens.tokens.pop(_redis_lock_key(lock_name), None)
 
 
 def _detect_backend() -> LockBackend:
@@ -393,7 +428,7 @@ def _get_redis_lock(lock_name: str, timeout: int = 10, ttl: int = None) -> bool:
         ttl = max(timeout * 2, 60)  # At least 60 seconds TTL
 
     redis = _get_redis_client()
-    lock_key = f"advisory_lock:{lock_name}"
+    lock_key = _redis_lock_key(lock_name)
 
     # Generate unique ownership token for this acquisition attempt
     token = str(uuid.uuid4())
@@ -458,7 +493,7 @@ def _release_redis_lock(lock_name: str) -> bool:
             return False
 
         redis = _get_redis_client()
-        lock_key = f"advisory_lock:{lock_name}"
+        lock_key = _redis_lock_key(lock_name)
 
         # Use Lua script for atomic compare-and-delete
         # Only deletes if the value matches our token
@@ -493,8 +528,9 @@ def _is_redis_lock_held(lock_name: str) -> bool:
     """
     try:
         redis = _get_redis_client()
-        lock_key = f"advisory_lock:{lock_name}"
-        return bool(redis.exists(lock_key))
+        lock_key = _redis_lock_key(lock_name)
+        # shared=True: RedisWrapper.exists() otherwise prefixes the key, unlike set() and eval().
+        return bool(redis.exists(lock_key, shared=True))
     except Exception:
         return False
 

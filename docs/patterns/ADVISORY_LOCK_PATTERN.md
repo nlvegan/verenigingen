@@ -130,6 +130,11 @@ with advisory_lock_with_backend(
 
 ## Lock Name Conventions
 
+Pass a plain name: the helper adds the site. `GET_LOCK` names are shared by every site on the database
+server and Redis keys by every site on the bench, so the real names are `<db_name>:<name>` (hashed when
+longer than 64 characters) and `advisory_lock:<db_name>:<name>`. To look at a lock use `is_lock_held()`;
+code on a raw connection gets the server-side name from `database_lock_name()`.
+
 | Operation | Lock Name |
 |-----------|-----------|
 | Bulk invoice generation | `verenigingen_bulk_invoice_generation` |
