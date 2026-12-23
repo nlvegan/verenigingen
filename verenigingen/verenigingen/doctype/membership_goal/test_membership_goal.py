@@ -53,6 +53,7 @@ from verenigingen.services.chapter.chapter_membership_manager import ChapterMemb
 from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.chapter.chapter import assign_member_to_chapter_with_cleanup
+from verenigingen.verenigingen.doctype.membership_goal.membership_goal import update_all_goals
 
 
 class TestMembershipGoalChapterScope(EnhancedTestCase):
@@ -411,3 +412,50 @@ class TestMembershipGoalChapterScope(EnhancedTestCase):
 
         goal = self._make_goal("New Member Acquisition", self.chapter_a.name)
         self.assertEqual(goal.current_value, 0)
+
+
+class TestUpdateAllGoals4640(EnhancedTestCase):
+    """The daily scheduler job selects the Active and In Progress goals.
+
+    It found no goal at all: QueryBuilder's fallback replaced the job's status filter with
+    "Active" and added docstatus=1, which a non-submittable DocType never has.
+    """
+
+    STALE = 987
+
+    def _stale_goal_4640(self, status, start, end):
+        """A real goal whose stored figures no longer match what a recalculation gives."""
+        goal = frappe.get_doc(
+            {
+                "doctype": "Membership Goal",
+                "goal_name": f"MG4640-{status}-{self.uid}",
+                "goal_type": "New Member Acquisition",
+                "target_value": 1000000,
+                "start_date": add_days(today(), start),
+                "end_date": add_days(today(), end),
+            }
+        ).insert()
+        self.track_doc("Membership Goal", goal.name)
+        # The state the job meets later on: time has passed since the last save.
+        frappe.db.set_value("Membership Goal", goal.name, {"status": status, "current_value": self.STALE})
+        return goal.name
+
+    def test_job_updates_open_goals_and_leaves_the_others(self):
+        future = self._stale_goal_4640("Active", 3650, 3660)
+        running = self._stale_goal_4640("In Progress", -3, 3)
+        ended = self._stale_goal_4640("In Progress", -9, -5)
+        untouched = {
+            self._stale_goal_4640(status, -9, -5): status for status in ("Draft", "Achieved", "Missed")
+        }
+
+        with patch("frappe.db.commit"):  # Mock justified: keep the job's writes in the test transaction
+            update_all_goals()
+
+        def stored(name):
+            return frappe.db.get_value("Membership Goal", name, ["status", "current_value"])
+
+        for name, status in ((future, "Active"), (running, "In Progress"), (ended, "Missed")):
+            self.assertEqual(stored(name)[0], status)
+            self.assertNotEqual(stored(name)[1], self.STALE, f"{status} goal was not recalculated")
+        for name, status in untouched.items():
+            self.assertEqual(stored(name), (status, self.STALE))
