@@ -667,7 +667,9 @@ class TerminationExecutor:
 
             try:
                 operation.execute(results)
-            except (*NON_RESUMABLE_DB_ERRORS, MemberStatusUpdateFailed):
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except MemberStatusUpdateFailed:
                 raise
             except Exception as e:
                 error_msg = f"{operation.operation_name} failed: {str(e)}"

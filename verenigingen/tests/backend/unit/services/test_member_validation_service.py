@@ -131,12 +131,25 @@ class TestMemberValidationServicePayment(unittest.TestCase):
         """Test that payment validation methods are called"""
         mock_member = MagicMock()
         mock_member.name = "MEM-001"
+        # A MagicMock invents a truthy attribute for any name; state the flag (#4681).
+        mock_member._termination_in_progress = False
 
         result = self.service._validate_payment_fields(mock_member)
 
         self.assertTrue(result["success"])
         mock_member.set_payment_reference.assert_called_once()
         mock_member.validate_bank_details.assert_called_once()
+
+    def test_skips_payment_validations_during_a_termination_status_write(self):
+        """The termination's own status write is not a payment edit (#4681)."""
+        mock_member = MagicMock()
+        mock_member.name = "MEM-001"
+        mock_member._termination_in_progress = True
+
+        result = self.service._validate_payment_fields(mock_member)
+
+        self.assertTrue(result["skipped"])
+        mock_member.validate_bank_details.assert_not_called()
 
 
 class TestMemberValidationServiceStatusSync(unittest.TestCase):
