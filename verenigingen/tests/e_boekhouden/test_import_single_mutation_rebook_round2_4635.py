@@ -15,6 +15,9 @@ Run with:
         --app verenigingen --module verenigingen.tests.e_boekhouden.test_import_single_mutation_rebook_round2_4635
 """
 
+import threading
+import unittest
+
 import MySQLdb
 import frappe
 from frappe.utils import add_days, flt, nowdate
@@ -161,6 +164,52 @@ class TestStaffAreToldWhatTheRebookChanged(_RebookBase):
         for expression in re.findall(r"message:\s*([^\n]+?),?\n", block):
             if not expression.startswith(("__(", "frappe.utils.escape_html(")):
                 found.append(expression)
+        found.extend(TestStaffAreToldWhatTheRebookChanged._unescaped_other_shapes_4635(block))
+        return found
+
+    @staticmethod
+    def _top_level_terms_4635(expression):
+        """Split on a ``+`` outside quotes and brackets (string concatenation)."""
+        terms, depth, quote, current = [], 0, None, ""
+        for char in expression:
+            if quote:
+                current += char
+                quote = None if char == quote else quote
+            elif char in "'\"`":
+                quote = char
+                current += char
+            elif char in "([{":
+                depth += 1
+                current += char
+            elif char in ")]}":
+                depth -= 1
+                current += char
+            elif char == "+" and depth == 0:
+                terms.append(current.strip())
+                current = ""
+            else:
+                current += char
+        terms.append(current.strip())
+        return terms
+
+    @staticmethod
+    def _unescaped_other_shapes_4635(block):
+        """String concatenation (``'<br>' + result.x``), ``.html(result.x)`` and ``frappe.msgprint(result.x)``."""
+        import re
+
+        safe = ("'", '"', "`", "frappe.utils.escape_html(", "__(")
+        found = []
+        for statement in block.split(";"):
+            rhs = statement.split("+=", 1)[1] if "+=" in statement else statement.rsplit("=", 1)[-1]
+            terms = TestStaffAreToldWhatTheRebookChanged._top_level_terms_4635(rhs)
+            if len(terms) > 1 or "+=" in statement:
+                found.extend(t for t in terms if t and not t.startswith(safe) and "\n" not in t)
+        for argument in re.findall(r"\.html\(\s*([^)]*)\)", block):
+            if not argument.startswith(safe):
+                found.append(argument)
+        for argument in re.findall(r"frappe\.msgprint\(\s*([^)]*)\)", block):
+            if not argument.startswith(safe + ("{",)) and "." in argument:
+                found.append(argument)
         return found
 
     def _import_dialog_block_4635(self):
@@ -183,6 +232,23 @@ class TestStaffAreToldWhatTheRebookChanged(_RebookBase):
         block = self._import_dialog_block_4635()
 
         self.assertEqual(self._unescaped_interpolations_4635(block), [])
+
+        # control: the three shapes the first version of the scan could not see
+        for shape in (
+            "message += '<br>' + result.document_name;",
+            "message = result.document_name + '<br>';",
+            "$('<div>').html(result.document_name);",
+            "frappe.msgprint(result.document_name);",
+        ):
+            self.assertTrue(
+                self._unescaped_interpolations_4635(block + "\n" + shape), f"the scan did not see: {shape}"
+            )
+        for fine in (
+            "message += '<br>' + frappe.utils.escape_html(result.document_name);",
+            "$('<div>').html(frappe.utils.escape_html(result.document_name));",
+            "frappe.msgprint(msgData);",
+        ):
+            self.assertEqual(self._unescaped_interpolations_4635(block + "\n" + fine), [], fine)
 
         # control: the same block with one escape taken off must be reported
         for escaped, raw in (
@@ -320,8 +386,9 @@ class TestAFailedOverwriteLeavesNoDeferredCleanupBehind(_RebookBase):
         from unittest.mock import patch
 
         from frappe.model.delete_doc import delete_dynamic_links
+        from frappe.utils import background_jobs
 
-        real_enqueue = frappe.enqueue
+        real_enqueue = background_jobs.enqueue
 
         def enqueue(method, *args, **kwargs):
             if method == "frappe.model.delete_doc.delete_dynamic_links":
@@ -331,7 +398,7 @@ class TestAFailedOverwriteLeavesNoDeferredCleanupBehind(_RebookBase):
                 return None
             return real_enqueue(method, *args, **kwargs)
 
-        patcher = patch.object(frappe, "enqueue", side_effect=enqueue)
+        patcher = patch.object(background_jobs, "enqueue", side_effect=enqueue)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -427,8 +494,10 @@ class TestTheLinkCleanupOfASuccessfulOverwriteSparesReusedNames(_RebookBase):
         Record what reaches the queue; the test runs it later, as the worker would."""
         from unittest.mock import patch
 
+        from frappe.utils import background_jobs
+
         queued = []
-        real_enqueue = frappe.enqueue
+        real_enqueue = background_jobs.enqueue
 
         def enqueue(method, *args, **kwargs):
             if method == "frappe.model.delete_doc.delete_dynamic_links":
@@ -436,7 +505,7 @@ class TestTheLinkCleanupOfASuccessfulOverwriteSparesReusedNames(_RebookBase):
                 return None
             return real_enqueue(method, *args, **kwargs)
 
-        patcher = patch.object(frappe, "enqueue", side_effect=enqueue)
+        patcher = patch.object(background_jobs, "enqueue", side_effect=enqueue)
         patcher.start()
         self.addCleanup(patcher.stop)
         return queued
@@ -488,3 +557,157 @@ class TestTheLinkCleanupOfASuccessfulOverwriteSparesReusedNames(_RebookBase):
         self._run_the_worker_4635(queued)
         for name in gone:
             self.assertFalse(frappe.db.exists("Comment", notes[name]), "the links of a really deleted name remain")
+
+
+class TestTheLinkCleanupHoldBelongsToOneThread(unittest.TestCase):
+    """Round 3 review condition: ``frappe.enqueue`` is a module attribute, so a hold that swaps it is shared by
+    every thread of the process (``bench serve`` and gthread workers are threaded) while its state lives in the
+    per-thread ``frappe.flags``. Two real threads, each with its own ``frappe.init``/``connect``; the recorder
+    stands in for Frappe's own enqueue."""
+
+    METHOD = "frappe.model.delete_doc.delete_dynamic_links"
+
+    def setUp(self):
+        from unittest.mock import patch
+
+        from frappe.utils import background_jobs
+
+        self.site = frappe.local.site
+        self.sites_path = frappe.local.sites_path
+        self.seen = []
+
+        def recorder(method, *args, **kwargs):
+            self.seen.append((threading.current_thread().name, method, kwargs.get("name"), args, kwargs))
+            return "real-result"
+
+        patcher = patch.object(background_jobs, "enqueue", side_effect=recorder)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.wrapper_before = frappe.enqueue
+        self.steps = {name: threading.Event() for name in "abcdefg"}
+        self.out = {}
+        self.errors = []
+
+    def _names_seen(self):
+        return [row[2] for row in self.seen]
+
+    def _in_thread(self, body):
+        def run():
+            try:
+                frappe.init(self.site, sites_path=self.sites_path)
+                frappe.connect()
+                body()
+            except BaseException as error:  # reported to the main thread, which asserts on it
+                self.errors.append(repr(error))
+            finally:
+                frappe.destroy()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        return thread
+
+    def _wait(self, name):
+        self.assertTrue(self.steps[name].wait(30), f"thread step {name} never came")
+
+    def test_a_hold_in_one_thread_does_not_touch_the_jobs_or_the_restore_of_another(self):
+        from verenigingen.e_boekhouden.utils import overwrite_rebook as ow
+
+        def thread_a():
+            ow.start_link_cleanup_hold("spA")
+            frappe.enqueue(self.METHOD, doctype="ToDo", name="A-OLD", enqueue_after_commit=True)
+            self.out["a_held"] = [job[2]["name"] for job in frappe.local.flags[ow._LINK_CLEANUP_STATE]["jobs"]]
+            self.steps["a"].set()
+            self._wait("b")
+            ow.discard_link_cleanup_since("spA")  # A's unit rolled back
+            self.out["a_after_discard"] = list(frappe.local.flags[ow._LINK_CLEANUP_STATE]["jobs"])
+            frappe.enqueue(self.METHOD, doctype="ToDo", name="A-NEW", enqueue_after_commit=True)
+            self.steps["c"].set()
+            self._wait("d")
+            ow.release_link_cleanup_for_gone_names()  # A's unit succeeded
+            self.steps["e"].set()
+            self._wait("f")
+            ow.stop_link_cleanup_hold()
+            self.steps["g"].set()
+
+        def thread_b():
+            self._wait("a")
+            self.out["b_sees_a_hold"] = ow._hold_state() is not None
+            self.out["b_result"] = frappe.enqueue(
+                self.METHOD, "positional", doctype="ToDo", name="B-REQUEST", enqueue_after_commit=True
+            )
+            self.out["b_recorded"] = [row for row in self.seen if row[2] == "B-REQUEST"]
+            self.steps["b"].set()
+            self._wait("c")
+            started = ow.start_link_cleanup_hold("spB")
+            frappe.enqueue(self.METHOD, doctype="ToDo", name="B-HELD", enqueue_after_commit=True)
+            self.out["b_held"] = [job[2]["name"] for job in frappe.local.flags[ow._LINK_CLEANUP_STATE]["jobs"]]
+            self.out["b_started"] = started
+            self.steps["d"].set()
+            self._wait("e")
+            self.out["after_a_release"] = list(self._names_seen())
+            ow.stop_link_cleanup_hold()  # B's unit failed: its held job is dropped, never queued
+            self.steps["f"].set()
+            self._wait("g")
+
+        threads = [self._in_thread(thread_a), self._in_thread(thread_b)]
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(self.errors, [])
+
+        self.assertEqual(self.out["a_held"], ["A-OLD"])
+        self.assertFalse(self.out["b_sees_a_hold"], "flags are per thread")
+        # B's job reached the real queue untouched while A held its own
+        self.assertEqual(self.out["b_result"], "real-result")
+        self.assertEqual(len(self.out["b_recorded"]), 1, self.out)
+        _thread, _method, _name, args, kwargs = self.out["b_recorded"][0]
+        self.assertEqual(args, ("positional",))
+        self.assertEqual(kwargs, {"doctype": "ToDo", "name": "B-REQUEST", "enqueue_after_commit": True})
+        # A's discard saw only A's own job (it did not remove B's, which was never in A's list)
+        self.assertEqual(self.out["a_after_discard"], [])
+        self.assertTrue(self.out["b_started"], "B's hold is its own, not nested in A's")
+        self.assertEqual(self.out["b_held"], ["B-HELD"], "B's list holds only B's job")
+        # A's release queued A's job only: not B's held one, and not the discarded A-OLD
+        self.assertEqual(self.out["after_a_release"], ["B-REQUEST", "A-NEW"])
+        # B's stop dropped B's held job: it never reached the queue
+        self.assertEqual(self._names_seen(), ["B-REQUEST", "A-NEW"])
+
+    def test_nothing_is_left_installed_for_the_next_call_after_both_finish_or_one_raises(self):
+        from verenigingen.e_boekhouden.utils import overwrite_rebook as ow
+
+        def thread_a():
+            try:
+                ow.start_link_cleanup_hold("spA")
+                frappe.enqueue(self.METHOD, doctype="ToDo", name="A-HELD", enqueue_after_commit=True)
+                raise ValueError("unit failed")
+            finally:
+                ow.stop_link_cleanup_hold()
+
+        thread = self._in_thread(thread_a)
+        thread.join(60)
+        self.assertEqual(self.errors, ["ValueError('unit failed')"])
+        self.assertEqual(self._names_seen(), [], "the held job of the failed unit is dropped")
+
+        self.assertIs(frappe.enqueue, self.wrapper_before, "the wrapper is installed once and never swapped")
+        later = frappe.enqueue(self.METHOD, doctype="ToDo", name="LATER", enqueue_after_commit=True)
+        self.assertEqual(later, "real-result")
+        self.assertEqual(self._names_seen(), ["LATER"], "a later request's cleanup job is not held for ever")
+
+    def test_installing_again_does_not_stack_a_second_wrapper(self):
+        from verenigingen.e_boekhouden.utils import overwrite_rebook as ow
+
+        before = frappe.enqueue
+        self.assertIs(ow.install_enqueue_hold_wrapper(), before)
+        self.assertIs(frappe.enqueue, before)
+        # someone wraps it on top (a patch with wraps=): still found through __wrapped__, nothing stacked
+        def outer(*args, **kwargs):
+            return before(*args, **kwargs)
+
+        outer.__wrapped__ = before
+        frappe.enqueue = outer
+        try:
+            self.assertIs(ow.install_enqueue_hold_wrapper(), before)
+            self.assertIs(frappe.enqueue, outer)
+        finally:
+            frappe.enqueue = before
+        self.assertEqual(before.__name__, "enqueue")
+        self.assertTrue(callable(before.__wrapped__))

@@ -243,6 +243,60 @@ def describe_rebook(report, invoice, outstanding_before):
 
 _LINK_CLEANUP_METHOD = "frappe.model.delete_doc.delete_dynamic_links"
 _LINK_CLEANUP_STATE = "eb_overwrite_link_cleanup"
+_HOLD_WRAPPER_MARK = "_eb_overwrite_link_cleanup_hold"
+
+
+def _underlying_enqueue():
+    """Frappe's own enqueue, looked up at CALL time (``frappe.enqueue`` is a re-export of it, frappe
+    ``__init__.py:1634``), so that a test patching it is honoured."""
+    from frappe.utils import background_jobs
+
+    return background_jobs.enqueue
+
+
+def _hold_state():
+    """The hold of THIS thread (``frappe.local.flags`` is per thread), or None."""
+    try:
+        return frappe.local.flags.get(_LINK_CLEANUP_STATE)
+    except (AttributeError, RuntimeError):  # no frappe.init in this thread
+        return None
+
+
+def install_enqueue_hold_wrapper():
+    """Wrap ``frappe.enqueue`` ONCE per process and never swap it back.
+
+    The wrapper reads the per-thread state at call time and passes straight through (same arguments, same
+    return value) unless THIS thread holds ``delete_dynamic_links`` jobs, so threads never see each other's
+    holds and there is no install/restore race. Idempotent: a wrapper already in the ``__wrapped__`` chain
+    (a module reload, or someone's ``patch(..., wraps=)`` on top of it) is found by its mark and no second
+    one is stacked.
+    """
+    current = frappe.enqueue
+    for _depth in range(20):  # bounded: a Mock answers every getattr, so its chain never ends
+        if getattr(current, _HOLD_WRAPPER_MARK, False) is True:
+            return current
+        current = getattr(current, "__wrapped__", None)
+        if current is None:
+            break
+
+    import functools
+
+    original = frappe.enqueue
+
+    @functools.wraps(original)
+    def enqueue_holding_link_cleanup(method, *args, **kwargs):
+        state = _hold_state()
+        if state is not None and method == _LINK_CLEANUP_METHOD:
+            state["jobs"].append((method, args, kwargs))
+            return None
+        return _underlying_enqueue()(method, *args, **kwargs)
+
+    setattr(enqueue_holding_link_cleanup, _HOLD_WRAPPER_MARK, True)
+    frappe.enqueue = enqueue_holding_link_cleanup
+    return enqueue_holding_link_cleanup
+
+
+install_enqueue_hold_wrapper()
 
 
 def start_link_cleanup_hold(savepoint):
@@ -254,35 +308,24 @@ def start_link_cleanup_hold(savepoint):
     A savepoint rollback cannot unqueue a callback, and dropping every after-commit callback since the
     savepoint (``after_commit.cut``) also dropped the register-once callbacks that other code in the same
     request relies on (the realtime flush, the release of the payment-history drain claims). So the jobs
-    never reach the queue until the unit has succeeded: this wraps ``frappe.enqueue`` for that one method,
-    which is all it depends on (``delete_doc`` calls ``frappe.enqueue(<that method>, doctype=, name=, ...)``
-    in frappe 16.68.0, ``frappe/model/delete_doc.py:214``).
+    never reach the queue until the unit has succeeded. The only thing relied on is that ``delete_doc``
+    calls ``frappe.enqueue(<that method>, doctype=, name=, ...)`` (frappe 16.68.0,
+    ``frappe/model/delete_doc.py:214``); the hold is per thread state read by the once-installed wrapper.
 
-    Returns True when this call installed the hold (the caller must call ``stop_link_cleanup_hold``); a nested
+    Returns True when this call started the hold (the caller must call ``stop_link_cleanup_hold``); a nested
     unit only records its own mark.
     """
-    state = frappe.flags.get(_LINK_CLEANUP_STATE)
-    installed = state is None
-    if installed:
-        real_enqueue = frappe.enqueue
-        state = {"jobs": [], "marks": {}, "real_enqueue": real_enqueue}
-
-        def enqueue_holding_link_cleanup(method, *args, **kwargs):
-            if method == _LINK_CLEANUP_METHOD:
-                state["jobs"].append((method, args, kwargs))
-                return None
-            return real_enqueue(method, *args, **kwargs)
-
-        state["wrapper"] = enqueue_holding_link_cleanup
-        frappe.flags[_LINK_CLEANUP_STATE] = state
-        frappe.enqueue = enqueue_holding_link_cleanup
+    state = _hold_state()
+    started = state is None
+    if started:
+        state = frappe.local.flags[_LINK_CLEANUP_STATE] = {"jobs": [], "marks": {}}
     state["marks"][savepoint] = len(state["jobs"])
-    return installed
+    return started
 
 
 def discard_link_cleanup_since(savepoint):
     """The unit rolled back to ``savepoint``: its deletions never happened, so neither do their jobs."""
-    state = frappe.flags.get(_LINK_CLEANUP_STATE)
+    state = _hold_state()
     mark = state["marks"].pop(savepoint, None) if state else None
     if mark is not None:
         del state["jobs"][mark:]
@@ -291,20 +334,18 @@ def discard_link_cleanup_since(savepoint):
 def release_link_cleanup_for_gone_names():
     """The unit succeeded and is about to commit: queue the held jobs, except for a (doctype, name) that
     exists again (the new document reuses the number; its links are not the old document's)."""
-    state = frappe.flags.get(_LINK_CLEANUP_STATE)
+    state = _hold_state()
     if not state:
         return
     jobs, state["jobs"] = state["jobs"], []
     for method, args, kwargs in jobs:
         if not frappe.db.exists(kwargs["doctype"], kwargs["name"]):
-            state["real_enqueue"](method, *args, **kwargs)
+            _underlying_enqueue()(method, *args, **kwargs)
 
 
 def stop_link_cleanup_hold():
-    """Remove the hold. Whatever it still holds belongs to a unit that did not succeed, so it is dropped."""
-    state = frappe.flags.pop(_LINK_CLEANUP_STATE, None)
-    if state and frappe.enqueue is state["wrapper"]:
-        frappe.enqueue = state["real_enqueue"]
+    """End this thread's hold. Whatever it still holds belongs to a unit that did not succeed: dropped."""
+    frappe.local.flags.pop(_LINK_CLEANUP_STATE, None)
 
 
 def _failure_text(item, new_invoice, result):
