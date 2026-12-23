@@ -11,8 +11,6 @@ Covered behaviour:
 - has_existing_donor: by donor.customer link and by customer.donor back-ref
 - create_donor_from_customer: field mapping (Individual/Organization), customer
   back-link, blank email when the customer has none (#2034), idempotency on existing donor
-- test_auto_creation_conditions: each failure branch + the all-conditions-met
-  success path
 - get_auto_creation_stats: counts/sum over auto-created donors
 - process_journal_entry: end-to-end donor creation from a JE customer debit
 
@@ -189,60 +187,6 @@ class TestDonorAutoCreation(EnhancedTestCase):
         # check) and returns None instead of creating a duplicate.
         second = dac.create_donor_from_customer(customer, 40.0, "PE-TEST-4")
         self.assertIsNone(second)
-
-    # ----------------------------------------------------------- test_auto_creation_conditions
-
-    def test_conditions_disabled(self):
-        self._configure_settings(auto_create_donors=0)
-        customer = self._make_customer()
-        result = dac.test_auto_creation_conditions(customer.name, 100)
-        self.assertFalse(result["would_create"])
-        self.assertEqual(result["conditions"]["failure_reason"], "Auto-creation is disabled")
-
-    def test_conditions_no_gl_account(self):
-        self._configure_settings(donations_gl_account=None)
-        customer = self._make_customer()
-        result = dac.test_auto_creation_conditions(customer.name, 100)
-        self.assertFalse(result["would_create"])
-        self.assertEqual(result["conditions"]["failure_reason"], "Donations GL account not configured")
-
-    def test_conditions_customer_missing(self):
-        self._configure_settings()
-        result = dac.test_auto_creation_conditions("Customer-DOES-NOT-EXIST", 100)
-        self.assertFalse(result["would_create"])
-        self.assertIn("does not exist", result["conditions"]["failure_reason"])
-
-    def test_conditions_group_not_eligible(self):
-        self._configure_settings(donor_customer_groups="Commercial")
-        customer = self._make_customer(customer_group="Individual")
-        result = dac.test_auto_creation_conditions(customer.name, 100)
-        self.assertFalse(result["would_create"])
-        self.assertIn("not eligible", result["conditions"]["failure_reason"])
-
-    def test_conditions_amount_below_minimum(self):
-        self._configure_settings(minimum_donation_amount=100)
-        customer = self._make_customer()
-        result = dac.test_auto_creation_conditions(customer.name, 5)
-        self.assertFalse(result["would_create"])
-        self.assertIn("below minimum", result["conditions"]["failure_reason"])
-
-    def test_conditions_donor_already_exists(self):
-        self._configure_settings()
-        customer = self._make_customer()
-        donor = self.create_test_donor(
-            donor_name="Exists", donor_email=f"exists.{frappe.generate_hash(length=6)}@example.com"
-        )
-        frappe.db.set_value("Customer", customer.name, "donor", donor.name)
-        result = dac.test_auto_creation_conditions(customer.name, 100)
-        self.assertFalse(result["would_create"])
-        self.assertEqual(result["conditions"]["failure_reason"], "Donor already exists for this customer")
-
-    def test_conditions_all_met(self):
-        self._configure_settings(minimum_donation_amount=10)
-        customer = self._make_customer()
-        result = dac.test_auto_creation_conditions(customer.name, 100)
-        self.assertTrue(result["would_create"])
-        self.assertTrue(result["conditions"]["all_conditions_met"])
 
     # ----------------------------------------------------------- get_auto_creation_stats
 

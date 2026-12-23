@@ -10,8 +10,6 @@ from datetime import datetime, timedelta
 import frappe
 from frappe.utils import add_days, date_diff, getdate
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
-
 
 class DateRangeChunker:
     """Manages date range chunking for API calls"""
@@ -344,25 +342,3 @@ def process_with_date_chunks(
             results["failed_chunks"].append(chunk_result)
 
     return results
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def estimate_migration_chunks(migration_name: str):
-    """Estimate optimal chunking strategy for a migration"""
-    migration_doc = frappe.get_doc("E-Boekhouden Migration", migration_name)
-
-    # Create sample fetch function
-    def sample_fetch(from_date, to_date):
-        # This would call the actual API with date range
-        # For now, return estimate based on typical volumes
-        days = date_diff(to_date, from_date) + 1
-        return {
-            "invoices": [{}] * (days * 5),  # Estimate 5 invoices per day
-            "payments": [{}] * (days * 10),  # Estimate 10 payments per day
-        }
-
-    chunker = DateRangeChunker()
-    strategy = chunker.estimate_optimal_strategy(migration_doc.date_from, migration_doc.date_to, sample_fetch)
-
-    return strategy

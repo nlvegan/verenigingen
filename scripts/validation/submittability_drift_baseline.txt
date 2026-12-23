@@ -6,8 +6,6 @@
 # existing key's count. This file should only ever SHRINK: fix a site and
 # regenerate with --update-baseline, or remove the entry by hand once its
 # count is genuinely zero. Do not raise a count to silence a new finding.
-verenigingen/debug_anonymous_error.py::docstatus:filter::Donation::1
-verenigingen/debug_campaign_integration.py::docstatus:filter::Donation::1
 verenigingen/hooks/doc_events.py::hook::Donation::1
 verenigingen/hooks/doc_events.py::hook::SEPA Mandate::1
 verenigingen/tests/backend/components/test_member_lifecycle_iban.py::submit::SEPA Mandate::1

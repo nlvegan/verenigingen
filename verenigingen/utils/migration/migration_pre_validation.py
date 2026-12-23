@@ -12,8 +12,6 @@ from decimal import Decimal
 import frappe
 from frappe.utils import flt, getdate, validate_email_address
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
-
 
 class PreImportValidator:
     """Comprehensive pre-import validation"""
@@ -655,24 +653,3 @@ class JournalEntryValidator(BaseValidator):
             }
 
         return None
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def validate_migration_data(migration_name: str, sample_size=None):
-    """Run pre-import validation on migration data"""
-    # migration_doc = frappe.get_doc("E-Boekhouden Migration", migration_name)
-    validator = PreImportValidator()
-
-    # For demonstration, we'll validate a sample of data
-    # In real usage, this would fetch actual data from eBoekhouden
-
-    # results = {"migration": migration_name, "validation_results": {}, "overall_summary": None}
-
-    # Run validation for each doctype
-    # (In real implementation, fetch actual data here)
-
-    # Generate report
-    report = validator.get_validation_report()
-
-    return {"success": True, "report": report, "can_proceed": validator.validation_summary["failed"] == 0}

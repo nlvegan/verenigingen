@@ -24,11 +24,7 @@ from frappe.utils import cint, flt, get_datetime, now_datetime
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import log_error
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    high_security_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.security.security_monitoring import get_security_monitor
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.sepa_notification_manager import SEPANotificationManager
@@ -1090,55 +1086,6 @@ def toggle_security_integration(enabled: bool = True) -> Dict[str, Any]:
 
     except Exception as e:
         return {"success": False, "error": str(e), "message": "Failed to toggle security integration"}
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_alert_system() -> Dict[str, Any]:
-    """
-    Test the alert system with sample data
-
-    Returns:
-        Test results
-    """
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Only system managers can test the alert system"))
-
-    try:
-        # Test various metrics
-        test_alerts = []
-
-        # Test high memory usage
-        alerts = _alerting_system.check_metric(
-            "memory_usage_mb", 1500.0, {"test": True, "source": "test_alert_system"}
-        )
-        test_alerts.extend(alerts)
-
-        # Test slow batch creation
-        alerts = _alerting_system.check_metric(
-            "batch_creation_time_ms", 45000.0, {"test": True, "source": "test_alert_system"}  # 45 seconds
-        )
-        test_alerts.extend(alerts)
-
-        # Test high failure rate
-        alerts = _alerting_system.check_metric(
-            "operation_failure_rate_percent", 15.0, {"test": True, "source": "test_alert_system"}  # 15%
-        )
-        test_alerts.extend(alerts)
-
-        return {
-            "success": True,
-            "alerts_generated": len(test_alerts),
-            "alert_details": [alert.to_dict() for alert in test_alerts],
-            "message": f"Alert system test completed. Generated {len(test_alerts)} test alerts.",
-        }
-
-    except NON_RESUMABLE_DB_ERRORS:
-        # #3002: 1213/1205 are not resumable; a deadlock is not an alerting failure
-        raise
-    except Exception as e:
-        log_error(e, context={"operation": "test_alert_system"}, module="sepa_alerting_system")
-        return {"success": False, "error": str(e), "message": "Alert system test failed"}
 
 
 # Helper functions for integration

@@ -6,12 +6,7 @@ from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 from frappe.desk.page.setup_wizard.setup_wizard import make_records
 
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    critical_api,
-    development_only_api,
-    high_security_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 
 
 def ensure_prerequisites():
@@ -731,31 +726,6 @@ def verify_btw_installation():
         return {"status": "All Good", "message": "All BTW custom fields are installed"}
 
 
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.ADMIN)
-def fix_btw_installation():
-    """Fix BTW installation issues"""
-    try:
-        # Reinstall custom fields
-        install_missing_btw_fields()
-
-        # Set up tax templates if needed
-        from verenigingen.utils.settings_utils import get_verenigingen_settings
-
-        settings = get_verenigingen_settings()
-        if settings.get("tax_exempt_for_contributions"):
-            from verenigingen.utils import setup_dutch_tax_exemption
-
-            setup_dutch_tax_exemption()
-
-        frappe.msgprint(_("BTW installation fixed successfully"))
-        return True
-
-    except Exception as e:
-        frappe.msgprint(_(f"Error fixing BTW installation: {str(e)}"))
-        return False
-
-
 def setup_termination_system_integration():
     """Setup the termination system as part of app installation.
 
@@ -908,53 +878,6 @@ def check_termination_system_status():
 
     except Exception as e:
         return {"success": False, "message": str(e)}
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.ADMIN)
-def run_termination_diagnostics():
-    """Run diagnostics on termination system"""
-
-    print("🔍 TERMINATION SYSTEM DIAGNOSTICS")
-    print("=" * 40)
-
-    all_good = True
-
-    # 1. Check required doctypes
-    print("\n1. DOCTYPE CHECK")
-    print("-" * 15)
-
-    required_doctypes = ["Membership Termination Request", "Expulsion Report Entry"]
-
-    for doctype in required_doctypes:
-        if frappe.db.exists("DocType", doctype):
-            print(f"   ✅ {doctype}")
-        else:
-            print(f"   ❌ {doctype} - MISSING")
-            all_good = False
-
-    # 2. Check roles
-    print("\n2. ROLE CHECK")
-    print("-" * 12)
-
-    if frappe.db.exists("Role", Roles.VERENIGINGEN_ADMIN):
-        print("   ✅ Verenigingen Administrator")
-    else:
-        print("   ❌ Verenigingen Administrator - MISSING")
-        all_good = False
-
-    # No workflow check: no termination Workflow is built (#1640, #1611), so
-    # demanding one failed every healthy site (#2790).
-
-    # Summary
-    print("\n" + "=" * 40)
-    if all_good:
-        print("✅ ALL DIAGNOSTICS PASSED")
-    else:
-        print("⚠️ SOME ISSUES FOUND")
-    print("=" * 40)
-
-    return {"success": True, "diagnostics_passed": all_good}
 
 
 def setup_membership_application_system():

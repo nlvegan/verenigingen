@@ -83,7 +83,6 @@ critical_operation_rule.json::api_cleanup_orphaned_schedules::1
 critical_operation_rule.json::api_create_bulk_payments::1
 critical_operation_rule.json::api_create_customer_for_member::1
 critical_operation_rule.json::api_delete_document::1
-critical_operation_rule.json::api_diagnose_stuck_schedule::1
 critical_operation_rule.json::api_execute_admin_tool::1
 critical_operation_rule.json::api_find_all_stuck_schedules::1
 critical_operation_rule.json::api_find_chapter_by_postal_code::1
@@ -441,7 +440,6 @@ critical_operation_rule.json::fix_report_config::1
 critical_operation_rule.json::fix_reports_hierarchy::1
 critical_operation_rule.json::fix_security_monitor_initialization::1
 critical_operation_rule.json::fix_stuck_dues_schedule_check_and_notify_stuck_schedules::1
-critical_operation_rule.json::fix_stuck_dues_schedule_diagnose_stuck_schedule::1
 critical_operation_rule.json::fix_stuck_dues_schedule_find_all_stuck_schedules::1
 critical_operation_rule.json::fix_stuck_dues_schedule_fix_stuck_schedule::1
 critical_operation_rule.json::fix_workspace_links::1
@@ -952,10 +950,8 @@ critical_operation_rule_ponto_debug.json::oauth2_callback_check_authorization_st
 critical_operation_rule_ponto_debug.json::oauth2_callback_get_authorization_url::1
 critical_operation_rule_ponto_debug.json::oauth2_callback_revoke_authorization::1
 critical_operation_rule_ponto_debug.json::ponto_api_debug_create_payment_link::1
-critical_operation_rule_ponto_debug.json::ponto_api_debug_get_payment_link_details::1
 critical_operation_rule_ponto_debug.json::ponto_api_debug_list_payment_links::1
 critical_operation_rule_ponto_debug.json::ponto_api_debug_refresh_payment_link_status::1
 critical_operation_rule_ponto_debug.json::ponto_api_debug_submit_payment_link::1
-critical_operation_rule_ponto_debug.json::ponto_api_debug_test_mtls_connection::1
 critical_operation_rule_ponto_debug.json::ponto_api_debug_test_ponto_connection::1
 critical_operation_rule_ponto_debug.json::ponto_settings_refresh_user_info::1

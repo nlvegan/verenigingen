@@ -404,19 +404,36 @@ class TestEveryHandleApiErrorEndpointReRaisesNonResumableErrors(VereningingenTes
 
         51 since #3067 added ``volunteer_application.confirm_volunteer_reapplication`` (the
         emailed-link confirm of a dormant volunteer's re-application); asserted by name so the
-        count cannot stay at 51 by losing it while gaining something else."""
+        count cannot stay at 51 by losing it while gaining something else.
+
+        47 since the debug and one-off-fix endpoint deletion (PR #4684) removed four of them:
+        ``team_admin_utilities.debug_team_assignments``,
+        ``team_admin_utilities.fix_all_missing_assignment_history``,
+        ``team_admin_utilities.fix_missing_assignment_history`` and
+        ``sepa_notification_manager.test_sepa_notification_system``; their absence is asserted
+        so the count cannot stay at 47 by one coming back while another endpoint is lost."""
         endpoints = list(self._whitelisted_handle_api_error_functions())
         found = {f"{p.relative_to(APP_ROOT)}:{n.name}" for p, n in endpoints}
         self.assertEqual(
             len(endpoints),
-            51,
-            f"expected 51 whitelisted @handle_api_error endpoints "
-            f"(#481's 50 + #1727's 2 - #1866's 1 - #2897's 1 + #3067's 1), "
+            47,
+            f"expected 47 whitelisted @handle_api_error endpoints "
+            f"(#481's 50 + #1727's 2 - #1866's 1 - #2897's 1 + #3067's 1 - #4684's 4), "
             f"found {len(endpoints)}: " + ", ".join(sorted(found)),
         )
         for name in ("submit_short_application", "confirm_short_application"):
             self.assertIn(f"api/short_application.py:{name}", found)
         self.assertNotIn("api/suspension_api.py:get_suspension_list", found)
+        for name in (
+            "debug_team_assignments",
+            "fix_all_missing_assignment_history",
+            "fix_missing_assignment_history",
+        ):
+            self.assertNotIn(f"api/team_admin_utilities.py:{name}", found)
+        self.assertNotIn(
+            "verenigingen_payments/utils/sepa_notification_manager.py:test_sepa_notification_system",
+            found,
+        )
         self.assertIn("api/volunteer_application.py:confirm_volunteer_reapplication", found)
         for name in ("quick_approve_application", "quick_approve_join_request"):
             self.assertIn(f"api/chapter_dashboard_api.py:{name}", found)

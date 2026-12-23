@@ -5,8 +5,7 @@ Tests for the /ponto_api_debug page controller
 This is a role-gated admin debug page for the Ponto (Ibanity) payment
 integration. Access is restricted via has_ponto_debug_access. The CRUD-style
 helpers operate on real "Ponto Payment Link" documents; only the external
-Ponto/Ibanity HTTP boundary (test_connection / test_mtls_connection /
-refresh_status) hits the network, so those are not driven against a live API
+Ponto/Ibanity HTTP boundary (test_connection / refresh_status) hits the network, so those are not driven against a live API
 here — CI has no Ponto credentials.
 """
 
@@ -146,22 +145,6 @@ class TestPagePontoApiDebug(EnhancedTestCase):
         with self.as_role("Verenigingen Member"):
             with self.assertRaises(frappe.PermissionError):
                 page.list_payment_links()
-
-    def test_get_payment_link_details_success(self):
-        created = self._make_payment_link(amount=12.0, description="Detail link")
-        with self.as_admin_role():
-            result = page.get_payment_link_details(created["name"])
-        self.assertTrue(result["success"])
-        self.assertEqual(result["name"], created["name"])
-        self.assertEqual(result["amount"], 12.0)
-        self.assertEqual(result["currency"], "EUR")
-        self.assertEqual(result["docstatus"], 0)
-
-    def test_get_payment_link_details_denied_for_member(self):
-        created = self._make_payment_link(description="Protected detail link")
-        with self.as_role("Verenigingen Member"):
-            with self.assertRaises(frappe.PermissionError):
-                page.get_payment_link_details(created["name"])
 
     def test_submit_payment_link_denied_for_member(self):
         created = self._make_payment_link(description="Submit-protected link")

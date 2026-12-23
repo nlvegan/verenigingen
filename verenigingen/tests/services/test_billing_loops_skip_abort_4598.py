@@ -440,29 +440,6 @@ class TestAdminCleanupToolsAbortOnLockError4598(_invoice_management_tests_4598.T
         self.assertEqual(actions[orphans[1]], "delete_failed")
         self.assertEqual(actions[orphans[0]], "deleted")  # CONTROL: a real second orphan is still cleaned
 
-    def test_cleanup_references_deadlock_aborts(self):
-        orphans = self._two_orphans_4598()
-        with _fault_4598(DEADLOCK, frames={"cleanup_orphaned_member_references"}, match=orphans[1], write_only=True) as fired:
-            with self.assertRaises(frappe.QueryDeadlockError):
-                im.cleanup_orphaned_member_references(dry_run=False)
-        self.assertTrue(fired)
-
-    def test_cleanup_references_lock_timeout_aborts(self):
-        orphans = self._two_orphans_4598()
-        with _fault_4598(LOCK_TIMEOUT, frames={"cleanup_orphaned_member_references"}, match=orphans[1], write_only=True) as fired:
-            with self.assertRaises(frappe.QueryTimeoutError):
-                im.cleanup_orphaned_member_references(dry_run=False)
-        self.assertTrue(fired)
-
-    def test_cleanup_references_ordinary_error_still_returns_a_result(self):
-        orphans = self._two_orphans_4598()
-        with _fault_4598(ORDINARY, frames={"cleanup_orphaned_member_references"}, match=orphans[1], write_only=True) as fired:
-            result = im.cleanup_orphaned_member_references(dry_run=False)
-        self.assertTrue(fired)
-        actions = {p["schedule"]: p["action"] for p in result["data"]["processed_schedules"]}
-        self.assertEqual(actions[orphans[1]], "clear_failed")
-        self.assertEqual(actions[orphans[0]], "reference_cleared")
-
 
 class TestMembershipDataCleanupIsAllOrNothingOnLockError4598(_invoice_management_tests_4598.TestInvoiceManagement):
     """cleanup_orphaned_membership_data rolls EVERYTHING back on any item error, so a lock error ends the run.

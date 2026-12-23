@@ -275,12 +275,13 @@ class TestDonationMandateDoesNotSuppressMembershipMandateCreation(DonationOnlyMa
 
     def test_fixing_one_member_creates_their_membership_mandate(self):
         from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
-            fix_specific_member_sepa_mandate,
+            create_missing_sepa_mandates,
         )
 
-        result = fix_specific_member_sepa_mandate(self.member.name)
+        result = create_missing_sepa_mandates(dry_run=False, member_name=self.member.name)
 
         self.assertTrue(result["success"], result.get("message"))
+        self.assertEqual([row["member"] for row in result["results"]["mandates"]], [self.member.name])
         created = frappe.get_all(
             "SEPA Mandate",
             filters={"member": self.member.name, "status": "Active", "used_for_memberships": 1},
@@ -289,18 +290,19 @@ class TestDonationMandateDoesNotSuppressMembershipMandateCreation(DonationOnlyMa
         self.assertEqual(len(created), 1, f"expected one new membership mandate, got {created}")
 
     def test_fixing_one_member_touches_only_that_member(self):
-        """`fix_specific_member_sepa_mandate` ran the whole-site creation sweep.
+        """Creating a mandate for one named member ran the whole-site creation sweep.
 
-        It then filtered the results for the member named in the request, so it
-        reported correctly while creating mandates for every other eligible member
-        on the site as a side effect of one operator clicking "fix this member".
+        The old single-member endpoint filtered the sweep's results for the member named in the
+        request, so it reported correctly while creating mandates for every other eligible member
+        on the site as a side effect of one operator clicking "fix this member". The scope now
+        lives in ``create_missing_sepa_mandates(member_name=...)``.
         """
         from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
-            fix_specific_member_sepa_mandate,
+            create_missing_sepa_mandates,
         )
 
         before = {row.name for row in frappe.get_all("SEPA Mandate", fields=["name"])}
-        fix_specific_member_sepa_mandate(self.member.name)
+        create_missing_sepa_mandates(dry_run=False, member_name=self.member.name)
         after = frappe.get_all(
             "SEPA Mandate", filters={"name": ["not in", list(before) or [""]]}, fields=["name", "member"]
         )

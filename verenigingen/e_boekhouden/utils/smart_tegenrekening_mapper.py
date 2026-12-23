@@ -22,8 +22,6 @@ into production invoice processing pipeline (invoice_helpers.py).
 
 import frappe
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
-
 
 class SmartTegenrekeningMapper:
     """
@@ -508,44 +506,3 @@ def create_invoice_line_for_tegenrekening(
             line_dict["expense_account"] = account
 
     return line_dict
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_tegenrekening_mapping():
-    """Test the smart tegenrekening mapping system"""
-    try:
-        response = []
-        response.append("=== TESTING SMART TEGENREKENING MAPPING ===")
-
-        mapper = SmartTegenrekeningMapper()
-
-        # Test cases from real E-Boekhouden accounts
-        test_cases = [
-            ("80001", "Membership contribution", "sales", 50.0),
-            ("42200", "Campaign advertising", "purchase", 250.0),
-            ("83250", "Event ticket sales", "sales", 25.0),
-            ("44007", "Insurance payment", "purchase", 150.0),
-            ("Verrekeningen", "Unknown account", "purchase", 100.0),  # Should create dynamic or fallback
-        ]
-
-        for account_code, description, transaction_type, amount in test_cases:
-            mapping = mapper.get_item_for_tegenrekening(account_code, description, transaction_type, amount)
-
-            response.append(f"\nAccount: {account_code} ({transaction_type})")
-            response.append(f"  Description: {description}")
-            response.append(f"  → Item: {mapping['item_code']}")
-            response.append(f"  → Name: {mapping['item_name']}")
-            response.append(f"  → Account: {mapping['account']}")
-            response.append(f"  → Source: {mapping['source']}")
-
-            # Test invoice line creation
-            invoice_line = create_invoice_line_for_tegenrekening(
-                account_code, amount, description, transaction_type
-            )
-            response.append(f"  → Invoice line: {invoice_line['item_code']} - €{invoice_line['rate']}")
-
-        return "\n".join(response)
-
-    except Exception as e:
-        return f"Error: {e}\n{frappe.get_traceback()}"

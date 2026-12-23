@@ -758,8 +758,13 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # surfaced 6 findings / 5 keys (Procurios + DeleteAuditControl fault injections, 4 in
         # test_db_attr_restore_4232.py, whose subject is the helper itself); each carries a
         # per-site `# Mock justified:` marker, so the totals do NOT move (243 / 215).
-        self.assertEqual(243, len(self.findings), "finding count moved")
-        self.assertEqual(215, len(tqe.counts_of(self.findings)), "key count moved")
+        # 243 -> 240 findings, 215 -> 212 keys (dead-code removal of the unused debug/test
+        # endpoints): the two DATABASE MOCK keys of TestRunTerminationDiagnostics (a whole
+        # test class that only exercised run_termination_diagnostics) and the PERMISSION BYPASS
+        # key of TestClassifierWhitelistedAPIs._strip_admin_roles went with the tests that
+        # exercised the deleted functions. Their baseline lines went with them; none was added.
+        self.assertEqual(240, len(self.findings), "finding count moved")
+        self.assertEqual(212, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them

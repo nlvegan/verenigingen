@@ -16,7 +16,6 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
-    development_only_api,
     high_security_api,
     standard_api,
 )
@@ -259,8 +258,7 @@ class Team(Document):
                                 f"in team '{self.name}'. "
                                 f"\n\nTo fix this issue manually:\n"
                                 f"1. Go to Workspace > Teams > {self.name}\n"
-                                f"2. Remove and re-add the volunteer: {member.volunteer_name}\n"
-                                f"3. Or run: fix_missing_assignment_history('{self.name}', '{member.volunteer}')\n\n"
+                                f"2. Remove and re-add the volunteer: {member.volunteer_name}\n\n"
                                 f"Technical details: Active team member without corresponding Assignment History record"
                             )
                             frappe.log_error(error_msg, "Assignment History - Action Required")
@@ -272,8 +270,7 @@ class Team(Document):
                             f"in team '{self.name}'. Auto-repair failed: {str(fix_error)[:100]}\n\n"
                             f"Manual fix required:\n"
                             f"1. Go to Workspace > Teams > {self.name}\n"
-                            f"2. Remove and re-add the volunteer: {member.volunteer_name}\n"
-                            f"3. Or run: fix_missing_assignment_history('{self.name}', '{member.volunteer}')"
+                            f"2. Remove and re-add the volunteer: {member.volunteer_name}"
                         )
                         frappe.log_error(error_msg, "Assignment History - Manual Fix Required")
 
@@ -514,37 +511,6 @@ def bulk_apply_team_role_profiles(team_name: str):
     )
 
     return _bulk_apply_team_role_profiles(team_name)
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.ADMIN)
-def fix_all_missing_assignment_history():
-    """Fix missing assignment history - backward compatibility wrapper"""
-    from verenigingen.api.team_admin_utilities import (
-        fix_all_missing_assignment_history as _fix_all_missing_assignment_history,
-    )
-
-    return _fix_all_missing_assignment_history()
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.ADMIN)
-def fix_missing_assignment_history(team_name: str = None, volunteer_name: str = None):
-    """Fix missing assignment history for specific team/volunteer - backward compatibility wrapper"""
-    from verenigingen.api.team_admin_utilities import (
-        fix_missing_assignment_history as _fix_missing_assignment_history,
-    )
-
-    return _fix_missing_assignment_history(team_name, volunteer_name)
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def debug_team_assignments():
-    """Debug team assignments - backward compatibility wrapper"""
-    from verenigingen.api.team_admin_utilities import debug_team_assignments as _debug_team_assignments
-
-    return _debug_team_assignments()
 
 
 def _is_team_admin(user):

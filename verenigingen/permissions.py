@@ -62,16 +62,8 @@ from frappe.utils import cint
 
 from verenigingen.utils.board_seat import ACTIVE_ROLE_SEAT_JOIN, get_seats_with_active_role
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.member_utils import (
-    get_member_name_for_board_access,
-    get_member_name_for_user,
-    get_volunteer_for_member,
-)
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    high_security_api,
-)
+from verenigingen.utils.member_utils import get_member_name_for_board_access, get_volunteer_for_member
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 # Permission Caching System
@@ -243,60 +235,6 @@ def can_terminate_member_api(member_name: str):
 def can_access_termination_functions_api():
     """Whitelisted API wrapper for can_access_termination_functions"""
     return can_access_termination_functions()
-
-
-@frappe.whitelist()
-@development_only_api()
-def test_team_member_access(team_name: str | None = None):
-    """Test function to verify team member access permissions"""
-    user = frappe.session.user
-
-    # Get user's roles
-    user_roles = frappe.get_roles(user)
-
-    # Get user's member record
-    member = get_member_name_for_user(user)
-    if not member:
-        return {"error": "No member record found", "user": user, "roles": user_roles}
-
-    # Get user's volunteer record
-    volunteer = get_volunteer_for_member(member)
-    if not volunteer:
-        return {"error": "No volunteer record found", "member": member, "roles": user_roles}
-
-    # Get user's teams
-    user_teams = frappe.db.sql(
-        """
-        SELECT DISTINCT parent, role_type, role
-        FROM `tabTeam Member`
-        WHERE volunteer = %s AND is_active = 1
-    """,
-        volunteer,
-        as_dict=True,
-    )
-
-    result = {
-        "user": user,
-        "roles": user_roles,
-        "member": member,
-        "volunteer": volunteer,
-        "teams": user_teams,
-        "can_access_team": False,
-        "portal_url": None,
-    }
-
-    if team_name:
-        # Check if user can access specific team
-        can_access = DocumentExistenceValidator.check_document_exists(
-            "Team Member", {"parent": team_name, "volunteer": volunteer, "is_active": 1}
-        )
-        result["can_access_team"] = bool(can_access)
-        result["requested_team"] = team_name
-
-        if can_access:
-            result["portal_url"] = f"/team_members?team={team_name}"
-
-    return result
 
 
 def _check_service_account_permission(user, doctype, permission_type="read"):

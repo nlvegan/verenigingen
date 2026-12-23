@@ -9,7 +9,7 @@ This file exercises:
 - the *run* path of ``refresh_all_member_financial_histories`` (forced run when
   the last run was > 24h ago, which fires regardless of the hour-of-day window),
   including the last-run timestamp update.
-- ``get_member_history_refresh_status`` / ``test_member_history_refresh`` /
+- ``get_member_history_refresh_status`` /
   ``get_duration_update_stats`` returning structured results.
 
 Members are created via the factory (with real Customer records) and run as

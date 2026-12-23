@@ -261,7 +261,7 @@ _get_or_create_membership_item::2
 _get_or_create_parent_account::5  # clone family, 10 near-identical pair(s)
 _get_or_create_receivable_account::2
 _get_request_or_skip::2  # clone family, 1 near-identical pair(s)
-_get_service::28  # clone family, 2 near-identical pair(s)
+_get_service::27  # clone family, 2 near-identical pair(s)
 _get_session_token::2
 _get_setting::2  # clone family, 1 near-identical pair(s)
 _get_settings::5  # clone family, 1 near-identical pair(s)
@@ -287,7 +287,7 @@ _insert_acr::4  # clone family, 2 near-identical pair(s)
 _insert_amendment::2
 _insert_doc::4  # clone family, 5 near-identical pair(s)
 _insert_donation::2  # clone family, 1 near-identical pair(s)
-_insert_test_doc::6  # clone family, 15 near-identical pair(s)
+_insert_test_doc::5  # clone family, 10 near-identical pair(s)
 _install_request::2
 _inv::2
 _invoice::5  # clone family, 1 near-identical pair(s)

@@ -5,7 +5,6 @@ Covers verenigingen/verenigingen_payments/api/sepa_mandate_management.py
 (previously 0% coverage):
 
     - create_missing_sepa_mandates (dry-run + real create)
-    - fix_specific_member_sepa_mandate (validation + happy path + already-active)
     - periodic_sepa_mandate_child_table_sync (real diagnostics, no auto-fix)
     - detect_sepa_mandate_inconsistencies (real SQL inconsistency scan)
 
@@ -186,55 +185,55 @@ class TestCreateMissingSepaMandatesBic4071(_SepaMemberMixin, EnhancedTestCase):
         self.assertFalse(mandate.bic)
 
 
-class TestFixSpecificMemberSepaMandate(_SepaMemberMixin, EnhancedTestCase):
-    def test_empty_member_name_raises(self):
-        with self.assertRaises(frappe.ValidationError):
-            mgmt.fix_specific_member_sepa_mandate(member_name="")
-
-    def test_nonexistent_member_raises(self):
-        with self.assertRaises(frappe.ValidationError):
-            mgmt.fix_specific_member_sepa_mandate(member_name="Assoc-Member-NONEXISTENT-9999")
-
-    def test_member_without_iban_raises(self):
-        # Create a normal member first (the Member DocType refuses to save a SEPA
-        # Direct Debit member without an IBAN), then strip the IBAN and flip the
-        # payment method directly at the DB level to reach the endpoint's own
-        # "Member does not have an IBAN" guard.
-        member = self.create_test_member(first_name="NoIban")
-        frappe.db.set_value(
-            "Member", member.name, {"payment_method": "SEPA Direct Debit", "iban": ""}
-        )
-        with self.assertRaises(frappe.ValidationError):
-            mgmt.fix_specific_member_sepa_mandate(member_name=member.name)
-
-    def test_member_wrong_payment_method_raises(self):
-        member = self._make_sepa_member(payment_method="Bank Transfer")
-        with self.assertRaises(frappe.ValidationError):
-            mgmt.fix_specific_member_sepa_mandate(member_name=member.name)
-
-    def test_already_active_mandate_returns_failure_message(self):
-        member = self._make_sepa_member()
-        self.create_test_sepa_mandate(member=member.name, iban=member.iban)
-        result = mgmt.fix_specific_member_sepa_mandate(member_name=member.name)
-        self.assertFalse(result["success"])
-        self.assertIn("already has an active", result["message"].lower())
-
+class TestCreateMissingSepaMandatesForOneMember(_SepaMemberMixin, EnhancedTestCase):
     def test_happy_path_creates_mandate(self):
-        """fix_specific_member_sepa_mandate (delegates to create_missing_sepa_mandates)
-        creates and links a mandate for an eligible member.
+        """create_missing_sepa_mandates(member_name=...) creates and links a mandate for an
+        eligible member.
 
         Regression: the appended child row omitted the Dynamic Link's
-        ``sepa_mandate_doctype``, so the link failed and the endpoint returned
-        success=False. Now fixed.
+        ``sepa_mandate_doctype``, so the link failed and the member got no mandate. Now fixed.
         """
         member = self._make_sepa_member()
-        result = mgmt.fix_specific_member_sepa_mandate(member_name=member.name)
+        result = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)
         self.assertTrue(result["success"], msg=result.get("message"))
-        self.assertIn("mandate_id", result)
+        created = [row for row in result["results"]["mandates"] if row["member"] == member.name]
+        self.assertEqual(len(created), 1, result["results"])
+        self.assertEqual(result["results"]["errors"], [])
         # A real active mandate now exists.
         self.assertTrue(
             frappe.db.exists("SEPA Mandate", {"member": member.name, "status": "Active", "is_active": 1})
         )
+
+    def test_member_with_an_active_membership_mandate_gets_nothing_new(self):
+        """The removed single-member wrapper refused 'already has an active mandate'; the sweep it
+        delegated to must select nobody for such a member (control: the happy path above)."""
+        member = self._make_sepa_member()
+        self.create_test_sepa_mandate(member=member.name, iban=member.iban)
+        before = frappe.db.count("SEPA Mandate", {"member": member.name})
+        self.assertTrue(
+            frappe.db.exists(
+                "SEPA Mandate",
+                {"member": member.name, "status": "Active", "is_active": 1, "used_for_memberships": 1},
+            ),
+            "fixture: the member must hold an active MEMBERSHIP mandate",
+        )
+
+        result = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)
+
+        self.assertEqual([row for row in result["results"]["mandates"] if row["member"] == member.name], [])
+        self.assertEqual(result["results"]["found"], 0)
+        self.assertEqual(frappe.db.count("SEPA Mandate", {"member": member.name}), before)
+
+    def test_member_not_paying_by_sepa_gets_no_mandate(self):
+        """Same guard for a member whose payment method is not SEPA Direct Debit, even with an IBAN."""
+        member = self._make_sepa_member(payment_method="Bank Transfer")
+        self.assertTrue(frappe.db.get_value("Member", member.name, "iban"), "fixture: the member has an IBAN")
+
+        result = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)
+
+        self.assertEqual(result["results"]["found"], 0)
+        self.assertEqual(result["results"]["mandates"], [])
+        self.assertFalse(frappe.db.exists("SEPA Mandate", {"member": member.name}))
 
 
 class TestPeriodicSepaMandateSync(EnhancedTestCase):

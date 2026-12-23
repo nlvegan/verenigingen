@@ -16,11 +16,9 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
-from frappe import _
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
 from verenigingen.monitoring.zabbix_integration import _require_zabbix_auth
-from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import log_error
 from verenigingen.utils.performance_dashboard import _performance_dashboard
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
@@ -1196,21 +1194,6 @@ def get_zabbix_trigger_configs() -> List[Dict[str, Any]]:
         List of trigger configurations
     """
     return _zabbix_integration.get_zabbix_trigger_prototypes()
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.ADMIN)
-def test_sepa_zabbix_integration() -> Dict[str, Any]:
-    """
-    Test SEPA Zabbix integration
-
-    Returns:
-        Test results
-    """
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Only system managers can test Zabbix integration"))
-
-    return _zabbix_integration.test_zabbix_connectivity()
 
 
 # Compatibility wrapper for existing Zabbix integration

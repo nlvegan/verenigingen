@@ -240,19 +240,13 @@ class TestMembershipTerminationRequest(VereningingenTestCase):
         member_status = frappe.db.get_value("Member", self.member.name, "status")
         self.assertNotEqual(member_status, "Active")
 
-    # ============================================================ preview / simulate
+    # ============================================================ preview
 
     def test_get_termination_preview_shape(self):
         doc = self._make_request()
         preview = doc.get_termination_preview()
         self.assertIn("impact", preview)
         self.assertIn("ready", preview)
-
-    def test_simulate_execution_shape(self):
-        doc = self._make_request()
-        sim = doc.simulate_execution()
-        self.assertIn("total_items_affected", sim)
-        self.assertIn("categories", sim)
 
     def test_get_termination_impact_preview_module(self):
         impact = mtr.get_termination_impact_preview(self.member.name)

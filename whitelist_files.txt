@@ -185,7 +185,6 @@
 ./verenigingen/api/simple_payment_history_check.py
 ./verenigingen/api/smart_mapping_deployment_guide.py
 ./verenigingen/api/suspension_api.py
-./verenigingen/api/team_admin_utilities.py
 ./verenigingen/api/team_management.py
 ./verenigingen/api/termination_api.py
 ./verenigingen/api/test_mollie_integration.py
@@ -207,8 +206,6 @@
 ./verenigingen/auth_hooks.py
 ./verenigingen/commands/performance_optimization.py
 ./verenigingen/config/dashboard_charts.py
-./verenigingen/debug_api.py
-./verenigingen/debug_coverage.py
 ./verenigingen/doctype/system_alert/system_alert.py
 ./verenigingen/e_boekhouden/api/eboekhouden_account_manager.py
 ./verenigingen/e_boekhouden/api/eboekhouden_clean_reimport.py
@@ -249,7 +246,6 @@
 ./verenigingen/email/newsletter_templates.py
 ./verenigingen/email/simplified_email_manager.py
 ./verenigingen/email/validation_utils.py
-./verenigingen/events/migration_helper.py
 ./verenigingen/fixtures/add_sepa_database_indexes.py
 ./verenigingen/hooks.py
 ./verenigingen/monitoring/zabbix_integration.py
@@ -394,7 +390,6 @@
 ./verenigingen/utils/project_permissions.py
 ./verenigingen/utils/run_clean_import_test.py
 ./verenigingen/utils/safe_member_optimizer.py
-./verenigingen/utils/schema_validation.py
 ./verenigingen/utils/security/api_classifier.py
 ./verenigingen/utils/security/api_security_framework.py
 ./verenigingen/utils/security/audit_logging.py

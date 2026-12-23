@@ -7,7 +7,7 @@
 #   - setup_termination_workflows_and_templates()
 #   - setup_termination_roles_and_permissions()
 #   - setup_termination_system_manual()            (@frappe.whitelist)
-#   - run_termination_diagnostics()                (@frappe.whitelist)
+#   - check_termination_system_status()            (@frappe.whitelist)
 #
 # These are install-time, idempotent setup functions guarded by
 # `if not frappe.db.exists(...)` so they are safe to call repeatedly on an
@@ -196,12 +196,12 @@ class TestSetupTerminationManualEndpoint(FrappeTestCase):
         self.assertIn("integration exploded", result["message"])
 
 
-class TestRunTerminationDiagnostics(FrappeTestCase):
-    """run_termination_diagnostics() whitelisted endpoint."""
+class TestCheckTerminationSystemStatus(FrappeTestCase):
+    """check_termination_system_status() whitelisted endpoint."""
 
     def setUp(self):
         super().setUp()
-        # run_termination_diagnostics is gated to the DEVELOPMENT environment by
+        # check_termination_system_status is gated to the DEVELOPMENT environment by
         # the API security framework (OperationType.ADMIN, allowed only in
         # development). The environment is DEVELOPMENT iff frappe.conf.developer_mode
         # is set. Dev/test sites usually have it on, but a fresh CI site does not,
@@ -218,57 +218,6 @@ class TestRunTerminationDiagnostics(FrappeTestCase):
             frappe.conf["developer_mode"] = self._original_dev_mode
         super().tearDown()
 
-    def test_diagnostics_returns_expected_shape(self):
-        result = setup_mod.run_termination_diagnostics()
-        self.assertIsInstance(result, dict)
-        self.assertTrue(result["success"])
-        self.assertIn("diagnostics_passed", result)
-        self.assertIsInstance(result["diagnostics_passed"], bool)
-
-    def test_diagnostics_pass_when_termination_workflows_are_absent_by_design(self):
-        """#2790: no termination Workflow is built (#1640, #1611); the service layer
-        owns termination status. The diagnostics must therefore NOT demand one: with the
-        real doctypes and admin role present and no Workflow of either name, they pass.
-
-        This replaces test_diagnostics_reflect_real_workflow_absence, which asserted the
-        opposite and so encoded the false failure as expected behaviour. Evidence it had a
-        false premise: nothing creates either Workflow (grep of code, fixtures, patches,
-        hooks), and workflow_setup.py documents that none is built.
-        """
-        setup_mod.setup_termination_system_integration()
-        setup_mod.setup_termination_workflows_and_templates()
-
-        self.assertTrue(frappe.db.exists("DocType", "Membership Termination Request"))
-        self.assertTrue(frappe.db.exists("DocType", "Expulsion Report Entry"))
-        self.assertTrue(frappe.db.exists("Role", Roles.VERENIGINGEN_ADMIN))
-        # Control: the absence is real, so a check that still demanded them would fail.
-        self.assertFalse(frappe.db.exists("Workflow", "Membership Termination Workflow"))
-
-        result = setup_mod.run_termination_diagnostics()
-        self.assertTrue(result["success"])
-        self.assertTrue(
-            result["diagnostics_passed"],
-            "A healthy site must pass: no termination Workflow is expected (#2790)",
-        )
-
-    def test_diagnostics_fail_when_a_required_doctype_is_missing(self):
-        """A missing required doctype must fail the diagnostics (#2790 review N1).
-        Only the lookup is made to report absence, for ONE doctype; no DocType is deleted.
-        Control: the same call with the real lookup passes (see the healthy-site test)."""
-        real_exists = frappe.db.exists
-
-        def selective_exists(doctype, name=None, *args, **kwargs):
-            if doctype == "DocType" and name == "Expulsion Report Entry":
-                return False
-            return real_exists(doctype, name, *args, **kwargs)
-
-        self.assertTrue(real_exists("DocType", "Expulsion Report Entry"))
-        # Mock justified: fault injection: one DocType reported absent, every other lookup reaches the real database
-        with patch.object(frappe.db, "exists", side_effect=selective_exists):
-            result = setup_mod.run_termination_diagnostics()
-        self.assertTrue(result["success"])
-        self.assertFalse(result["diagnostics_passed"])
-
     def test_status_endpoint_does_not_report_a_workflows_flag(self):
         """#2790: check_termination_system_status must not expose a workflows_exist
         flag that is False on every healthy site (nothing reads it)."""
@@ -276,35 +225,3 @@ class TestRunTerminationDiagnostics(FrappeTestCase):
         self.assertTrue(result["success"], result)
         self.assertNotIn("workflows_exist", result["status"])
         self.assertTrue(result["status"]["roles_exist"])
-
-    def test_diagnostics_pass_when_all_entities_present(self):
-        """Covers the all-good (diagnostics_passed True) branch by forcing
-        every existence check the diagnostics make to report present. This
-        exercises the success summary path independently of the upstream
-        workflow-persistence bug."""
-        with patch.object(frappe.db, "exists", return_value="dummy-name"):
-            result = setup_mod.run_termination_diagnostics()
-        self.assertTrue(result["success"])
-        self.assertTrue(
-            result["diagnostics_passed"],
-            "With every required entity present, diagnostics must pass",
-        )
-
-    def test_diagnostics_fail_when_role_missing(self):
-        """If the admin role is reported missing, diagnostics must flag the
-        failure (diagnostics_passed False). Patch exists so the role check
-        returns False while everything else stays truthy."""
-        real_exists = frappe.db.exists
-
-        def selective_exists(doctype, name=None, *args, **kwargs):
-            if doctype == "Role" and name == Roles.VERENIGINGEN_ADMIN:
-                return False
-            return real_exists(doctype, name, *args, **kwargs)
-
-        with patch.object(frappe.db, "exists", side_effect=selective_exists):
-            result = setup_mod.run_termination_diagnostics()
-        self.assertTrue(result["success"])
-        self.assertFalse(
-            result["diagnostics_passed"],
-            "Missing admin role must make diagnostics report failure",
-        )

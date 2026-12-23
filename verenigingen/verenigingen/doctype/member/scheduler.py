@@ -306,60 +306,6 @@ def get_member_history_refresh_status():
         return {"error": str(e)}
 
 
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.UTILITY)
-def test_member_history_refresh(member_name: str = None):
-    """
-    Test the member history refresh functionality with a single member.
-    If no member_name provided, uses the first available member with a customer record.
-    """
-    if not member_name:
-        # Find a test member
-        test_members = frappe.get_all(
-            "Member",
-            filters={"customer": ["!=", ""], "docstatus": ["!=", 2]},
-            fields=["name", "full_name"],
-            limit=1,
-        )
-
-        if not test_members:
-            return {"success": False, "message": "No members with customer records found for testing"}
-
-        member_name = test_members[0].name
-
-    try:
-        member = frappe.get_doc("Member", member_name)
-
-        # Record initial state
-        initial_payment_history_count = (
-            len(member.payment_history) if hasattr(member, "payment_history") else 0
-        )
-
-        # Perform refresh using the mixin method
-        result = member.refresh_financial_history()
-
-        # Record final state
-        final_payment_history_count = len(member.payment_history) if hasattr(member, "payment_history") else 0
-
-        test_result = {
-            "success": result.get("success", False),
-            "message": f"Test refresh completed for member {member_name}",
-            "member_name": member_name,
-            "member_full_name": member.full_name,
-            "initial_payment_history_count": initial_payment_history_count,
-            "final_payment_history_count": final_payment_history_count,
-            "history_updated": final_payment_history_count != initial_payment_history_count,
-            "refresh_result": result,
-        }
-
-        return test_result
-
-    except Exception as e:
-        error_msg = f"Test refresh failed for member {member_name}: {str(e)}"
-        frappe.logger().error(error_msg)
-        return {"success": False, "message": error_msg}
-
-
 def update_all_membership_durations():
     """
     DEPRECATED: Membership duration is now calculated on-demand when documents load.

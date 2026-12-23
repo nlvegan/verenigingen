@@ -183,20 +183,6 @@ class TestMetricsSurvivesRealReaderPaths(EnhancedTestCase):
         parsed = json.loads(serialised)
         self.assertEqual(parsed["operations"]["webhook_processing"]["total_calls"], 10)
 
-    def test_whitelisted_clear_performance_data_endpoint_clears_bounded_deque(self):
-        from verenigingen.verenigingen_payments.mollie.api import monitoring_api
-
-        monitoring_api.performance_monitor.record_operation(
-            "webhook_processing", duration=0.1, success=True
-        )
-        self.assertEqual(len(monitoring_api.performance_monitor.metrics), 1)
-
-        with self.set_user("Administrator"):
-            result = monitoring_api.clear_performance_data()
-
-        self.assertEqual(result["status"], "success")
-        self.assertEqual(len(monitoring_api.performance_monitor.metrics), 0)
-
     def test_whitelisted_get_integration_health_endpoint_serialises(self):
         from verenigingen.verenigingen_payments.mollie.api import monitoring_api
 

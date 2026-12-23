@@ -5,7 +5,6 @@ from frappe.utils import add_days, getdate, today
 from verenigingen.utils.email_utils import get_association_name, get_support_contact_email
 from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
 
 EXPIRY_NOTICE_MARKER = "SEPA mandate expiring-soon notice sent"
 
@@ -678,23 +677,6 @@ def check_and_send_expiry_notifications():
         manager.check_and_send_expiry_notifications()
     except Exception as e:
         frappe.log_error(f"Failed to check SEPA mandate expiry: {str(e)}", "SEPA Expiry Notification Error")
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_mandate_notification(mandate_id, notification_type="created"):
-    """Test function to send a mandate notification"""
-    mandate = frappe.get_doc("SEPA Mandate", mandate_id)
-    manager = SEPAMandateNotificationManager()
-
-    if notification_type == "created":
-        manager.send_mandate_created_notification(mandate)
-    elif notification_type == "cancelled":
-        manager.send_mandate_cancelled_notification(mandate, "Test cancellation")
-    elif notification_type == "expiring":
-        manager.send_mandate_expiring_notification(mandate, 15)
-
-    return {"success": True, "message": f"Test notification sent for {notification_type}"}
 
 
 def log_notification_comment(member, subject):

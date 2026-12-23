@@ -293,60 +293,6 @@ class MT940Import(Document):
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
-def debug_import(bank_account, file_url):
-    """Debug method for testing MT940 import"""
-    try:
-        # Get file content from attachment
-        file_doc = frappe.get_doc("File", {"file_url": file_url})
-        file_path = file_doc.get_full_path()
-
-        with open(file_path, "r", encoding="utf-8") as f:
-            mt940_content = f.read()
-
-        # Encode as base64 for processing
-        file_content_b64 = base64.b64encode(mt940_content.encode("utf-8")).decode("utf-8")
-
-        # Use existing debug function
-        from verenigingen.api.member_management import debug_mt940_import_detailed
-
-        company = frappe.db.get_value("Bank Account", bank_account, "company")
-        result = debug_mt940_import_detailed(file_content_b64, bank_account, company)
-
-        return result
-
-    except Exception as e:
-        return {"error": str(e), "traceback": frappe.get_traceback()}
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
-def debug_duplicates(bank_account, file_url):
-    """Debug method for analyzing duplicate detection logic"""
-    try:
-        # Get file content from attachment
-        file_doc = frappe.get_doc("File", {"file_url": file_url})
-        file_path = file_doc.get_full_path()
-
-        with open(file_path, "r", encoding="utf-8") as f:
-            mt940_content = f.read()
-
-        # Encode as base64 for processing
-        file_content_b64 = base64.b64encode(mt940_content.encode("utf-8")).decode("utf-8")
-
-        # Use duplicate detection debug function
-        from verenigingen.api.member_management import debug_duplicate_detection
-
-        company = frappe.db.get_value("Bank Account", bank_account, "company")
-        result = debug_duplicate_detection(file_content_b64, bank_account, company)
-
-        return result
-
-    except Exception as e:
-        return {"error": str(e), "traceback": frappe.get_traceback()}
-
-
-@frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def estimate_mollie_bulk_import(from_date, to_date, strategy="hybrid"):
     """API endpoint to estimate Mollie bulk import size"""

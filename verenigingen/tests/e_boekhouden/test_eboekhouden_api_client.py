@@ -24,16 +24,12 @@ Run with:
 import json
 from unittest.mock import MagicMock, patch
 
-import frappe
-
 from verenigingen.e_boekhouden.utils.eboekhouden_api import (
     EBoekhoudenAPI,
     EBoekhoudenXMLParser,
     get_mutation_type_name_for_analysis,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.eboekhouden_test_accounts import get_test_group_account
-from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 
 class _FakeSettings:
@@ -58,16 +54,6 @@ class _FakeSettings:
         if fieldname == "api_token":
             return self._token
         return None
-
-
-def _insert_test_doc(doc):
-    """Persist ``doc`` with permissions bypassed (test fixture helper).
-
-    These coverage tests run as the FrappeTestCase default user, which lacks
-    insert permission on Account. The bypass lives in this fixture helper so test
-    bodies stay declarative (matches the helper in test_eboekhouden_doctype_coverage.py)."""
-    doc.insert(ignore_permissions=True)
-    return doc
 
 
 def _http_response(status_code=200, text="", headers=None):
@@ -416,51 +402,6 @@ class TestExploreInvoiceFields(EnhancedTestCase):
         self.assertEqual(entry["items_count"], 1)
         self.assertIn("first_item_analysis", entry)
         self.assertIn("invoiceId", entry["first_item_analysis"]["all_keys"])
-
-
-class TestFixAccountTypes(EnhancedTestCase):
-    """fix_account_types remaps Receivable/Payable imported accounts.
-
-    Regression guard: the fixed_accounts entries and message were plain strings,
-    so they returned literal '{account.name} ...' / 'Fixed {len(...)} accounts'.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.company = get_eur_test_company()
-        self.parent = get_test_group_account(self.company)
-
-    def test_receivable_account_message_interpolated(self):
-        """A Receivable account with an account_number is remapped and listed by name."""
-        from verenigingen.e_boekhouden.utils.eboekhouden_api import fix_account_types
-
-        acct = frappe.new_doc("Account")
-        acct.account_name = f"EB Recv {frappe.generate_hash()[:6]}"
-        acct.account_number = f"R{frappe.generate_hash()[:6]}"
-        acct.company = self.company
-        acct.parent_account = self.parent
-        acct.is_group = 0
-        acct.account_type = "Receivable"
-        _insert_test_doc(acct)
-
-        result = fix_account_types()
-        self.assertTrue(result["success"])
-        # Message embeds the real count (no literal placeholder).
-        self.assertNotIn("{len(", result["message"])
-        self.assertRegex(result["message"], r"Fixed \d+ accounts")
-        # Our account's real name appears in the fixed list, not a literal placeholder.
-        self.assertTrue(
-            any(acct.name in entry for entry in result["fixed_accounts"]),
-            "fixed_accounts should contain the interpolated account name",
-        )
-        self.assertFalse(
-            any("{account.name}" in entry for entry in result["fixed_accounts"]),
-            "fixed_accounts must not contain a literal placeholder",
-        )
-        # The account was actually remapped in the DB.
-        self.assertEqual(
-            frappe.db.get_value("Account", acct.name, "account_type"), "Current Asset"
-        )
 
 
 class TestEBoekhoudenXMLParser(EnhancedTestCase):

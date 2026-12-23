@@ -14,11 +14,8 @@ mocking) and run as Administrator (the @critical_api / @high_security_api
 decorators authorize the Administrator in test context).
 
 Environment note: a freshly-provisioned test site can lack a Company (hence no
-Income GL accounts and no Territory root). The "would actually create a donor"
-path needs a configured donations GL account, so the eligibility/simulation
-tests exercise the reachable guard / early-return branches and assert the
-condition flags rather than processing a real auto-creation end to end. The
-GL-heavy ``bulk_process_pending_payments`` is tested only for its no-account
+Income GL accounts and no Territory root). The GL-heavy
+``bulk_process_pending_payments`` is tested only for its no-account
 guard and its empty-result path (it must not process payments without an
 account, and completes cleanly when there are no matching payments).
 """
@@ -204,75 +201,6 @@ class TestDonorAutoCreationManagement(VereningingenTestCase):
             self.assertEqual(entry, {"name": doc.name, "creation": doc.creation, "error": doc.error})
         self.assertEqual({e["error"] for e in errors}, set(markers))
 
-    # ----------------------------------------------------------- test_customer_eligibility
-
-    def test_customer_eligibility_disabled_short_circuits(self):
-        # Underlying checker returns {would_create, conditions}; disabled -> stop.
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 0)
-        result = mgmt.test_customer_eligibility(
-            customer_name=f"NOPE-{frappe.generate_hash(length=6)}", amount=100
-        )
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertIn("would_create", data)
-        self.assertFalse(data["would_create"])
-        self.assertFalse(data["conditions"]["auto_creation_enabled"])
-
-    def test_customer_eligibility_real_customer_reports_conditions(self):
-        # Enabled but no GL account -> stops at the account check.
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", None)
-        customer = self._make_customer()
-        result = mgmt.test_customer_eligibility(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertIn("would_create", data)
-        self.assertFalse(data["conditions"]["donations_account_configured"])
-
-    # ----------------------------------------------------------- simulate_auto_creation
-
-    def test_simulate_auto_creation_customer_not_found(self):
-        result = mgmt.simulate_auto_creation(
-            customer_name=f"GHOST-{frappe.generate_hash(length=6)}", amount=100
-        )
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertFalse(data["would_create"])
-        self.assertFalse(data["conditions"]["customer_exists"])
-
-    def test_simulate_auto_creation_disabled(self):
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 0)
-        customer = self._make_customer()
-        result = mgmt.simulate_auto_creation(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertFalse(data["would_create"])
-        self.assertFalse(data["conditions"]["auto_creation_enabled"])
-
-    def test_simulate_auto_creation_no_donations_account(self):
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", None)
-        customer = self._make_customer()
-        result = mgmt.simulate_auto_creation(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertFalse(data["would_create"])
-        self.assertTrue(data["conditions"]["auto_creation_enabled"])
-        self.assertFalse(data["conditions"]["donations_account_configured"])
-
-    def test_simulate_auto_creation_group_not_eligible(self):
-        # Enabled + a (fake) account configured, but the customer's group is not
-        # in the eligible list -> simulation stops at the group check.
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", "Donations - FAKE")
-        frappe.db.set_single_value("Verenigingen Settings", "donor_customer_groups", "Some Other Group")
-        customer = self._make_customer(customer_group="Donors")
-        result = mgmt.simulate_auto_creation(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertFalse(data["would_create"])
-        self.assertFalse(data["conditions"]["customer_group_eligible"])
-
     # ----------------------------------------------------------- bulk_process_pending_payments
 
     def test_bulk_process_pending_payments_requires_account(self):
@@ -427,94 +355,6 @@ class TestDonorAutoCreationManagement(VereningingenTestCase):
             "get_donations_gl_accounts dropped an income leaf that carries no "
             "account_type -- the shape ERPNext's standard chart of accounts creates",
         )
-
-    # --------------------------------------------- simulate_auto_creation happy path
-
-    def test_simulate_auto_creation_all_conditions_met(self):
-        """The full 'would_create' branch: enabled + real GL account + eligible
-        group + sufficient amount + no existing donor -> would_create True with a
-        populated donor_data preview (no Donor is actually written)."""
-        income_account, _company, _cash = self._income_account()
-        if not income_account:
-            self.skipTest("No income account provisioned on this site")
-        customer = self._make_customer(customer_group="Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", income_account)
-        frappe.db.set_single_value("Verenigingen Settings", "donor_customer_groups", "Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "minimum_donation_amount", 10)
-
-        donor_count_before = frappe.db.count("Donor")
-        result = mgmt.simulate_auto_creation(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertTrue(data["would_create"])
-        self.assertTrue(data["conditions"]["customer_group_eligible"])
-        self.assertTrue(data["conditions"]["amount_sufficient"])
-        self.assertFalse(data["conditions"]["donor_already_exists"])
-        # Preview reflects the customer; trigger amount echoes the input.
-        self.assertEqual(data["donor_data"]["customer"], customer.name)
-        self.assertEqual(float(data["donor_data"]["creation_trigger_amount"]), 100.0)
-        self.assertEqual(data["donor_data"]["customer_sync_status"], "Auto-Created")
-        # Simulation must NOT persist a Donor.
-        self.assertEqual(frappe.db.count("Donor"), donor_count_before)
-
-    def test_simulate_auto_creation_amount_below_minimum(self):
-        income_account, _company, _cash = self._income_account()
-        if not income_account:
-            self.skipTest("No income account provisioned on this site")
-        customer = self._make_customer(customer_group="Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", income_account)
-        frappe.db.set_single_value("Verenigingen Settings", "donor_customer_groups", "Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "minimum_donation_amount", 500)
-        result = mgmt.simulate_auto_creation(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertFalse(data["would_create"])
-        self.assertFalse(data["conditions"]["amount_sufficient"])
-
-    def test_simulate_auto_creation_donor_already_exists(self):
-        income_account, _company, _cash = self._income_account()
-        if not income_account:
-            self.skipTest("No income account provisioned on this site")
-        customer = self._make_customer(customer_group="Donors")
-        # Pre-create a Donor linked to the customer so the existence guard trips.
-        donor = frappe.new_doc("Donor")
-        donor.donor_name = customer.customer_name
-        donor.donor_type = "Individual"
-        donor.donor_email = f"existing.{frappe.generate_hash(length=6)}@example.com"
-        donor.customer = customer.name
-        donor.flags.ignore_customer_sync = True
-        donor.insert()
-        self.track_doc("Donor", donor.name)
-
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", income_account)
-        frappe.db.set_single_value("Verenigingen Settings", "donor_customer_groups", "Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "minimum_donation_amount", 10)
-        result = mgmt.simulate_auto_creation(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertFalse(data["would_create"])
-        self.assertTrue(data["conditions"]["donor_already_exists"])
-
-    # --------------------------------------------- test_customer_eligibility happy path
-
-    def test_customer_eligibility_all_conditions_pass(self):
-        income_account, _company, _cash = self._income_account()
-        if not income_account:
-            self.skipTest("No income account provisioned on this site")
-        customer = self._make_customer(customer_group="Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "auto_create_donors", 1)
-        frappe.db.set_single_value("Verenigingen Settings", "donations_gl_account", income_account)
-        frappe.db.set_single_value("Verenigingen Settings", "donor_customer_groups", "Donors")
-        frappe.db.set_single_value("Verenigingen Settings", "minimum_donation_amount", 10)
-        result = mgmt.test_customer_eligibility(customer_name=customer.name, amount=100)
-        self.assertTrue(result["success"])
-        data = result["data"]
-        self.assertTrue(data["would_create"])
-        self.assertTrue(data["conditions"]["auto_creation_enabled"])
-        self.assertTrue(data["conditions"]["donations_account_configured"])
 
     # --------------------------------------------- update settings (real save round-trip)
 

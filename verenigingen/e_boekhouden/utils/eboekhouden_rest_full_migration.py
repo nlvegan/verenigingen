@@ -534,51 +534,6 @@ def analyze_import_failures():
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.ADMIN)
-def debug_single_mutation(mutation_id):
-    """Debug a single mutation by ID - useful for investigating import failures"""
-    try:
-        # Get company and cost center
-        settings = frappe.get_single("E-Boekhouden Settings")
-        company = settings.default_company
-        cost_center = frappe.db.get_value("Cost Center", {"company": company, "is_group": 0}, "name")
-
-        if not cost_center:
-            return {"success": False, "error": "No cost center found"}
-
-        # Fetch the mutation from cache or API
-        mutation_cache = frappe.cache().get_value("eboekhouden_mutations")
-        if not mutation_cache:
-            return {"success": False, "error": "No mutations cached. Run a full import first."}
-
-        # Find the specific mutation
-        mutation = None
-        for cached_mutation in mutation_cache:
-            if cached_mutation.get("id") == int(mutation_id):
-                mutation = cached_mutation
-                break
-
-        if not mutation:
-            return {"success": False, "error": f"Mutation {mutation_id} not in cache"}
-
-        # Process the single mutation
-        debug_info = []
-        try:
-            result = _process_single_mutation(mutation, company, cost_center, debug_info)
-            return {
-                "success": True,
-                "mutation": mutation,
-                "result": result.name if result else None,
-                "debug_info": debug_info,
-            }
-        except Exception as e:
-            return {"success": False, "mutation": mutation, "error": str(e), "debug_info": debug_info}
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def get_mutation_gap_report():
     """Generate a report of missing mutations in the sequence"""

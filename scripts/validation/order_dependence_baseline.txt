@@ -49,7 +49,7 @@ COMMIT tests/backend/components/test_membership_analytics_permissions.py::1  # o
 COMMIT tests/backend/components/test_membership_utilities.py::4  # order-dependence
 COMMIT tests/backend/components/test_payment_processing_api_real.py::1  # order-dependence
 COMMIT tests/backend/components/test_setup.py::5  # order-dependence
-COMMIT tests/backend/components/test_setup_btw_eboekhouden.py::6  # order-dependence
+COMMIT tests/backend/components/test_setup_btw_eboekhouden.py::5  # order-dependence
 COMMIT tests/backend/components/test_staff_anbi_allocation.py::2  # order-dependence
 COMMIT tests/backend/components/test_termination_system.py::1  # order-dependence
 COMMIT tests/backend/components/test_volunteer_assignment_event_driven.py::4  # order-dependence
@@ -113,7 +113,7 @@ COMMIT tests/e_boekhouden/test_invoice_helpers.py::2  # order-dependence
 COMMIT tests/e_boekhouden/test_invoice_helpers_construction_coverage.py::1  # order-dependence
 COMMIT tests/e_boekhouden/test_invoice_helpers_coverage.py::4  # order-dependence
 COMMIT tests/e_boekhouden/test_invoice_helpers_credit_note_vat.py::1  # order-dependence
-COMMIT tests/e_boekhouden/test_migration_controller_accounts_coverage.py::6  # order-dependence
+COMMIT tests/e_boekhouden/test_migration_controller_accounts_coverage.py::5  # order-dependence
 COMMIT tests/e_boekhouden/test_migration_single_mutation_dispatch.py::3  # order-dependence
 COMMIT tests/e_boekhouden/test_opening_balance_import.py::8  # order-dependence
 COMMIT tests/e_boekhouden/test_party_extractor.py::2  # order-dependence

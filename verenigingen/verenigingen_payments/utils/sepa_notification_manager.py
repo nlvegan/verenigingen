@@ -822,33 +822,3 @@ def get_sepa_notification_history(days_back: int = 7, notification_type: str = N
     _ensure_staff_only_notification_history_access()
     manager = SEPANotificationManager()
     return manager.get_notification_history(days_back, notification_type)
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.ADMIN)
-@handle_api_error
-def test_sepa_notification_system() -> Dict[str, Any]:
-    """
-    API endpoint to test notification system
-
-    Returns:
-        Test results
-    """
-    manager = SEPANotificationManager()
-
-    # Send test notification
-    test_context = {
-        "batch_name": "TEST_BATCH",
-        "collection_date": today(),
-        "total_amount": 1000.00,
-        "transaction_count": 10,
-        "processing_time": "30 seconds",
-    }
-
-    result = manager.send_notification(NotificationType.BATCH_SUCCESS, test_context)
-
-    return {
-        "success": result["success"],
-        "test_result": result,
-        "message": "Test notification sent" if result["success"] else "Test notification failed",
-    }

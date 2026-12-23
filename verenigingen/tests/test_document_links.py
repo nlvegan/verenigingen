@@ -211,24 +211,3 @@ class TestDocumentLinks(VereningingenTestCase):
         with self.assertNoErrorLog():
             self.assertIsNone(dl.add_member_ledger_link_to_expense_claim())
             self.assertIsNone(dl.add_member_ledger_link_to_expense_claim())
-
-    # ============================================================ test_document_links
-    def test_test_document_links_reports_a_real_resolution(self):
-        """The whitelisted diagnostic helper returns a well-formed dict.
-
-        We seed a Member <- Employee <- Expense Claim chain so at least one
-        Expense-Claim-with-employee exists, then assert the returned dict shape.
-        The helper picks an arbitrary such claim, so we only assert the contract,
-        not a specific member.
-        """
-        company = self._company()
-        emp = self._make_employee(company)
-        self._member_with_employee(emp)
-        self._make_expense_claim(emp, company)
-
-        result = dl.test_document_links()
-        self.assertIsInstance(result, dict)
-        self.assertIn("success", result)
-        if result["success"]:
-            for key in ("expense_claim", "employee", "member_found", "message"):
-                self.assertIn(key, result)

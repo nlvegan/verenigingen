@@ -315,7 +315,6 @@ OUTER_GUARDED_SITES_3002 = (
     (SEPA_ALERTING, "check_security_incidents", "_schedule_notification"),
     (SEPA_ALERTING, "check_security_integration", "check_security_incidents"),
     (SEPA_ALERTING, "process_security_monitoring", "check_security_incidents"),
-    (SEPA_ALERTING, "test_alert_system", "check_metric"),
     (SEPA_ALERTING, "trigger_sepa_metric_check", "check_metric"),
     (SEPA_ALERTING, "process_alert_escalations", "process_escalations"),  # no caller anywhere; harmless
     ("verenigingen_payments/utils/sepa_rollback_manager.py", "initiate_batch_rollback", "_send_rollback_notifications"),

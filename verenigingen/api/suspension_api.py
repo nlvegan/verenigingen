@@ -700,22 +700,3 @@ def get_suspension_status_safe(member_name: str = None) -> OperationResult[Dict[
             error_code="INTERNAL_ERROR",
             data={"help": _("Please try again later or contact support if the problem persists")},
         )
-
-
-@utility_api(operation_type=OperationType.UTILITY)
-@frappe.whitelist()
-def test_bank_details_debug() -> OperationResult[Dict[str, Any]]:
-    """Test function to debug bank details issue"""
-    try:
-        data = {
-            "status": "working_from_api_file",
-            "user": frappe.session.user,
-            "form_data": dict(frappe.local.form_dict) if hasattr(frappe.local, "form_dict") else {},
-        }
-        return OperationResult.ok(data, message=_("Debug information retrieved successfully"))
-    except Exception as e:
-        frappe.log_error(
-            f"Error in test_bank_details_debug: {str(e)}\n{traceback.format_exc()}",
-            "Suspension API Exception",
-        )
-        return OperationResult.fail(_("Unable to retrieve debug information"), error_code="INTERNAL_ERROR")
