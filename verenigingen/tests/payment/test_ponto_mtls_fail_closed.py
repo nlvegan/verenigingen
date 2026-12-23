@@ -39,6 +39,7 @@ from verenigingen.tests.payment.test_ponto_mtls_key_storage import (
 )
 from verenigingen.tests.payment.test_ponto_secure_cert_manager import _generate_cert_and_key
 from verenigingen.tests.sepa.test_ponto_status_poll import _PollBase
+from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
 from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient
 from verenigingen.verenigingen_payments.ponto.exceptions import PontoMTLSConfigurationError
 from verenigingen.verenigingen_payments.ponto.services.oauth2_service import PontoOAuth2Service
@@ -794,12 +795,15 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         )
 
         self.expectErrorLog("Ponto transaction import failed")
+        # Built here, never borrowed from the site: a runner with no Bank Account stops the job at
+        # "No Bank Account linked" before it reaches the refusal this test is about.
+        self.mapped_bank_account = get_eur_bank_account(get_eur_test_company())
         self._break_the_key()
         settings = frappe.get_single(DT)
         settings.set("bank_account_mappings", [])
         settings.append(
             "bank_account_mappings",
-            {"ponto_account_id": "acct-mtls", "enabled": 1, "bank_account": self._any_bank_account()},
+            {"ponto_account_id": "acct-mtls", "enabled": 1, "bank_account": self.mapped_bank_account},
         )
         settings.flags.ignore_validate = True
         settings.flags.ignore_links = True
@@ -814,9 +818,6 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         self.assertIn("mTLS", " ".join(result["errors"]), "the job result must say why")
         titles = [e.method for e in self._error_rows(started)]
         self.assertIn("Ponto transaction import failed: acct-mtls", titles)
-
-    def _any_bank_account(self):
-        return frappe.db.get_value("Bank Account", {}, "name")
 
     def test_plain_path_poll_still_polls_when_mtls_is_off(self):
         """Control for the poll test: the same rows are polled over the plain endpoint when mTLS is off."""
