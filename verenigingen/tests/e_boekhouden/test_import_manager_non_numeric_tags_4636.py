@@ -69,8 +69,9 @@ class TestUpdateExistingImportsNonNumericTags4636(_ImpMgrBase):
         return results, [call.args[0] for call in fetch.call_args_list]
 
     def test_opening_entry_is_skipped_and_the_other_documents_are_checked(self):
-        opening = self._draft_journal_entry_tagged("OPENING_BALANCE", "Opening Entry")
+        # Rows come newest first: the numbered entry must be older, so it is reached after the skip.
         self._draft_journal_entry_tagged("946360001")
+        opening = self._draft_journal_entry_tagged("OPENING_BALANCE", "Opening Entry")
 
         results, fetched = self._run_update()
 
@@ -96,8 +97,9 @@ class TestUpdateExistingImportsNonNumericTags4636(_ImpMgrBase):
         self.assertFalse(any(JOURNAL_ENTRY_NOTE in line for line in results["log"]), results["log"])
 
     def test_unexpected_tag_is_reported_as_an_error_and_does_not_stop_the_run(self):
-        broken = self._draft_journal_entry_tagged("None")
+        # Rows come newest first: the numbered entry must be older, so it is reached after the skip.
         self._draft_journal_entry_tagged("946360002")
+        broken = self._draft_journal_entry_tagged("None")
 
         results, fetched = self._run_update()
 
