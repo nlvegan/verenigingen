@@ -223,9 +223,12 @@ class MemberValidationService(StatelessService):
             dict: Validation result
         """
         # A termination changes the member's status; it is not a payment edit, so a missing
-        # direct-debit holder name or IBAN must not veto it (#4681). The flag is set only by
-        # the termination's own status write (update_member_status_safe).
-        if getattr(member_doc, "_termination_in_progress", False):
+        # direct-debit holder name or IBAN must not veto it (#4681). The exemption comes from
+        # the running server flow (update_member_status_safe is owned_by_status_flow), never
+        # from an attribute of the document, which a request can fill.
+        from verenigingen.utils.status_transition_guard import flow_is_running
+
+        if flow_is_running("member_termination"):
             return {"success": True, "skipped": True, "reason": "termination_in_progress"}
 
         try:

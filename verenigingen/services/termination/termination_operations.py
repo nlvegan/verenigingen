@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Dict, List
 
 import frappe
 
+from verenigingen.utils.status_transition_guard import status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
@@ -594,11 +595,11 @@ class UpdateMemberStatusOperation(TerminationOperation):
             # Recalculate total membership duration after termination
             try:
                 member_doc = frappe.get_doc("Member", self.member_name)
-                # Same status-only write as above: the member is already terminated.
-                member_doc._termination_in_progress = True
-                member_doc._termination_final_status = member_doc.status
                 member_doc.calculate_cumulative_membership_duration()
-                member_doc.save(ignore_permissions=False)
+                # Same status-only write as above (the member is already terminated), so the
+                # same server-side flow marks it; no document attribute is involved.
+                with status_flow("member_termination"):
+                    member_doc.save(ignore_permissions=False)
                 results.record_action("Recalculated total membership duration")
                 frappe.logger().info(
                     f"Total membership duration recalculated for {self.member_name}: "
