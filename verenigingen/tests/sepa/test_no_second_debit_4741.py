@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, flt, today
+from MySQLdb import ProgrammingError
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import (
@@ -26,7 +28,7 @@ from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXML
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
     PaymentReconciliationManager,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
+from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE, row_left_out_of_file
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_rollback_manager import initiate_sepa_batch_rollback
 
@@ -204,6 +206,43 @@ class TestRebuiltFile4741(SecondDebitBase4741):
                 self.assertEqual(control_sum, "50.00")
                 self.assertIn(build_end_to_end_id(stale["invoice"].name), instructed)
 
+    def _stored_4741(self, batch_name):
+        """(total, {EndToEndId: amount}) of the rows that the stored batch says are in its file."""
+        batch = frappe.get_doc("Direct Debit Batch", batch_name)
+        rows = [r for r in batch.invoices if not row_left_out_of_file(r.status, r.result_code)]
+        self.assertEqual(batch.entry_count, len(rows))
+        return f"{batch.total_amount:.2f}", {
+            build_end_to_end_id(r.invoice): f"{r.amount:.2f}" for r in rows
+        }
+
+    def test_the_end_of_the_job_while_a_row_returns_makes_no_file(self):
+        """Swallowed, the file asked for the row while the row said that it was left out."""
+        stale, _control, batch, first = self._left_out_4741()
+        self._cancel_own_payment_4741(stale)
+        with driver_fault(
+            0, frames={"_release_row_left_out_earlier"}, write_only=True, error_class=JobTimeoutException
+        ) as fired:
+            with self.assertRaises(JobTimeoutException):
+                self._rebuilt_4741(batch.name)
+        self.assertTrue(fired, "the fault never fired")
+        self.assertEqual(self._stored_4741(batch.name), first)
+
+    def test_a_row_that_cannot_be_released_is_not_in_the_file(self):
+        stale, _control, batch, first = self._left_out_4741()
+        self._cancel_own_payment_4741(stale)
+        with driver_fault(
+            1064, frames={"_release_row_left_out_earlier"}, write_only=True, error_class=ProgrammingError
+        ) as fired:
+            rebuilt = self._rebuilt_4741(batch.name)
+        self.assertTrue(fired, "the fault never fired")
+        self.assertEqual(rebuilt, self._stored_4741(batch.name))
+        self.assertEqual(rebuilt, first)
+
+        # Control: without the fault the row returns, in the file and in the batch.
+        rebuilt = self._rebuilt_4741(batch.name)
+        self.assertEqual(rebuilt, self._stored_4741(batch.name))
+        self.assertEqual(rebuilt[0], "50.00")
+
     def test_a_row_of_the_first_file_is_repeated_after_a_payment(self):
         """That file may be at the bank, so the rebuilt one must ask the same."""
         _stale, control, batch, first = self._left_out_4741()
@@ -266,6 +305,25 @@ class TestFirstFileWithoutRows4741(SecondDebitBase4741):
                 SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741")
         self.assertTrue(fired, "the fault never fired")
         self.assertNotEqual(batch.invoices[0].result_code, ROW_NOT_IN_FILE_CODE)
+
+    def test_the_mandate_lookup_does_not_hide_a_lock_error_or_the_end_of_the_job(self):
+        chain = self._chain_4741("LookupFault")
+        batch = self._another_batch_4741(chain, 25, submit=False)
+        # Not Active, so the single lookup after the prefetch runs too.
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Suspended")
+        for frame in ("_prefetch_mandate_data", "_lookup_mandate_sign_date"):
+            for code, error_class, expected in (
+                (1213, None, frappe.QueryDeadlockError),
+                (1205, None, frappe.QueryTimeoutError),
+                (0, JobTimeoutException, JobTimeoutException),
+            ):
+                with self.subTest(frame=frame, expected=expected.__name__):
+                    with driver_fault(code, frames={frame}, error_class=error_class) as fired:
+                        with self.assertRaises(expected):
+                            SEPAXMLAdapter().generate_xml_for_batch(
+                                batch, "MSG-4741", "PMT-4741", dry_run=True
+                            )
+                    self.assertTrue(fired, "the fault never fired")
 
 
 class TestRowAboveTheOutstanding4741(PartlyPaidBase4741):

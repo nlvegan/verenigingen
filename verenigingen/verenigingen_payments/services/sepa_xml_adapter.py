@@ -24,6 +24,7 @@ from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
@@ -523,12 +524,14 @@ class SEPAXMLAdapter:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
-                    transactions.append(transaction)
+                    # Release first: when it fails, the row stays "not in the file" and must not be in it.
                     self._release_row_left_out_earlier(invoice_item)
+                    transactions.append(transaction)
             except NON_RESUMABLE_DB_ERRORS:
                 # A deadlock says nothing about this row; the caller abandons the whole generation.
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 error_msg = str(e)
                 if not self._dry_run:
                     frappe.log_error(
@@ -926,7 +929,10 @@ class SEPAXMLAdapter:
             # as `missing_mandate_dates`, which strict mode turns into a batch-level
             # failure naming the problem instead of a silently wrong date.
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().warning(f"Error looking up mandate sign date for {mandate_reference}: {str(e)}")
 
         # Fallback to today (site tz -- see the `getdate()` note above) if no mandate found
@@ -975,7 +981,10 @@ class SEPAXMLAdapter:
 
             frappe.logger().info(f"Pre-fetched {len(mandates)} mandates for SEPA XML generation")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().warning(f"Error pre-fetching mandate data: {str(e)}")
 
     def _get_sequence_type(self, type_str: Optional[str], invoice: Optional[str] = None) -> SEPASequenceType:
