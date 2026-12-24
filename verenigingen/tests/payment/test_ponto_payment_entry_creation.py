@@ -137,6 +137,29 @@ class TestCreatePontoPaymentEntry(EnhancedTestCase):
             seed=frappe.generate_hash(length=4).__hash__() & 0xFFFF, use_faker=True
         )
 
+    def _own_webhook_user_4786(self):
+        """Point the webhook setting at a user of this test, holding exactly the roles the
+        shipped "Verenigingen Webhook User" Role Profile grants, so the job's identity does not
+        depend on what an earlier class left on the site's own webhook user (#4786). The job
+        still runs as the CONFIGURED webhook user, never Administrator."""
+        settings = "Verenigingen Payments Settings"
+        roles = frappe.get_all(
+            "Has Role", filters={"parent": "Verenigingen Webhook User", "parenttype": "Role Profile"}, pluck="role"
+        )
+        self.assertIn("Verenigingen Webhook User", roles, "control: the shipped profile carries the role")
+        user = self.create_test_user_with_roles(roles=roles)
+        previous = frappe.db.get_single_value(settings, "webhook_user")
+        frappe.db.set_single_value(settings, "webhook_user", user.name)
+        self.addCleanup(self._restore_webhook_user_4786, previous)
+        return user.name
+
+    @staticmethod
+    def _restore_webhook_user_4786(previous):
+        # The test commits (its payment link), so the setting must be written back and committed.
+        frappe.set_user("Administrator")
+        frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", previous)
+        frappe.db.commit()
+
     def _member_with_customer(self, first_name="PontoPay"):
         member = self.sepa.create_test_member(first_name=first_name)
         if not member.customer:
@@ -466,6 +489,7 @@ class TestCreatePontoPaymentEntry(EnhancedTestCase):
         """
         from verenigingen.verenigingen_payments.ponto.api import webhook_handlers as wh
 
+        webhook_user = self._own_webhook_user_4786()
         member = self._member_with_customer(first_name="PontoE2E")
         invoice = self._submitted_invoice(member.customer)
         # No sales_invoice on the link: that is what leaves the enqueue branch
@@ -496,6 +520,7 @@ class TestCreatePontoPaymentEntry(EnhancedTestCase):
 
         # Run it exactly as execute_job would.
         target(**job_kwargs)
+        self.assertEqual(frappe.session.user, webhook_user, "the job must run as the configured webhook user")
 
         pe_name = frappe.db.get_value("Ponto Payment Link", link.name, "payment_entry")
         self.assertTrue(pe_name, "the link must be latched, or a retry posts the payment again")
