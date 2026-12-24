@@ -245,8 +245,9 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
             self._first_batch_row_name_1222(first, row["invoice"]),
             {"status": "Failed", "result_code": ROW_RETURNED_CODE},
         )
-        self._assert_second_batch_accepted_1222(row)
+        # Asked before the second batch, which holds the invoice itself.
         self.assertEqual(get_open_batch_invoice_names(invoice=row["invoice"]), {row["invoice"]})
+        self._assert_second_batch_accepted_1222(row)
 
     def test_invoice_left_out_of_the_file_is_batchable_again(self):
         row = self._member_mandate_row()

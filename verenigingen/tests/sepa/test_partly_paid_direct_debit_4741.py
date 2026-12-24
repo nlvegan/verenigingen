@@ -176,6 +176,22 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         batch.submit()
         return batch
 
+    def _create_payload_4741(self, chain, amount):
+        return {
+            "batch_date": str(free_batch_date_for_create()),
+            "batch_type": "CORE",
+            "invoice_list": [
+                {
+                    "invoice": chain["invoice"].name,
+                    "amount": amount,
+                    "iban": chain["mandate"].iban.replace(" ", ""),
+                    "member_name": chain["member"].full_name,
+                    "mandate_reference": chain["mandate"].mandate_id,
+                    "currency": "EUR",
+                }
+            ],
+        }
+
     def _booked_4741(self, batch_name, chain):
         """What Payment Entries of this batch allocated to the invoice."""
         entries = frappe.get_all(
@@ -416,27 +432,11 @@ class TestPartlyPaidIsAccepted4741(PartlyPaidBase4741):
         info = sepa_batch_ui.get_invoice_mandate_info(self.name)
         self.assertEqual(info["mandate_reference"], self.chain["mandate"].mandate_id)
 
-    def _create_payload_4741(self, amount):
-        return {
-            "batch_date": str(free_batch_date_for_create()),
-            "batch_type": "CORE",
-            "invoice_list": [
-                {
-                    "invoice": self.name,
-                    "amount": amount,
-                    "iban": self.chain["mandate"].iban.replace(" ", ""),
-                    "member_name": self.chain["member"].full_name,
-                    "mandate_reference": self.chain["mandate"].mandate_id,
-                    "currency": "EUR",
-                }
-            ],
-        }
-
     def _assert_created_for_the_remainder_4741(self, create):
-        refused = create(**self._create_payload_4741(25.0))
+        refused = create(**self._create_payload_4741(self.chain, 25.0))
         self.assertIs(refused["success"], False)
         self.assertIn("Amount mismatch", " ".join(refused["errors"]))
-        created = create(**self._create_payload_4741(15.0))
+        created = create(**self._create_payload_4741(self.chain, 15.0))
         self.assertIs(created["success"], True, created)
         self.assertEqual(flt(self._row_4741(created["batch_name"], self.chain).amount, 2), 15.0)
 

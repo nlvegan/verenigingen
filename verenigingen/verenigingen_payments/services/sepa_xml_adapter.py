@@ -29,6 +29,7 @@ from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client impor
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTED_ROW_STATUSES,
     MAX_CREDITOR_NAME_LENGTH,
     MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
@@ -130,7 +131,10 @@ class SEPAXMLAdapter:
             return (
                 frappe.db.get_single_value("Verenigingen Settings", "sepa_strict_mandate_validation") or False
             )
-        except Exception:
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
             return False
 
     def _get_financial_admin_emails(self) -> List[str]:
@@ -370,13 +374,48 @@ class SEPAXMLAdapter:
         frappe.throw(
             _(
                 "The SEPA file of batch {0} cannot be made again. Its existing file already asks the bank for "
-                "these invoices, and they cannot be put in a new file: {1}. Do not collect them again until "
-                "you know at the bank that the existing file was not used. The batch and its existing file "
-                "stay as they are. Solve the reasons above and make the file again. Only if the bank "
-                "confirms that the existing file was not used, you can instead cancel batch {0} and collect "
-                "its invoices in a new batch."
+                "these invoices, and they cannot be put in a new file: {1}. The batch and its existing file "
+                "stay as they are. "
             ).format(batch_doc.name, shown + more)
+            + SEPAXMLAdapter._way_out_of_a_refused_rebuild(batch_doc)
         )
+
+    @staticmethod
+    def _way_out_of_a_refused_rebuild(batch_doc) -> str:
+        """A second file asks every member again, so all advice to make one is under a condition."""
+        rows = batch_doc.invoices
+        returned = any(row_returned_by_bank(row.status, row.result_code) for row in rows)
+        booked = any(row.status in COLLECTED_ROW_STATUSES for row in rows)
+        submitted = batch_doc.docstatus == 1
+
+        if returned:
+            advice = _("The bank returned a debit of this file, so it was used:")
+        else:
+            advice = _("If the bank has the existing file, or may have it:")
+        advice += " " + _("do not make or upload another one, it would debit every member in it twice.")
+        if not submitted:
+            # A draft cannot be cancelled, and is only submitted while each mandate has the IBAN of its row.
+            advice += " " + _(
+                "Batch {0} is a draft. Solve the reasons above so that each mandate has the IBAN on its row "
+                "in this batch, and submit the batch first."
+            )
+        advice += " " + _("Mark batch {0} as paid, or process the returns on it, when the bank has answered.")
+        if not returned:
+            advice += " " + _(
+                "Only if the bank confirms that the existing file was not used: solve the reasons above and "
+                "make the file again"
+            )
+            if submitted and not booked:
+                advice += _(", or cancel batch {0} and collect its invoices in a new batch")
+            advice += ". " + _(
+                "If the new file is refused as a duplicate, it is the same one: the file that exists can be "
+                "used."
+            )
+            if booked:
+                advice += " " + _(
+                    "Do not cancel batch {0} for this: the invoices that are marked as paid would stay paid."
+                )
+        return advice.format(batch_doc.name)
 
     @staticmethod
     def _stays_submitted_without_a_file(batch_doc) -> bool:
@@ -725,7 +764,7 @@ class SEPAXMLAdapter:
         """Mark a row the file does not contain (#2839), so mark-as-paid never books it and
         its invoice can be collected again. Staff see the reason on the row."""
         if invoice_item.status in ("Successful", "Processed"):
-            return  # already collected; regenerating a file must not un-collect it
+            return  # booked before #1242 without a file; making one must not un-collect it
         self._set_row_state(invoice_item, "Failed", ROW_NOT_IN_FILE_CODE, f"Not in the SEPA file: {reason}")
 
     def _release_row_left_out_earlier(self, invoice_item) -> None:

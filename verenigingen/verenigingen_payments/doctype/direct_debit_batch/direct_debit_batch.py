@@ -68,7 +68,6 @@ from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_returned_by_bank
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
@@ -228,36 +227,22 @@ class DirectDebitBatch(Document):
         refuses spuriously; that fails closed and a retry succeeds.
 
         A row that no longer asks the bank for anything does not count in either read (#4741), as
-        when the file is made: see `_still_asking`.
+        when the file is made: see `get_batches_asking_for`.
         """
-        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_holders
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_batches_asking_for
 
         invoices = self._invoices_to_check_against_other_batches()
         if not invoices:
             return
-        holders = self._still_asking(get_open_batch_holders(invoices, exclude_batch=self.name))
+        holders = get_batches_asking_for(invoices, exclude_batch=self.name)
         if not holders:
             frappe.db.sql(
                 "SELECT name FROM `tabSales Invoice` WHERE name IN %(invoices)s ORDER BY name FOR UPDATE",
                 {"invoices": tuple(invoices)},
             )
-            holders = self._still_asking(
-                get_open_batch_holders(invoices, exclude_batch=self.name, for_share=True)
-            )
+            holders = get_batches_asking_for(invoices, exclude_batch=self.name, for_share=True)
         if holders:
             self._refuse_invoices_held_elsewhere(holders)
-
-    @staticmethod
-    def _still_asking(holders):
-        """Without the rows the bank returned, and those whose Payment Entries stand for the whole row:
-        what the invoice still owes is then not asked by that batch (#4741). The same two exceptions as
-        `SEPAXMLAdapter._other_files_asking`, so a batch that can be saved can also get its file."""
-        return [
-            holder
-            for holder in holders
-            if not row_returned_by_bank(holder.status, holder.result_code)
-            and not batch_processing_service.row_is_booked_in_full(holder)
-        ]
 
     @staticmethod
     def _refuse_invoices_held_elsewhere(holders):

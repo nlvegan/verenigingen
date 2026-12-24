@@ -37,6 +37,7 @@ from verenigingen.utils.security.authorization import (
 # Security imports
 from verenigingen.utils.security.csrf_protection import require_csrf_token
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
+    get_batches_asking_for,
     get_open_batch_invoice_names,
     preview_message_id,
     require_batch_read_permission,
@@ -48,10 +49,7 @@ from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     log_ambiguous_mandate_refusal,
     unambiguous_active_mandate,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import (
-    COLLECTABLE_INVOICE_STATUSES,
-    batch_status_locks_invoices,
-)
+from verenigingen.verenigingen_payments.utils.sepa_constants import COLLECTABLE_INVOICE_STATUSES
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
@@ -741,20 +739,12 @@ def create_sepa_batch_validated_secure(**params):
                 continue
 
             # Check if invoice is already in another active batch
-            existing_batch_invoice = frappe.db.get_value(
-                "Direct Debit Batch Invoice",
-                {"invoice": invoice["invoice"], "docstatus": ["!=", 2]},
-                ["parent"],
-                as_dict=True,
-            )
-
-            if existing_batch_invoice:
-                batch_doc = frappe.get_doc("Direct Debit Batch", existing_batch_invoice.parent)
-                if batch_status_locks_invoices(batch_doc.status, batch_doc.docstatus):
-                    invoice_validation_errors.append(
-                        f"Invoice {invoice['invoice']} already in batch {existing_batch_invoice.parent}"
-                    )
-                    continue
+            asking = get_batches_asking_for([invoice["invoice"]])
+            if asking:
+                invoice_validation_errors.append(
+                    f"Invoice {invoice['invoice']} already in batch {asking[0].parent}"
+                )
+                continue
 
             # Resolve the membership from the AUTHORITATIVE link: the invoice's dues
             # schedule (membership_dues_schedule_display -> Membership Dues Schedule)

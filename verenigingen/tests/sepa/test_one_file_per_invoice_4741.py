@@ -13,6 +13,7 @@ from frappe.utils import add_days, today
 
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.api import sepa_batch_ui, sepa_batch_ui_secure
 from verenigingen.verenigingen_payments.api.sepa_reconciliation import process_individual_return
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
@@ -220,6 +221,46 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
                 chain = self._chain_4741("Released")
                 release(chain, self._sent_4741(chain))
                 self.assertEqual(self._file_asks_4741(self._sent_4741(chain), chain), "25.00")
+
+    def test_the_screens_accept_what_a_batch_by_hand_may_hold(self):
+        """After a return, and for the rest of a debit that is booked: the pickers skip it until #4005."""
+
+        def returned(chain, batch):
+            self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+            self.assertEqual(self._return_4741(chain, 10.0)["status"], "processed")
+            return 25
+
+        def booked_in_full(chain, batch):
+            self._bank_made_entry_4741(chain, 10, custom_sepa_batch=batch.name)
+            self._mark_collected_4741(batch)
+            return 15
+
+        for create in (
+            sepa_batch_ui.create_sepa_batch_validated,
+            sepa_batch_ui_secure.create_sepa_batch_validated_secure,
+        ):
+            for release in (returned, booked_in_full):
+                with self.subTest(create=create.__name__, release=release.__name__):
+                    chain = self._chain_4741("ByScreen")
+                    name = chain["invoice"].name
+                    batch = self._sent_4741(chain, 10)
+                    with self.assertRaises(frappe.PermissionError):
+                        sepa_batch_ui.get_invoice_mandate_info(name)
+                    refused = create(**self._create_payload_4741(chain, 25))
+                    self.assertIn(f"already in batch {batch.name}", str(refused["errors"]))
+
+                    amount = release(chain, batch)
+                    for load in (
+                        sepa_batch_ui.load_unpaid_invoices,
+                        sepa_batch_ui_secure.load_unpaid_invoices_secure,
+                    ):
+                        self.assertNotIn(name, [r["invoice"] for r in load(date_range="all", limit=1000)])
+                    info = sepa_batch_ui.get_invoice_mandate_info(name)
+                    self.assertEqual(info["mandate_reference"], chain["mandate"].mandate_id)
+                    self.assertIs(sepa_batch_ui.validate_invoice_mandate(name)["valid"], True)
+                    created = create(**self._create_payload_4741(chain, amount))
+                    self.assertIs(created["success"], True, created)
+                    self.assertEqual(self._row_4741(created["batch_name"], chain).amount, amount)
 
     def test_the_rest_of_a_debit_that_is_booked(self):
         """Batch A collected and booked 10.00, so 15.00 is owed; undo the booking and A holds again."""
