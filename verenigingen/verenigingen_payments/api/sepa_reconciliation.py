@@ -996,7 +996,9 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # clawed back with nothing reversed, and needs a human: "error" threw,
             # "not_reversed" matched an invoice no direct debit settled, "ambiguous"
             # refused to choose between two, and "not_found" could not identify the
-            # member or the debit. Each of them writes an Error Log row. status_counts is what tells
+            # member at all. Only "ambiguous" writes an Error Log row of its own
+            # (log_ambiguous_refusal); "not_found" records nothing anywhere, which is
+            # exactly why it may not be counted as a success. status_counts is what tells
             # the operator which of the four they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
             "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
@@ -1250,6 +1252,8 @@ def process_individual_return(return_item):
                 result["action"] += "; dunning FAILED, see Error Log 'SEPA Return Dunning Failed'"
             return result
         else:
+            # Since #4741 this does write an Error Log row, unlike what the note at the file-level
+            # "success" above still says (left alone there: #4768 rewrites that note).
             frappe.log_error(
                 title="SEPA Return Not Matched",
                 message=(
