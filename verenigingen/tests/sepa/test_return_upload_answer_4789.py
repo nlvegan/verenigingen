@@ -4,19 +4,26 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import flt
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.tests.sepa.test_pain002_matches_generator_4002 import status_report_4002
+from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENERATION_4741
 from verenigingen.tests.support.invoice_payments import receive_against_invoice
 from verenigingen.verenigingen_payments.api import sepa_reconciliation as recon
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
 )
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 DONE_4789 = "The reversed returns are done. Do not upload the whole file again."
 BY_HAND_4789 = "reverse the payment by hand"
 MARK_FIRST_4789 = "mark the batch as processed first, and then upload these lines again"
+OWN_PAYMENT_4789 = (
+    "If that debit has no payment here, there is nothing to reverse: leave the member's own payment as it is."
+)
+MARK_BEFORE_4789 = "only if this message asks for it, and before you reverse a payment by hand"
 
 
 class TestReturnUploadAnswer4789(SecondDebitBase4741):
@@ -33,6 +40,32 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
 
     def _unknown_4789(self):
         return f"NOBODY-{frappe.generate_hash(length=8)}"
+
+    def _in_open_batch_4789(self, first_name):
+        """A member whose debit of 15.00 is in a batch that is not marked yet. (chain, batch, number)."""
+        chain = self._chain_4741(first_name, paid=10)
+        batch = self._another_batch_4741(chain, 15)
+        return chain, batch, frappe.db.get_value("Member", chain["member"].name, "member_id")
+
+    def _open_batch_of_two_4789(self, first_name):
+        """One batch, not marked yet, with a debit of 15.00 and one of 21.00 that the bank matcher booked."""
+        chain = self._chain_4741(first_name, paid=10)
+        other = self._second_invoice_4741(chain, 21)
+        batch = self._another_batch_4741(chain, 15, submit=False)
+        row = batch.invoices[0].as_dict()
+        fields = ("member", "member_name", "membership", "currency", "iban", "mandate_reference", "sequence_type")
+        batch.append("invoices", {**{f: row[f] for f in fields}, "invoice": other.name, "amount": 21})
+        batch.save()
+        with patch(XML_GENERATION_4741):
+            batch.submit()
+        batch.db_set("sepa_file_generated", 1)
+        entry = receive_against_invoice(self, other.name, 21, "SEPA Direct Debit")[1]
+        return chain, other, batch, entry, frappe.db.get_value("Member", chain["member"].name, "member_id")
+
+    def _follow_ups_4789(self, chain):
+        return frappe.db.count(
+            "Comment", {"reference_name": chain["member"].name, "content": ["like", "%SEPA Payment Failed%"]}
+        )
 
     def _open_amount_4789(self, chain, invoice=None):
         name = invoice.name if invoice else chain["invoice"].name
@@ -157,6 +190,126 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertIn("If it is the debit in that batch", answer["message"])
         self.assertNotIn(MARK_FIRST_4789, answer["message"])
 
+        # It is the debit in that batch: mark it, upload the line again, and do what that answer says.
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        again = self._upload_4789((member_id, 15))["message"]
+        self.assertIn("not certain which payment came back", again)
+        self.assertIn("Look at the bank which debit it is, and reverse the payment of that debit by hand", again)
+        (entry,) = frappe.get_all("Payment Entry", {"reference_no": batch.name, "docstatus": 1}, pluck="name")
+        self._cancel_entry_4741(entry)
+        self.assertEqual(self._open_amount_4789(chain, later), 15.0)
+        self.assertEqual(self._open_amount_4789(chain), 0.0)
+
+    def test_the_other_debit_came_back_and_not_the_one_in_the_open_batch(self):
+        self.expectErrorLog("SEPA Return Ambiguous")
+        chain, member_id = self._collected_4789("UploadOtherDebit")
+        (entry,) = frappe.get_all(
+            "Payment Entry",
+            {"party": chain["invoice"].customer, "docstatus": 1, "mode_of_payment": "SEPA Direct Debit"},
+            pluck="name",
+        )
+        later = self._second_invoice_4741(chain, 15)
+        batch = self._another_batch_4741(chain, 15, later.name)
+        message = self._upload_4789((member_id, 15))["message"]
+        self.assertIn("If it is another debit, reverse the payment of that debit by hand", message)
+        self._cancel_entry_4741(entry)
+        # The debit in the open batch did not come back, so that batch is marked as always.
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+        self.assertEqual(self._open_amount_4789(chain, later), 0.0)
+
+    def test_a_rolled_back_batch_cannot_be_marked_and_is_not_offered(self):
+        self.expectErrorLog("SEPA Return Not Reversed")
+        self.expectErrorLog("SEPA Direct Debit Payment Error")
+        chain, batch, member_id = self._in_open_batch_4789("UploadRolledBack")
+        self._rollback_4741(batch.name)
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "status"), "Rolled Back")
+        self.assertEqual(self._row_4741(batch.name, chain).status, "Pending")
+        with self.assertRaises(frappe.ValidationError):
+            mark_invoices_as_paid(batch.name)
+        message = self._upload_4789((member_id, 15))["message"]
+        self.assertNotIn(batch.name, message)
+        self.assertIn("If the invoice is open, there is nothing left to reverse", message)
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+
+    def test_an_open_batch_for_another_amount_is_not_the_debit_that_came_back(self):
+        """Marking it would book a payment that no return can undo."""
+        self.expectErrorLog("SEPA Return Not Reversed")
+        chain, cancelled, member_id = self._in_open_batch_4789("UploadOtherAmount")
+        frappe.get_doc("Direct Debit Batch", cancelled.name).cancel()
+        self._pay_4741(chain["invoice"].name, 5)
+        batch = self._another_batch_4741(chain, 10)
+        answer = self._upload_4789((member_id, 15))
+        self.assertEqual(answer["status_counts"], {"not_reversed": 1})
+        self.assertNotIn(batch.name, answer["message"])
+        self.assertIn("If the invoice is open, there is nothing left to reverse", answer["message"])
+        self.assertEqual(self._open_amount_4789(chain), 10.0)
+
+    def test_an_invoice_that_the_member_paid_does_not_ask_to_mark_the_batch(self):
+        self.expectErrorLog("SEPA Return Not Reversed")
+        chain, batch, member_id = self._in_open_batch_4789("UploadTransfer")
+        transfer = self._pay_4741(chain["invoice"].name, 15)
+        message = self._upload_4789((member_id, 15))["message"]
+        self.assertNotIn(batch.name, message)
+        self.assertNotIn(MARK_FIRST_4789, message)
+        self.assertIn(OWN_PAYMENT_4789, message)
+        self.assertIn(MARK_BEFORE_4789, message)
+        # Nothing to do, and nothing was done: the member paid, and the debit was never booked.
+        self.assertEqual(self._docstatus_4741(transfer.name), 1)
+        self.assertEqual(self._open_amount_4789(chain), 0.0)
+        self.assertEqual(self._row_4741(batch.name, chain).status, "Pending")
+
+    def test_a_debit_that_the_bank_matcher_booked_is_reversed_by_hand(self):
+        self.expectErrorLog("SEPA Return Not Reversed")
+        chain, batch, member_id = self._in_open_batch_4789("UploadMatcher")
+        entry = self._bank_made_entry_4741(chain, 15)
+        message = self._upload_4789((member_id, 15))["message"]
+        self.assertNotIn(batch.name, message)
+        self.assertIn("If that debit has a payment here, reverse that payment by hand", message)
+        self._cancel_entry_4741(entry.name)
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+
+    def test_a_part_payment_after_the_batch_leaves_the_rest_to_mark_and_reverse(self):
+        self.expectErrorLog("SEPA Return Not Reversed")
+        self.expectErrorLog("SEPA Batch - Debited And Booked Amounts Differ")
+        chain, batch, member_id = self._in_open_batch_4789("UploadPartLater")
+        transfer = self._pay_4741(chain["invoice"].name, 5)
+        message = self._upload_4789((member_id, 15))["message"]
+        self.assertIn(f"{batch.name}.", message)
+        self.assertIn(MARK_FIRST_4789, message)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertTrue(self._upload_4789((member_id, 15))["success"])
+        self.assertEqual(self._open_amount_4789(chain), 10.0)
+        self.assertEqual(self._docstatus_4741(transfer.name), 1)
+
+    def test_a_batch_with_a_returned_debit_is_not_offered(self):
+        """Marking it books the returned debit again (#4717). That line comes later in the same file."""
+        self.expectErrorLog("SEPA Return Not Reversed")
+        chain, other, batch, entry, member_id = self._open_batch_of_two_4789("UploadHalfBooked")
+        batch_processing_service.record_collected_by_bank_reconciliation(batch.invoices[1], entry.name)
+        answer = self._upload_4789((member_id, 15), (member_id, 21))
+        self.assertEqual(answer["status_counts"], {"not_reversed": 1, "processed": 1})
+        self.assertNotIn(batch.name, answer["message"])
+        self.assertNotIn(MARK_FIRST_4789, answer["message"])
+        self.assertIn(MARK_BEFORE_4789, answer["message"])
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+        self.assertEqual(self._open_amount_4789(chain, other), 21.0)
+
+    def test_a_batch_is_marked_before_a_payment_of_it_is_reversed_by_hand(self):
+        """The other way around, marking would book the reversed payment again."""
+        self.expectErrorLog("SEPA Return Not Reversed")
+        self.expectErrorLog("SEPA Direct Debit Payment Error")
+        chain, other, batch, entry, member_id = self._open_batch_of_two_4789("UploadOrder")
+        message = self._upload_4789((member_id, 15), (member_id, 21))["message"]
+        self.assertIn(f"not marked as processed yet: line 2 ({member_id}), {batch.name}.", message)
+        self.assertIn(f"no direct debit payment to reverse: line 3 ({member_id}).", message)
+        self.assertIn(MARK_BEFORE_4789, message)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertTrue(self._upload_4789((member_id, 15))["success"])
+        self._cancel_entry_4741(entry.name)
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+        self.assertEqual(self._open_amount_4789(chain, other), 21.0)
+
     def test_the_same_return_again_while_the_next_batch_is_open(self):
         """Without the doubt in the text, staff would reverse the debit of the next month."""
         self.expectErrorLog("SEPA Return Not Reversed")
@@ -199,27 +352,124 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertEqual(answer["status_counts"], {"error": 1})
         self.assertEqual(self._open_amount_4789(chain), 15.0)
         self.assertIn("Reversed: 0. Refused: 0. Not found: 0. Stopped with an error: 1.", answer["message"])
-        self.assertIn(f"line 2 ({member_id}). The other lines were handled.", answer["message"])
-        self.assertIn("If the invoice is open, do not reverse it again", answer["message"])
-        self.assertNotIn(DONE_4789, answer["message"])
+        self.assertIn("Stopped with an error: 1. The other lines were handled.", answer["message"])
+        self.assertIn("after the payment was cancelled", answer["message"])
+        self.assertIn("Do not reverse them again", answer["message"])
+        for wrong in (DONE_4789, "pload only these lines again", "by hand"):
+            self.assertNotIn(wrong, answer["message"])
 
         (entry,) = frappe.get_all(
             "Payment Entry", {"party": chain["invoice"].customer, "docstatus": 2}, pluck="name"
         )
         logged = self._logged_failure_4789(since)
-        self.assertIn(f"Payment Entry {entry} was cancelled", logged)
+        self.assertIn(f"Payment Entry {entry} was cancelled, unless the whole upload failed afterwards", logged)
         self.assertNotIn("NOT reversed", logged)
 
         # The comment on the member was never made, so the second upload may not say that all is done.
         again = self._upload_4789((member_id, 15))["message"]
         self.assertIn("check that the comment and the task for the follow-up are on the member", again)
         self.assertNotIn("it is done", again)
-        self.assertFalse(
-            frappe.db.exists(
-                "Comment",
-                {"reference_name": chain["member"].name, "content": ["like", "%SEPA Payment Failed%"]},
-            )
-        )
+        self.assertEqual(self._follow_ups_4789(chain), 0)
+
+    def test_the_log_stays_true_when_the_whole_upload_fails_after_it(self):
+        """The Error Log keeps its row when a lock error on a later line undoes the reversal."""
+        chain, member_id = self._collected_4789("UploadUndone")
+        since = frappe.utils.now()
+        first = recon.find_returned_debit(chain["invoice"].customer, 15)
+        # Mocks justified: a deadlock on the second line, after the first one was cancelled.
+        stop_after_cancel = patch.object(recon, "create_failed_payment_record", side_effect=RuntimeError("boom"))
+        deadlock = patch.object(recon, "find_returned_debit", side_effect=[first, frappe.QueryDeadlockError])
+        with stop_after_cancel, deadlock, self.assertErrorLog("SEPA Return Processing Failed"):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                self._upload_4789((member_id, 15), (member_id, 15))
+        self.assertIn("unless the whole upload failed afterwards", self._logged_failure_4789(since))
+
+    def test_an_error_before_the_batch_is_marked_asks_for_the_line_again(self):
+        """Reported as "do not reverse it again", the return was lost when the batch was marked later."""
+        self.expectErrorLog("SEPA Return Processing Failed")
+        self.expectErrorLog("SEPA Return Not Reversed")
+        chain, batch, member_id = self._in_open_batch_4789("UploadErrorEarly")
+        # Mock justified: no real input makes this query fail.
+        with patch.object(recon, "find_returned_debit", side_effect=RuntimeError("boom-4789")):
+            message = self._upload_4789((member_id, 15))["message"]
+        self.assertIn(f"before a payment was cancelled: line 2 ({member_id}).", message)
+        self.assertIn("upload only these lines again", message)
+        self.assertNotIn("reverse", message)
+        second = self._upload_4789((member_id, 15))["message"]
+        self.assertIn(MARK_FIRST_4789, second)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertTrue(self._upload_4789((member_id, 15))["success"])
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+        self.assertEqual(self._follow_ups_4789(chain), 1)
+
+    def _upload_with_a_failing_log_4789(self, member_id):
+        real = frappe.log_error
+
+        def fail_4789(*args, **kwargs):
+            if kwargs.get("title") == "SEPA Return Not Reversed":
+                raise RuntimeError("boom-4789")
+            return real(*args, **kwargs)
+
+        # Mock justified: the only step between finding the invoice and the answer.
+        with patch.object(frappe, "log_error", side_effect=fail_4789):
+            return self._upload_4789((member_id, 15))["message"]
+
+    def test_an_error_names_the_batch_that_must_be_marked_first(self):
+        self.expectErrorLog("SEPA Return Processing Failed")
+        chain, batch, member_id = self._in_open_batch_4789("UploadErrorBatch")
+        message = self._upload_with_a_failing_log_4789(member_id)
+        self.assertIn(f"before a payment was cancelled: line 2 ({member_id}), {batch.name}.", message)
+        self.assertIn("If a batch is named here, mark it as processed first", message)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertTrue(self._upload_4789((member_id, 15))["success"])
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+
+    def test_an_error_names_no_batch_when_it_can_be_the_same_return_again(self):
+        """Marking the batch and uploading the line again would reverse the debit of the next month."""
+        self.expectErrorLog("SEPA Return Processing Failed")
+        chain, member_id = self._collected_4789("UploadErrorSame")
+        self.assertTrue(self._upload_4789((member_id, 15))["success"])
+        later = self._second_invoice_4741(chain, 15)
+        batch = self._another_batch_4741(chain, 15, later.name)
+        message = self._upload_with_a_failing_log_4789(member_id)
+        self.assertIn(f"before a payment was cancelled: line 2 ({member_id}).", message)
+        self.assertNotIn(batch.name, message)
+
+    def test_an_error_during_the_reversal_says_to_look_first(self):
+        self.expectErrorLog("SEPA Return Processing Failed")
+        chain, member_id = self._collected_4789("UploadErrorDuring")
+        real = recon.reverse_failed_sepa_payment
+
+        def cancel_then_fail_4789(*args):
+            real(*args)
+            raise RuntimeError("boom-4789")
+
+        # Mocks justified: the same fault just before and just after the payment is cancelled.
+        for fault, open_amount in ((RuntimeError("boom-4789"), 0.0), (cancel_then_fail_4789, 15.0)):
+            with self.subTest(open_amount), patch.object(
+                recon, "reverse_failed_sepa_payment", side_effect=fault
+            ):
+                message = self._upload_4789((member_id, 15))["message"]
+                self.assertEqual(self._open_amount_4789(chain), open_amount)
+                self.assertIn("while the payment was being cancelled", message)
+                self.assertIn("If the invoice is open, do not reverse it again", message)
+                self.assertIn("If it is still paid, reverse the payment of that debit by hand", message)
+
+    def test_a_job_timeout_while_the_message_is_made_is_not_swallowed(self):
+        _chain, member_id = self._collected_4789("UploadTimeout")
+        # Mock justified: RQ raises this from a signal, at any moment.
+        with patch.object(recon, "_return_file_message", side_effect=JobTimeoutException("boom-4789")):
+            with self.assertRaises(JobTimeoutException):
+                self._upload_4789((member_id, 15))
+
+    def test_a_file_with_semicolons_is_told_to_use_commas(self):
+        self.expectErrorLog("SEPA Return Not Matched")
+        chain, member_id = self._collected_4789("UploadSemicolon")
+        rows = f"Member_ID;Amount;Return_Reason;Return_Code\n{member_id};15.00;Insufficient funds;AM04\n"
+        message = recon.process_sepa_return_file(rows, "csv")["message"]
+        self.assertIn("separated by commas", message)
+        self.assertTrue(recon.process_sepa_return_file(rows.replace(";", ","), "csv")["success"])
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
 
     def test_the_log_of_an_error_before_or_during_the_reversal(self):
         self.expectErrorLog("SEPA Return Processing Failed")
@@ -298,6 +548,10 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         xml = self._xml_4789((build_end_to_end_id(chain["invoice"].name), "RJCT"))
         message = recon.process_sepa_return_file(xml, "xml")["message"]
         self.assertEqual(self._open_amount_4789(chain), 0.0)
-        self.assertIn("CSV file with the columns Member_ID, Amount, Return_Reason and Return_Code", message)
-        self.assertTrue(self._upload_4789((member_id, 15))["success"])
+        self.assertIn(
+            "a CSV file, separated by commas, with the columns Member_ID, Amount (for example 15.00), "
+            "Return_Reason and Return_Code",
+            message,
+        )
+        self.assertTrue(self._upload_4789((member_id, "15.00"))["success"])
         self.assertEqual(self._open_amount_4789(chain), 15.0)
