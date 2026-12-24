@@ -88,6 +88,27 @@ def _mandate_diagnostics_member_scope_sql():
     )"""
 
 
+def _describe_differences(row):
+    """What the member's list says about a mandate, and what the mandate says, for each field that differs."""
+
+    def yes_no(value):
+        return _("Yes") if value else _("No")
+
+    fields = (
+        (_("Status"), row.child_table_status, row.current_status, str),
+        (_("Mandate Reference"), row.child_table_mandate_id, row.mandate_id, str),
+        (_("Valid From"), row.child_table_valid_from, row.current_valid_from, frappe.utils.formatdate),
+        (_("Valid Until"), row.child_table_valid_until, row.current_valid_until, frappe.utils.formatdate),
+        (_("Is Current"), row.child_table_mark, row.current_mark, yes_no),
+    )
+    # An empty value is no difference: the query compares with !=, which is never true for NULL.
+    return "; ".join(
+        _("{0}: {1}, should be {2}").format(label, show(stored), show(right))
+        for label, stored, right, show in fields
+        if None not in (stored, right) and stored != right
+    )
+
+
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
 def get_mandate_issues():
@@ -104,7 +125,7 @@ def get_mandate_issues():
         "sepa_selected_no_mandate": {
             "title": _("SEPA Payment Method Without Mandate"),
             "description": _(
-                "Members have SEPA Direct Debit selected but lack active mandate or required banking data (IBAN, account holder name)"
+                "Members have SEPA Direct Debit selected but lack an active mandate for the membership or required banking data (IBAN, account holder name)"
             ),
             "severity": "critical",
             "count": 0,
@@ -141,7 +162,7 @@ def get_mandate_issues():
         "mandate_member_data_mismatch": {
             "title": _("Mandate/Member Data Mismatch"),
             "description": _(
-                "Active SEPA mandates where IBAN or account holder name differs from member record"
+                "Active SEPA mandates where the account holder name, or the IBAN of a mandate for the membership, differs from the member record"
             ),
             "severity": "high",
             "count": 0,
@@ -149,7 +170,8 @@ def get_mandate_issues():
         },
     }
 
-    # CRITICAL: Members with SEPA payment method but no active mandate
+    # CRITICAL: Members with SEPA payment method but no active mandate for the dues; a donation mandate
+    # does not collect them (#4813)
     sepa_no_mandate = frappe.db.sql(
         f"""
         SELECT
@@ -159,7 +181,7 @@ def get_mandate_issues():
             m.iban,
             m.bank_account_name,
             COUNT(sm.name) as total_mandates,
-            COUNT(CASE WHEN sm.status = 'Active' AND sm.is_active = 1 THEN 1 END) as active_mandates,
+            COUNT(CASE WHEN sm.status = 'Active' AND sm.is_active = 1 AND sm.used_for_memberships = 1 THEN 1 END) as active_mandates,
             CASE
                 WHEN m.iban IS NULL OR m.iban = '' THEN 'missing_iban'
                 WHEN m.bank_account_name IS NULL OR m.bank_account_name = '' THEN 'missing_account_name'
@@ -227,7 +249,12 @@ def get_mandate_issues():
             sm.status as current_status,
             sml.status as child_table_status,
             sm.sign_date as current_valid_from,
-            sml.valid_from as child_table_valid_from
+            sml.valid_from as child_table_valid_from,
+            sml.mandate_reference as child_table_mandate_id,
+            sm.expiry_date as current_valid_until,
+            sml.valid_until as child_table_valid_until,
+            (sm.status = 'Active' AND sm.is_active = 1) as current_mark,
+            sml.is_current as child_table_mark
         FROM `tabMember` m
         INNER JOIN `tabSEPA Mandate` sm ON sm.member = m.name
         INNER JOIN `tabMember SEPA Mandate Link` sml ON sml.parent = m.name AND sml.sepa_mandate = sm.name
@@ -242,6 +269,8 @@ def get_mandate_issues():
         """,
         as_dict=True,
     )
+    for row in outdated_data:
+        row["differences"] = _describe_differences(row)
     issues["outdated_child_table_data"]["count"] = len(outdated_data)
     issues["outdated_child_table_data"]["members"] = outdated_data
 
@@ -268,7 +297,8 @@ def get_mandate_issues():
     issues["multiple_current_mandates"]["count"] = len(multiple_current)
     issues["multiple_current_mandates"]["members"] = multiple_current
 
-    # Mandate/Member data mismatch - IBAN or account holder name differs
+    # Mandate/Member data mismatch - IBAN or account holder name differs. Member.iban is the account for
+    # the dues, so the IBAN only counts for a mandate that collects them (#4813)
     data_mismatch = frappe.db.sql(
         f"""
         SELECT
@@ -285,7 +315,8 @@ def get_mandate_issues():
                     AND (m.bank_account_name IS NULL OR m.bank_account_name = '' OR m.bank_account_name = sm.account_holder_name)
                     THEN 'iban_mismatch'
                 WHEN m.bank_account_name IS NOT NULL AND m.bank_account_name != '' AND m.bank_account_name != sm.account_holder_name
-                    AND REPLACE(REPLACE(m.iban, ' ', ''), '-', '') = REPLACE(REPLACE(sm.iban, ' ', ''), '-', '')
+                    AND (sm.used_for_memberships = 0
+                        OR REPLACE(REPLACE(m.iban, ' ', ''), '-', '') = REPLACE(REPLACE(sm.iban, ' ', ''), '-', ''))
                     THEN 'holder_mismatch'
                 ELSE 'both_mismatch'
             END as mismatch_type
@@ -295,7 +326,8 @@ def get_mandate_issues():
           AND sm.is_active = 1
           AND (
               -- IBAN mismatch (normalized comparison without spaces/dashes)
-              REPLACE(REPLACE(m.iban, ' ', ''), '-', '') != REPLACE(REPLACE(sm.iban, ' ', ''), '-', '')
+              (sm.used_for_memberships = 1
+                  AND REPLACE(REPLACE(m.iban, ' ', ''), '-', '') != REPLACE(REPLACE(sm.iban, ' ', ''), '-', ''))
               -- OR account holder name mismatch (when member has one set)
               OR (
                   m.bank_account_name IS NOT NULL

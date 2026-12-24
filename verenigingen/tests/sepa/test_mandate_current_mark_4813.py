@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from itertools import product
 
 import frappe
-from frappe.utils import add_days, today
+from frappe.utils import add_days, formatdate, today
 
 from verenigingen.services.member_merge_service import MemberMergeService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -22,11 +22,13 @@ from verenigingen.verenigingen_payments.api import sepa_batch_ui
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import get_eligible_invoices_for_batching
 from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
     detect_sepa_mandate_inconsistencies,
+    periodic_sepa_mandate_child_table_sync,
 )
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
     fix_member_mandate_issues,
     get_mandate_issues,
 )
+from verenigingen.verenigingen_payments.report.sepa_mandate_issues import sepa_mandate_issues
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
 
 DUES_IBAN = "NL91ABNA0417164300"
@@ -67,6 +69,15 @@ class _TwoMandates4813(EnhancedTestCase):
         marks = {row.sepa_mandate: (row.status, row.is_current) for row in rows}
         self.assertEqual(len(marks), len(rows), f"a mandate is linked twice: {rows}")
         return marks
+
+    def _link_again(self, mandate):
+        self.member.reload()
+        self.member.append(
+            "sepa_mandates", {"sepa_mandate": mandate.name, "sepa_mandate_doctype": "SEPA Mandate"}
+        )
+        self.member.save()
+        links = {"parent": self.member.name, "sepa_mandate": mandate.name, "is_current": 1}
+        self.assertEqual(frappe.db.count("Member SEPA Mandate Link", links), 2)
 
     def _set_mark(self, mandate, value):
         frappe.db.set_value(
@@ -207,6 +218,48 @@ class TestAWrongMarkIsRepaired4813(_TwoMandates4813):
         self._set_mark(dues.name, 1)
         self.assertNotIn(self.member.name, self._outdated())
 
+    def _difference_shown(self):
+        """What the page data and the report say about the one outdated row of this member."""
+        rows = [
+            m
+            for m in get_mandate_issues()["issues"]["outdated_child_table_data"]["members"]
+            if m["member_id"] == self.member.name
+        ]
+        columns, data, *_rest = sepa_mandate_issues.execute({"issue_type": "outdated_child_table_data"})
+        self.assertIn("differences", [c["fieldname"] for c in columns])
+        reported = [r["differences"] for r in data if r["member_id"] == self.member.name]
+        self.assertEqual(reported, [m["differences"] for m in rows])
+        self.assertEqual(len(rows), 1)
+        return reported[0]
+
+    def test_page_and_report_say_what_is_wrong(self):
+        dues = self._mandate(DUES_IBAN, memberships=1)
+        self._set_mark(dues.name, 0)
+        self.assertEqual(self._difference_shown(), "Is Current: No, should be Yes")
+        link = {"parent": self.member.name, "sepa_mandate": dues.name}
+        frappe.db.set_value("Member SEPA Mandate Link", link, {"is_current": 1, "status": "Suspended"})
+        self.assertEqual(self._difference_shown(), "Status: Suspended, should be Active")
+        frappe.db.set_value("Member SEPA Mandate Link", link, {"is_current": 0, "status": "Active"})
+        frappe.db.set_value("Member SEPA Mandate Link", link, {"mandate_reference": "WRONG-4813"})
+        self.assertEqual(
+            self._difference_shown(),
+            f"Mandate Reference: WRONG-4813, should be {dues.mandate_id}; Is Current: No, should be Yes",
+        )
+
+    def test_page_and_report_say_which_date_is_wrong(self):
+        dues = self._mandate(DUES_IBAN, memberships=1)
+        frappe.db.set_value("SEPA Mandate", dues.name, {"sign_date": "2026-02-01", "expiry_date": "2099-02-01"})
+        frappe.db.set_value(
+            "Member SEPA Mandate Link",
+            {"parent": self.member.name, "sepa_mandate": dues.name},
+            {"valid_from": "2026-01-01", "valid_until": "2099-01-01"},
+        )
+        self.assertEqual(
+            self._difference_shown(),
+            f"Valid From: {formatdate('2026-01-01')}, should be {formatdate('2026-02-01')}; "
+            f"Valid Until: {formatdate('2099-01-01')}, should be {formatdate('2099-02-01')}",
+        )
+
     def _outdated(self):
         return {m["member_id"] for m in get_mandate_issues()["issues"]["outdated_child_table_data"]["members"]}
 
@@ -261,6 +314,34 @@ class TestReadersOfTheMark4813(_TwoMandates4813):
         dues.save()
         self._assert_no_dues_mandate()
 
+    def test_two_active_dues_mandates_give_one_row_and_one_account(self):
+        """Only rows from before #584 have this; save() refuses it."""
+        first = self._mandate(DUES_IBAN, memberships=1)
+        second = self._mandate(OTHER_IBAN, memberships=1, status="Draft")
+        frappe.db.set_value("SEPA Mandate", second.name, {"status": "Active", "is_active": 1})
+        found = self._search()
+        self.assertIn(
+            (found.current_mandate, _plain(found.iban)), [(first.name, DUES_IBAN), (second.name, OTHER_IBAN)]
+        )
+        dashboard = self._dashboard()
+        self.assertIn(
+            (dashboard["mandate_reference"], _plain(dashboard["iban"])),
+            [(first.mandate_id, DUES_IBAN), (second.mandate_id, OTHER_IBAN)],
+        )
+
+    def test_a_mandate_linked_twice_gives_one_row(self):
+        dues = self._mandate(DUES_IBAN, memberships=1)
+        self._link_again(dues)
+        self._assert_shows(dues.name, DUES_IBAN)
+
+    def test_the_lookup_of_mandates_by_member_uses_an_index(self):
+        """search_index on SEPA Mandate.member: without it the search reads all mandates per member."""
+        index = frappe.db.sql(
+            "SHOW INDEX FROM `tabSEPA Mandate` WHERE Column_name = 'member' AND Seq_in_index = 1"
+        )
+        self.assertTrue(index, "tabSEPA Mandate has no index that starts with `member`")
+        self.assertTrue(frappe.get_meta("SEPA Mandate").get_field("member").search_index)
+
     def _assert_no_dues_mandate(self):
         self.assertIsNone(self._search().iban)
         dashboard = self._dashboard()
@@ -307,6 +388,89 @@ class TestDuplicatesAreCountedPerPurpose4813(_TwoMandates4813):
         self._mandate(DUES_IBAN, memberships=1, donations=1)
         self._second_active(donations=1)
         self.assertTrue(self._reported())
+
+
+    def test_a_mandate_linked_twice_is_reported_and_repaired(self):
+        self._link_again(self._mandate(DUES_IBAN, memberships=1))
+        self.assertTrue(self._reported())
+        self.assertTrue(fix_member_mandate_issues(self.member.name)["success"])
+        self.assertEqual(len(self._marks()), 1)
+        self.assertFalse(self._reported())
+
+
+class TestTheDailyCheckKnowsThePurpose4813(_TwoMandates4813):
+    """Member.iban is the account for the dues; a donation may come from another account."""
+
+    def setUp(self):
+        super().setUp()
+        self.before = self._high_severity()
+        frappe.db.set_value(
+            "Member",
+            self.member.name,
+            {
+                "iban": DUES_IBAN,
+                "bank_account_name": self.member.full_name,
+                "payment_method": "SEPA Direct Debit",
+            },
+        )
+
+    def _high_severity(self):
+        """Run the daily job. It alerts when this number is above 0; other rows on the site count too."""
+        result = periodic_sepa_mandate_child_table_sync()
+        self.assertTrue(result["success"], result)
+        high = result["results"]["high_severity_issues"]
+        self.assertEqual(result["results"]["alert_sent"], high > 0)
+        return high
+
+    def _mismatches(self):
+        rows = get_mandate_issues()["issues"]["mandate_member_data_mismatch"]["members"]
+        return {r["mandate_name"]: r["mismatch_type"] for r in rows if r["member_id"] == self.member.name}
+
+    def _own(self, iban, holder=None, **purposes):
+        return self._mandate(iban, account_holder_name=holder or self.member.full_name, **purposes).name
+
+    def _cancel(self, name):
+        mandate = frappe.get_doc("SEPA Mandate", name)
+        mandate.status = "Cancelled"
+        mandate.save()
+
+    def _without_dues_mandate(self):
+        rows = get_mandate_issues()["issues"]["sepa_selected_no_mandate"]["members"]
+        return self.member.name in {r["member_id"] for r in rows}
+
+    def test_no_alert_for_a_member_who_donates_from_another_account(self):
+        self._own(DUES_IBAN, memberships=1)
+        self._own(DONATION_IBAN, donations=1)
+        self.assertEqual(self._mismatches(), {})
+        self.assertEqual(self._high_severity(), self.before)
+
+    def test_another_account_for_the_dues_is_reported(self):
+        for purposes in ({"memberships": 1}, {"memberships": 1, "donations": 1}):
+            with self.subTest(purposes=purposes):
+                name = self._own(OTHER_IBAN, **purposes)
+                self.assertEqual(self._mismatches(), {name: "iban_mismatch"})
+                self.assertEqual(self._high_severity(), self.before + 1)
+                self._cancel(name)
+
+    def test_another_holder_name_is_reported_for_every_purpose(self):
+        dues = self._own(DUES_IBAN, holder="Somebody Else", memberships=1)
+        donation = self._own(DONATION_IBAN, holder="Somebody Else", donations=1)
+        self.assertEqual(self._mismatches(), {dues: "holder_mismatch", donation: "holder_mismatch"})
+
+    def test_another_account_and_holder_for_the_dues_is_both(self):
+        name = self._own(OTHER_IBAN, holder="Somebody Else", memberships=1)
+        self.assertEqual(self._mismatches(), {name: "both_mismatch"})
+
+    def test_a_donation_mandate_does_not_cover_the_dues(self):
+        self._own(DONATION_IBAN, donations=1)
+        self.assertTrue(self._without_dues_mandate())
+
+    def test_a_mandate_for_the_dues_covers_them(self):
+        for purposes in ({"memberships": 1}, {"memberships": 1, "donations": 1}):
+            with self.subTest(purposes=purposes):
+                name = self._own(DUES_IBAN, **purposes)
+                self.assertFalse(self._without_dues_mandate())
+                self._cancel(name)
 
 
 class TestTheMarkDoesNotChooseTheDuesMandate4813(PurposeScopedChainFixture):

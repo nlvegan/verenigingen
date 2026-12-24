@@ -163,6 +163,7 @@ describe('sepa_mandate_diagnostics.js', () => {
 		mandate_id: PAYLOAD,
 		current_status: PAYLOAD,
 		child_table_status: PAYLOAD,
+		differences: PAYLOAD,
 		current_count: PAYLOAD,
 		...over
 	});
@@ -196,6 +197,13 @@ describe('sepa_mandate_diagnostics.js', () => {
 		expect(injected(body)).toEqual(CLEAN);
 		// Control: the payload is still shown (escaped), not dropped.
 		expect(body.textContent).toContain(PAYLOAD);
+	});
+
+	test('an outdated row says what is wrong, in a table with a header for every cell (#4813)', () => {
+		const body = render(data({ differences: 'Is Current: No, should be Yes' }));
+		const table = body.querySelector('#outdated_child_table_data table');
+		expect(table.querySelector('tbody').textContent).toContain('Is Current: No, should be Yes');
+		expect(table.querySelectorAll('tbody td')).toHaveLength(table.querySelectorAll('thead th').length);
 	});
 
 	test('a tag-bearing member id is URL-encoded in the member link', () => {
