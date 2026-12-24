@@ -92,10 +92,12 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
             {"name": ["in", members]},
             {"current_membership_plan": None, "status": "Active", "membership_status": "Active"},
         )
-        for doctype in ("Membership", REQUEST):
-            for name in frappe.get_all(doctype, filters={"member": ["in", members]}, pluck="name"):
-                frappe.db.set_value(doctype, name, "docstatus", 2, update_modified=False)
-                frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
+        # Spelled out per DocType: the ledger scan (#1343) must see that neither of them writes GL entries.
+        for name in frappe.get_all("Membership", filters={"member": ["in", members]}, pluck="name"):
+            frappe.db.set_value("Membership", name, "docstatus", 2, update_modified=False)
+            frappe.delete_doc("Membership", name, force=True, ignore_permissions=True)
+        for name in frappe.get_all(REQUEST, filters={"member": ["in", members]}, pluck="name"):
+            frappe.delete_doc("Membership Termination Request", name, force=True, ignore_permissions=True)
         frappe.db.commit()
 
     # -- the two real operations ----------------------------------------------------------
@@ -363,7 +365,7 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
     def _assert_no_deadlock(self, *sessions):
         for session in sessions:
             text = f"{session.error!r} {session.result!r}"
-            self.assertNotIn("1213", text)
+            self.assertNotIn("(1213,", text)  # with the bracket: a record's name can contain 1213 too
 
     def test_execution_and_initiation_for_one_member_do_not_deadlock(self):
         for mode in self._isolation_modes():
