@@ -10,6 +10,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, formatdate, getdate, today
 
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.payment.test_payment_retry import RetryBase
 from verenigingen.tests.support.batcher_commit_release import ReleasesWhatTheBatcherCommitted
 from verenigingen.tests.support.sepa_test_configuration import (
@@ -29,23 +30,13 @@ USAGE_LOOKUP = (
 )
 
 
-def _restore_singles_4659(before):
-    for doctype, values in before.items():
-        for fieldname, value in values.items():
-            frappe.db.set_single_value(doctype, fieldname, value)
-        frappe.clear_document_cache(doctype, doctype)
-    frappe.db.commit()
-
-
 class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
     @classmethod
     def setUpClass(cls):
-        before = {
-            doctype: {field: frappe.db.get_single_value(doctype, field) for field in values}
-            for doctype, values in sepa_test_field_values("").items()
-        }
+        backup = CommittingSingletonBackup(*sepa_test_field_values(""))
+        backup.backup()
         # Registered first, so it runs after the framework's own rollback.
-        cls.addClassCleanup(_restore_singles_4659, before)
+        cls.addClassCleanup(backup.restore)
         super().setUpClass()
 
     def setUp(self):
@@ -186,11 +177,11 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
         self.expectErrorLog("Payment retry failed", "Savepoint rollback skipped")
         rec = self._due_record_4659()
 
-        def commit_then_fail(_batch):
+        def _create_committed_batch_then_fail(_batch):
             frappe.db.commit()
             raise RuntimeError("after the commit")
 
-        with patch(XML_GENERATION, side_effect=commit_then_fail):
+        with patch(XML_GENERATION, side_effect=_create_committed_batch_then_fail):
             result = self._press_retry_now(rec)
         ((batch, docstatus),) = self._batches_4659().items()
         self.assertEqual((rec.status, docstatus), ("Error", 1))
