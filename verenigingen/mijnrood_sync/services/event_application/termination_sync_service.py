@@ -195,7 +195,9 @@ class MijnRoodTerminationSyncService:
                 parts.append(_("Reject (an approver): {0}.").format(", ".join(pending)))
             if others:
                 parts.append(
-                    _("Open and set the status to Cancelled (an administrator): {0}.").format(", ".join(others))
+                    _("Open and set the status to Cancelled (an administrator): {0}.").format(
+                        ", ".join(others)
+                    )
                 )
             result["warning"] = " ".join(parts)
             result["message"] += ". " + result["warning"]
