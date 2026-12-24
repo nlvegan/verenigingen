@@ -357,7 +357,9 @@ def validate_csv_members(
             # Validate amount is present
             if not result["amount"]:
                 result["status"] = "error"
-                result["issues"].append("Amount is required")
+                # A refused row already has an issue that says what to do
+                if not shifted and not amount_text:
+                    result["issues"].append("Amount is required")
 
             # Validate charge date is present
             if not result["charge_date"]:

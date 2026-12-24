@@ -68,6 +68,21 @@ _VALID_IBAN = "NL91ABNA0417164300"
 # ---------------------------------------------------------------------------
 
 
+# Rows with an unquoted comma that still fit the header, as (columns, cells) after the id columns, and
+# the same row as it should be written. Both Mollie pages refuse the first and accept the second.
+ROWS_SPLIT_BY_A_COMMA_4799 = (
+    ("amount,description", "42,50 EUR", "42.50,EUR"),
+    ("amount,description", "42,50 EUR,", "42.50,EUR"),
+    ("amount,description", "42,5 euro per maand", "42.50,per maand"),
+    ("amount,description", "42,50€", "42.50,"),
+    ("amount,description", "1,250.00 EUR", "1250.00,EUR"),
+    ("amount,description", "1250,5000", "1250.50,"),
+    ("description,amount,note", "Dues, 2025,1250", '"Dues, 2025",1250,'),
+    ("name,amount,note", "Jansen, 12,1250,", '"Jansen, 12",1250,'),
+    ("amount,description", "42,12345", "42.00,12345"),
+)
+
+
 class _Recorder:
     def __init__(self):
         self.subscriptions_created = []  # list of (customer_id, data)
@@ -610,6 +625,32 @@ class TestValidateCsvMembers(_BulkPageTest):
                 self.assertEqual((row["status"], row["amount"]), ("error", None), msg=row)
                 self.assertIn("the row", " ".join(row["issues"]).lower())
 
+    def test_an_amount_split_over_two_columns_is_refused_and_the_advice_repairs_it_4799(self):
+        """'42,50 EUR' was a valid row of 42.00, 'Dues, 2025,1250' one of 2025.00."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for header, split, repaired in ROWS_SPLIT_BY_A_COMMA_4799:
+            with self.subTest(header=header, split=split):
+                row = self._validate_4799(f"customer_id,{header}\n{cid},{split}\n")["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("error", None), msg=row)
+                row = self._validate_4799(f"customer_id,{header}\n{cid},{repaired}\n")["results"][0]
+                self.assertEqual((row["status"], row["issues"]), ("valid", []), msg=row)
+
+    def test_a_refused_amount_gives_one_issue_that_says_what_to_do_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for rest, part in (
+            ("42,50", "Write the amount with a point and two decimals, such as 25.00"),
+            ('"42,50",x', "Write it as 1250.00"),
+        ):
+            with self.subTest(rest):
+                row = self._validate_4799(f"customer_id,amount,description\n{cid},{rest}\n")["results"][0]
+                self.assertEqual((row["status"], len(row["issues"])), ("error", 1), msg=row)
+                self.assertIn(part, row["issues"][0])
+        # A row that has no amount at all still says so.
+        row = self._validate_4799(f"customer_id\n{cid}\n", global_amount="")["results"][0]
+        self.assertEqual((row["status"], row["issues"]), ("error", ["Amount is required"]))
+
     def test_a_row_that_no_comma_has_shifted_stays_valid_4799(self):
         cid = f"cst_{frappe.generate_hash(length=10)}"
         self._make_member(cid, mandate_id="mdt_4799", status="Active")
@@ -620,6 +661,8 @@ class TestValidateCsvMembers(_BulkPageTest):
             ("customer_id,amount,description", "42", 42.0),
             ("customer_id,amount,description", "42,1e kwartaal 2027", 42.0),
             ("customer_id,amount,description", "42,2027", 42.0),
+            ("customer_id,amount,description", "42,2 europese lidmaatschappen", 42.0),
+            ("customer_id,amount,description", "42,12 termijnen per jaar", 42.0),
             ("customer_id,amount,description", '42.00,"50"', 42.0),
             ("customer_id,amount,charge_date", f"42,{date}", 42.0),
             ("customer_id,description,amount", '"Dues, 2025",42.50', 42.5),

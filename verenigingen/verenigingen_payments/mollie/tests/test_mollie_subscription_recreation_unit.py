@@ -36,6 +36,9 @@ import frappe
 
 from verenigingen.templates.pages import mollie_subscription_recreation as msr
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.mollie.tests.test_mollie_bulk_payment_creation import (
+    ROWS_SPLIT_BY_A_COMMA_4799,
+)
 
 _SERVICE = "verenigingen.templates.pages.mollie_subscription_recreation.MollieDebugService"
 
@@ -327,6 +330,24 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
                 self.assertIn("the row", rows[0]["error"].lower())
                 self.assertIsNone(rows[0]["planned_amount"])
                 service.debug_subscription.assert_called_once_with("sub_b", "cst_b")
+
+    def test_an_amount_split_over_two_columns_is_refused_and_the_advice_repairs_it_4799(self):
+        """The amount is not used here, but '42,50 EUR' made '50 EUR' the new description."""
+        for header, split, repaired in ROWS_SPLIT_BY_A_COMMA_4799:
+            with self.subTest(header=header, split=split):
+                ids = f"customer_id,subscription_id,{header}\ncst_a,sub_a"
+                result, service = self._validate_4799(f"{ids},{split}\n")
+                self.assertEqual(result["results"][0]["status"], "error", msg=result)
+                self.assertIn("Write the amount with a point", result["results"][0]["error"])
+                service.debug_subscription.assert_not_called()
+                result, _service = self._validate_4799(f"{ids},{repaired}\n")
+                self.assertEqual(result["results"][0]["status"], "valid", msg=result)
+        for description in ("2027", "1e kwartaal 2027"):
+            result, _service = self._validate_4799(
+                f"customer_id,subscription_id,amount,description\ncst_a,sub_a,42,{description}\n"
+            )
+            row = result["results"][0]
+            self.assertEqual((row["status"], row["planned_description"]), ("valid", description))
 
     def test_a_date_that_cannot_be_read_refuses_the_row_4799(self):
         for given in ("", "2099-05-05"):

@@ -15,6 +15,11 @@ from typing import Iterable, List, Mapping, Optional, Sequence
 from frappe import _
 from frappe.utils import escape_html
 
+# What the cell after a whole amount looks like when it is the rest of that amount ('42,50',
+# '1,250.00', '42,50 EUR') or the amount itself, because a comma split an earlier text ('Dues, 2025,1250').
+# A year or any other text is a description.
+REST_OF_AMOUNT = r"(?i)(?!20\d\d$)\d+$|\d+[.,]\d{1,2}$|\d+([.,]\d{1,2})?\s*(eur\b|euro\b|€)"
+
 
 class RepeatedColumnError(ValueError):
     """The message is written for the user and names the column."""
@@ -89,19 +94,17 @@ def amount_split_reason(amount: str, next_cell: str, decimals: str) -> Optional[
 
 
 def shifted_row_message(header: Sequence[str], fields: Sequence[str]) -> Optional[str]:
-    """Why a row of an uploaded payment file is refused because a comma shifted its cells, or None.
-
-    The cell after a whole amount is the rest of it when it is a number of 1 to 3 digits ('42,50',
-    '1,250') or has decimals (an earlier cell was split). A year or a text there is a description.
-    """
+    """Why a row of an uploaded payment file is refused because a comma shifted its cells, or None."""
     reason = misplaced_cell_reason(header, fields)
     if not reason and "amount" in header:
         cells = [value.strip() for value in fields[header.index("amount") :]] + ["", ""]
-        reason = amount_split_reason(cells[0], cells[1], r"(\d{1,3}|\d+[.,]\d{1,2})$")
+        reason = amount_split_reason(cells[0], cells[1], REST_OF_AMOUNT)
     if not reason:
         return None
+    # Not "put the amount in quotes": the pages do not read "42,50" as an amount either.
     return _(
-        "The row was refused: {0}. Write an amount as 1250.00 and put a text with a comma in quotes"
+        "The row was refused: {0}. Write the amount with a point and two decimals, such as 25.00, and "
+        "put a text with a comma in quotes"
     ).format(reason)
 
 
