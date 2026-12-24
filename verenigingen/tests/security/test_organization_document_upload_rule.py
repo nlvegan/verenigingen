@@ -249,3 +249,126 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
         inactive = service.get_upload_context(self.inactive["email"])["organizations"]["movements"]
         self.assertIn(self.movement.name, [m["name"] for m in active])
         self.assertNotIn(self.movement.name, [m["name"] for m in inactive])
+
+
+class TestChapterBoardIdentityUploadRule(EnhancedTestCase):
+    """Chapter board rights follow Member.user only; team and movement rights follow the canonical
+    Volunteer resolver (Volunteer.user first).
+
+    PROBE SHORTCUTS: ``Volunteer.user`` and ``Member.user`` are written with ``db.set_value``
+    (what staff do through the form fields); the Volunteer.user of the seat holder is cleared the
+    same way so a second Volunteer can carry the link.
+    """
+
+    def setUp(self):
+        super().setUp()
+        document_portal_service._document_portal_service = None
+        self._file_urls = []
+        run = frappe.generate_hash(length=6)
+        self.chapter = self.create_test_chapter(chapter_name=f"TEST UPR-BOARD {run}")
+        self.team = self.create_test_team(team_name=f"UPRBoardTeam{run}")
+        self.movement = frappe.get_doc(
+            {"doctype": "Movement", "movement_name": f"TEST-UPR-B-{run}", "status": "Active"}
+        )
+        self.movement.insert(ignore_permissions=True)
+        self.track_doc("Movement", self.movement.name)
+        # A normal board member: Member.user -> Volunteer with the seat.
+        self.board = self.create_test_board_member(self.chapter.name, role_name=f"UPR seat {run}")
+        frappe.get_doc("User", self.board.user).add_roles(*UPLOADER_ROLES)
+        self.service = document_portal_service.DocumentPortalService()
+
+    def tearDown(self):
+        for url in self._file_urls:
+            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
+                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
+        for name in frappe.get_all(
+            "Organization Document",
+            filters={"movement": self.movement.name},
+            pluck="name",
+        ):
+            frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
+        super().tearDown()
+
+    def _setup_seats_everywhere(self, volunteer_name):
+        self.create_test_team_member(self.team.name, volunteer_name)
+        self.movement.reload()
+        self.movement.append("members", {"volunteer": volunteer_name, "status": "Active"})
+        self.movement.save(ignore_permissions=True)
+
+    def _user_linked_only_through_volunteer(self):
+        """User U: Volunteer.user = U on the seat holder's Volunteer; U has NO Member."""
+        email = f"upr-volonly-{frappe.generate_hash(length=6)}@example.com"
+        self.create_test_user(email, roles=UPLOADER_ROLES)
+        frappe.db.set_value("Volunteer", self.board.volunteer, "user", email)
+        self._setup_seats_everywhere(self.board.volunteer)
+        return email
+
+    def _direct(self, email, org_type, org_name):
+        with self.as_user(email):
+            frappe.get_doc(
+                {
+                    "doctype": "Organization Document",
+                    "organization_type": org_type,
+                    "document_name": f"Doc {frappe.generate_hash(length=5)}",
+                    "document_type": "Policy",
+                    "document_file": f"/private/files/upr-{frappe.generate_hash(length=8)}.txt",
+                    org_type.lower(): org_name,
+                }
+            ).insert()
+
+    def _endpoint(self, email, org_type, org_name):
+        with self.as_user(email):
+            result = document_portal.upload_document(
+                organization_type=org_type,
+                organization_name=org_name,
+                document_name=f"Doc {frappe.generate_hash(length=5)}",
+                document_type="Policy",
+                file_name=f"{frappe.generate_hash(length=8)}.txt",
+                file_content=_text_b64(),
+                content_type="text/plain",
+            )
+        payload = result.get("data") if isinstance(result.get("data"), dict) else result
+        if payload.get("file_url"):
+            self._file_urls.append(payload["file_url"])
+        return payload
+
+    def test_volunteer_user_link_alone_gives_no_chapter_board_right(self):
+        email = self._user_linked_only_through_volunteer()
+        self.assertFalse(self.service.can_upload_to(email, "Chapter", self.chapter.name))
+        refused = self._endpoint(email, "Chapter", self.chapter.name)
+        self.assertEqual(refused["error"], "permission_denied")
+        with self.assertRaises(frappe.ValidationError):
+            self._direct(email, "Chapter", self.chapter.name)
+        chapters = self.service.get_upload_context(email)["organizations"]["chapters"]
+        self.assertNotIn(self.chapter.name, [c["name"] for c in chapters])
+
+    def test_volunteer_user_link_still_works_for_team_and_movement(self):
+        email = self._user_linked_only_through_volunteer()
+        self.assertTrue(self.service.can_upload_to(email, "Team", self.team.name))
+        self.assertTrue(self.service.can_upload_to(email, "Movement", self.movement.name))
+        ctx = self.service.get_upload_context(email)["organizations"]
+        self.assertIn(self.team.name, [t["name"] for t in ctx["teams"]])
+        self.assertIn(self.movement.name, [m["name"] for m in ctx["movements"]])
+        self._direct(email, "Team", self.team.name)
+        self._direct(email, "Movement", self.movement.name)
+
+    def test_normal_board_member_still_uploads_to_the_chapter(self):
+        self.assertTrue(self.service.can_upload_to(self.board.user, "Chapter", self.chapter.name))
+        ctx = self.service.get_upload_context(self.board.user)["organizations"]["chapters"]
+        self.assertIn(self.chapter.name, [c["name"] for c in ctx])
+        self._direct(self.board.user, "Chapter", self.chapter.name)
+
+    def test_conflicting_links_chapter_follows_member_team_follows_volunteer_user(self):
+        """Volunteer.user -> A (no seat); Member -> B (the board seat)."""
+        other = self.create_test_member(
+            chapter=False, email=f"upr-a-{frappe.generate_hash(length=6)}@example.com", first_name="A", last_name="Vol"
+        )
+        volunteer_a = self.create_test_volunteer(member=other.name)
+        frappe.db.set_value("Volunteer", self.board.volunteer, "user", None)
+        frappe.db.set_value("Volunteer", volunteer_a.name, "user", self.board.user)
+        self.create_test_team_member(self.team.name, volunteer_a.name)
+        # The chapter seat is on B, reached through Member.user.
+        self.assertTrue(self.service.can_upload_to(self.board.user, "Chapter", self.chapter.name))
+        self._direct(self.board.user, "Chapter", self.chapter.name)
+        # The team seat is on A, reached through Volunteer.user (canonical resolver).
+        self.assertTrue(self.service.can_upload_to(self.board.user, "Team", self.team.name))

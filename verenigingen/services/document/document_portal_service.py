@@ -35,7 +35,11 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.document_categories import _format_category_options, get_category_icon
 from verenigingen.utils.jinja_safe_url import safe_url
-from verenigingen.utils.member_utils import get_volunteer_name_for_user
+from verenigingen.utils.member_utils import (
+    get_member_name_for_board_access,
+    get_volunteer_for_member,
+    get_volunteer_name_for_user,
+)
 
 
 @dataclass
@@ -164,13 +168,15 @@ class DocumentPortalService(StatelessService):
             }
 
             # Get chapters where user is board member
-            if volunteer_name:
-                chapters = self._get_user_chapters(volunteer_name)
+            board_volunteer_name = self._get_board_volunteer_for_user(user)
+            if board_volunteer_name:
+                chapters = self._get_user_chapters(board_volunteer_name)
                 organizations["chapters"] = [
                     {"name": c, "display_name": c, "organization_type": "Chapter"} for c in chapters
                 ]
 
-                # Get teams where user is active member
+            # Get teams where user is active member
+            if volunteer_name:
                 teams = self._get_user_teams(volunteer_name)
                 organizations["teams"] = [
                     {"name": t, "display_name": t, "organization_type": "Team"} for t in teams
@@ -223,7 +229,7 @@ class DocumentPortalService(StatelessService):
         volunteer_name = self._get_volunteer_for_user(user)
 
         if organization_type == "Chapter":
-            return self._is_chapter_board_member(volunteer_name, organization_name)
+            return self._is_chapter_board_member(self._get_board_volunteer_for_user(user), organization_name)
         elif organization_type == "Team":
             return self._is_team_member(volunteer_name, organization_name)
         elif organization_type == "Movement":
@@ -236,8 +242,13 @@ class DocumentPortalService(StatelessService):
         return frappe.db.get_value("Member", {"user": user}, "name")
 
     def _get_volunteer_for_user(self, user: str) -> Optional[str]:
-        """The caller's Volunteer, resolved by the one canonical helper (#3902)."""
+        """The caller's Volunteer for team and movement rights, by the canonical helper (#3902)."""
         return get_volunteer_name_for_user(user)
+
+    def _get_board_volunteer_for_user(self, user: str) -> Optional[str]:
+        """The caller's Volunteer for CHAPTER BOARD rights: Member.user -> Volunteer.member only (#1546)."""
+        member_name = get_member_name_for_board_access(user)
+        return get_volunteer_for_member(member_name) if member_name else None
 
     def _get_user_chapters(self, volunteer_name: str) -> List[str]:
         """Get chapters where user is an active board member"""
