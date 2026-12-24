@@ -138,6 +138,10 @@ class TestGuestDonationFlow(EnhancedTestCase):
         service = get_public_donation_service()
         donation = service.create_donation(donor, form_data, draft=True)
 
+        # create_donation already stored "Mollie"; without this the last assertion holds without any save.
+        frappe.db.set_value("Donation", donation.name, "mode_of_payment", None)
+        donation.reload()
+
         # With a Mollie key on the site this really created a payment at Mollie (#4753).
         from_mollie = {"status": "error", "message": "refused by the stub"}
         with patch(

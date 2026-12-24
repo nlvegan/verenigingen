@@ -337,7 +337,9 @@ class TestFeeOverrideMigration(VereningingenTestCase):
         self.track_doc("Membership Type", membership_type.name)
         # Made with the type; tracked after it, so removed before it (#4753).
         for template in frappe.get_all(
-            "Membership Dues Schedule", {"membership_type": membership_type.name, "is_template": 1}, pluck="name"
+            "Membership Dues Schedule",
+            {"membership_type": membership_type.name, "is_template": 1},
+            pluck="name",
         ):
             self.track_doc("Membership Dues Schedule", template)
         return membership_type

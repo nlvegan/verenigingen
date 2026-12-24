@@ -9,6 +9,7 @@ MollieGateway.get_payment_status / handle_webhook.
 Gating: needs a Mollie TEST secret key (mollie_test_secret_key in
 common_site_config.json, never committed) loaded by ensure_mollie_test_credentials().
 Without it every test skips, so the module stays green in CI.
+Also needs ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1``: the test process refuses outside connections (#4753).
 
 Test IBAN that yields a valid mandate: NL39RABO0300065264.
 """

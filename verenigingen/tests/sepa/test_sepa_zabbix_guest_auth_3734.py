@@ -19,6 +19,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_client_test_isolation import mollie_refuses_the_key
 
 BASE = "verenigingen.verenigingen_payments.utils.sepa_zabbix_enhanced."
 SEPA_CMDS = (
@@ -103,6 +104,7 @@ class TestSepaZabbixGuestAuth3734(EnhancedTestCase):
 
     def test_valid_token_still_gets_metrics(self):
         """Control: a poller presenting the configured token is served."""
+        mollie_refuses_the_key(self)  # the enhanced metrics read the Mollie balance
         metrics = self._dispatch_3734(SEPA_CMDS[0], token=TOKEN)
         self.assertIsNone(metrics["exc_type"], metrics)
         self.assertEqual(metrics["result"]["status"], "success")
@@ -146,6 +148,7 @@ class TestSepaZabbixGuestAuth3734(EnhancedTestCase):
 
     def test_staff_session_still_gets_metrics(self):
         """Control. Probe shortcut: the staff role is assigned directly, not via a staff Team."""
+        mollie_refuses_the_key(self)  # the enhanced metrics read the Mollie balance
         staff = self._user_3734("zabbix-staff-3734@example.com", ["Verenigingen Staff"])
         for cmd in SEPA_CMDS:
             with self.subTest(cmd=cmd):

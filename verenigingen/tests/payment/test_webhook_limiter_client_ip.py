@@ -44,8 +44,18 @@ def _spoofed(n):
 class _WebhookRequestCase(VereningingenTestCase):
     """Real-request plumbing shared by the test classes below (no tests here)."""
 
+    PAYNL_IP = "192.0.2.200"
+
     def setUp(self):
         super().setUp()
+        self._orig_cache = ing_security._paynl_ip_cache
+        self.addCleanup(setattr, ing_security, "_paynl_ip_cache", self._orig_cache)
+        # Seed the hourly Pay.nl address cache (the module's own seam) so no
+        # HTTP call is made; verification itself runs for real.
+        ing_security._paynl_ip_cache = {
+            "ips": [self.PAYNL_IP],
+            "last_updated": now_datetime() - timedelta(minutes=1),
+        }
         reset_rate_limiter()
         self.addCleanup(reset_rate_limiter)
         self._orig_request = getattr(frappe.local, "request", None)
@@ -161,19 +171,6 @@ class TestIngIpAllowlistClientIp(_WebhookRequestCase):
     spoofed Pay.nl address was accepted as "IP validated" and, per
     ``verify_ing_checkout_webhook``, an IP-validated request needs no signature.
     """
-
-    PAYNL_IP = "192.0.2.200"
-
-    def setUp(self):
-        super().setUp()
-        self._orig_cache = ing_security._paynl_ip_cache
-        self.addCleanup(setattr, ing_security, "_paynl_ip_cache", self._orig_cache)
-        # Seed the hourly Pay.nl address cache (the module's own seam) so no
-        # HTTP call is made; verification itself runs for real.
-        ing_security._paynl_ip_cache = {
-            "ips": [self.PAYNL_IP],
-            "last_updated": now_datetime() - timedelta(minutes=1),
-        }
 
     def test_get_request_ip_is_the_trusted_client_not_the_leftmost_entry(self):
         self._install_real_webhook_request(xff=f"{self.PAYNL_IP}, {REAL_CLIENT}")

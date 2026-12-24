@@ -7,8 +7,11 @@ refused for every test, as if the machine were offline, and the harness logger n
 A refusal does not fail the test; a test that must prove it makes no attempt needs its own check.
 The live sandbox modules (`*_live.py`, `test_real_api.py`) need the network. They used to run wherever the
 site had a key; now a person asks for them: `VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1 bench ... run-tests ...`.
-Not covered: other processes (the bench worker, headless Chrome), C code that does not go through
-Python's `socket` module, and UDP datagrams sent without `connect()`.
+Not covered: other processes, C code that does not go through Python's `socket` module, and UDP datagrams
+sent without `connect()`. Other processes are the bench worker, headless Chrome, and the Python children
+tests start with `subprocess` (mostly to drive the real WSGI app; about 45 modules, each with its own
+script, ten of them through `wsgi_http_session.py`). Such a script must stub its provider itself, as
+`test_webhook_error_row_dedupe_2251.py` does. A child made with `os.fork()` does inherit the guard.
 """
 
 import ipaddress
@@ -49,7 +52,8 @@ def _is_loopback(host: str) -> bool:
 def _service_hosts(conf) -> set:
     """Database and Redis, which a bench may run on another host."""
     redis_urls = (conf.get(key) for key in ("redis_cache", "redis_queue", "redis_socketio"))
-    return {host for host in (conf.get("db_host"), *(urlsplit(url or "").hostname for url in redis_urls)) if host}
+    hosts = [conf.get("db_host"), *(urlsplit(url or "").hostname for url in redis_urls)]
+    return {host for host in hosts if host}
 
 
 def _own_names(conf, site) -> set:
@@ -86,7 +90,8 @@ class _Guard:
         if (test, host) not in self.reported:  # one line per test and host, not per retry
             self.reported.add((test, host))
             get_harness_logger("outside-network").warning("refused a connection to %s by %s", host, test)
-        raise OutsideNetworkRefused(socket.EAI_FAIL, f"tests may not leave this machine: {host} ({test}); {ALLOW_ENV_VAR}=1 allows it")
+        reason = f"tests may not leave this machine: {host} ({test}); {ALLOW_ENV_VAR}=1 allows it"
+        raise OutsideNetworkRefused(socket.EAI_FAIL, reason)
 
     def check_address(self, sock, address):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
@@ -95,9 +100,19 @@ class _Guard:
                 self.refuse(host)
 
 
+def outside_network_allowed() -> bool:
+    return os.environ.get(ALLOW_ENV_VAR) == "1"
+
+
+def skip_unless_outside_network_allowed() -> None:
+    """For live modules, once they have credentials: skip, instead of failing on the refusal."""
+    if not outside_network_allowed():
+        raise unittest.SkipTest(f"live test: it runs only with {ALLOW_ENV_VAR}=1")
+
+
 def install_outside_network_guard() -> None:
     """Refuse outside connections for the rest of this process. Call it in test mode only."""
-    if os.environ.get(ALLOW_ENV_VAR) == "1" or getattr(socket.getaddrinfo, _MARKER, False):
+    if outside_network_allowed() or getattr(socket.getaddrinfo, _MARKER, False):
         return
     guard = _Guard(frappe.local.conf, frappe.local.site)
     real_getaddrinfo = socket.getaddrinfo
