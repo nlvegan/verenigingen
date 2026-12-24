@@ -9,8 +9,12 @@ Two REAL sessions (a thread has its own `frappe.local` and connection) run the R
 runs with `innodb_snapshot_isolation` OFF (MariaDB 10.6's behaviour, CI) and ON (the 11.6+ default):
 with OFF the loser must be refused by the check; with ON the server may refuse it first (1020, which
 frappe raises as QueryDeadlockError). In both cases exactly one open record may be committed.
+
+The locks themselves must not deadlock with the other writers of a termination request: its execution
+and the MijnRood sync. The order everywhere is Member, `tabSeries` (naming), request rows.
 """
 
+import json
 import threading
 import time
 from unittest import mock
@@ -18,7 +22,10 @@ from unittest import mock
 import frappe
 from frappe.utils import today
 
+from verenigingen.mijnrood_sync.services.event_application import termination_sync_service
+from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.verenigingen.doctype.membership.membership import Membership
 from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
     initiate_disciplinary_termination,
@@ -77,7 +84,11 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
     def _cleanup_rows_4630(self):
         """The sessions commit for real, so the harness's insert capture never saw these rows."""
         members = (self.member, self.other_member)
-        frappe.db.set_value("Member", {"name": ["in", members]}, "current_membership_plan", None)
+        frappe.db.set_value(
+            "Member",
+            {"name": ["in", members]},
+            {"current_membership_plan": None, "status": "Active", "membership_status": "Active"},
+        )
         for doctype in ("Membership", REQUEST):
             for name in frappe.get_all(doctype, filters={"member": ["in", members]}, pluck="name"):
                 frappe.db.set_value(doctype, name, "docstatus", 2, update_modified=False)
@@ -130,8 +141,9 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
             # INNODB_TRX needs the PROCESS privilege; a session sees its own user's process list.
             if session.connection_id and frappe.db.sql(
                 """SELECT 1 FROM information_schema.PROCESSLIST
-                   WHERE ID = %s AND COMMAND = 'Query' AND TIME_MS > 500 AND INFO LIKE %s""",
-                (session.connection_id, "%FOR UPDATE%"),
+                   WHERE ID = %s AND COMMAND = 'Query' AND TIME_MS > 500
+                     AND (INFO LIKE %s OR INFO LIKE %s)""",
+                (session.connection_id, "%FOR UPDATE%", "INSERT%"),
             ):
                 return True
             time.sleep(0.05)
@@ -154,7 +166,7 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
             self.assertIsInstance(error, frappe.ValidationError, repr(error))
             self.assertIn(message, str(error))
 
-    def _race_paused_after_check(self, operation, pause_patch, mode):
+    def _race_paused_after_check(self, operation, pause_patch, mode, operation_b=None):
         """A passes the check and pauses; B (snapshot already taken) runs the whole operation until it
         commits or waits; A resumes and commits."""
         a_checked, b_ready, resume_a = threading.Event(), threading.Event(), threading.Event()
@@ -163,12 +175,12 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
             frappe.db.get_value("Member", self.member, "docstatus")  # fixes B's snapshot
             b_ready.set()
             assert a_checked.wait(WAIT)
-            return operation()
+            return (operation_b or operation)()
 
         b = _Session4630(self.site, run_b, mode)
 
         def pause():
-            if threading.current_thread() is a:
+            if threading.current_thread() is a and not a_checked.is_set():
                 a_checked.set()
                 assert resume_a.wait(WAIT)
 
@@ -224,15 +236,41 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
 
     @staticmethod
     def _pause_after_request_check(pause):
-        real = frappe.new_doc  # the first thing the endpoint does after its check
+        """Pause directly after the endpoint's own read of the open requests, before anything it does next."""
+        cls = frappe.db.__class__  # type() would give the LocalProxy
+        real = cls.get_value  # `frappe.db.exists` reads through it too
 
-        def new_doc(doctype, *args, **kwargs):
+        def get_value(db, doctype, *args, **kwargs):
+            value = real(db, doctype, *args, **kwargs)
             if doctype == REQUEST:
                 pause()
-            return real(doctype, *args, **kwargs)
+            return value
+
+        # Mock justified: call-through spy that only pauses one session; the real query runs.
+        return mock.patch.object(cls, "get_value", get_value)
+
+    @staticmethod
+    def _pause_after_execution_took_its_first_locks(pause):
+        real = TerminationExecutionService._check_idempotency_with_lock
+
+        def checked(service, request):
+            executed = real(service, request)
+            pause()
+            return executed
 
         # Mock justified: call-through spy that only pauses one session; the real code runs.
-        return mock.patch.object(frappe, "new_doc", new_doc)
+        return mock.patch.object(TerminationExecutionService, "_check_idempotency_with_lock", checked)
+
+    @staticmethod
+    def _pause_before_execution(pause):
+        real = TerminationExecutionService.execute
+
+        def execute(service, request):
+            pause()
+            return real(service, request)
+
+        # Mock justified: call-through spy that only pauses one session; the real code runs.
+        return mock.patch.object(TerminationExecutionService, "execute", execute)
 
     # -- Membership -----------------------------------------------------------------------
 
@@ -284,6 +322,165 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
 
     def test_request_checked_with_a_snapshot_older_than_the_other_commit(self):
         self._assert_one_request(self._race_stale_snapshot, self._initiate)
+
+    # -- lock order between the writers of a termination request ---------------------------
+
+    def _create_approved_request_4630(self):
+        request = frappe.get_doc(
+            {
+                "doctype": REQUEST,
+                "member": self.member,
+                "termination_type": "Voluntary",
+                "termination_reason": "Leaves 4630",
+                "member_request_date": today(),
+                "termination_date": today(),
+                "request_date": today(),
+                "status": "Approved",
+                "approved_by": "Administrator",
+                "approval_date": frappe.utils.now(),
+            }
+        )
+        request.flags.skip_termination_validation = True
+        mark_doc_in_status_flow(request, "termination_approval")
+        request.insert()
+        frappe.db.commit()
+        return request.name
+
+    def _execute(self, name):
+        return TerminationExecutionService().execute(frappe.get_doc(REQUEST, name))
+
+    def _sync_terminated_member(self):
+        """The MijnRood sync: insert an Approved request and execute it in one transaction."""
+        change = {"field": "current_membership_status_id", "old": 1, "new": 2}
+        event = frappe._dict(name="EVT-4630", linked_member=self.member)
+        return termination_sync_service.get_termination_sync_service()._check_and_handle_termination(
+            event, {}, {"id": 4630}, [change]
+        )
+
+    def _assert_no_deadlock(self, *sessions):
+        for session in sessions:
+            text = f"{session.error!r} {session.result!r}"
+            self.assertNotIn("1213", text)
+
+    def test_execution_and_initiation_for_one_member_do_not_deadlock(self):
+        for mode in self._isolation_modes():
+            for first in ("execution", "initiation"):
+                self._cleanup_rows_4630()
+                request = self._create_approved_request_4630()
+
+                def execute(name=request):
+                    return self._execute(name)
+
+                with self.subTest(innodb_snapshot_isolation=mode, first=first):
+                    if first == "execution":
+                        a, b = self._race_paused_after_check(
+                            execute, self._pause_after_execution_took_its_first_locks, mode, self._initiate
+                        )
+                    else:
+                        a, b = self._race_paused_after_check(
+                            self._initiate, self._pause_after_request_check, mode, execute
+                        )
+                    self._assert_no_deadlock(a, b)
+                    self.assertIsNone(a.error, repr(a.error))
+                    if mode != "ON":  # with ON the session that waited may get a 1020 instead
+                        self.assertIsNone(b.error, repr(b.error))
+                        frappe.db.rollback()
+                        self.assertEqual(frappe.db.get_value(REQUEST, request, "status"), "Executed")
+
+    def test_initiations_for_two_members_do_not_deadlock(self):
+        """A check that finds nothing locks an index gap that other members' new rows fall into. So the
+        naming (`tabSeries`, held to commit) must come first: a session waiting for its number may not
+        hold that gap already, or the session that has the number cannot insert."""
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            has_counter, resume_a = threading.Event(), threading.Event()
+
+            def run_a(_session, has_counter=has_counter, resume_a=resume_a):
+                # The counter every `format:` name uses: A is the session that got its number first.
+                frappe.db.sql("SELECT `current` FROM `tabSeries` WHERE `name` = '' FOR UPDATE")
+                has_counter.set()
+                assert resume_a.wait(WAIT)
+                return self._initiate()
+
+            a = _Session4630(self.site, run_a, mode)
+            b = _Session4630(self.site, lambda _s: self._initiate(self.other_member), mode)
+            with self.subTest(innodb_snapshot_isolation=mode):
+                a.start()
+                self.assertTrue(has_counter.wait(WAIT), repr(a.error))
+                b.start()
+                try:
+                    self.assertTrue(self._wait_until_blocked_or_done(b), "B must wait for the counter")
+                finally:
+                    resume_a.set()
+                    self._join(a, b)
+                self._assert_no_deadlock(a, b)
+                self.assertTrue(a.result and a.result["success"], a.error or a.result)
+                if mode != "ON":
+                    self.assertTrue(b.result and b.result["success"], b.error or b.result)
+
+    def test_mijnrood_termination_and_initiation_for_one_member_do_not_deadlock(self):
+        ids = {"get_active_status_ids": {1}, "get_terminated_status_ids": {2}, "get_termination_type_map": {}}
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            # Mock justified: External service configuration (the MijnRood status mapping), not logic.
+            mapping = [
+                mock.patch.object(termination_sync_service, name, return_value=value)
+                for name, value in ids.items()
+            ]
+            with self.subTest(innodb_snapshot_isolation=mode), mapping[0], mapping[1], mapping[2]:
+                a, b = self._race_paused_after_check(
+                    self._sync_terminated_member, self._pause_before_execution, mode, self._initiate
+                )
+                self._assert_no_deadlock(a, b)
+                self.assertTrue(a.result and a.result["success"], a.error or a.result)
+
+    def test_two_executions_of_one_request_execute_it_once(self):
+        """The idempotency check still reads the committed row after the wait moved to the Member lock."""
+        real = TerminationExecutionService.execute_system_updates
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            request = self._create_approved_request_4630()
+            runs = []
+
+            def counted(service, doc, runs=runs):
+                runs.append(doc.name)
+                return real(service, doc)
+
+            # Mock justified: call-through counter; the real updates run.
+            counter = mock.patch.object(TerminationExecutionService, "execute_system_updates", counted)
+            with self.subTest(innodb_snapshot_isolation=mode), counter:
+                a, b = self._race_paused_after_check(
+                    lambda name=request: self._execute(name),
+                    self._pause_after_execution_took_its_first_locks,
+                    mode,
+                )
+                self._assert_no_deadlock(a, b)
+                self.assertIs(a.result, True, repr(a.error))
+                if mode != "ON":
+                    self.assertIs(b.result, True, repr(b.error))
+                self.assertEqual(runs, [request])
+
+    def test_an_execution_that_cannot_lock_the_member_can_be_retried(self):
+        request = self._create_approved_request_4630()
+        session = self._run_against_a_held_member_row(lambda: self._execute(request))
+        self.assertIsInstance(session.error, frappe.QueryTimeoutError, session.result)
+        self.assertEqual(
+            frappe.db.get_value(REQUEST, request, ["status", "execution_date"]), ("Approved", None)
+        )
+        retry = _Session4630(self.site, lambda _s: self._execute(request))
+        retry.start()
+        self._join(retry)
+        self.assertIs(retry.result, True, repr(retry.error))
+
+    def test_member_is_indexed_in_both_doctypes(self):
+        """Without the index the locking checks lock every row of the table."""
+        for doctype in ("membership", "membership_termination_request"):
+            with self.subTest(doctype=doctype):
+                path = frappe.get_module_path("Verenigingen", "doctype", doctype, f"{doctype}.json")
+                with open(path) as handle:
+                    fields = json.load(handle)["fields"]
+                member = next(field for field in fields if field["fieldname"] == "member")
+                self.assertEqual(member.get("search_index"), 1)
 
     # -- lock scope and lock errors -------------------------------------------------------
 
