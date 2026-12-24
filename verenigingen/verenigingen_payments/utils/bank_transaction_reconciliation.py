@@ -1171,10 +1171,10 @@ class PaymentReconciliationManager:
         this dict lives exactly as long as the run does -- the same lifetime as
         ``_processed_mollie_payments``.
 
-        A failed fetch is cached too. ``get_settlements_by_date_range`` wraps its
-        own errors with ``suppress_errors=True`` and returns ``[]``, and the API is
-        up or down for the length of a run; retrying it once per transaction only
-        multiplied the log entries.
+        A failed fetch is cached too, as no settlements: nothing is matched to Mollie,
+        the transactions stay in the pool for the next run, and the client has already
+        logged the error (#4776). The API is up or down for the length of a run; retrying
+        it once per transaction only multiplied the log entries.
 
         This does NOT collapse a run to a single fetch: transactions on D distinct
         dates still ask for D windows. Doing better needs either a union window
@@ -1193,9 +1193,14 @@ class PaymentReconciliationManager:
         """
         key = (str(date_from), str(date_to))
         if key not in self._settlement_window_cache:
-            self._settlement_window_cache[key] = SettlementsClient().get_settlements_by_date_range(
-                date_from, date_to
-            )
+            client = SettlementsClient()
+            try:
+                settlements = client.get_settlements_by_date_range(date_from, date_to)
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception:  # swallow-ok: logged by the client, see the docstring
+                settlements = []
+            self._settlement_window_cache[key] = settlements
         return self._settlement_window_cache[key]
 
     def fuzzy_match_member_name(self, description, amount):
@@ -2694,11 +2699,9 @@ class PaymentReconciliationManager:
           the settlement's. ``list_settlement_reconciliation`` and
           ``settlement_bank_transaction_processor`` both read ``settlementAmount`` for
           exactly that reason.
-        * those two siblings do compute ``payments - refunds - chargebacks``, but their
-          client calls return ``[]`` on failure as well as on "none"
-          (``suppress_errors=True``), so a failed refunds fetch silently overstates the
-          fee. There is no such failure mode in reading a number the payload already
-          carries.
+        * those two siblings do compute ``payments - refunds - chargebacks``, which takes
+          three more fetches, each of which can fail. There is no such failure mode in
+          reading a number the payload already carries.
 
         Returns ``None`` -- distinct from ``Decimal("0")``, which is a real answer -- when
         the payload carries no costs at all, so the caller can decline to book rather than

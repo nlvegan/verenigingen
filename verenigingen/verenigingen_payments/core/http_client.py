@@ -221,7 +221,16 @@ class ResilientHTTPClient:
         """
 
         def make_request():
-            response = self.session.request(**request_kwargs)
+            try:
+                response = self.session.request(**request_kwargs)
+            except ValueError as e:
+                # requests / http.client quote a header value they refuse to send, and that is
+                # the API key (#4776). Callers show and store str(error).
+                if "Bearer" not in str(e):
+                    raise
+                raise requests.exceptions.InvalidHeader(
+                    _("The Mollie API key or access token contains characters that cannot be sent.")
+                ) from None
 
             # Check for rate limit headers
             self._update_rate_limit_from_headers(response.headers)
