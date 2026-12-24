@@ -42,7 +42,7 @@ class TestUploadIntegrationRestoresSepaSettings(unittest.TestCase):
         backup.backup()
         self.addCleanup(backup.restore)
 
-    def _set_and_commit_sepa_settings(self, payments_values, company):
+    def _create_committed_sepa_settings(self, payments_values, company):
         frappe.db.set_single_value(PAYMENTS_SETTINGS, payments_values)
         frappe.db.set_single_value(SETTINGS, "company", company)
         frappe.db.commit()
@@ -63,8 +63,10 @@ class TestUploadIntegrationRestoresSepaSettings(unittest.TestCase):
         for case in list(vars(upload_integration).values()):
             if not (isinstance(case, type) and case.__module__ == upload_integration.__name__):
                 continue
+            if case is upload_integration.TestSEPAUploadGuardDirectIntegration:
+                continue  # never touches the settings, and its setUp commits a batch per run
             with self.subTest(case=case.__name__):
-                self._set_and_commit_sepa_settings(payments_values, company)
+                self._create_committed_sepa_settings(payments_values, company)
                 before = _stored_sepa_settings_4706()
                 during = {}
                 self._run_class_with_body(case, lambda: during.update(_stored_sepa_settings_4706()))
