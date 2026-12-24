@@ -225,14 +225,14 @@ class TestInvoiceHelpersLockErrors3308(_LockErrorCase3308):
             lambda n: lambda: invoice_helpers.get_or_create_payment_terms(1000 + n % 9000),
         )
 
-    def test_payment_terms_ordinary_error_still_returns_net_30(self):
+    def test_payment_terms_ordinary_error_names_no_template(self):
         self.expectErrorLog()
         result = self._control_ordinary_error_3308(
             "`tabPayment Terms Template`",
             ("INSERT",),
             lambda: invoice_helpers.get_or_create_payment_terms(1000 + next(_SEQ_3308) % 9000),
         )
-        self.assertEqual(result, "Net 30")
+        self.assertIsNone(result, "no template of another length, or one that may not exist (#4638)")
 
     def test_ledger_mapping_lookup_lock_error_is_not_an_unmapped_account(self):
         """``map_grootboek_to_erpnext_account`` returned None on any lookup error, which the

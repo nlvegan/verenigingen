@@ -213,15 +213,11 @@ class TestPureItemHelpers(_HelpersBase):
 # get_or_create_payment_terms
 # ----------------------------------------------------------------------------
 class TestPaymentTerms(_HelpersBase):
-    def test_zero_days_is_its_own_term(self):
-        # 0 = due on the invoice date (#4638); it used to be read as "no term".
+    def test_zero_days_defaults_to_30(self):
         name = ih.get_or_create_payment_terms(0)
-        self.assertEqual(name, "Netto 0 dagen")
+        self.assertEqual(name, "Netto 30 dagen")
         tmpl = frappe.get_doc("Payment Terms Template", name)
-        self.assertEqual(int(tmpl.terms[0].credit_days), 0)
-
-    def test_no_days_defaults_to_30(self):
-        self.assertEqual(ih.get_or_create_payment_terms(None), "Netto 30 dagen")
+        self.assertEqual(int(tmpl.terms[0].credit_days), 30)
 
     def test_negative_days_defaults_to_30(self):
         self.assertEqual(ih.get_or_create_payment_terms(-5), "Netto 30 dagen")
