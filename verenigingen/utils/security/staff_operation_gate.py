@@ -2,8 +2,16 @@
 
 The HIGH security tier also admits chapter board seats (it exists so a board can read its own chapter's
 member data). A global operation has no chapter to scope to, so the operations that act on every user,
-member, schedule or claim carry this explicit check on top of the tier. It uses ``Roles.ADMIN_ROLES``
-(System Manager, Verenigingen Administrator, Verenigingen Staff); the Administrator user holds all roles.
+member, schedule or claim carry this explicit check on top of the tier.
+
+Who passes (``holds_global_operation_scope``): System Manager or Verenigingen Administrator, or a user whose
+role profiles include a profile in ``GLOBAL_OPERATION_PROFILES``. The Administrator user holds every role.
+The Staff *role* is not enough: the National Board Member and Treasurer profiles carry it too, so a role
+test cannot tell staff from a national board seat. A user who holds the bare Staff role without the Staff
+profile is refused.
+
+To admit another profile (for example the Treasurer), add its name to ``GLOBAL_OPERATION_PROFILES``; the
+overdue expense reminder reads the same predicate.
 """
 
 import functools
@@ -13,10 +21,23 @@ from frappe import _
 
 from verenigingen.utils.constants import Roles
 
+# Profiles (not roles) that run global operations, in addition to the ADMIN_PAIR roles.
+GLOBAL_OPERATION_PROFILES = frozenset({Roles.VERENIGINGEN_STAFF})
+
+
+def holds_global_operation_scope(user: str | None = None) -> bool:
+    """True for administrators and for holders of a profile in ``GLOBAL_OPERATION_PROFILES``."""
+    user = user or frappe.session.user
+    if Roles.ADMIN_PAIR.intersection(frappe.get_roles(user)):
+        return True
+    from verenigingen.services.member.account.user_role_profile_calculator import get_user_role_profiles
+
+    return bool(GLOBAL_OPERATION_PROFILES.intersection(get_user_role_profiles(user)))
+
 
 def require_staff_for_global_operation() -> None:
-    """Refuse (PermissionError) unless the caller holds a staff or administrator role."""
-    if not Roles.ADMIN_ROLES.intersection(frappe.get_roles()):
+    """Refuse (PermissionError) unless the caller may run global operations."""
+    if not holds_global_operation_scope():
         frappe.throw(_("You are not permitted to run this operation"), frappe.PermissionError)
 
 

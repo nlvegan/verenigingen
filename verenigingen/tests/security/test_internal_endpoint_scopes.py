@@ -1,8 +1,9 @@
 """Global maintenance operations, the Error Log read and the volunteer directory answer only who may use them.
 
-1. Twelve global maintenance / bulk operations are for staff and administrators
-   (``Roles.ADMIN_ROLES``: System Manager, Verenigingen Administrator, Verenigingen Staff). A chapter board
-   seat, a volunteer and a member are refused; a board member who is ALSO staff passes.
+1. Twelve global maintenance / bulk operations are for staff and administrators: System Manager, Verenigingen
+   Administrator, or a user holding the Verenigingen Staff role PROFILE (``holds_global_operation_scope``).
+   A chapter board seat (including a national board member or the Treasurer, whose profiles carry the Staff
+   role), a volunteer and a member are refused; a board member who is ALSO on the staff profile passes.
 2. The endpoint that returned recent Error Log text to volunteer-level callers is gone (it had no caller);
    Error Log stays readable only through the doctype permission.
 3. ``get_volunteers_with_filters`` returns only the volunteers the Volunteer list would show the caller.
@@ -23,6 +24,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.services.member.account.user_role_profile_calculator import (
+    _profile_config_cache,
     get_user_role_profiles,
     sync_user_role_profile,
 )
@@ -201,6 +203,23 @@ class TestInternalEndpointScopes(EnhancedTestCase):
     def _board_scopes(self, level):
         return self.create_test_board_member(self.chapter_scopes.name, permissions_level=level).user
 
+    def _national_seat_scopes(self, role_name, expected_profile):
+        """A seat on the NATIONAL board chapter, profiled by the app's own sync (Settings name the chapter)."""
+        national = self.create_test_chapter()
+        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", national.name)
+        seat = self.create_test_board_member(national.name, permissions_level="Financial", role_name=role_name)
+        sync_user_role_profile(seat.user)
+        self.assertIn(expected_profile, get_user_role_profiles(seat.user), "fixture: the profile the seat gets")
+        self.assertNotIn(STAFF_PROFILE, get_user_role_profiles(seat.user), "fixture: not a staff-team member")
+        self.assertIn("Verenigingen Staff", frappe.get_roles(seat.user), "fixture: that profile carries the Staff role")
+        return seat.user
+
+    def _national_member_scopes(self):
+        return self._national_seat_scopes(f"Scopes National Seat {self.suffix_scopes}", "Verenigingen National Board Member")
+
+    def _treasurer_scopes(self):
+        return self._national_seat_scopes("Treasurer", "Verenigingen Treasurer")
+
     def _staff_board_scopes(self):
         staffer = self._staffer_scopes("staffboard")
         role = f"Scopes Seat {self.suffix_scopes}"
@@ -245,7 +264,7 @@ class TestInternalEndpointScopes(EnhancedTestCase):
         errors_before = frappe.db.count("Error Log")
         try:
             try:
-                frappe.handler.execute_cmd(cmd)
+                self._last_return_scopes = frappe.handler.execute_cmd(cmd)
                 kind, text = "ok", ""
             except Exception as exc:
                 kind, text = type(exc).__name__, str(exc)
@@ -313,12 +332,14 @@ class TestInternalEndpointScopes(EnhancedTestCase):
             result, worker = self._run_operation_scopes("Administrator", operation)
             self._assert_passed_gate_scopes(result, worker, f"{label} (Administrator)")
         first_refusal = None
-        for who in ("admin_seat", "basic_seat", "volunteer", "member"):
+        p.national_seat = self._national_member_scopes()
+        p.treasurer = self._treasurer_scopes()
+        for who in ("admin_seat", "basic_seat", "national_seat", "treasurer", "volunteer", "member"):
             with self.subTest(op=label, persona=who):
                 result, worker = self._run_operation_scopes(p[who], operation)
                 self._assert_refused_scopes(result, worker, f"{label} ({who})")
                 self.assertEqual(result[3], 0, f"{label} ({who}): Error Log rows written by a refusal")
-                if who in ("admin_seat", "basic_seat"):
+                if who in ("admin_seat", "basic_seat", "national_seat", "treasurer"):
                     first_refusal = first_refusal or result
                     self.assertEqual(first_refusal[1:], result[1:], f"{label}: seats are refused differently")
 
@@ -357,6 +378,76 @@ class TestInternalEndpointScopes(EnhancedTestCase):
 
     def test_op_11_e_boekhouden_dashboard_refresh_dashboard_data(self):
         self._check_operation_scopes(11)
+
+    # ------------------------------------------------------------------ a caller of a gated operation
+
+    def test_the_owl_theme_self_test_does_not_report_a_refused_sync_as_success(self):
+        """``test_owl_theme_integration`` calls the gated sync inside a try block: a refusal must show up
+        as a failure of the self-test, never as a successful sync."""
+        cmd = f"{PKG}.verenigingen.doctype.brand_settings.brand_settings.test_owl_theme_integration"
+        p = self._all_personas_scopes()
+        with ExitStack() as stack:
+            # Mock justified: Infrastructure - the self-test may commit; the test transaction is rolled back instead
+            stack.enter_context(patch("frappe.db.commit"))
+            self._last_return_scopes = None
+            seat_result = self._dispatch_scopes(p.admin_seat, cmd, {})
+            seat_report = self._last_return_scopes
+            self._last_return_scopes = None
+            staff_result = self._dispatch_scopes(p.staff, cmd, {})
+            staff_report = self._last_return_scopes
+        self.assertEqual(seat_result[0], "ok", seat_result)
+        self.assertFalse(seat_report["overall_success"], seat_report)
+        self.assertIn("not permitted", seat_report.get("error", ""), seat_report)
+        self.assertNotIn("sync_functionality", seat_report)
+        self.assertEqual(staff_result[0], "ok", staff_result)
+        self.assertIn("sync_functionality", staff_report, "control: the sync ran for staff")
+        self.assertNotIn("not permitted", str(staff_report.get("error", "")))
+
+    # ------------------------------------------------------------------ the one shared predicate
+
+    def test_the_predicate_answers_per_persona(self):
+        from verenigingen.utils.security.staff_operation_gate import holds_global_operation_scope
+
+        p = self._all_personas_scopes()
+        # Probe shortcut: the Staff role is given directly (no profile), as a role assignment on the User form would
+        bare_staff_role = f"barestaff-scopes-{self.suffix_scopes}@example.org"
+        self.create_test_user(bare_staff_role, roles=["Verenigingen Member", "Verenigingen Staff"])
+        self.assertIn("Verenigingen Staff", frappe.get_roles(bare_staff_role), "fixture: the bare Staff role")
+        self.assertNotIn(STAFF_PROFILE, get_user_role_profiles(bare_staff_role), "fixture: no Staff profile")
+        allowed = {"staff": p.staff, "sysman": p.sysman, "Administrator": "Administrator"}
+        refused = {
+            "admin_seat": p.admin_seat,
+            "national_seat": self._national_member_scopes(),
+            "treasurer": self._treasurer_scopes(),
+            "bare Staff role without the profile": bare_staff_role,
+            "volunteer": p.volunteer,
+        }
+        for label, user in allowed.items():
+            with self.subTest(persona=label):
+                self.assertTrue(holds_global_operation_scope(user))
+        for label, user in refused.items():
+            with self.subTest(persona=label):
+                self.assertFalse(holds_global_operation_scope(user))
+
+    def test_admitting_the_treasurer_is_one_set_for_the_operations_and_the_reminder(self):
+        """The Treasurer is refused today; adding the profile to the one named set changes both places."""
+        from verenigingen.utils.security import staff_operation_gate
+
+        treasurer = self._treasurer_scopes()
+        operation = OPERATIONS[1]  # refresh_all_expense_approvers
+        result, worker = self._run_operation_scopes(treasurer, operation)
+        self._assert_refused_scopes(result, worker, "treasurer before")
+        a, b = self.create_test_chapter(), self.create_test_chapter()
+        rows = self._reminder_claims_scopes(a.name, b.name)
+        _result, mailed = self._run_reminder_scopes(treasurer, rows)
+        self.assertNotEqual(mailed, {"a", "b", "none"}, "before: the reminder is scoped for the Treasurer")
+        widened = staff_operation_gate.GLOBAL_OPERATION_PROFILES | {"Verenigingen Treasurer"}
+        # Mock justified: Infrastructure - the one named set is widened for this check only
+        with patch.object(staff_operation_gate, "GLOBAL_OPERATION_PROFILES", widened):
+            result, worker = self._run_operation_scopes(treasurer, operation)
+            self._assert_passed_gate_scopes(result, worker, "treasurer after")
+            _result, mailed = self._run_reminder_scopes(treasurer, rows)
+            self.assertEqual(mailed, {"a", "b", "none"})
 
     # ------------------------------------------------------------------ the overdue reminder (#1809 scope)
 

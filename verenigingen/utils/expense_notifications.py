@@ -10,14 +10,15 @@ from frappe.utils import add_days, cint, escape_html, flt, fmt_money, formatdate
 from verenigingen.permissions import _get_board_chapters_for_member
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import holds_global_operation_scope
 
 # Mirrors the roles allowed on the Chapter Expense Report (its ref_doctype is
 # Volunteer Expense, so board members run the report without direct Expense
 # Claim permissions — gate on the same roles rather than Expense Claim perms to
 # avoid locking those users out of the report's own action button).
 _REMINDER_ROLES = Roles.ADMIN_ROLES | {Roles.CHAPTER_BOARD_MEMBER}
-# Staff/admin roles run the reminder org-wide; a board member only for their own chapter(s) (#1809).
-_ORG_WIDE_REMINDER_ROLES = Roles.ADMIN_PAIR
+# Staff/admin run the reminder org-wide (the shared global-operation predicate); a board member only for
+# their own chapter(s) (#1809).
 
 
 @frappe.whitelist()
@@ -48,7 +49,7 @@ def send_overdue_reminders(days_overdue: int = 7):
         "posting_date": ["<=", cutoff],
     }
     or_filters = None
-    if not _runs_org_wide():
+    if not holds_global_operation_scope():
         # A board member answers for their own chapter(s) only: the counts and the mails must
         # not reach other chapters' claims. Claims with no chapter are national claims, covered
         # only by a seat on the national board chapter (as permissions.py attributes them).
@@ -98,19 +99,6 @@ def send_overdue_reminders(days_overdue: int = 7):
             approvers_notified, len(claims) - unassigned
         ),
     }
-
-
-def _runs_org_wide() -> bool:
-    """Admins, and staff registered through the Staff profile (a staff Team), run the reminder org-wide.
-
-    The Staff *profile* is checked, not the Staff role: the National Board Member profile also carries the
-    Staff role, and a national seat keeps the #1809 scope (own chapter plus chapter-less claims).
-    """
-    if any(role in frappe.get_roles() for role in _ORG_WIDE_REMINDER_ROLES):
-        return True
-    from verenigingen.services.member.account.user_role_profile_calculator import get_user_role_profiles
-
-    return Roles.VERENIGINGEN_STAFF in get_user_role_profiles(frappe.session.user)
 
 
 def _own_board_chapters_or_refuse() -> list:
