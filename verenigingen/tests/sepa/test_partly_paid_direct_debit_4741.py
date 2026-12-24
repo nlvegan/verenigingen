@@ -19,6 +19,7 @@ from verenigingen.tests.support.sepa_test_configuration import (
     apply_sepa_test_configuration,
     sepa_test_field_values,
 )
+from verenigingen.tests.utils.force_delete import force_delete
 from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui, sepa_batch_ui_secure
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
@@ -49,11 +50,26 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         queue = patch("frappe.enqueue")
         queue.start()
         self.addCleanup(queue.stop)
+        self._customers_4741 = []
         super().setUp()
         self.expectErrorLog("Fiscal Year Auto-Creation Error")
 
+    def _release_committed_batches(self):
+        """Payment Entries first: the drain meets them after their Customer is gone, and then cannot."""
+        for name, docstatus in frappe.get_all(
+            "Payment Entry",
+            filters={"party": ["in", self._customers_4741 or [""]]},
+            fields=["name", "docstatus"],
+            as_list=True,
+        ):
+            if docstatus == 1:
+                frappe.get_doc("Payment Entry", name).cancel()
+            force_delete("Payment Entry", name)
+        super()._release_committed_batches()
+
     def _chain_4741(self, first_name, paid=0, overdue=False):
         chain = self._build_chain(first_name)
+        self._customers_4741.append(chain["invoice"].customer)
         invoice = chain["invoice"]
         if overdue:
             # Backdated in the database: only the due date matters to ERPNext's Overdue rule.
