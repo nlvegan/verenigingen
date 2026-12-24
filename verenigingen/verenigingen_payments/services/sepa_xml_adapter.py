@@ -34,6 +34,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
     non_locking_batch_sql_condition,
     row_left_out_of_file,
+    row_returned_by_bank,
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
@@ -118,6 +119,8 @@ class SEPAXMLAdapter:
         self._validation_summary: Optional[BatchValidationSummary] = None
         # True while a read-only build is running (validate_batch_against_rulebook, #3936).
         self._dry_run = False
+        # Invoice -> the other batch whose file asks the bank for it; read anew for every file.
+        self._asked_elsewhere: Dict[str, str] = {}
 
     def _is_strict_mode(self) -> bool:
         """Check if strict mandate validation is enabled."""
@@ -499,6 +502,7 @@ class SEPAXMLAdapter:
         # since the last batch must not be sent with its old sign date or BIC (#3486).
         self.clear_cache()
         self._prefetch_mandate_data(batch_doc.invoices)
+        self._asked_elsewhere = self._find_invoices_asked_elsewhere(batch_doc)
 
         for invoice_item in batch_doc.invoices:
             try:
@@ -530,10 +534,76 @@ class SEPAXMLAdapter:
         original_totals = (batch_doc.entry_count, flt(batch_doc.total_amount))
         self._sync_batch_totals_to_file(batch_doc)
         self._log_left_out_rows(batch_doc, original_totals)
+        if transactions and self._asked_elsewhere and not self._dry_run:
+            # Without any transaction, _refuse_empty_file gives the same reasons.
+            frappe.msgprint(
+                _("Not in the SEPA file, because another batch already asks the bank for it: {0}.").format(
+                    ", ".join(f"{invoice} ({other})" for invoice, other in self._asked_elsewhere.items())
+                )
+            )
         return transactions
 
+    def _find_invoices_asked_elsewhere(self, batch_doc) -> Dict[str, str]:
+        """The invoices this file would ask for the first time, that another batch's file asks for (#4741).
+
+        Two batches that make their file at the same time must not both pass. So: a plain read, which
+        refuses without a lock; then lock the invoices, ordered by name; then read again with a locking
+        read, which sees what the other session committed in the meantime. Invoices before batches is
+        the order of sepa_race_condition_manager. The locks last until the transaction ends.
+        """
+        names = {
+            row.invoice
+            for row in batch_doc.invoices
+            if row.invoice and not batch_processing_service.row_in_existing_file(batch_doc, row)
+        }
+        if not names:
+            return {}
+        asked = self._other_files_asking(names, batch_doc.name)
+        free = tuple(sorted(names - asked.keys()))
+        if free and not self._dry_run:
+            frappe.db.sql(
+                "SELECT name FROM `tabSales Invoice` WHERE name IN %s ORDER BY name FOR UPDATE", (free,)
+            )
+            asked.update(self._other_files_asking(free, batch_doc.name, for_share=True))
+        return asked
+
     @staticmethod
-    def _refuse_a_second_debit(batch_doc, invoice_item) -> None:
+    def _other_files_asking(invoices, batch_name, for_share=False) -> Dict[str, str]:
+        """{invoice: batch} for the batches with a file that still ask the bank for these invoices.
+
+        A message id without a file counts as a file: the id is stored first, and a generation can stop
+        halfway. A row no longer asks when it was left out of the file, when the bank returned it, or
+        when its Payment Entry stands: then the invoice's outstanding amount already counts it.
+        """
+        rows = frappe.db.sql(
+            f"""
+            SELECT ddi.invoice, ddi.parent, ddi.amount, ddi.status, ddi.result_code
+            FROM `tabDirect Debit Batch Invoice` ddi
+            JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
+            WHERE ddi.invoice IN %(invoices)s
+              AND ddb.docstatus != 2
+              AND NOT {non_locking_batch_sql_condition("ddb")}
+              AND (ddb.sepa_file_generated = 1 OR IFNULL(ddb.sepa_message_id, '') != '')
+            {"LOCK IN SHARE MODE" if for_share else ""}
+            """,
+            {"invoices": tuple(invoices)},
+            as_dict=True,
+        )
+        asking = {}
+        for row in rows:
+            # The own batch is skipped here: in the SQL it can make a locking read lock every batch (#4702).
+            if (
+                row.parent == batch_name
+                or row_left_out_of_file(row.status, row.result_code)
+                or row_returned_by_bank(row.status, row.result_code)
+            ):
+                continue
+            entries, certain = batch_processing_service.payment_entries_that_collected(row)
+            if not (entries and certain):
+                asking[row.invoice] = row.parent
+        return asking
+
+    def _refuse_a_second_debit(self, batch_doc, invoice_item) -> None:
         """Leave out a row that would debit what the member already paid, or what another batch asks (#4741).
 
         The file can be made long after the submit (deferred generation), and a submitted row keeps its
@@ -541,6 +611,9 @@ class SEPAXMLAdapter:
         may only take the row back when no other batch holds the invoice. The rows of the existing file
         are repeated unchanged, because it may already be at the bank.
         """
+        asked_by = self._asked_elsewhere.get(invoice_item.invoice)
+        if asked_by:
+            frappe.throw(_("another batch ({0}) already asks the bank for this invoice").format(asked_by))
         if row_left_out_of_file(invoice_item.status, invoice_item.result_code):
             other = SEPAXMLAdapter._other_batch_holding(invoice_item.invoice, batch_doc.name)
             if other:
