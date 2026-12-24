@@ -47,10 +47,11 @@ function openPage(page) {
 	const calls = []; // each frappe.call, answered by the test: calls[i].answer(message) or .fail(error)
 	const readers = []; // each FileReader, finished by the test: readers[i].finish()
 	const msgprints = [];
+	const confirms = { held: false, yes: [] }; // held: the dialog stays open until the test calls yes[i]()
 	const frappe = {
 		utils: { escape_html: (t) => String(t) },
 		msgprint: (o) => msgprints.push(o.message),
-		confirm: (message, yes) => yes(),
+		confirm: (message, yes) => (confirms.held ? confirms.yes.push(yes) : yes()),
 		show_alert: () => {},
 		call: ({ method, args }) =>
 			new Promise((resolve, reject) => {
@@ -64,7 +65,10 @@ function openPage(page) {
 	};
 	class StubFileReader {
 		readAsText(file) {
-			readers.push({ finish: () => this.onload({ target: { result: file.content } }) });
+			readers.push({
+				finish: () => this.onload({ target: { result: file.content } }),
+				fail: () => this.onerror && this.onerror(new Event('error'))
+			});
 		}
 	}
 	const verenigingen = { utils: { parseLocalDate: () => null } };
@@ -76,13 +80,23 @@ function openPage(page) {
 		verenigingen,
 		quiet
 	);
-	return { calls, readers, msgprints };
+	return { calls, readers, msgprints, confirms };
 }
 
+// Picks a file as Chromium does it: no `change` when the input still holds a file of that name.
 function select(inputId, name, content = `content of ${name}`) {
-	const event = new Event('change');
-	Object.defineProperty(event, 'target', { value: { files: [{ name, content }] } });
-	el(inputId).dispatchEvent(event);
+	const input = el(inputId);
+	if (input.value === name) return;
+	let files = [{ name, content }];
+	Object.defineProperty(input, 'files', { configurable: true, get: () => files });
+	Object.defineProperty(input, 'value', {
+		configurable: true,
+		get: () => (files.length ? files[0].name : ''),
+		set: () => {
+			files = [];
+		}
+	});
+	input.dispatchEvent(new Event('change'));
 }
 
 function answerWithRow(customerId) {
@@ -159,9 +173,94 @@ describe.each(PAGE_CASES)('$page: rows of an earlier file (#4771)', (c) => {
 		expectNothingToCreate();
 	});
 
+	test('the corrected file can be chosen under the same name after a refusal', async () => {
+		selectAndRead('a.csv');
+		el('validate_btn').click();
+		await page.calls[0].answer(REFUSED);
+		select('csv_file', 'a.csv', 'corrected');
+		expect(page.readers).toHaveLength(2);
+		page.readers[1].finish();
+		el('validate_btn').click();
+		expect(page.calls[1].args.csv_content).toBe('corrected');
+	});
+
+	test('a change without a file keeps the earlier file', async () => {
+		await showFileA();
+		el('csv_file').dispatchEvent(new Event('change'));
+		expect(page.readers).toHaveLength(1);
+		expect(el('file-name').textContent).toContain('a.csv');
+		expect(el('validation_table_body').textContent).toContain('cst_A');
+	});
+
+	test('a file that cannot be read is reported and can be chosen again', async () => {
+		await showFileA();
+		select('csv_file', 'b.csv');
+		page.readers[1].fail();
+		expect(page.msgprints).toHaveLength(1);
+		expect(page.msgprints[0]).toContain('b.csv');
+		expect(el('file-name').classList.contains('hidden')).toBe(true);
+		expect(el('drop-text').classList.contains('hidden')).toBe(false);
+		expect(el('validate_btn').disabled).toBe(true);
+		expectNothingToCreate();
+		// No file is selected now, so the message about a wrong extension names none.
+		page.msgprints.length = 0;
+		select('csv_file', 'c.xlsx');
+		expect(page.msgprints).toEqual(['Please upload a CSV file.']);
+
+		selectAndRead('b.csv');
+		expect(el('file-name').classList.contains('hidden')).toBe(false);
+		el('validate_btn').click();
+		expect(page.calls[1].args.csv_content).toBe('content of b.csv');
+	});
+
+	test('a read error of an earlier file is ignored', () => {
+		select('csv_file', 'a.csv');
+		selectAndRead('b.csv');
+		page.readers[0].fail();
+		expect(page.msgprints).toEqual([]);
+		expect(el('file-name').textContent).toContain('b.csv');
+		expect(el('validate_btn').disabled).toBe(false);
+	});
+
+	test('only the ticked rows are sent', async () => {
+		selectAndRead('a.csv');
+		el('validate_btn').click();
+		const answer = answerWithRow('cst_1');
+		// The first row is an error: it has no box, so a box is not at the index of its row.
+		answer.results.unshift({ ...answer.results[0], customer_id: 'cst_0', status: 'error' });
+		answer.results.push(...['cst_2', 'cst_3'].map((id) => ({ ...answer.results[1], customer_id: id })));
+		await page.calls[0].answer(answer);
+		const boxes = document.querySelectorAll(c.checkbox);
+		expect(boxes).toHaveLength(3);
+		boxes.forEach((box, i) => {
+			box.checked = i !== 1;
+			box.dispatchEvent(new Event('change'));
+		});
+		el(c.createBtn).click();
+		expect(created()).toHaveLength(1);
+		expect(c.sentRows(created()[0].args).map((row) => row.customer_id)).toEqual(['cst_1', 'cst_3']);
+	});
+
+	test.each([
+		['another file was selected', 0, () => select('csv_file', 'b.csv')],
+		['nothing else was selected', 1, () => {}]
+	])('a confirmation given after %s sends %i create call(s)', async (label, sent, meanwhile) => {
+		page.confirms.held = true;
+		await showFileA();
+		document.querySelector(c.checkbox).checked = true;
+		document.querySelector(c.checkbox).dispatchEvent(new Event('change'));
+		el(c.createBtn).click();
+		expect(page.confirms.yes).toHaveLength(1);
+		expect(created()).toHaveLength(0);
+		meanwhile();
+		page.confirms.yes[0]();
+		expect(created()).toHaveLength(sent);
+	});
+
 	test('a file that is refused as not a CSV leaves the selected file as it is', async () => {
 		await showFileA();
 		select('csv_file', 'b.xlsx');
+		expect(page.msgprints).toEqual(['Please upload a CSV file. Still selected: a.csv']);
 		expect(el('file-name').textContent).toContain('a.csv');
 		expect(el('validation_table_body').textContent).toContain('cst_A');
 	});
@@ -228,6 +327,22 @@ describe.each(PAGE_CASES)('$page: rows of an earlier file (#4771)', (c) => {
 	});
 });
 
+test('mollie_subscription_recreation: a new planned date during a validation starts a run of its own (#4771)', async () => {
+	const page = openPage('mollie_subscription_recreation');
+	select('csv_file', 'a.csv');
+	page.readers[0].finish();
+	el('validate_btn').click();
+	el('planned_date').value = '2027-02-01';
+	el('planned_date').dispatchEvent(new Event('change'));
+	el('validate_btn').click();
+	expect(page.calls[1].args.planned_next_invoice_date).toBe('2027-02-01');
+
+	await page.calls[1].answer(answerWithRow('cst_new_date'));
+	await page.calls[0].answer(answerWithRow('cst_old_date'));
+	expect(el('validation_table_body').textContent).toContain('cst_new_date');
+	expect(el('validation_table_body').textContent).not.toContain('cst_old_date');
+});
+
 describe('mollie_subscription_recreation: export of an earlier file (#4771)', () => {
 	const EXPORTED = { status: 'success', csv_content: 'customer_id\ncst_A', subscription_count: 1, customer_count: 1 };
 	let page;
@@ -253,6 +368,41 @@ describe('mollie_subscription_recreation: export of an earlier file (#4771)', ()
 		expect(el('export_csv_output').value).toContain('cst_A');
 		expect(el('export_results').classList.contains('hidden')).toBe(false);
 		expect(el('export_spinner').classList.contains('hidden')).toBe(true);
+	});
+
+	test('the corrected file can be chosen under the same name after a refusal', async () => {
+		await page.calls[0].answer(REFUSED);
+		select('export_csv_file', 'a.csv', 'corrected');
+		expect(page.readers).toHaveLength(2);
+		page.readers[1].finish();
+		el('export_btn').click();
+		expect(page.calls[1].args.customer_ids_csv).toBe('corrected');
+	});
+
+	test('a wrong extension or an empty change keeps the earlier file and its export', async () => {
+		await page.calls[0].answer(EXPORTED);
+		el('export_csv_file').dispatchEvent(new Event('change'));
+		expect(page.msgprints).toEqual([]);
+		select('export_csv_file', 'b.xlsx');
+		expect(page.msgprints).toEqual(['Please upload a CSV file. Still selected: a.csv']);
+		expect(el('export_csv_output').value).toContain('cst_A');
+	});
+
+	test('a file that cannot be read is reported and can be chosen again', async () => {
+		await page.calls[0].answer(EXPORTED);
+		select('export_csv_file', 'b.csv');
+		select('export_csv_file', 'c.csv');
+		page.readers[1].fail();
+		expect(page.msgprints).toEqual([]);
+		page.readers[2].fail();
+		expect(page.msgprints).toHaveLength(1);
+		expect(page.msgprints[0]).toContain('c.csv');
+		expect(el('export-file-name').classList.contains('hidden')).toBe(true);
+		expect(el('export-drop-text').classList.contains('hidden')).toBe(false);
+		expect(el('export_btn').disabled).toBe(true);
+		expectNoExport();
+		selectAndRead('c.csv');
+		expect(el('export_btn').disabled).toBe(false);
 	});
 
 	test('selecting another file clears it, before that file is read', async () => {

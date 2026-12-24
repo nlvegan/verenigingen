@@ -437,6 +437,12 @@ function statusClass(status) {
     return 'status-error';
 }
 
+// For the message about a wrong extension: the earlier file and its rows stay.
+function stillSelected(label) {
+    const name = label.textContent.replace('✓ ', '');
+    return name ? ` Still selected: ${esc(name)}` : '';
+}
+
 // Export functionality
 const exportDropzone = document.getElementById('export-dropzone');
 const exportFileInput = document.getElementById('export_csv_file');
@@ -473,6 +479,8 @@ exportDropzone.addEventListener('drop', (e) => {
 exportFileInput.addEventListener('change', (e) => {
     if (e.target.files.length > 0) {
         handleExportFile(e.target.files[0]);
+        // Without this, choosing the corrected file under the same name fires no change event.
+        e.target.value = '';
     }
 });
 
@@ -490,7 +498,7 @@ function handleExportFile(file) {
     if (!file.name.endsWith('.csv')) {
         frappe.msgprint({
             title: 'Invalid File',
-            message: 'Please upload a CSV file',
+            message: `Please upload a CSV file.${stillSelected(exportFileName)}`,
             indicator: 'red'
         });
         return;
@@ -510,6 +518,17 @@ function handleExportFile(file) {
         if (run !== exportRun) return;
         exportCsvContent = e.target.result;
         exportBtn.disabled = false;
+    };
+    reader.onerror = () => {
+        if (run !== exportRun) return;
+        exportFileName.textContent = '';
+        exportFileName.classList.add('hidden');
+        exportDropText.classList.remove('hidden');
+        frappe.msgprint({
+            title: 'Error',
+            message: `Could not read ${esc(file.name)}. Please select the file again.`,
+            indicator: 'red'
+        });
     };
     reader.readAsText(file);
 }
@@ -605,6 +624,8 @@ dropzone.addEventListener('drop', (e) => {
 fileInput.addEventListener('change', (e) => {
     if (e.target.files.length > 0) {
         handleFile(e.target.files[0]);
+        // Without this, choosing the corrected file under the same name fires no change event.
+        e.target.value = '';
     }
 });
 
@@ -625,7 +646,7 @@ function handleFile(file) {
     if (!file.name.endsWith('.csv')) {
         frappe.msgprint({
             title: 'Invalid File',
-            message: 'Please upload a CSV file',
+            message: `Please upload a CSV file.${stillSelected(fileName)}`,
             indicator: 'red'
         });
         return;
@@ -645,6 +666,17 @@ function handleFile(file) {
         if (run !== validationRun) return;
         csvContent = e.target.result;
         checkValidateButton();
+    };
+    reader.onerror = () => {
+        if (run !== validationRun) return;
+        fileName.textContent = '';
+        fileName.classList.add('hidden');
+        dropText.classList.remove('hidden');
+        frappe.msgprint({
+            title: 'Error',
+            message: `Could not read ${esc(file.name)}. Please select the file again.`,
+            indicator: 'red'
+        });
     };
     reader.readAsText(file);
 }
@@ -824,9 +856,11 @@ document.getElementById('recreate_btn').addEventListener('click', async () => {
         return;
     }
 
-    const confirmed = await frappe.confirm(
+    // The dialog can still be open when another file is selected.
+    const run = validationRun;
+    frappe.confirm(
         `You are about to recreate ${selectedSubs.length} subscription(s). This will cancel the old subscriptions and create new ones. Continue?`,
-        () => executeRecreation(selectedSubs)
+        () => run === validationRun && executeRecreation(selectedSubs)
     );
 });
 

@@ -149,8 +149,10 @@ class TestParserRefusesRepeatedColumns4771(EnhancedTestCase):
         rows = [["Id", "Type", "Type"], ["1", "-", ""], ["2", " NB ", "-"], ["3", "x", "x"]]
         parsed = self._read(_csv_bytes_4771(rows), "csv", accept_equal_repeats=True)
         self.assertEqual([row["Type"] for row in parsed], [None, None, "x"])
-        rows.append(["4", "-", "x"])
-        self._assert_refused(_csv_bytes_4771(rows), "csv", "Type", "2, 3", accept_equal_repeats=True)
+        for differing in (["4", "-", "x"], ["4", "0", ""]):
+            with self.subTest(differing=differing):
+                content = _csv_bytes_4771([*rows, differing])
+                self._assert_refused(content, "csv", "Type", "2, 3", accept_equal_repeats=True)
 
     def test_the_procurios_lists_hold_exactly_the_columns_that_map_row_reads(self):
         """A column that map_row reads but the list omits would be picked silently again."""
