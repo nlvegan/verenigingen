@@ -421,7 +421,8 @@ def _install_webhook_user():
     """The webhook user's Role Profile ships ONLY as a fixture, and `install_app` runs after_install
     before sync_fixtures, so during an install it cannot exist yet (#2357, same class as #1956).
     Creating the user now would leave it role-less and report a failed install step; the
-    `after_sync` hook `ensure_webhook_user` configures it once the profile exists. Outside an
+    `after_sync` hook `ensure_webhook_user` configures it once the profile exists (on a site whose
+    setup wizard has not run, the wizard's own hook does, #4730). Outside an
     install a missing profile is a real failure and still raises."""
     from verenigingen.setup.webhook_user_setup import WEBHOOK_PROFILE, setup_webhook_user
 
