@@ -3105,16 +3105,30 @@ class UnifiedWebhookWrapperService:
                 }
 
             self.logger.info(f"✅ Created Journal Entry: {journal_entry_name}")
-            self._log_webhook_event(
-                payment_id,
-                "financial_entries_created",
-                f"Created Bank Transaction {bank_transaction_name} and Journal Entry {journal_entry_name}",
-                {
-                    "donation": donation.name,
-                    "bank_transaction": bank_transaction_name,
-                    "journal_entry": journal_entry_name,
-                },
-            )
+            # #4699: this audit row is best effort, also for a 1213/1205, unlike the other rows this class writes.
+            # reconcile_bank_transaction_with_journal_entry has normally committed the booking by now, and the
+            # recurring-charge sweep counts a charge with a Journal Entry as booked, so failing here would lose
+            # the Donation's payment row for good. What is still pending (Donation.journal_entry, and on a
+            # redelivery anything written before it) is committed first, so a deadlock can discard only this row.
+            frappe.db.commit()
+            try:
+                self._log_webhook_event(
+                    payment_id,
+                    "financial_entries_created",
+                    f"Created Bank Transaction {bank_transaction_name} and Journal Entry {journal_entry_name}",
+                    {
+                        "donation": donation.name,
+                        "bank_transaction": bank_transaction_name,
+                        "journal_entry": journal_entry_name,
+                    },
+                )
+            except NON_RESUMABLE_DB_ERRORS as audit_error:
+                frappe.log_error(
+                    title="Mollie Audit Row Lost",
+                    message=f"Payment {payment_id} was booked as Bank Transaction {bank_transaction_name} and "
+                    f"Journal Entry {journal_entry_name} for donation {donation.name}, but its "
+                    f"financial_entries_created audit row was not written: {audit_error}",
+                )
 
             return {
                 "bank_transaction_name": bank_transaction_name,

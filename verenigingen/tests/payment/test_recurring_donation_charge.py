@@ -1431,53 +1431,101 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         self.assertEqual(summary["charges_booking_cancelled"], 0, summary)
         self.assertEqual(len(self._live_journal_entries(payment_id)), 1)
 
-    # --- #4699: booked in the ledger, but the steps on the Donation never ran -------------
+    # --- #4699: a lock error on the audit row written right after the booking commit ---------
+    # The sweep counts a charge with a Journal Entry as booked, and nothing else comes back for the steps on
+    # the Donation, so this audit row must not stop them. The 1213 rolls the transaction back, as the server does.
 
-    def _payment_rows_4699(self, payment_id):
-        return frappe.get_all(
-            "Donation Payment", filters={"mollie_payment_id": payment_id}, fields=["parent", "journal_entry"]
-        )
+    _AUDIT_ROW_LOST_4699 = "Mollie Audit Row Lost"
 
-    def _sweep_after_a_lock_error_on_the_audit_row(self, code):
-        """The entry is committed before the ``financial_entries_created`` audit row is written, so a lock
-        error on that row leaves the charge booked and the donation without its payment row."""
-        origin = self._setup_origin()
-        payment_id = f"tr_audit_{code}_{self.tag}"
-        payment = self._charge(payment_id, origin.name)
-        self.expectErrorLog("Recurring Donation Charge Sweep Problems")
+    def _deliver_with_audit_row_fault_4699(self, code, deliver, payment):
+        self.expectErrorLog(self._AUDIT_ROW_LOST_4699)
         with driver_fault(
             code,
             predicate=lambda text, args: is_write_statement(text) and "`tabMollie Audit Log`" in text,
             match="financial_entries_created",
             rollback_sql="ROLLBACK",
         ) as fired:
-            first = self._run_recurring_sweep(payment)
+            result = deliver(payment)
         self.assertTrue(fired, "the audit INSERT was never reached")
-        self.assertEqual(len(first["errors"]), 1, first)
-        booked = self._live_journal_entries(payment_id)
-        self.assertEqual(len(booked), 1, "precondition: the entry survives the lock error")
-        self.assertEqual(self._payment_rows_4699(payment_id), [], "precondition: the later steps did not run")
+        return result
 
-        second = self._run_recurring_sweep(payment)
-        self.assertEqual(second["errors"], [], second)
-        self.assertEqual((second["charges_completed"], second["charges_booked"]), (1, 0), second)
-        self.assertEqual(self._live_journal_entries(payment_id), booked, "the charge was booked twice")
-        self.assertEqual(frappe.db.count("Bank Transaction", {"reference_number": payment_id}), 1)
-        charge = frappe.db.get_value(
-            "Donation", {"payment_id": payment_id}, ["name", "paid", "journal_entry"], as_dict=True
+    def _assert_booked_once_4699(self, payment_id):
+        """One entry, one closed bank line, and one payment row on the one donation, all linked."""
+        entries = self._live_journal_entries(payment_id)
+        self.assertEqual(len(entries), 1, "one Journal Entry")
+        lines = frappe.get_all(
+            "Bank Transaction", filters={"reference_number": payment_id}, fields=["name", "unallocated_amount"]
         )
-        self.assertEqual((charge.paid, charge.journal_entry), (1, booked[0]))
-        rows = self._payment_rows_4699(payment_id)
-        self.assertEqual([(r.parent, r.journal_entry) for r in rows], [(charge.name, booked[0])])
+        self.assertEqual([flt(line.unallocated_amount) for line in lines], [0.0], "one allocated bank line")
+        donations = frappe.get_all(
+            "Donation", filters={"payment_id": payment_id}, fields=["name", "paid", "journal_entry"]
+        )
+        self.assertEqual([(d.paid, d.journal_entry) for d in donations], [(1, entries[0])], "the Donation")
+        rows = frappe.get_all(
+            "Donation Payment", filters={"mollie_payment_id": payment_id}, fields=["parent", "journal_entry"]
+        )
+        self.assertEqual(
+            [(row.parent, row.journal_entry) for row in rows], [(donations[0].name, entries[0])], "payment row"
+        )
 
-        third = self._run_recurring_sweep(payment)
-        self.assertEqual((third["charges_already_booked"], third["charges_completed"]), (1, 0), third)
+    def test_4699_the_sweep_finishes_a_charge_whose_audit_row_hits_a_lock_error(self):
+        origin = self._setup_origin()
+        for code in (1205, 1213):
+            with self.subTest(code=code):
+                payment_id = f"tr_audit_sweep_{code}_{self.tag}"
+                payment = self._charge(payment_id, origin.name)
 
-    def test_4699_a_lock_timeout_on_the_audit_row_is_completed_by_the_next_sweep(self):
-        self._sweep_after_a_lock_error_on_the_audit_row(1205)
+                first = self._deliver_with_audit_row_fault_4699(code, self._run_recurring_sweep, payment)
+                second = self._run_recurring_sweep(payment)
 
-    def test_4699_a_deadlock_on_the_audit_row_is_completed_by_the_next_sweep(self):
-        self._sweep_after_a_lock_error_on_the_audit_row(1213)
+                self._assert_booked_once_4699(payment_id)
+                self.assertEqual((first["errors"], first["charges_booked"]), ([], 1), first)
+                self.assertEqual((second["errors"], second["charges_already_booked"]), ([], 1), second)
+                logged = frappe.get_all(
+                    "Error Log",
+                    filters={"method": self._AUDIT_ROW_LOST_4699, "error": ["like", f"%{payment_id}%"]},
+                    pluck="error",
+                )
+                self.assertEqual(len(logged), 1, "the lost audit row is reported once")
+                self.assertIn(self._live_journal_entries(payment_id)[0], logged[0])
+
+    def test_4699_a_webhook_whose_audit_row_hits_a_lock_error_is_complete_before_and_after_redelivery(self):
+        origin = self._setup_origin()
+        for code in (1205, 1213):
+            with self.subTest(code=code):
+                payment_id = f"tr_audit_hook_{code}_{self.tag}"
+                payment = self._charge(payment_id, origin.name)
+
+                result = self._deliver_with_audit_row_fault_4699(code, self._deliver, payment)
+                self.assertEqual(result["status"], "success", result)
+                self._assert_booked_once_4699(payment_id)
+
+                self.assertEqual(self._deliver(payment)["status"], "success")
+                self._assert_booked_once_4699(payment_id)
+
+    def test_4699_a_first_payment_whose_audit_row_hits_a_deadlock_is_complete(self):
+        origin = self._setup_origin()
+        first = self._charge(self.first_payment_id, origin.name)
+        first["sequenceType"] = first.sequence_type = "first"
+
+        result = self._deliver_with_audit_row_fault_4699(1213, self._deliver, first)
+
+        self.assertEqual(result["status"], "success", result)
+        self._assert_booked_once_4699(self.first_payment_id)
+
+    def test_4699_a_redelivery_keeps_the_journal_link_it_repairs(self):
+        """On a redelivery the bank line is already linked, so the booking itself commits nothing: the repaired
+        Donation.journal_entry is still pending when the audit row deadlocks."""
+        origin = self._setup_origin()
+        payment_id = f"tr_audit_relink_{self.tag}"
+        payment = self._charge(payment_id, origin.name)
+        self.assertEqual(self._deliver(payment)["status"], "success")
+        frappe.db.set_value("Donation", {"payment_id": payment_id}, "journal_entry", None)
+        frappe.db.commit()
+
+        self._deliver_with_audit_row_fault_4699(1213, self._deliver, payment)
+
+        self._assert_booked_once_4699(payment_id)
 
     # --- #2535: a draft Journal Entry must not claim the payment id forever ----------------
     # Probe shortcut, stated: the draft is produced by making ERPNext's own
