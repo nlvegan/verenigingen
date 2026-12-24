@@ -7,7 +7,7 @@ extracted from the Team DocType controller to maintain clean architecture.
 
 import frappe
 from frappe import _
-from frappe.utils import getdate
+from frappe.utils import cint, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 
@@ -476,6 +476,7 @@ class TeamValidationService(StatelessService):
         nor anything else, checked a per-row date range or is_active/status
         consistency, so this is what's left to port.
         """
+        stored_rows = self._stored_rows(team_doc, "team_members")
         for member in team_doc.team_members or []:
             # getdate(), not a raw `<`: Frappe Date fields are not reliably typed --
             # frappe.utils.today() (the idiomatic way to set one, used throughout this
@@ -487,10 +488,100 @@ class TeamValidationService(StatelessService):
             if member.to_date and member.from_date and getdate(member.to_date) < getdate(member.from_date):
                 frappe.throw(_("Row {0}: End date cannot be before start date").format(member.idx))
 
-            if not member.is_active and member.status == "Active":
-                member.status = "Inactive"
-            elif member.is_active and member.status != "Active":
-                member.is_active = 0
+            stored = stored_rows.get(member.name)
+            self._settle_active_flag_and_status(member, stored)
+            self._hint_active_after_end_date(member, stored)
+
+        return True
+
+    @staticmethod
+    def _stored_rows(team_doc, table):
+        """The rows of ``table`` as this team has them stored, by name. A new team has none."""
+        stored_team = team_doc.get_doc_before_save()
+        return {row.name: row for row in (stored_team.get(table) if stored_team else None) or []}
+
+    def _settle_active_flag_and_status(self, member, stored):
+        """Make ``is_active`` and ``status`` agree; permission checks read both (#4812).
+
+        The field that was changed decides. Without exactly one changed field (a new row, both
+        changed, or a contradiction that was already stored) the row is inactive: becoming
+        active gives access, so only a clear change may do that.
+        """
+        if bool(cint(member.is_active)) == (member.status == "Active"):
+            return
+
+        active = False
+        if stored:
+            flag_changed = cint(member.is_active) != cint(stored.is_active)
+            status_changed = (member.status or "") != (stored.status or "")
+            if flag_changed != status_changed:
+                active = bool(cint(member.is_active)) if flag_changed else member.status == "Active"
+
+        if active and self._suspended_since_loaded(member, stored):
+            active = False
+            frappe.msgprint(
+                _(
+                    "Row {0}: this team membership was suspended after you opened the team, so it stays "
+                    "inactive. Reload the team to see the current data."
+                ).format(member.idx)
+            )
+
+        member.is_active = int(active)
+        if active:
+            member.status = "Active"
+        elif member.status == "Active":
+            member.status = "Inactive"
+
+    @staticmethod
+    def _suspended_since_loaded(member, stored):
+        """Whether the row was suspended after this copy of the team was read.
+
+        A suspension writes the row directly and leaves Team.modified alone, so a form that was
+        already open can still be saved. Compared with the suspended row, the values of that form
+        look like changes. The note that a suspension adds is then missing from it.
+        """
+        from verenigingen.services.termination.termination_integration import SUSPENSION_TEAM_MARKER
+
+        return (stored.notes or "").count(SUSPENSION_TEAM_MARKER) > (member.notes or "").count(
+            SUSPENSION_TEAM_MARKER
+        )
+
+    @staticmethod
+    def _hint_active_after_end_date(member, stored):
+        """Say so once when this save makes a row active although its end date has passed."""
+        if not member.is_active or not member.to_date or getdate(member.to_date) >= getdate(today()):
+            return
+        already_so = stored and stored.is_active and stored.to_date
+        if already_so and getdate(stored.to_date) == getdate(member.to_date):
+            return
+        frappe.msgprint(
+            _("Row {0}: this team member is active, but the end date {1} has passed.").format(
+                member.idx, frappe.format(member.to_date, "Date")
+            )
+        )
+
+    def validate_responsibility_assignments(self, team_doc):
+        """A responsibility can only be assigned to a member row of this team (#4812).
+
+        Only new and changed assignments are checked: one that was wrong before this check
+        existed must not block saving the team.
+        """
+        own_rows = {member.name for member in team_doc.team_members or []}
+        stored_rows = self._stored_rows(team_doc, "key_responsibilities")
+        refused = []
+        for row in team_doc.key_responsibilities or []:
+            stored = stored_rows.get(row.name)
+            unchanged = stored and stored.assigned_to == row.assigned_to
+            if row.assigned_to and row.assigned_to not in own_rows and not unchanged:
+                refused.append(str(row.idx))
+
+        if refused:
+            frappe.throw(
+                _(
+                    "Responsibilities, row {0}: the assigned person is not a member of this team. "
+                    "Choose a member of this team or leave the field empty."
+                ).format(", ".join(refused))
+            )
 
         return True
 
