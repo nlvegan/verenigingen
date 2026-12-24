@@ -195,6 +195,7 @@ class TestDashboardWait4824(_DashboardAnswersMixin4797, _MollieFetchFailureMixin
     """The page of ``get_dashboard_data``; ``FinancialDashboard()`` itself keeps the usual limits."""
 
     # In the order in which the page needs them, with the parts that cannot be shown from there on.
+    # After these the summary asks three times for chargebacks, which the page does not show.
     ORDER = (
         ("balances", {"balances"}),
         ("settlements", {"recent_settlements"}),
@@ -273,6 +274,26 @@ class TestDashboardWait4824(_DashboardAnswersMixin4797, _MollieFetchFailureMixin
         pause.assert_not_called()
         self.assertFalse(data["mollie_unreachable"], "Mollie did answer")
 
+    def test_the_page_does_not_wait_as_long_as_a_retry_after_header_says(self):
+        """urllib3 deals with the header of a 429 or 503; on any other answer the client itself waits."""
+        pauses = "verenigingen.verenigingen_payments.core.http_client.time.sleep"
+        for limited, waits in ((True, []), (False, [3600])):
+            for status in (200, 403):
+                client = ResilientHTTPClient("https://api.mollie.com/v2/")
+                if limited:
+                    client.limit_waiting((1, 1))
+                response = requests.Response()
+                response.status_code = status
+                response.headers["Retry-After"] = "3600"
+                with self.subTest(limited=limited, status=status), patch.object(
+                    client.session, "request", return_value=response
+                ), patch(pauses) as pause:
+                    try:
+                        client.get("balances")
+                    except requests.HTTPError:
+                        self.assertEqual(status, 403)
+                    self.assertEqual([call.args[0] for call in pause.call_args_list], waits)
+
     def test_the_retry_policy_of_the_client_does_not_retry_either(self):
         # requests raises its own errors; the policy retries the built-in ones, such as a reset connection.
         client = ResilientHTTPClient("https://api.mollie.com/v2/")
@@ -295,6 +316,8 @@ class TestDashboardWait4824(_DashboardAnswersMixin4797, _MollieFetchFailureMixin
                     self.assertEqual(set(data["errors"]), missing)
                     self.assertEqual(len(set(data["errors"].values())), 1, "one outage, one reason")
                     self.assertTrue(data["mollie_unreachable"])
+                    for part in missing & {"balances", "revenue_metrics", "reconciliation_status"}:
+                        self.assertEqual(set(data[part].values()), {None}, part)
                     for part in ("balances", "recent_settlements"):
                         if part not in missing:
                             self.assertEqual(data[part], complete[part], "fetched before the outage")

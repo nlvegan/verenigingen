@@ -89,7 +89,7 @@ class ResilientHTTPClient:
         }
 
     def limit_waiting(self, timeout):
-        """From now on: this time limit and no retries (#4824).
+        """From now on: this time limit, no retries, and no pause for a Retry-After header (#4824).
 
         For a page that somebody waits for. ``timeout`` is what ``requests`` takes: seconds, or
         (seconds to connect, seconds to answer).
@@ -270,8 +270,8 @@ class ResilientHTTPClient:
             except ValueError:
                 pass
 
-        # Check for retry-after header
-        if "Retry-After" in headers:
+        # Check for retry-after header; not after limit_waiting(), where somebody waits for the page
+        if "Retry-After" in headers and self.max_retries:
             try:
                 retry_after = int(headers["Retry-After"])
                 time.sleep(retry_after)
