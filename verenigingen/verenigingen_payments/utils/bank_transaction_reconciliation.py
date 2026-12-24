@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTABLE_INVOICE_STATUSES,
+    PAIN002_STATUS_MEANINGS,
     batch_submitted_sql_condition,
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
@@ -3320,17 +3321,6 @@ def parse_pain002_file(file_content, strict=False):
     """
     import xml.etree.ElementTree as ET
 
-    # ISO 20022 transaction-status codes -> internal vocabulary.
-    status_map = {
-        "RJCT": "Rejected",
-        "ACCP": "Accepted",
-        "ACSP": "Accepted",
-        "ACSC": "Accepted",
-        "ACWC": "Accepted",
-        "PDNG": "Pending",
-        "RCVD": "Pending",
-    }
-
     def localname(tag):
         # Strip the namespace prefix ({urn:...}TxSts -> TxSts) so the parser is
         # namespace-version agnostic (pain.002.001.03 / .10 / etc.).
@@ -3378,7 +3368,7 @@ def parse_pain002_file(file_content, strict=False):
         return_data.append(
             {
                 "end_to_end_id": find_descendant_text(element, "OrgnlEndToEndId") or "",
-                "status": status_map.get((raw_status or "").upper(), "Pending"),
+                "status": PAIN002_STATUS_MEANINGS.get((raw_status or "").upper(), "Pending"),
                 "raw_status": raw_status,
                 "reason_code": find_reason_code(element) or "",
                 "reason_text": find_descendant_text(element, "AddtlInf") or "",

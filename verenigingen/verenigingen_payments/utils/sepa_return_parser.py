@@ -32,6 +32,7 @@ from verenigingen.utils.secure_xml import (
     XMLSecurityError,
     parse_xml_safely,
 )
+from verenigingen.verenigingen_payments.utils.sepa_constants import PAIN002_STATUS_MEANINGS
 from verenigingen.verenigingen_payments.utils.shared.xml_helpers import extract_xml_namespace
 
 # SEPA pain.002 namespaces (multiple versions supported)
@@ -104,11 +105,11 @@ class SEPAReturnItem:
 
     def is_pending(self) -> bool:
         """Check if this transaction is pending."""
-        return self.status == "PDNG"
+        return PAIN002_STATUS_MEANINGS.get(self.status) == "Pending"
 
     def is_accepted(self) -> bool:
         """Check if this transaction was accepted."""
-        return self.status in ("ACCP", "ACSC", "ACSP", "ACTC")
+        return self.status == "ACTC" or PAIN002_STATUS_MEANINGS.get(self.status) == "Accepted"
 
     def to_dict(self) -> Dict:
         """Convert to dictionary for API responses."""
@@ -128,6 +129,7 @@ class SEPAReturnItem:
             "mandate_id": self.mandate_id,
             "is_rejected": self.is_rejected(),
             "is_accepted": self.is_accepted(),
+            "is_pending": self.is_pending(),
         }
 
 
@@ -253,7 +255,7 @@ class SEPAReturnParser:
         try:
             # Get status
             status_elem = tx_element.find(f"{self.ns_prefix}:TxSts", ns)
-            status = status_elem.text if status_elem is not None else "UNKN"
+            status = ((status_elem.text if status_elem is not None else "") or "").strip().upper() or "UNKN"
 
             # Get original IDs (OrgnlPmtInfId / OrgnlMsgId are provided by the
             # caller from the parent containers; only the transaction-scoped ids

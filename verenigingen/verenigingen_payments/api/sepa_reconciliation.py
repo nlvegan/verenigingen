@@ -942,10 +942,29 @@ Action Required: Investigate source of excess payment
 # ========================
 
 
+def _return_outcome(item, result):
+    """Which of the texts in _return_file_message fits this line of the file."""
+    outcome = result.get("status")
+    if outcome == "not_found" and "end_to_end_id" in item:
+        # A bank status report also lists the debits that did not come back.
+        for name in ("accepted", "pending", "rejected"):
+            if item.get(f"is_{name}"):
+                return name
+        return "unknown"
+    if outcome == "not_found" and result.get("already_returned"):
+        return "already_returned"
+    if result.get("batches_to_mark"):
+        # Marking the batch is certainly right only when no other debit fits.
+        certain = outcome == "not_reversed" and not result.get("already_returned")
+        return "batch_open" if certain else "batch_or_other_debit"
+    return outcome
+
+
 def _return_file_message(return_items, results):
     """Plain text for staff: what was reversed, and what still needs work and where (#4789).
 
-    It contains text from the file, so a page must escape it.
+    Staff act on it, so each advice must be right when it is followed literally. It contains text
+    from the file, so a page must escape it.
     """
     if not results:
         return _("The file contains no returns. Nothing was changed.")
@@ -956,22 +975,17 @@ def _return_file_message(return_items, results):
             place, reference = _("line {0}").format(item["line"]), item.get("member_reference")
         else:  # an XML file has no useful line numbers
             place, reference = _("transaction {0}").format(position), item.get("end_to_end_id")
-        outcome = result.get("status")
-        if outcome == "not_found":
-            # A bank status report also lists the debits that did not come back.
-            if item.get("is_accepted"):
-                outcome = "accepted"
-            elif item.get("status") == "PDNG":
-                outcome = "pending"
-            elif result.get("already_returned"):
-                outcome = "already_returned"
-        places.setdefault(outcome, []).append(f"{place} ({reference})" if reference else place)
+        if reference:
+            place += f" ({str(reference)[:60]})"
+        place = ", ".join([place, *(result.get("batches_to_mark") or [])])
+        places.setdefault(_return_outcome(item, result), []).append(place)
 
     def count(*outcomes):
         return sum(len(places.get(outcome, [])) for outcome in outcomes)
 
-    returns = len(results) - count("accepted", "pending")
-    done, not_found, stopped = count("processed"), count("not_found", "already_returned"), count("error")
+    returns = len(results) - count("accepted", "pending", "unknown")
+    done, not_found = count("processed"), count("not_found", "already_returned", "rejected")
+    stopped = count("error")
     refused = returns - done - not_found - stopped
     texts = [
         _("Returns in the file: {0}. Reversed: {1}. Refused: {2}. Not found: {3}.").format(
@@ -983,38 +997,69 @@ def _return_file_message(return_items, results):
     if done:
         texts.append(_("The reversed returns are done. Do not upload the whole file again."))
 
-    # What staff must do differs per outcome. "Not reversed" can also be a return that was processed before.
     advice = {
+        "batch_open": _(
+            "Refused, because the batch is not marked as processed yet: {0}. When the bank has collected the "
+            "batch, mark the batch as processed first, and then upload these lines again. Do not skip the "
+            "second step: without it the invoice stays paid."
+        ),
+        "batch_or_other_debit": _(
+            "Refused, because a batch with a debit of the same amount is not marked as processed yet, and "
+            "another debit fits too: {0}. Look at the bank which debit came back. If it is the debit in that "
+            "batch, mark the batch as processed and then upload the line again. If it is another debit, "
+            "reverse the payment of that debit by hand, unless that was done before."
+        ),
         "not_reversed": _(
-            "Refused, because the invoice has no direct debit payment that can be reversed: {0}. Nothing was "
-            "changed. Check the invoice first: the return may have been processed before. See Error Log "
-            "'SEPA Return Not Reversed'."
+            "Refused, because the invoice has no direct debit payment to reverse: {0}. If the invoice is "
+            "open, there is nothing left to reverse. If it was paid in another way, look at the bank which "
+            "debit came back, and reverse the payment of that debit by hand."
         ),
         "ambiguous": _(
-            "Refused, because it is not certain which payment came back: {0}. Nothing was changed. Check if the "
-            "return was processed before; if not, choose the payment and reverse it by hand. See Error Log "
-            "'SEPA Return Ambiguous'."
+            "Refused, because it is not certain which payment came back: {0}. Look at the bank which debit "
+            "it is, and reverse the payment of that debit by hand, unless that was done before."
         ),
         "not_found": _(
-            "Not found, because no collected direct debit matches: {0}. Nothing was changed. Check if the "
-            "return was processed before; if not, reverse it by hand. See Error Log 'SEPA Return Not Matched'."
+            "Not found, because no collected direct debit matches: {0}. Check the member number and the "
+            "amount. If one of them is wrong, correct it and upload only these lines, with the header line. "
+            "If both are right, reverse the payment by hand, unless that was done before."
         ),
         "already_returned": _(
-            "Not found, but a debit of the same amount is already marked as returned: {0}. Nothing was "
-            "changed. If it is the same return, it is done: do not reverse it again."
+            "Not found, but a debit of the same amount is already marked as returned: {0}. If it is the same "
+            "return, do not reverse it again; only check that the comment and the task for the follow-up are "
+            "on the member. If it is a different return, for example of the next month, reverse the payment "
+            "by hand."
+        ),
+        "rejected": _(
+            "Rejected by the bank, but not reversed. An XML file reverses nothing in this app: {0}. Upload "
+            "these returns here in a CSV file with the columns Member_ID, Amount, Return_Reason and "
+            "Return_Code, or reverse the payment by hand, unless that was done before."
+        ),
+        "unknown": _(
+            "The bank gave a status that is not a rejection that this app knows: {0}. Look at the bank what "
+            "happened, and do not reverse anything before that."
         ),
         "error": _(
-            "Stopped with an error: {0}. The payment may already be reversed, so check it before you do "
-            "anything. See Error Log 'SEPA Return Processing Failed'."
+            "Stopped with an error at {0}. The other lines were handled. The payment may already be reversed, "
+            "so look at the invoice first. If the invoice is open, do not reverse it again, but check that "
+            "the comment and the task for the follow-up are on the member. If it is still paid, reverse the "
+            "payment by hand."
         ),
     }
-    texts += [
-        text.format(", ".join(places[outcome])) for outcome, text in advice.items() if outcome in places
-    ]
+    shown = 20
+    for outcome, text in advice.items():
+        if outcome in places:
+            listed = ", ".join(places[outcome][:shown])
+            if len(places[outcome]) > shown:
+                listed += " " + _("and {0} more").format(len(places[outcome]) - shown)
+            texts.append(text.format(listed))
     if "accepted" in places:
         texts.append(_("Accepted by the bank, nothing to do: {0}.").format(count("accepted")))
     if "pending" in places:
         texts.append(_("The bank has not decided yet, nothing to do now: {0}.").format(count("pending")))
+    if any(outcome in places for outcome in advice) or any(
+        result.get("dunning_failed") or result.get("row_update_failed") for result in results
+    ):
+        texts.append(_("The Error Log has the details of every line: ask a system manager."))
     return " ".join(texts)
 
 
@@ -1023,6 +1068,7 @@ def _return_file_message(return_items, results):
 @frappe.whitelist()
 def process_sepa_return_file(file_content, file_type="csv"):
     """Process SEPA return file with failure details"""
+    processed_returns = []
     try:
         if file_type.lower() == "csv":
             return_items = parse_sepa_return_csv(file_content)
@@ -1031,10 +1077,10 @@ def process_sepa_return_file(file_content, file_type="csv"):
         else:
             return {"success": False, "error": "Unsupported file type"}
 
-        processed_returns = []
-
         for return_item in return_items:
             result = process_individual_return(return_item)
+            if return_item.get("line"):
+                result["line"] = return_item["line"]
             processed_returns.append(result)
 
         status_counts = {}
@@ -1098,6 +1144,22 @@ def process_sepa_return_file(file_content, file_type="csv"):
             title="SEPA Return File Processing Failed",
             message=f"SEPA return file ({file_type}) could not be processed: {e}\n\n{frappe.get_traceback()}",
         )
+        if processed_returns:
+            # The returns were handled and only the answer failed, for example on a wrong translation.
+            # Never an "error": staff would think that nothing was reversed (#4789). Not translated.
+            statuses = [result.get("status") for result in processed_returns]
+            done = statuses.count("processed")
+            return {
+                "success": False,
+                "message": (
+                    f"Lines in the file: {len(return_items)}. Reversed: {done}. "
+                    f"Not reversed: {len(return_items) - done}. The full message could not be made. "
+                    "Do not upload the whole file again. Ask a system manager to look at the Error Log."
+                ),
+                "processed_returns": processed_returns,
+                "total_processed": len(processed_returns),
+                "status_counts": {status: statuses.count(status) for status in set(statuses)},
+            }
         return {"success": False, "error": str(e)}
 
 
@@ -1175,6 +1237,7 @@ def process_individual_return(return_item):
         # Find the member and related invoice
         member = None
         invoice = None
+        invoice_name = reversed_payment_entry = None
 
         # Try to find member by reference
         if return_item.get("member_reference"):
@@ -1244,6 +1307,7 @@ def process_individual_return(return_item):
                 "member_reference": return_item.get("member_reference"),
                 "status": "ambiguous",
                 "action": f"{choice.candidates} invoice(s) of this amount; manual reversal required.{judge}",
+                "batches_to_mark": _batches_to_mark_first(choice.candidate_names, return_item["amount"]),
             }
 
         if invoice:
@@ -1285,6 +1349,8 @@ def process_individual_return(return_item):
                     "invoice": invoice_name,
                     "status": "not_reversed",
                     "action": "Matched invoice has no submitted SEPA Direct Debit payment to reverse",
+                    "already_returned": debit.already_returned,
+                    "batches_to_mark": _batches_to_mark_first([invoice_name], return_item["amount"]),
                 }
 
             # #4005: the batch row, the mandate usage and the batch status still say
@@ -1344,11 +1410,12 @@ def process_individual_return(return_item):
                     code = return_item.get("return_code")
                 amount = "not given" if return_item.get("amount") is None else return_item["amount"]
                 status = return_item.get("status")
-                pending = status == "PDNG"
+                pending = return_item.get("is_pending")
+                unknown = "end_to_end_id" in return_item and not return_item.get("is_rejected")
                 frappe.log_error(
                     title="SEPA Return Not Matched",
                     message=(
-                        f"SEPA {'transaction' if pending else 'return'} for {reference} (amount {amount}, "
+                        f"SEPA {'transaction' if pending or unknown else 'return'} for {reference} (amount {amount}, "
                         f"{f'status {status}, ' if status else ''}return code {code}) "
                         "matches no collected direct debit"
                         + (
@@ -1359,6 +1426,8 @@ def process_individual_return(return_item):
                         + (
                             ". The bank has not decided yet; nothing to reverse."
                             if pending
+                            else ". This status is not a rejection that the app knows. Look at the bank."
+                            if unknown
                             else ". Nothing was reversed; place this return by hand."
                         )
                     ),
@@ -1403,16 +1472,49 @@ def process_individual_return(return_item):
         # process_sepa_return_file reported {"success": True} (#576). Keyword args, not
         # positional: log_error's signature is (title, message), and the positional form
         # puts the message in the 140-char `method` column and loses the title.
+        if reversed_payment_entry:
+            state = (
+                f"was reversed (Payment Entry {reversed_payment_entry} was cancelled), but the steps after "
+                "that were not finished"
+            )
+        elif invoice_name:
+            state = f"may be reversed or not; look at the payments of invoice {invoice_name}"
+        else:
+            state = "was NOT reversed"
         frappe.log_error(
             title="SEPA Return Processing Failed",
             message=(
                 f"SEPA return for member reference {return_item.get('member_reference')} "
                 f"(amount {return_item.get('amount')}, return code "
-                f"{return_item.get('return_code')}) was NOT reversed: {e}\n\n"
+                f"{return_item.get('return_code')}) {state}: {e}\n\n"
                 f"{frappe.get_traceback()}"
             ),
         )
         return {"member_reference": return_item.get("member_reference"), "status": "error", "error": str(e)}
+
+
+def _batches_to_mark_first(invoices, amount) -> list:
+    """Batches that asked the bank for this amount of these invoices, and that staff can still mark as
+    processed. Until then there is no payment that a return can reverse."""
+    rows = frappe.get_all(
+        "Direct Debit Batch Invoice",
+        filters={"invoice": ["in", list(invoices)], "status": "Pending", "docstatus": 1},
+        fields=["parent", "amount"],
+        parent_doctype="Direct Debit Batch",
+    )
+    names = {row.parent for row in rows if flt(row.amount, 2) == flt(amount, 2)}
+    if not names:
+        return []
+    return frappe.get_all(
+        "Direct Debit Batch",
+        filters={
+            "name": ["in", list(names)],
+            "sepa_file_generated": 1,
+            "status": ["!=", "Rolled Back"],
+        },
+        order_by="name asc",
+        pluck="name",
+    )
 
 
 class ReturnedDebit(NamedTuple):

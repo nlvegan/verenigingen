@@ -131,6 +131,18 @@ def row_returned_by_bank(status, result_code) -> bool:
     return status == "Failed" and result_code == ROW_RETURNED_CODE
 
 
+# What the transaction status in a bank status report (pain.002) means. Another code is not known.
+PAIN002_STATUS_MEANINGS = {
+    "RJCT": "Rejected",
+    "ACCP": "Accepted",
+    "ACSP": "Accepted",
+    "ACSC": "Accepted",
+    "ACWC": "Accepted",
+    "PDNG": "Pending",
+    "RCVD": "Pending",
+}
+
+
 def keep_batch_advice(batches) -> str:
     """What to do with batches whose file asks the bank for an invoice (#4741).
 
