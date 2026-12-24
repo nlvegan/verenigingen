@@ -30,11 +30,21 @@ from verenigingen.verenigingen_payments.clients.bulk_transaction_importer import
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
 from verenigingen.verenigingen_payments.core.http_client import ResilientHTTPClient
 from verenigingen.verenigingen_payments.core.mollie_base_client import IncompleteListError
-from verenigingen.verenigingen_payments.utils import bank_transaction_status as bts
+from verenigingen.verenigingen_payments.utils import (
+    bank_transaction_reconciliation as btr,
+    bank_transaction_status as bts,
+)
 
 # Mock justified: the outgoing staff mail.
 _ALERT_4776 = (
     "verenigingen.verenigingen_payments.utils.payment_alert_service.PaymentAlertService.send_reconciliation_alert"
+)
+# Refused by http.client, by requests, and by the latin-1 encoding of a header value.
+_UNSENDABLE_TOKENS_4776 = (
+    "access_secret4776\n",
+    "access_\nsecret4776",
+    "access_secret4776\u20ac",
+    "access_secret4776\u200b",
 )
 _NEXT = "https://api.mollie.com/v2/settlements?from=stl_page2&limit=250"
 
@@ -84,6 +94,8 @@ class TestBulkImportFetchFailure4776(_MollieFetchFailureMixin4776, _BulkImporter
             "500": _status_4776(500),
             "200 that is not JSON": lambda request: (200, "<html>maintenance</html>"),
             "200 without a list": lambda request: (200, {}),
+            "200 null": lambda request: (200, None),
+            "200 with a null collection": lambda request: (200, {"_embedded": None}),
             "page 2: 500": _two_pages_4776(page, _status_4776(500)),
             "page 2: not JSON": _two_pages_4776(page, lambda request: (200, "<html>maintenance</html>")),
             "page 2: JSON without a list": _two_pages_4776(page, lambda request: (200, {"id": "stl_x"})),
@@ -116,6 +128,7 @@ class TestBulkImportFetchFailure4776(_MollieFetchFailureMixin4776, _BulkImporter
                 self.assertEqual(result["status"], "completed_with_errors")
                 self.assertEqual(len(result["errors"]), 1, result["errors"])
                 self.assertIn("Settlement data import failed", result["errors"][0])
+                self.assertNotIn("NoneType", result["errors"][0])
                 self.assertEqual(record.import_status, "Completed With Errors")
                 self.assertIn("Settlement data import failed", record.error_log)
                 # Nothing of a partial list is booked: the next run reads the whole list again.
@@ -186,7 +199,7 @@ class TestSettlementsClientFetchFailure4776(_MollieFetchFailureMixin4776, Enhanc
     def test_a_token_that_cannot_be_sent_is_not_in_the_error(self):
         self.expectErrorLog("Mollie")
         # Port 9 on loopback: the header is refused before anything is sent.
-        for token in ("access_secret4776\n", "access_\nsecret4776"):
+        for token in _UNSENDABLE_TOKENS_4776:
             with self.subTest(token=token), patch.object(
                 SettlementsClient, "BASE_URL", "http://127.0.0.1:9/v2/"
             ), patch("verenigingen.verenigingen_payments.core.resilience.retry_policy.time.sleep"):
@@ -371,17 +384,42 @@ class TestReconciliationFetchFailure4776(_MollieFetchFailureMixin4776, NoWorkerD
                 self.assertEqual(self._posted_4776(), everything, "booked once")
                 alert.assert_not_called()
 
+    def test_a_refused_token_is_not_logged_with_the_local_variables(self):
+        """With developer_mode the reconciliation's Error Log rows hold the locals of every frame."""
+        self.expectErrorLog("Mollie", "mollie")
+        deposit = self._make_bank_transaction(deposit=27.5, date=today())
+        match = {"type": "mollie_settlement", "reference": self.settlement_id_4776, "settlement_data": {}}
+        for token in _UNSENDABLE_TOKENS_4776:
+            # Port 9 on loopback: the header is refused before anything is sent.
+            with self.subTest(token=ascii(token)), patch.dict(
+                frappe.local.conf, {"developer_mode": 1}
+            ), patch.object(SettlementsClient, "BASE_URL", "http://127.0.0.1:9/v2/"), patch.object(
+                btr, "SettlementsClient", side_effect=lambda token=token: SettlementsClient(api_key=token)
+            ):
+                rows_before = frappe.db.count("Error Log")
+                self.assertFalse(self.mgr.create_reconciliation(self._txn_dict(deposit), match))
+                self.assertGreater(frappe.db.count("Error Log"), rows_before, "premise: it was logged")
+                self.assertTrue(
+                    frappe.db.exists("Error Log", {"error": ["like", "%Traceback with variables%"]}),
+                    "premise: a row with local variables",
+                )
+                self.assertEqual(frappe.db.count("Error Log", {"error": ["like", "%secret4776%"]}), 0)
+
     def test_a_lasting_outage_ends_with_a_true_account_of_what_is_booked(self):
-        with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts, patch(
+            _ALERT_4776
+        ) as alert:
             settlement, payments, _invoices, deposit = self._two_payment_settlement_4776(accounts)
             self._pool_run_answered_4776(accounts, settlement, payments)
             for _run in range(3):
                 self.assertNotEqual(
                     frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.FAILED
                 )
+                alert.assert_not_called()
                 self._pool_run_answered_4776(accounts, settlement, _status_4776(500))
             self.assertEqual(frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.FAILED)
             self.assertEqual(self._posted_4776(), ([30.0], []))
+            self._pool_run_answered_4776(accounts, settlement, _status_4776(500))
 
             last = self._comments_4776(deposit)[-1]
             entry = frappe.db.get_value(
@@ -391,6 +429,13 @@ class TestReconciliationFetchFailure4776(_MollieFetchFailureMixin4776, NoWorkerD
                 self.assertIn(text, last)
             self.assertIn("left at least one payment of the settlement open", last)
             self.assertNotIn("re-queue", last)
+
+            alert.assert_called_once()
+            sent = alert.call_args.kwargs
+            self.assertEqual(sent["transaction_id"], deposit)
+            for text in (entry, "500 Server Error", "at least one payment of the settlement open"):
+                self.assertIn(text, sent["details"])
+            self.assertNotIn("re-queue", sent["details"])
 
     def test_an_earlier_outage_does_not_excuse_a_later_failure_after_booking(self):
         """The same manager: the payments cannot be read, then they can, the second payment is
