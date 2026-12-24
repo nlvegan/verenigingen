@@ -20,6 +20,7 @@ from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     unambiguous_active_mandate,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
     ROW_NOT_IN_FILE_CODE,
     batch_status_locks_invoices,
     non_locking_batch_sql_condition,
@@ -50,7 +51,7 @@ def open_for_batching_filters():
     #1218 (SEPA Direct Debit is EUR-only); the "not already in an open batch" half lives
     in `get_open_batch_invoice_names`.
     """
-    return {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1, "currency": "EUR"}
+    return {"status": ["in", COLLECTABLE_INVOICE_STATUSES], "docstatus": 1, "currency": "EUR"}
 
 
 def open_for_batching_or_filters():
@@ -854,7 +855,7 @@ def create_sepa_batch_validated(**params):
                 invoice_validation_errors.append(f"Invoice not submitted: {invoice['invoice']}")
                 continue
 
-            if invoice_doc.status not in ["Unpaid", "Overdue"]:
+            if invoice_doc.status not in COLLECTABLE_INVOICE_STATUSES:
                 invoice_validation_errors.append(
                     f"Invoice not unpaid: {invoice['invoice']} (status: {invoice_doc.status})"
                 )

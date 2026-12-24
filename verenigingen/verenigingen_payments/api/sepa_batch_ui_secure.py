@@ -48,7 +48,10 @@ from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     log_ambiguous_mandate_refusal,
     unambiguous_active_mandate,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import batch_status_locks_invoices
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
+    batch_status_locks_invoices,
+)
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
@@ -81,7 +84,7 @@ def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | Non
         details={"date_range": date_range, "membership_type": membership_type, "limit": limit},
     )
 
-    filters = {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1}
+    filters = {"status": ["in", COLLECTABLE_INVOICE_STATUSES], "docstatus": 1}
 
     # SEPA Direct Debit is EUR-only (#1218) -- the same rule
     # `create_sepa_batch_validated` already enforces per-invoice. Kept identical
@@ -711,7 +714,7 @@ def create_sepa_batch_validated_secure(**params):
                 invoice_validation_errors.append(f"Invoice not submitted: {invoice['invoice']}")
                 continue
 
-            if invoice_doc.status not in ["Unpaid", "Overdue"]:
+            if invoice_doc.status not in COLLECTABLE_INVOICE_STATUSES:
                 invoice_validation_errors.append(
                     f"Invoice not unpaid: {invoice['invoice']} (status: {invoice_doc.status})"
                 )

@@ -459,6 +459,13 @@ class BatchProcessingService:
                     for error in validation_result["errors"]:
                         validation_errors.append(f"Invoice {invoice_name}: {error}")
                         error_invoice_names.append(invoice_name)
+                elif self._row_exceeds_remainder(batch_doc, invoice_item, invoice_data):
+                    validation_errors.append(
+                        f"Invoice {invoice_name}: the row collects {flt(invoice_item.amount):.2f}, but the "
+                        f"invoice is partly paid and only {flt(invoice_data['outstanding_amount']):.2f} is "
+                        "still owed. Change the amount of the row"
+                    )
+                    error_invoice_names.append(invoice_name)
                 else:
                     valid_count += 1
 
@@ -542,6 +549,22 @@ class BatchProcessingService:
                 },
             )
             raise
+
+    @staticmethod
+    def _row_exceeds_remainder(batch_doc, row, invoice_data) -> bool:
+        """True for a row that would debit a partly paid invoice for more than is still owed (#4741).
+
+        The row keeps the amount of the day it was made, so a payment that came in while the batch was a
+        draft would be debited again. Once a file exists it may already be at the bank: the batch is then
+        accepted, and the difference is reported when it is marked as paid (#4718).
+        """
+        outstanding = flt(invoice_data["outstanding_amount"], 2)
+        partly_paid = outstanding < flt(invoice_data["grand_total"], 2)
+        return (
+            partly_paid
+            and flt(row.amount, 2) > outstanding
+            and not getattr(batch_doc, "sepa_file_generated", 0)
+        )
 
     def _create_payment_entry_for_invoice(
         self, invoice, payment_type: str, mode_of_payment: str, reference_no: str, reference_date

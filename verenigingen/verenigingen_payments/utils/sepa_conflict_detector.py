@@ -20,6 +20,7 @@ from verenigingen.utils.error_handling import SEPAError, ValidationError, handle
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
     batch_is_submitted,
     non_locking_batch_sql_condition,
 )
@@ -701,7 +702,7 @@ class SEPAConflictDetector:
                     )
 
                 # Check invoice status
-                if db_invoice.status not in ["Unpaid", "Overdue"]:
+                if db_invoice.status not in COLLECTABLE_INVOICE_STATUSES:
                     conflicts.append(
                         ConflictResult(
                             severity=ConflictSeverity.CRITICAL,

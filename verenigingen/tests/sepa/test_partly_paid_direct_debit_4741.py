@@ -6,25 +6,48 @@ again. Every partly paid state here comes from a real submitted Payment Entry.
 
 from decimal import Decimal
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import frappe
 from frappe.utils import add_days, flt, getdate, today
 
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
+from verenigingen.tests.payment.sepa_batch_loader_test_helpers import free_batch_date_for_create
 from verenigingen.tests.payment.test_batch_one_row_per_invoice import TwoActiveMembershipsFixture
 from verenigingen.tests.support.batcher_commit_release import ReleasesWhatTheBatcherCommitted
-from verenigingen.verenigingen_payments.api import dd_batch_optimizer
+from verenigingen.tests.support.sepa_test_configuration import (
+    apply_sepa_test_configuration,
+    sepa_test_field_values,
+)
+from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui, sepa_batch_ui_secure
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
 )
 from verenigingen.verenigingen_payments.services.batch_processing_service import BatchProcessingService
 from verenigingen.verenigingen_payments.services.payment import payment_entry_service
 from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
+from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
+from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import mark_payment_successful
+from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+from verenigingen.verenigingen_payments.utils.sepa_conflict_detector import SEPAConflictDetector
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_race_condition_manager import SEPABatchRaceConditionManager
+
+XML_GENERATION_4741 = (
+    "verenigingen.verenigingen_payments.services.sepa_xml_generation_service."
+    "sepa_xml_service.generate_sepa_xml_for_batch"
+)
+PAIN008 = "{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}"
 
 
 class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFixture):
     """A batchable member with one invoice of 25.00, of which any part can be paid by bank transfer."""
 
     def setUp(self):
+        # The batcher commits, so its fixture's jobs would reach a live worker and race the teardown.
+        queue = patch("frappe.enqueue")
+        queue.start()
+        self.addCleanup(queue.stop)
         super().setUp()
         self.expectErrorLog("Fiscal Year Auto-Creation Error")
 
@@ -273,3 +296,224 @@ class TestMarkedAsPaidReportsADifference4718(PartlyPaidBase4741):
         self.assertEqual(
             reports, {"screen": [], "batch_log": [], "error_log": [], "row": "Error: probe"}
         )
+
+
+class TestPartlyPaidIsAccepted4741(PartlyPaidBase4741):
+    """#4741: a "Partly Paid" invoice goes through every step before the bank, for 15.00 only."""
+
+    def setUp(self):
+        super().setUp()
+        self.chain = self._chain_4741("PartlyPaid", paid=10)
+        self.name = self.chain["invoice"].name
+        self.assertEqual(self._invoice_state_4741(self.chain), ("Partly Paid", 15.0))
+
+    def test_monthly_job(self):
+        batch = self._monthly_batch_4741()
+        self._assert_row_and_usage_4741(batch.name, self.chain, 15.0)
+
+    def test_optimizer(self):
+        (batch_name,) = self._optimizer_batches_4741()
+        self._assert_row_and_usage_4741(batch_name, self.chain, 15.0)
+
+    def test_the_form_picker_and_its_secure_twin(self):
+        for load in (sepa_batch_ui.load_unpaid_invoices, sepa_batch_ui_secure.load_unpaid_invoices_secure):
+            with self.subTest(load=load.__name__):
+                rows = load(date_range="all", membership_type=self._membership_type(self.chain))
+                self.assertEqual([(r["invoice"], flt(r["amount"], 2)) for r in rows], [(self.name, 15.0)])
+        info = sepa_batch_ui.get_invoice_mandate_info(self.name)
+        self.assertEqual(info["mandate_reference"], self.chain["mandate"].mandate_id)
+
+    def _create_payload_4741(self, amount):
+        return {
+            "batch_date": str(free_batch_date_for_create()),
+            "batch_type": "CORE",
+            "invoice_list": [
+                {
+                    "invoice": self.name,
+                    "amount": amount,
+                    "iban": self.chain["mandate"].iban.replace(" ", ""),
+                    "member_name": self.chain["member"].full_name,
+                    "mandate_reference": self.chain["mandate"].mandate_id,
+                    "currency": "EUR",
+                }
+            ],
+        }
+
+    def _assert_created_for_the_remainder_4741(self, create):
+        refused = create(**self._create_payload_4741(25.0))
+        self.assertIs(refused["success"], False)
+        self.assertIn("Amount mismatch", " ".join(refused["errors"]))
+        created = create(**self._create_payload_4741(15.0))
+        self.assertIs(created["success"], True, created)
+        self.assertEqual(flt(self._row_4741(created["batch_name"], self.chain).amount, 2), 15.0)
+
+    def test_manual_create(self):
+        self._assert_created_for_the_remainder_4741(sepa_batch_ui.create_sepa_batch_validated)
+
+    def test_manual_create_secure_twin(self):
+        self._assert_created_for_the_remainder_4741(sepa_batch_ui_secure.create_sepa_batch_validated_secure)
+
+    def test_create_under_lock_and_conflict_check(self):
+        manager = SEPABatchRaceConditionManager()
+        locked = manager._lock_invoices_for_processing([self.name])
+        for amount, accepted in ((15.0, True), (25.0, False)):
+            with self.subTest(amount=amount):
+                request = [{"invoice": self.name, "amount": amount}]
+                result = manager._validate_invoice_availability(locked, {"invoice_list": request})
+                self.assertIs(result["valid"], accepted, result)
+                conflicts = SEPAConflictDetector()._detect_amount_conflicts(request)
+                self.assertEqual(
+                    [c.conflict_type for c in conflicts], [] if accepted else ["amount_mismatch"]
+                )
+
+    def test_the_banks_acceptance_is_noted_on_the_invoice(self):
+        mark_payment_successful(build_end_to_end_id(self.name))
+        self.assertTrue(
+            frappe.db.exists(
+                "Comment", {"reference_name": self.name, "content": ["like", "%accepted by bank%"]}
+            )
+        )
+
+    def test_the_eligibility_checks_look_at_it(self):
+        """Without a mandate it cannot be collected, and both staff checks must say so."""
+        from verenigingen.api.dues_invoice_workflow import validate_sepa_eligibility
+
+        # Shortcut: status written directly, to leave the member without a usable mandate.
+        frappe.db.set_value(
+            "SEPA Mandate", self.chain["mandate"].name, {"status": "Cancelled", "is_active": 0}
+        )
+        pending = dd_batch_optimizer.validate_all_pending_invoices()
+        self.assertIn(self.name, [row["invoice"] for row in pending["missing_mandates"]])
+        checked = validate_sepa_eligibility()["data"]
+        self.assertIn(self.name, [row["invoice"] for row in checked["ineligible_invoices"]])
+
+
+class TestAStaleRowNeverCollectsTheFullAmount4741(PartlyPaidBase4741):
+    """A draft row of 25.00 whose invoice is then paid 10.00 must not reach the bank as 25.00."""
+
+    def _draft_with_stale_row_4741(self, first_name, overdue=False):
+        chain = self._chain_4741(first_name, overdue=overdue)
+        (name,) = self._optimizer_batches_4741()
+        self._pay_4741(chain["invoice"].name, 10)
+        return chain, frappe.get_doc("Direct Debit Batch", name)
+
+    def test_the_submit_is_refused_until_the_row_is_corrected(self):
+        for overdue in (False, True):
+            with self.subTest(overdue=overdue), patch(XML_GENERATION_4741):
+                chain, batch = self._draft_with_stale_row_4741(f"Stale{overdue}", overdue=overdue)
+                with self.assertRaises(frappe.ValidationError) as refused:
+                    batch.submit()
+                for fact in (chain["invoice"].name, "25.00", "15.00"):
+                    self.assertIn(fact, str(refused.exception))
+                self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "docstatus"), 0)
+
+                batch.reload()
+                batch.invoices[0].amount = 15
+                batch.submit()
+                self.assertEqual(batch.docstatus, 1)
+
+    def test_collecting_less_than_the_remainder_is_allowed(self):
+        _chain, batch = self._draft_with_stale_row_4741("StaleLess")
+        batch.invoices[0].amount = 12
+        batch.save()
+        self.assertEqual(flt(batch.invoices[0].amount, 2), 12.0)
+
+    def test_a_draft_whose_file_exists_can_still_be_submitted(self):
+        """Its file may be at the bank already: refusing would keep the collection out of the books."""
+        _chain, batch = self._draft_with_stale_row_4741("StaleFile")
+        batch.sepa_file_generated = 1
+        batch.submit()
+        self.assertEqual(batch.docstatus, 1)
+
+
+class TestRetryOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
+    """#4741: the retry collects the remainder, and only a full payment resolves it."""
+
+    def _retry_4741(self, chain):
+        retry = frappe.new_doc("SEPA Payment Retry")
+        retry.update(
+            {
+                "invoice": chain["invoice"].name,
+                "member": chain["member"].name,
+                "membership": chain["membership"].name,
+                "original_amount": chain["invoice"].outstanding_amount,
+                "status": "Scheduled",
+                "retry_count": 1,
+                "next_retry_date": today(),
+            }
+        )
+        retry.insert()
+        return retry
+
+    def _status_4741(self, retry):
+        return frappe.db.get_value("SEPA Payment Retry", retry.name, "status")
+
+    def test_a_partial_payment_leaves_the_retry_open_and_the_rest_is_collected(self):
+        chain = self._chain_4741("RetryPart")
+        retry = self._retry_4741(chain)
+        self._pay_4741(chain["invoice"].name, 10)
+        self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 15.0))
+        self.assertEqual(self._status_4741(retry), "Scheduled")
+
+        with patch(XML_GENERATION_4741):
+            result = execute_payment_retry(retry_record=retry.name)
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(flt(self._row_4741(result["data"]["batch"], chain).amount, 2), 15.0)
+        self.assertEqual(self._status_4741(retry), "Retried")
+
+    def test_the_payment_that_settles_the_invoice_resolves_the_retry(self):
+        for amounts in ((25,), (10, 15)):
+            with self.subTest(amounts=amounts):
+                chain = self._chain_4741(f"RetryFull{len(amounts)}")
+                retry = self._retry_4741(chain)
+                for amount in amounts:
+                    self.assertEqual(self._status_4741(retry), "Scheduled")
+                    self._pay_4741(chain["invoice"].name, amount)
+                self.assertEqual(self._status_4741(retry), "Resolved")
+                retry.reload()
+                self.assertEqual([r.reason_code for r in retry.retry_log], ["SUCCESS"])
+
+
+class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
+    """The real pain.008, built in memory only (dry run: nothing written, nothing sent)."""
+
+    @classmethod
+    def setUpClass(cls):
+        backup = CommittingSingletonBackup(*sepa_test_field_values(""))
+        backup.backup()
+        # Registered first, so it runs after the framework's own rollback.
+        cls.addClassCleanup(backup.restore)
+        super().setUpClass()
+
+    def setUp(self):
+        super().setUp()
+        apply_sepa_test_configuration()
+
+    def _instructed_4741(self, batch):
+        xml = SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741", dry_run=True)
+        root = ElementTree.fromstring(xml)
+        control_sum = root.find(f".//{PAIN008}GrpHdr/{PAIN008}CtrlSum").text
+        return control_sum, {
+            tx.find(f".//{PAIN008}EndToEndId").text: tx.find(f"{PAIN008}InstdAmt").text
+            for tx in root.iter(f"{PAIN008}DrctDbtTxInf")
+        }
+
+    def test_from_partial_payment_to_paid_invoice(self):
+        """25.00 invoiced, 10.00 paid: row 15.00, InstdAmt 15.00, 15.00 booked, invoice Paid."""
+        chain = self._chain_4741("EndToEnd", paid=10)
+        self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 15.0))
+        batch = self._monthly_batch_4741()
+        self._assert_row_and_usage_4741(batch.name, chain, 15.0)
+
+        with patch(XML_GENERATION_4741) as generate:
+            batch.submit()
+        generate.assert_called_once()
+        control_sum, instructed = self._instructed_4741(batch)
+        self.assertEqual(control_sum, "15.00")
+        self.assertEqual(instructed, {build_end_to_end_id(chain["invoice"].name): "15.00"})
+        batch.db_set("sepa_file_generated", 1)  # what the patched generator would have recorded
+
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertEqual(self._booked_4741(batch.name, chain), [15.0])
+        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+        self.assertNotIn("Settle the difference", self._row_4741(batch.name, chain).result_message)

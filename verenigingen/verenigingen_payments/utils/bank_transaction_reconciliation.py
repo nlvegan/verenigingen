@@ -30,7 +30,10 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     is_mollie_style_reference,
     refuse_staff_cancelled_forward_payment,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
+    batch_submitted_sql_condition,
+)
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
@@ -3481,7 +3484,7 @@ def mark_payment_successful(end_to_end_id):
 
     # Update invoice status
     invoice = frappe.get_doc("Sales Invoice", invoice_name)
-    if invoice.status in ["Unpaid", "Overdue"]:
+    if invoice.status in COLLECTABLE_INVOICE_STATUSES:
         # Payment will be created when bank transaction is imported
         invoice.add_comment("Comment", "SEPA payment accepted by bank")
 
