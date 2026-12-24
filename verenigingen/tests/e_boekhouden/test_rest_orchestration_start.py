@@ -39,6 +39,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
+from verenigingen.tests.support.eboekhouden_settings import own_eboekhouden_settings
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 ABBR = "EBST"
@@ -106,7 +107,7 @@ class _FakeIterator:
 class _StartImportBase(EnhancedTestCase):
     """Shared bootstrap: company, accounts, ledger mappings, cost center, FY, and a
     real E-Boekhouden Migration doc. Also sets a real api_token + default_company on
-    the E-Boekhouden Settings single (restored in tearDownClass)."""
+    the E-Boekhouden Settings single (restored by a class cleanup)."""
 
     @classmethod
     def setUpClass(cls):
@@ -117,71 +118,10 @@ class _StartImportBase(EnhancedTestCase):
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
         ensure_company_scoped_fiscal_year(COMPANY)
-        cls._setup_settings()
+        own_eboekhouden_settings(cls, COMPANY, "test-token-dummy")
         frappe.db.commit()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._restore_settings()
-        frappe.db.commit()
-        super().tearDownClass()
 
     # ---- settings seam ----
-
-    @classmethod
-    def _setup_settings(cls):
-        from frappe.utils.password import set_encrypted_password
-
-        settings = frappe.get_single("E-Boekhouden Settings")
-        cls._orig_company = settings.default_company
-        # Preserve the original token so we can restore the live single afterwards.
-        try:
-            cls._orig_token = settings.get_password("api_token", raise_exception=False)
-        except Exception:
-            cls._orig_token = None
-        settings.default_company = COMPANY
-        # api_token is a MANDATORY Password field. On a fresh site (CI) it is empty,
-        # so saving the single would raise MandatoryError. Set it on the docfield
-        # before saving so the single is valid regardless of the site's state.
-        settings.api_token = "test-token-dummy"
-        settings.save(ignore_permissions=True)
-        # Write the token directly to the Auth store (Password field; see _set_token).
-        set_encrypted_password(
-            "E-Boekhouden Settings", "E-Boekhouden Settings", "test-token-dummy", "api_token"
-        )
-        frappe.db.commit()
-
-    @classmethod
-    def _restore_settings(cls):
-        from frappe.utils.password import set_encrypted_password
-
-        settings = frappe.get_single("E-Boekhouden Settings")
-        # default_company is also mandatory; on a fresh site it was empty, so
-        # restoring None would raise MandatoryError. Fall back to COMPANY (which
-        # exists) when there was no original value.
-        #
-        # The value must also still EXIST. It was captured in _setup_settings, and
-        # a co-located test can delete that company before this runs -- e.g.
-        # cost_center_test_factory.py builds "TEST Company <n> - <run id>" and
-        # cleans them up, which is exactly what produced
-        # "LinkValidationError: Could not find Default Company: TEST Company 3 -
-        # TEST-123" in CI. Restoring a dangling link is worse than not restoring.
-        original = cls._orig_company
-        if original and not frappe.db.exists("Company", original):
-            original = None
-        settings.default_company = original or COMPANY
-        # Keep a non-empty docfield value to avoid MandatoryError on save when the
-        # site never had a real token (fresh CI site). The real token (if any) is
-        # restored into the Auth store directly below.
-        settings.api_token = cls._orig_token or "test-token-dummy"
-        settings.save(ignore_permissions=True)
-        set_encrypted_password(
-            "E-Boekhouden Settings",
-            "E-Boekhouden Settings",
-            cls._orig_token or "",
-            "api_token",
-        )
-        frappe.db.commit()
 
     def _set_token(self, value):
         """Flip the stored api_token password on the live single.

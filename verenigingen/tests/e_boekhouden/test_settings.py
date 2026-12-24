@@ -33,6 +33,7 @@ from verenigingen.e_boekhouden.doctype.e_boekhouden_settings.e_boekhouden_settin
     parse_groups_and_suggest_type_mappings,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_settings import own_eboekhouden_settings
 
 
 def _ok_get(payload):
@@ -208,10 +209,6 @@ class _SettingsTestBase(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        from frappe.utils.password import set_encrypted_password
-
-        cls._orig_url = frappe.db.get_single_value(cls.SINGLE, "api_url")
-        cls._orig_company = frappe.db.get_single_value(cls.SINGLE, "default_company")
         # OWNED by name, not scanned for. This was `get_value("Company",
         # {"default_currency": "EUR"}, "name") or "_Test Company 2"`, and the first term is
         # not "some EUR company": `db.get_value` has no `order_by` and so defaults to
@@ -224,21 +221,9 @@ class _SettingsTestBase(EnhancedTestCase):
 
         cls._eur_company = get_eur_test_company()
 
-        frappe.db.set_single_value(cls.SINGLE, "api_url", "https://api.example.com")
-        frappe.db.set_single_value(cls.SINGLE, "default_company", cls._eur_company)
-        set_encrypted_password(cls.SINGLE, cls.SINGLE, "DUMMY-TOKEN", "api_token")
-        frappe.db.commit()
-
-    @classmethod
-    def tearDownClass(cls):
-        frappe.db.set_single_value(cls.SINGLE, "api_url", cls._orig_url)
-        frappe.db.set_single_value(cls.SINGLE, "default_company", cls._orig_company)
-        frappe.db.sql(
-            "DELETE FROM `__Auth` WHERE doctype=%s AND name=%s AND fieldname='api_token'",
-            (cls.SINGLE, cls.SINGLE),
+        own_eboekhouden_settings(
+            cls, cls._eur_company, "DUMMY-TOKEN", api_url="https://api.example.com"
         )
-        frappe.db.commit()
-        super().tearDownClass()
 
 
 # ---------------------------------------------------------------------------

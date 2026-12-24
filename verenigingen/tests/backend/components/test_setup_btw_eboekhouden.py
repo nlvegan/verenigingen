@@ -18,6 +18,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen import setup as setup_mod
+from verenigingen.tests.support.eboekhouden_settings import restore_eboekhouden_settings
 
 # The BTW custom fields the install helper is contractually required to create.
 # (doctype, fieldname) pairs mirror verify_btw_installation's required_fields list
@@ -146,6 +147,11 @@ class TestFixBtwInstallation(FrappeTestCase):
 
 class TestCreateDefaultEboekhoudenSettings(FrappeTestCase):
     """create_default_eboekhouden_settings() seeds the single doc."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        restore_eboekhouden_settings(cls)
 
     def test_settings_single_exists_after_seed(self):
         # frappe.db.exists("E-Boekhouden Settings", "E-Boekhouden Settings") is
