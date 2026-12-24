@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.payment_retry import execute_payme
 from verenigingen.verenigingen_payments.utils.sepa_conflict_detector import SEPAConflictDetector
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_race_condition_manager import SEPABatchRaceConditionManager
+from verenigingen.verenigingen_payments.utils.sepa_rollback_manager import initiate_sepa_batch_rollback
 
 XML_GENERATION_4741 = (
     "verenigingen.verenigingen_payments.services.sepa_xml_generation_service."
@@ -472,6 +473,31 @@ class TestRetryOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
                 self.assertEqual(self._status_4741(retry), "Resolved")
                 retry.reload()
                 self.assertEqual([r.reason_code for r in retry.retry_log], ["SUCCESS"])
+
+
+class TestRollbackKeepsTheMembersOwnPayment4741(PartlyPaidBase4741):
+    def test_only_the_batchs_payment_entry_is_cancelled(self):
+        """Cancelling the member's own 10.00 too would make the next batch collect 25.00."""
+        chain = self._chain_4741("RollbackOwn")
+        own = self._pay_4741(chain["invoice"].name, 10)
+        batch = self._submitted_batch_4741(chain)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+
+        result = initiate_sepa_batch_rollback(batch.name, "technical_error", "full_batch")
+        for table in ("Compensation_Transaction", "Rollback_Audit", "Rollback_Operation"):
+            self.addCleanup(
+                frappe.db.sql,
+                f"DELETE FROM `tabSEPA_{table}` WHERE operation_id = %s",
+                (result.get("operation_id"),),
+            )
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(self._booked_4741(batch.name, chain), [])
+        self.assertEqual(frappe.db.get_value("Payment Entry", own.name, "docstatus"), 1)
+        self.assertEqual(self._invoice_state_4741(chain)[1], 15.0)
+
+        (again,) = self._optimizer_batches_4741()
+        self.assertEqual(flt(self._row_4741(again, chain).amount, 2), 15.0)
 
 
 class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):

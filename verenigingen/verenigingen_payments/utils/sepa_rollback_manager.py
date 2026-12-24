@@ -336,7 +336,7 @@ class SEPARollbackManager:
                 errors.extend(step_result.get("errors", []))
 
             # Step 3: Reverse payment entries (if any were created)
-            step_result = self._rollback_payment_entries(operation.affected_invoices)
+            step_result = self._rollback_payment_entries(operation.affected_invoices, operation.batch_name)
             rollback_steps.append({"step": "payment_entries_rollback", "result": step_result})
             if not step_result["success"]:
                 errors.extend(step_result.get("errors", []))
@@ -466,8 +466,14 @@ class SEPARollbackManager:
         except Exception as e:
             return {"success": False, "errors": [f"Invoice status rollback failed: {str(e)}"]}
 
-    def _rollback_payment_entries(self, invoice_names: List[str]) -> Dict[str, Any]:
-        """Rollback payment entries created for invoices"""
+    def _rollback_payment_entries(self, invoice_names: List[str], batch_name: str) -> Dict[str, Any]:
+        """Cancel the direct debit Payment Entries of these invoices.
+
+        A payment the member made another way stays: cancelling it too would reopen the full amount
+        of a partly paid invoice, and the next batch would debit that (#4741). Mark-paid stamps the
+        batch in `reference_no`, SEPA reconciliation in `custom_sepa_batch`; the bank matcher stamps
+        only the mode of payment.
+        """
         try:
             cancelled_payments = []
             errors = []
@@ -484,8 +490,13 @@ class SEPARollbackManager:
                         WHERE per.reference_name = %s
                         AND pe.docstatus = 1
                         AND pe.payment_type = 'Receive'
+                        AND (
+                            pe.reference_no = %s
+                            OR pe.custom_sepa_batch = %s
+                            OR pe.mode_of_payment = 'SEPA Direct Debit'
+                        )
                     """,
-                        (invoice_name,),
+                        (invoice_name, batch_name, batch_name),
                         as_dict=True,
                     )
 
