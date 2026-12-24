@@ -23,6 +23,9 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import BatchValidationSummary, SEPAXMLAdapter
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
+# Without the batch on it, a later bank return cannot find the payment and the invoice stays paid.
+BOOK_BY_HAND_4741 = "by hand, each with {0} in the field 'SEPA Batch' before it is submitted"
+
 
 class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
     def setUp(self):
@@ -149,6 +152,7 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
 
         self.assertIn("the IBAN on its row in this batch, and submit the batch first", may_be_used)
         self.assertIn("After its collection date it cannot be submitted", may_be_used)
+        self.assertIn(BOOK_BY_HAND_4741.format(batch.name), may_be_used)
         frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", chain["mandate"].iban)
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
         batch._automated_processing = True  # as in _another_batch_4741
@@ -174,6 +178,7 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self.assertNotIn(f"Mark batch {name} as paid", may_be_used)
         self.assertIn(f"Do not mark batch {name} as paid", may_be_used)
         self.assertIn(f"Process the returns on batch {name}", may_be_used)
+        self.assertIn(BOOK_BY_HAND_4741.format(name), may_be_used)
 
     def test_the_rulebook_check_refuses_too(self):
         broken, _control, name = self._sent_with_two_rows_4741()

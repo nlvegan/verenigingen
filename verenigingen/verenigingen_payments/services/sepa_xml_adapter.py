@@ -398,14 +398,15 @@ class SEPAXMLAdapter:
             advice += " " + _(
                 "Batch {0} is a draft. Solve the reasons above so that each mandate has the IBAN on its row "
                 "in this batch, and submit the batch first. After its collection date it cannot be submitted: "
-                "then book the payments that the bank collected by hand."
+                "then book the payments that the bank collected by hand, each with {0} in the field "
+                "'SEPA Batch' before it is submitted."
             )
         if returned:
             # Marking as paid books a returned row again, although the bank gave the money back (#4717).
             advice += " " + _(
                 "Process the returns on batch {0}. Do not mark batch {0} as paid after a return: that also "
                 "books the returned invoices as paid. Book other payments of this batch that are not booked "
-                "yet by hand."
+                "yet by hand, each with {0} in the field 'SEPA Batch' before it is submitted."
             )
         else:
             advice += " " + _(
