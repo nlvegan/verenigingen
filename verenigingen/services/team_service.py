@@ -500,31 +500,24 @@ class TeamValidationService(StatelessService):
         stored_team = team_doc.get_doc_before_save()
         return {row.name: row for row in (stored_team.get(table) if stored_team else None) or []}
 
-    def _settle_active_flag_and_status(self, member, stored):
+    @staticmethod
+    def _settle_active_flag_and_status(member, stored):
         """Make ``is_active`` and ``status`` agree; permission checks read both (#4812).
 
         The field that was changed decides. Without exactly one changed field (a new row, both
         changed, or a contradiction that was already stored) the row is inactive: becoming
         active gives access, so only a clear change may do that.
         """
-        if bool(cint(member.is_active)) == (member.status == "Active"):
+        member.is_active = cint(member.is_active)
+        if bool(member.is_active) == (member.status == "Active"):
             return
 
         active = False
         if stored:
-            flag_changed = cint(member.is_active) != cint(stored.is_active)
+            flag_changed = member.is_active != cint(stored.is_active)
             status_changed = (member.status or "") != (stored.status or "")
             if flag_changed != status_changed:
-                active = bool(cint(member.is_active)) if flag_changed else member.status == "Active"
-
-        if active and self._suspended_since_loaded(member, stored):
-            active = False
-            frappe.msgprint(
-                _(
-                    "Row {0}: this team membership was suspended after you opened the team, so it stays "
-                    "inactive. Reload the team to see the current data."
-                ).format(member.idx)
-            )
+                active = bool(member.is_active) if flag_changed else member.status == "Active"
 
         member.is_active = int(active)
         if active:
@@ -533,29 +526,15 @@ class TeamValidationService(StatelessService):
             member.status = "Inactive"
 
     @staticmethod
-    def _suspended_since_loaded(member, stored):
-        """Whether the row was suspended after this copy of the team was read.
-
-        A suspension writes the row directly and leaves Team.modified alone, so a form that was
-        already open can still be saved. Compared with the suspended row, the values of that form
-        look like changes. The note that a suspension adds is then missing from it.
-        """
-        from verenigingen.services.termination.termination_integration import SUSPENSION_TEAM_MARKER
-
-        return (stored.notes or "").count(SUSPENSION_TEAM_MARKER) > (member.notes or "").count(
-            SUSPENSION_TEAM_MARKER
-        )
-
-    @staticmethod
     def _hint_active_after_end_date(member, stored):
-        """Say so once when this save makes a row active although its end date has passed."""
-        if not member.is_active or not member.to_date or getdate(member.to_date) >= getdate(today()):
+        """Say so once when this save makes a row active with an end date of today or earlier."""
+        if not member.is_active or not member.to_date or getdate(member.to_date) > getdate(today()):
             return
         already_so = stored and stored.is_active and stored.to_date
         if already_so and getdate(stored.to_date) == getdate(member.to_date):
             return
         frappe.msgprint(
-            _("Row {0}: this team member is active, but the end date {1} has passed.").format(
+            _("Row {0}: this team member is active, but the end date is {1}.").format(
                 member.idx, frappe.format(member.to_date, "Date")
             )
         )

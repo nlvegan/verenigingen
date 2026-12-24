@@ -20,7 +20,7 @@ whether an exemption's stated reason is true, so the four exemptions in
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import today
+from frappe.utils import now, today
 
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
@@ -989,6 +989,22 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
         return 0
 
 
+def _mark_team_changed(team_name, marked):
+    """Update Team.modified before one of its member rows is written directly (#4812).
+
+    Without it a team form that was opened before still saves, and puts the old row back: a
+    suspended member would be active again. Now that save gets Frappe's TimestampMismatchError.
+    The Team is written first because Team.save locks it before its rows. ``marked`` holds the
+    teams this run has done.
+    """
+    if team_name in marked:
+        return
+    frappe.db.set_value(
+        "Team", team_name, {"modified": now(), "modified_by": frappe.session.user}, update_modified=False
+    )
+    marked.add(team_name)
+
+
 def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None):
     """
     Soft-disable all active team memberships for a suspended/terminated member.
@@ -1022,8 +1038,10 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                     "docstatus": ["!=", 2],  # Not cancelled
                 },
                 fields=["name", "parent", "volunteer", "role"],
+                order_by="parent asc",  # one order for everyone: two suspensions can share teams
             )
 
+        marked_teams = set()
         for team_membership in team_memberships:
             try:
                 # Team Member is a child table (istable=1, never submittable) so rows are
@@ -1038,6 +1056,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                     existing_notes = frappe.db.get_value("Team Member", team_membership.name, "notes")
                     suspension_note = f"{SUSPENSION_TEAM_MARKER} Suspended on {termination_date} - {reason}"
                     new_notes = f"{existing_notes}\n{suspension_note}" if existing_notes else suspension_note
+                    _mark_team_changed(team_membership.parent, marked_teams)
                     frappe.db.set_value(
                         "Team Member",
                         team_membership.name,
@@ -1177,14 +1196,17 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                 "docstatus": ["!=", 2],
             },
             fields=["name", "parent", "notes"],
+            order_by="parent asc",  # as in suspend_team_memberships_safe
         )
 
+        marked_teams = set()
         for membership in suspended_memberships:
             try:
                 restoration_note = f"Team membership restored on {today()} - {restoration_reason}"
                 new_notes = (
                     f"{membership.notes}\n{restoration_note}" if membership.notes else restoration_note
                 )
+                _mark_team_changed(membership.parent, marked_teams)
                 frappe.db.set_value(
                     "Team Member",
                     membership.name,

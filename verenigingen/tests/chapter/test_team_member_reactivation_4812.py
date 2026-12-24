@@ -5,10 +5,16 @@ both of them. When a save leaves them contradicting each other, the field that w
 decides; without one clear change the row is inactive.
 """
 
+import threading
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, today
 
-from verenigingen.services.termination.termination_integration import suspend_team_memberships_safe
+from verenigingen.services.termination.termination_integration import (
+    restore_team_memberships_safe,
+    suspend_team_memberships_safe,
+)
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.team.team import has_team_permission
 
@@ -84,6 +90,18 @@ class TestTheChangedFieldDecides(TeamRows4812Base):
                 self._save_row(role="Unrelated change")
                 self.assertEqual(self._state(), expected)
 
+    def test_a_flag_sent_as_text_means_the_same(self):
+        """Python callers and API clients may send "0" and "1"; "0" is truthy."""
+        self._save_row(is_active="0")
+        self.assertEqual(self._state(), (0, "Inactive"))
+        self._save_row(is_active="0", status="Active")
+        self.assertEqual(self._state(), (1, "Active"), "only the status changed")
+        self._store(is_active=1, status="Completed")
+        self._save_row(is_active="1")
+        self.assertEqual(self._state(), (0, "Completed"), "nothing changed")
+        self._save_row(is_active="1")
+        self.assertEqual(self._state(), (1, "Active"), "only the flag changed")
+
     def test_two_changes_that_contradict_stay_inactive(self):
         self._save_row(is_active=0)
         self._save_row(is_active=1, status="On Leave")
@@ -126,20 +144,6 @@ class TestReactivationGivesAccess(TeamRows4812Base):
         self._save_row(status="Active")
         self.assertTrue(self._has_access())
 
-    def test_deactivating_in_a_form_opened_before_a_suspension_does_not_reactivate(self):
-        """Suspension writes the row without touching Team.modified, so an open form still saves.
-        Compared with the suspended row, "Inactive" in that form looks like a tick of is_active."""
-        for change in ({"is_active": 0}, {"status": "Inactive"}):
-            with self.subTest(change=change):
-                self._save_row(is_active=1, status="Active", notes=None, to_date=None)
-                open_form = frappe.get_doc("Team", self.team.name)
-                self.assertEqual(suspend_team_memberships_safe(self.member.name, today(), "test"), 1)
-                open_form.team_members[0].update(change)
-                message = self._save(open_form)
-                self.assertEqual(self._state(), (0, "Inactive"))
-                self.assertFalse(self._has_access())
-                self.assertIn("suspended", message)
-
     def test_a_suspended_row_can_be_reactivated_from_a_current_form(self):
         suspend_team_memberships_safe(self.member.name, today(), "test")
         self._save_row(is_active=1)
@@ -162,9 +166,19 @@ class TestActiveRowWithAPastEndDate(TeamRows4812Base):
         self.assertEqual(str(frappe.db.get_value("Team Member", row_name, "to_date")), past)
         self.assertNotIn(self.HINT, self._save_row(role="Unrelated change"), "one hint, not one per save")
 
-    def test_no_hint_when_the_end_date_has_not_passed(self):
+    def test_the_last_day_counts_too(self):
+        """Reactivated on the day of a suspension: from tomorrow the row has a past end date."""
         self._save_row(is_active=0, to_date=today())
+        self.assertIn(self.HINT, self._save_row(is_active=1))
+
+    def test_no_hint_when_the_end_date_is_later(self):
+        self._save_row(is_active=0, to_date=add_days(today(), 1))
         self.assertNotIn(self.HINT, self._save_row(is_active=1))
+
+    def test_a_changed_end_date_on_an_active_row_gives_the_hint(self):
+        self.assertIn(self.HINT, self._save_row(to_date=add_days(today(), -5)))
+        self.assertIn(self.HINT, self._save_row(to_date=add_days(today(), -3)))
+        self.assertEqual(self._state(), (1, "Active"))
 
     def test_no_hint_for_an_inactive_row(self):
         self.assertNotIn(self.HINT, self._save_row(is_active=0, to_date=add_days(today(), -5)))
@@ -222,7 +236,171 @@ class TestResponsibilityStaysInTheTeam(TeamRows4812Base):
         with self.assertRaisesRegex(frappe.ValidationError, self.REFUSAL):
             self._assign(self.foreign_row)
 
+    def test_a_copied_team_starts_without_assignments(self):
+        """The copy has its own member rows, so the assignments of the original do not fit it."""
+        self._assign(self.own_row)
+        copy = frappe.copy_doc(self.team, ignore_no_copy=False)
+        copy.team_name = f"{self.team.team_name} copy"
+        copy.insert()
+        self.factory.track_document("Team", copy.name, priority=1)
+        self.assertEqual([(r.responsibility, r.assigned_to) for r in copy.key_responsibilities], [("Minutes", None)])
+
     def test_a_member_removed_in_the_same_save_cannot_be_assigned(self):
         self.team.team_members = []
         with self.assertRaisesRegex(frappe.ValidationError, self.REFUSAL):
             self._assign(self.own_row)
+
+
+class TestAFormOpenedBeforeASuspension(TeamRows4812Base):
+    """Suspension and restore write the member rows directly. They mark the Team as changed, so
+    a form that was opened before gets Frappe's own "modified after you opened it" refusal."""
+
+    CHANGES = ({}, {"is_active": 0}, {"status": "Inactive"}, {"status": "On Leave"}, {"notes": "Phoned"})
+
+    def setUp(self):
+        super().setUp()
+        self.other_team = self._team_with(self.volunteer)
+
+    def _assert_refused(self, open_forms, expected_state):
+        for form in open_forms:
+            with self.subTest(team=form.name, change=form.team_members[0].status):
+                with self.assertRaises(frappe.TimestampMismatchError):
+                    form.save()
+                self.assertEqual(self._state(form.team_members[0].name), expected_state)
+
+    def _open_forms(self, change):
+        forms = [frappe.get_doc("Team", name) for name in (self.team.name, self.other_team.name)]
+        for form in forms:
+            form.team_members[0].update(change)
+        return forms
+
+    def test_after_a_suspension_the_old_form_is_refused(self):
+        for change in self.CHANGES:
+            with self.subTest(change=change):
+                forms = self._open_forms(change)
+                self.assertEqual(suspend_team_memberships_safe(self.member.name, today(), "test"), 2)
+                self._assert_refused(forms, (0, "Inactive"))
+                self.assertEqual(restore_team_memberships_safe(self.member.name, "test"), 2)
+
+    def test_after_a_restore_the_old_form_is_refused(self):
+        suspend_team_memberships_safe(self.member.name, today(), "test")
+        forms = self._open_forms({})
+        self.assertEqual(restore_team_memberships_safe(self.member.name, "test"), 2)
+        self._assert_refused(forms, (1, "Active"))
+
+    def test_the_team_shows_who_changed_it(self):
+        user = self.create_test_user(f"susp4812-{frappe.generate_hash(length=8)}0@example.com").name
+        with self.set_user(user):
+            suspend_team_memberships_safe(self.member.name, today(), "test")
+        self.assertEqual(frappe.db.get_value("Team", self.team.name, "modified_by"), user)
+
+    def test_a_team_without_a_changed_row_is_not_marked(self):
+        self._save_row(is_active=0)
+        before = frappe.db.get_value("Team", self.team.name, "modified")
+        self.assertEqual(suspend_team_memberships_safe(self.member.name, today(), "test"), 1)
+        self.assertEqual(frappe.db.get_value("Team", self.team.name, "modified"), before)
+
+    def test_each_team_is_written_once_and_before_its_rows(self):
+        """Team.save locks the Team first; the other order can deadlock with it."""
+        self.create_test_team_member(self.team.name, self.volunteer.name)
+        for change in (
+            lambda: suspend_team_memberships_safe(self.member.name, today(), "test"),
+            lambda: restore_team_memberships_safe(self.member.name, "test"),
+        ):
+            # Mock justified: call-through spy: records the write order, the real writes still run
+            with patch.object(frappe.db, "set_value", wraps=frappe.db.set_value) as writes:
+                self.assertEqual(change(), 3)
+            written = []
+            for call in writes.call_args_list:
+                doctype, name = call.args[:2]
+                parent = name if doctype == "Team" else frappe.db.get_value(doctype, name, "parent")
+                written.append((doctype, parent))
+            first, second = sorted((self.team.name, self.other_team.name), key=lambda n: written.index(("Team", n)))
+            rows = {self.team.name: 2, self.other_team.name: 1}
+            self.assertEqual(
+                written,
+                [
+                    row
+                    for name in (first, second)
+                    for row in [("Team", name)] + [("Team Member", name)] * rows[name]
+                ],
+            )
+
+
+class TestTwoSuspensionsAtOnce(TeamRows4812Base):
+    """Two members share two teams. Real sessions and real locks: with one lock order for both,
+    the second suspension waits for the first; with opposite orders the server reports a deadlock."""
+
+    WAIT = 30
+    PAUSE = 3
+
+    def setUp(self):
+        super().setUp()
+        second_member = self.create_test_member()
+        second_volunteer = self.create_test_volunteer(member_name=second_member.name)
+        self.other_team = self._team_with(self.volunteer)
+        for team in (self.team, self.other_team):
+            self.create_test_team_member(team.name, second_volunteer.name)
+        self.members = (self.member.name, second_member.name)
+        # The rows of the two members are stored in opposite orders, so a query without an
+        # explicit order returns the teams in opposite orders.
+        for volunteer, newest in ((self.volunteer, self.team), (second_volunteer, self.other_team)):
+            for row in frappe.get_all("Team Member", {"volunteer": volunteer.name}, ["name", "parent"]):
+                stamp = add_days(today(), 0 if row.parent == newest.name else -1)
+                values = {"creation": stamp, "modified": stamp}
+                frappe.db.set_value("Team Member", row.name, values, update_modified=False)
+        frappe.db.commit()  # the other sessions must see these rows; the class drain deletes them
+
+    def _in_own_session(self, site, change, both_hold_a_team, out, key):
+        try:
+            frappe.init(site=site)
+            frappe.connect()
+            # MariaDB 11.6+ can refuse a write on a row that changed since the snapshot (1020);
+            # production and CI (10.6) do not. This is about lock order only.
+            if frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"):
+                frappe.db.sql("SET SESSION innodb_snapshot_isolation = OFF")
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 15")
+            frappe.db.sql("COMMIT")
+            write, teams = frappe.db.set_value, []
+
+            def write_then_pause(doctype, *args, **kwargs):
+                write(doctype, *args, **kwargs)
+                if doctype == "Team" and not teams:
+                    teams.append(args[0])
+                    try:
+                        both_hold_a_team.wait(self.PAUSE)
+                    except threading.BrokenBarrierError:
+                        pass  # the other session waits for our lock: the good case
+
+            # Mock justified: call-through wrapper: the real write runs, then this session pauses
+            frappe.db.set_value = write_then_pause
+            out[key] = change()
+            frappe.db.sql("COMMIT")
+        except Exception as error:  # reported to the asserting thread
+            out[key] = repr(error)
+        finally:
+            try:
+                frappe.db.sql("ROLLBACK")
+            finally:
+                frappe.destroy()
+
+    def _race(self, change):
+        out, both_hold_a_team = {}, threading.Barrier(2)
+        threads = [
+            threading.Thread(
+                target=self._in_own_session,
+                args=(frappe.local.site, lambda m=member: change(m), both_hold_a_team, out, member),
+            )
+            for member in self.members
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(self.WAIT * 2)
+        frappe.db.rollback()  # end this session's snapshot
+        self.assertEqual(out, {member: 2 for member in self.members})
+        self.assertTrue(both_hold_a_team.broken, "both sessions held a team at once: no shared lock order")
+
+    def test_they_wait_for_each_other_without_a_deadlock(self):
+        self._race(lambda member: suspend_team_memberships_safe(member, today(), "test"))
+        self._race(lambda member: restore_team_memberships_safe(member, "test"))
