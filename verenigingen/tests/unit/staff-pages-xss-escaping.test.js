@@ -616,7 +616,7 @@ describe('mollie_payment_processing.html', () => {
 describe('www/email-group-admin.html', () => {
 	const REL = 'verenigingen/www/email-group-admin.html';
 
-	function load(statsGroups, syncMessage) {
+	function load(statsGroups, syncMessage, setItem = () => {}) {
 		const script = pageScript(REL, 'updateGroupsTable');
 		const jq = makeJquery();
 		baseFrappe({
@@ -633,7 +633,7 @@ describe('www/email-group-admin.html', () => {
 			window.frappe,
 			document,
 			window.__,
-			{ getItem: () => null, setItem() {} }
+			{ getItem: () => null, setItem }
 		);
 		return jq;
 	}
@@ -674,6 +674,31 @@ describe('www/email-group-admin.html', () => {
 		const log = ok.sinks.filter((h) => h.includes('Added')).join('');
 		expect(log).toContain('Added');
 		expectNoInjection(log);
+	});
+
+	test('a sync with errors says what was saved and refreshes the page like a success (#4731)', () => {
+		const setItem = jest.fn();
+		const message = `Added 3 members, removed 2 members${PAYLOAD}`;
+		const jq = load([group()], { success: false, message, added: 3, removed: 2, errors: ['G1: refused'] }, setItem);
+		const tablesBefore = jq.sinks.filter((h) => /<tr>/.test(h)).length;
+
+		jq.handlers['#btn-sync-groups']();
+
+		const shown = window.frappe.msgprint.mock.calls[0][0].message;
+		expect(shown).toContain('Added 3 members, removed 2 members');
+		expect(shown).toContain('These changes were saved');
+		expect(shown).toContain('G1: refused');
+		expectNoInjection(shown);
+		expect(window.frappe.show_alert).not.toHaveBeenCalled();
+		expect(setItem).toHaveBeenCalledWith('email_group_last_sync', expect.any(String));
+		expect(jq.sinks.filter((h) => /<tr>/.test(h)).length).toBe(tablesBefore + 1);
+		expect(jq.sinks.filter((h) => h.includes('Added: 3 members')).length).toBe(1);
+	});
+
+	test('the message of a successful sync is escaped', () => {
+		const jq = load([group()], { success: true, message: PAYLOAD, added: 0, removed: 0, errors: [] });
+		jq.handlers['#btn-sync-groups']();
+		expectNoInjection(window.frappe.show_alert.mock.calls[0][0].message);
 	});
 });
 

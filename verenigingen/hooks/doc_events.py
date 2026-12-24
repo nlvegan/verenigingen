@@ -122,10 +122,8 @@ doc_events = {
         # DELIBERATELY NOT RESTORED: email_group_sync.sync_member_on_change.
         # It sat under the dead `after_save` key, so it has never run. Restoring it
         # would activate it on every Member save, and it has two open defects:
-        #   1. remove_from_email_group() DELETES the Email Group Member row, which is
-        #      where Frappe records an explicit newsletter unsubscribe. An
-        #      opt-out -> opt-in toggle therefore silently clears that unsubscribe
-        #      (add_to_email_group re-inserts with unsubscribed=0).
+        #   1. It removes subscribers that were added to the group by hand: nothing
+        #      stored on the row tells them apart from rows the sync added (#4731).
         #   2. It is not behind `enable_email_group_sync`, unlike its scheduled twin
         #      scheduled_email_group_sync, so it would add unconditional DB writes to
         #      a hot path.
