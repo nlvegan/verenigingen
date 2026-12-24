@@ -213,7 +213,9 @@ class MollieReconciliationService:
         """Mollie subscription ids the app has stored on its own records of `doctype`."""
         return {
             value
-            for value in frappe.get_all(doctype, filters={"mollie_subscription_id": ["is", "set"]}, pluck="mollie_subscription_id")
+            for value in frappe.get_all(
+                doctype, filters={"mollie_subscription_id": ["is", "set"]}, pluck="mollie_subscription_id"
+            )
             if value
         }
 
