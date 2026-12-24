@@ -140,11 +140,17 @@ class TestTerminationFailedRunKeepsExecuted4796(CommittedLoginUsersMixin, Enhanc
                 self.assertEqual([row.status for row in halfway], ["Cancelled", "Cancelled"], "precondition")
 
                 self._create_committed_birth_date_4796(add_years(today(), -30))
-                frappe.get_doc(REQUEST, self.request).execute_termination()
-                frappe.db.commit()
+                self._create_committed_outcome_4796(frappe.get_doc(REQUEST, self.request).execute_termination)
 
                 self._assert_executed_once()
                 self.assertEqual(self._committed_steps_4796(), halfway, "a finished step was done twice")
+
+    def _create_committed_outcome_4796(self, execute):
+        """Run `execute` for a caller that commits whatever it left, also after an error."""
+        try:
+            execute()
+        finally:
+            frappe.db.commit()
 
     def _create_committed_birth_date_4796(self, birth_date):
         frappe.db.set_value("Member", self.member, "birth_date", birth_date)
@@ -197,10 +203,8 @@ class TestTerminationFailedRunKeepsExecuted4796(CommittedLoginUsersMixin, Enhanc
             execute_job(frappe.local.site, LIST_METHOD, None, "Execute 4796", kwargs, is_async=False)
 
         def execute_like_the_sync():
-            try:
-                TerminationExecutionService().execute(frappe.get_doc(REQUEST, self.request))
-            finally:
-                frappe.db.commit()
+            request = frappe.get_doc(REQUEST, self.request)
+            self._create_committed_outcome_4796(lambda: TerminationExecutionService().execute(request))
 
         for execute in (run_job, execute_like_the_sync):
             with self.subTest(execute.__name__):
