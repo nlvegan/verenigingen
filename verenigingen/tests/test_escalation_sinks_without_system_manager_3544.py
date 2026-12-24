@@ -146,12 +146,12 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
             # it, and dropping it is DDL) would make the endpoint take its "already exists" branch.
             with patch.object(frappe.db, "has_column", return_value=False), self.as_user(caller.email):
                 self.assertFalse(frappe.has_permission("Custom Field", "create"), profile)
-                if "Verenigingen Staff" in frappe.get_roles(caller.email):
-                    # Holders of the Staff role (the Staff profile, and the Treasurer profile which carries
-                    # it) pass the staff gate; the doctype permission then declines the schema change.
+                if profile == "Verenigingen Staff":
+                    # The Staff profile passes the staff gate; the doctype permission then declines the
+                    # schema change.
                     result = add_eboekhouden_id_field()
                 else:
-                    # A board seat is not staff: the staff gate refuses it first.
+                    # A board seat and the Treasurer profile are not staff: the staff gate refuses first.
                     with self.assertRaises(frappe.PermissionError):
                         add_eboekhouden_id_field()
                     result = False
