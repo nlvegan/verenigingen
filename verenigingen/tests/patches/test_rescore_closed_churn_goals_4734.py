@@ -1,12 +1,11 @@
 """#4734: closed churn goals get the status that belongs to their stored churn and target."""
 
-from pathlib import Path
 from unittest.mock import patch
 
 import frappe
+from frappe.modules import patch_handler
 from frappe.utils import add_days, now, today
 
-import verenigingen
 from verenigingen.patches.v2_2 import rescore_closed_churn_goals_4734 as rescore_patch
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.membership_goal.membership_goal import MembershipGoal
@@ -71,5 +70,4 @@ class TestRescoreClosedChurnGoals4734(EnhancedTestCase):
         self.assertEqual([self._row(name) for name in names], before)
 
     def test_the_patch_is_registered(self):
-        listed = (Path(verenigingen.__file__).parent / "patches.txt").read_text().splitlines()
-        self.assertIn(rescore_patch.__name__, listed)
+        self.assertIn(rescore_patch.__name__, patch_handler.get_patches_from_app("verenigingen"))
