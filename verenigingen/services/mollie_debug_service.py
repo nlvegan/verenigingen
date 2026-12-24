@@ -9,6 +9,7 @@ import json
 import frappe
 from frappe import _
 from frappe.utils import add_days, today
+from rq.timeouts import BaseTimeoutException
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.error_handling import sanitize_error_for_audit
@@ -19,7 +20,9 @@ from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
     AuditSeverity,
     get_audit_trail,
 )
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import exception_chain
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
+from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     create_error_response,
     create_success_response,
@@ -36,6 +39,9 @@ from verenigingen.verenigingen_payments.utils.timezone_utils import mollie_times
 # Stamped into the metadata of every subscription this admin tool creates, so a later
 # orphan check (#4011) can tell an admin-made subscription from a member-owned one.
 DEBUG_SERVICE_ORIGIN = "mollie_debug_service"
+
+# Any other status can still collect. "suspended" can too: it resumes with a new valid mandate.
+_ENDED_SUBSCRIPTION_STATUSES = ("canceled", "completed")
 
 
 def _debug_subscription_idempotency_key(customer_id, subscription_data):
@@ -435,10 +441,13 @@ class MollieDebugService(StatelessService):
         Admin function to revoke a mandate and cancel all associated subscriptions.
 
         This function performs a two-step process:
-        1. Cancel all active subscriptions for the customer
+        1. Cancel all subscriptions of the customer that have not ended
         2. Revoke the mandate
 
         This prevents subscriptions from going into 'pending' state waiting for a new mandate.
+
+        When step 1 is not complete, the mandate is not revoked and the result has status "error" with
+        the cancelled and the still active subscriptions (#4859).
         """
         if not customer_id or not mandate_id:
             raise ValueError(_("Customer ID and Mandate ID are required"))
@@ -447,36 +456,48 @@ class MollieDebugService(StatelessService):
             raise ValueError(_("Revocation reason is required"))
 
         cancelled_subscriptions = []
+        mandate_revoked = False
 
         try:
-            # Use direct Mollie API call
-            client = self.mollie_client.sdk_client
-            customer_obj = client.customers.get(customer_id)
-
-            # STEP 1: Cancel all active subscriptions first to prevent pending state
+            # STEP 1: Cancel every live subscription first, to prevent the pending state. While one may
+            # still be live, the mandate stays, so that a second run can finish the work (#4859).
             try:
-                subscriptions = customer_obj.subscriptions.list()
-                for sub in subscriptions:
-                    if sub.status in ["active", "pending"]:
-                        try:
-                            customer_obj.subscriptions.delete(sub.id)
-                            cancelled_subscriptions.append(sub.id)
-                            self.logger.info(
-                                f"ADMIN MANDATE REVOCATION: Cancelled subscription {sub.id} "
-                                f"before revoking mandate {mandate_id} for customer {customer_id}"
-                            )
-                        except Exception as sub_error:
-                            # Log but don't fail if subscription is already cancelled
-                            self.logger.warning(
-                                f"Could not cancel subscription {sub.id} during mandate revocation: {str(sub_error)}"
-                            )
-            except Exception as list_error:
-                self.logger.warning(
-                    f"Could not list subscriptions during mandate revocation for customer {customer_id}: {str(list_error)}"
+                live_subscription_ids = self._live_subscription_ids(customer_id)
+            except MolliePaymentError as list_error:
+                if getattr(list_error.original_error, "status", None) == 410:
+                    raise  # Mollie deleted this customer, with its mandates and subscriptions
+                return self._mandate_not_revoked(
+                    customer_id,
+                    mandate_id,
+                    reason,
+                    _(
+                        "The mandate was not revoked: Mollie did not give the list of subscriptions. No subscription was cancelled. Please try again later. Error: {0}"
+                    ).format(list_error),
+                    active_subscriptions=None,
+                )
+
+            customer_obj = self.mollie_client.sdk_client.customers.get(customer_id)
+            cancelled_subscriptions, still_active = self._cancel_subscriptions(
+                customer_id, customer_obj, live_subscription_ids
+            )
+            if still_active:
+                return self._mandate_not_revoked(
+                    customer_id,
+                    mandate_id,
+                    reason,
+                    _(
+                        "The mandate was not revoked, because not every subscription could be cancelled. Cancelled: {0}. Still active: {1}. Please try again later."
+                    ).format(
+                        ", ".join(cancelled_subscriptions) or _("none"),
+                        ", ".join(f"{sub_id} ({error})" for sub_id, error in still_active.items()),
+                    ),
+                    cancelled_subscriptions,
+                    list(still_active),
                 )
 
             # STEP 2: Revoke the mandate
-            revoked_mandate = customer_obj.mandates.delete(mandate_id)
+            customer_obj.mandates.delete(mandate_id)
+            mandate_revoked = True
 
             # Structured audit trail logging
             self.audit_trail.log_event(
@@ -518,6 +539,7 @@ class MollieDebugService(StatelessService):
             )
 
         except Exception as api_error:
+            self._reraise_lock_or_timeout_cause(api_error)
             error_message = str(api_error)
             if "no longer available" in error_message or "Gone" in error_message:
                 self.logger.info(
@@ -529,13 +551,97 @@ class MollieDebugService(StatelessService):
                     "message": _("Mandate was already revoked or is no longer available"),
                     "mandate_id": mandate_id,
                     "customer_id": customer_id,
+                    "cancelled_subscriptions": cancelled_subscriptions,
                     "attempted_by": frappe.session.user,
                     "reason": reason,
                     "timestamp": frappe.utils.now(),
                     "error_detail": error_message,
                 }
+            elif cancelled_subscriptions and not mandate_revoked:
+                return self._mandate_not_revoked(
+                    customer_id,
+                    mandate_id,
+                    reason,
+                    _(
+                        "Mollie did not confirm that the mandate was revoked. These subscriptions were cancelled: {0}. Please try again later. Error: {1}"
+                    ).format(", ".join(cancelled_subscriptions), error_message),
+                    cancelled_subscriptions,
+                )
             else:
                 raise api_error
+
+    def _live_subscription_ids(self, customer_id):
+        """Every subscription that can still collect, now or (suspended, pending) with a new mandate."""
+        try:
+            subscriptions = self.mollie_client.list_subscriptions(customer_id)
+        except Exception as list_error:
+            self._reraise_lock_or_timeout_cause(list_error)
+            raise
+        return [sub.id for sub in subscriptions if sub.status not in _ENDED_SUBSCRIPTION_STATUSES]
+
+    def _cancel_subscriptions(self, customer_id, customer_obj, subscription_ids):
+        """Cancel each subscription; return (cancelled ids, {id: error} of those still active)."""
+        cancelled, failed = [], {}
+        for subscription_id in subscription_ids:
+            try:
+                customer_obj.subscriptions.delete(subscription_id)
+                cancelled.append(subscription_id)
+                self.logger.info(
+                    f"ADMIN MANDATE REVOCATION: Cancelled subscription {subscription_id} "
+                    f"for customer {customer_id} before revoking the mandate"
+                )
+            except Exception as cancel_error:
+                self._reraise_lock_or_timeout_cause(cancel_error)
+                failed[subscription_id] = str(cancel_error)
+
+        if failed:
+            # The error does not say whether the subscription still exists (it may have ended meanwhile,
+            # or only the answer was lost), so ask Mollie. No answer: treat it as still active.
+            try:
+                live = self._live_subscription_ids(customer_id)
+            except MolliePaymentError:
+                live = list(failed)
+            cancelled += [sub_id for sub_id in failed if sub_id not in live]
+            failed = {sub_id: error for sub_id, error in failed.items() if sub_id in live}
+        return cancelled, failed
+
+    def _mandate_not_revoked(
+        self, customer_id, mandate_id, reason, message, cancelled_subscriptions=(), active_subscriptions=()
+    ):
+        """Record and build the refusal. Returned, not raised, so that the page can show what was done.
+
+        ``active_subscriptions`` None: not known.
+        """
+        result = {
+            "mandate_id": mandate_id,
+            "customer_id": customer_id,
+            "cancelled_subscriptions": list(cancelled_subscriptions),
+            "active_subscriptions": None if active_subscriptions is None else list(active_subscriptions),
+            "reason": reason,
+            "attempted_by": frappe.session.user,
+        }
+        self.audit_trail.log_event(
+            AuditEventType.CONFIGURATION_CHANGED,
+            AuditSeverity.WARNING,
+            f"Revocation of mandate {mandate_id} for customer {customer_id} was not completed",
+            details={"action": "mandate_revocation_incomplete", "message": message, **result},
+            entity_type="Mollie Mandate",
+            entity_id=mandate_id,
+        )
+        return {
+            "status": "error",
+            "error": message,
+            "message": message,
+            "timestamp": frappe.utils.now(),
+            **result,
+        }
+
+    @staticmethod
+    def _reraise_lock_or_timeout_cause(exc):
+        """MollieClient turns every error into a MolliePaymentError; these must keep their type."""
+        for cause in exception_chain(exc):
+            if isinstance(cause, (*NON_RESUMABLE_DB_ERRORS, BaseTimeoutException)):
+                raise cause
 
     @staticmethod
     def _validate_mandate_params(
