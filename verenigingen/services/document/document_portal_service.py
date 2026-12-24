@@ -209,6 +209,11 @@ class DocumentPortalService(StatelessService):
             self._end_operation("get_upload_context", start_time, success=False)
             return self.handle_error(e, "get_upload_context", raise_error=False)
 
+    def has_upload_organization(self, user: str) -> bool:
+        """True when the user can upload to at least one organization (the portal's own list)."""
+        organizations = self.get_upload_context(user).get("organizations") or {}
+        return any(organizations.values())
+
     def can_upload_to(self, user: str, organization_type: str, organization_name: str) -> bool:
         """
         Check if user can upload documents to an organization.
@@ -469,6 +474,9 @@ class DocumentPortalService(StatelessService):
                 category=request.document_type,
                 year=year,
                 is_private=1,
+                # Security: can_upload_to passed above for this very organization; a member who may
+                # upload has no write permission on the Movement the File is attached to.
+                ignore_permissions=True,
             )
 
             # 8. Clean document title and create Organization Document record
