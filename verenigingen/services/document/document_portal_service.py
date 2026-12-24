@@ -9,7 +9,10 @@ Handles authorization and document upload for Chapters, Teams, and Movements.
 Permission Model:
 - Chapter: Must be active board member
 - Team: Must be active team member
-- Movement: Must be movement member
+- Movement: Must be an active movement member
+
+``DocumentPortalService.can_upload_to`` is the single upload rule: the Organization
+Document controller calls it too, so the portal and a direct insert cannot disagree.
 
 Architecture Notes:
 - Single service combining authorization and upload (per Martin Fowler feedback)
@@ -32,6 +35,7 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.document_categories import _format_category_options, get_category_icon
 from verenigingen.utils.jinja_safe_url import safe_url
+from verenigingen.utils.member_utils import get_volunteer_name_for_user
 
 
 @dataclass
@@ -151,7 +155,7 @@ class DocumentPortalService(StatelessService):
         try:
             # Get user's member and volunteer records
             member_name = self._get_member_for_user(user)
-            volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+            volunteer_name = self._get_volunteer_for_user(user)
 
             organizations = {
                 "chapters": [],
@@ -216,8 +220,7 @@ class DocumentPortalService(StatelessService):
         if Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles:
             return True
 
-        member_name = self._get_member_for_user(user)
-        volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+        volunteer_name = self._get_volunteer_for_user(user)
 
         if organization_type == "Chapter":
             return self._is_chapter_board_member(volunteer_name, organization_name)
@@ -232,11 +235,9 @@ class DocumentPortalService(StatelessService):
         """Get member name for a user"""
         return frappe.db.get_value("Member", {"user": user}, "name")
 
-    def _get_volunteer_for_member(self, member_name: str) -> Optional[str]:
-        """Get volunteer name for a member"""
-        if not member_name:
-            return None
-        return frappe.db.get_value("Volunteer", {"member": member_name}, "name")
+    def _get_volunteer_for_user(self, user: str) -> Optional[str]:
+        """The caller's Volunteer, resolved by the one canonical helper (#3902)."""
+        return get_volunteer_name_for_user(user)
 
     def _get_user_chapters(self, volunteer_name: str) -> List[str]:
         """Get chapters where user is an active board member"""
@@ -271,7 +272,7 @@ class DocumentPortalService(StatelessService):
         return [r.name for r in results]
 
     def _get_user_movements(self, volunteer_name: str) -> List[str]:
-        """Get movements where user is a member (via volunteer record)"""
+        """Get movements where user is an ACTIVE member (via volunteer record)"""
         if not volunteer_name:
             return []
 
@@ -279,7 +280,7 @@ class DocumentPortalService(StatelessService):
             """
             SELECT DISTINCT parent as name
             FROM `tabMovement Member`
-            WHERE volunteer = %s
+            WHERE volunteer = %s AND status = 'Active'
             """,
             (volunteer_name,),
             as_dict=True,
@@ -308,12 +309,15 @@ class DocumentPortalService(StatelessService):
         )
 
     def _is_movement_member(self, volunteer_name: str, movement_name: str) -> bool:
-        """Check if volunteer is a member of the movement"""
+        """Check if volunteer is an ACTIVE member of the movement (an Inactive row does not count)"""
         if not volunteer_name:
             return False
 
         return bool(
-            frappe.db.exists("Movement Member", {"parent": movement_name, "volunteer": volunteer_name})
+            frappe.db.exists(
+                "Movement Member",
+                {"parent": movement_name, "volunteer": volunteer_name, "status": "Active"},
+            )
         )
 
     # =========================================================================
@@ -983,7 +987,7 @@ class DocumentPortalService(StatelessService):
         try:
             # Get user's access context
             member_name = self._get_member_for_user(user)
-            volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+            volunteer_name = self._get_volunteer_for_user(user)
             user_roles = frappe.get_roles(user)
             is_admin = Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles
             is_member = "Verenigingen Member" in user_roles
@@ -1233,7 +1237,7 @@ class DocumentPortalService(StatelessService):
             return True
 
         member_name = self._get_member_for_user(user)
-        volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+        volunteer_name = self._get_volunteer_for_user(user)
         is_member = "Verenigingen Member" in user_roles
 
         if organization_type == "Chapter":

@@ -10,7 +10,7 @@ Replaces the need for separate child tables per organization type.
 Permission Model:
 - Chapter documents: Only board members can create/edit
 - Team documents: All team members can create/edit
-- Movement documents: All movement members can create/edit
+- Movement documents: All active movement members can create/edit
 
 File Organization:
 Documents are stored in hierarchical paths:
@@ -18,14 +18,12 @@ Documents are stored in hierarchical paths:
 """
 
 import os
-from typing import Optional
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import getdate, today
 
-from verenigingen.utils.constants import Roles
 from verenigingen.utils.jinja_safe_url import safe_url
 
 
@@ -135,75 +133,32 @@ class OrganizationDocument(Document):
         """
         Validate user has permission to upload to this organization.
 
-        Permission rules:
-        - Chapter: Must be active board member
-        - Team: Must be active team member
-        - Movement: Must be movement member
+        The rule is DocumentPortalService.can_upload_to, the same one the portal
+        applies (administrators, active board member, active team member, active
+        movement member); it is not restated here.
         """
-        # Skip for administrators
-        if Roles.ADMIN_PAIR & set(frappe.get_roles()):
+        from verenigingen.services.document.document_portal_service import get_document_portal_service
+
+        organization_name = {
+            "Chapter": self.chapter,
+            "Team": self.team,
+            "Movement": self.movement,
+        }.get(self.organization_type)
+
+        service = get_document_portal_service()
+        if service.can_upload_to(frappe.session.user, self.organization_type, organization_name):
             return
 
-        user = frappe.session.user
-        volunteer_name = self._get_volunteer_for_user(user)
-        member_name = self._get_member_for_user(user)
-
         if self.organization_type == "Chapter":
-            if not self._is_chapter_board_member(volunteer_name, self.chapter):
-                frappe.throw(
-                    _("You must be an active board member of {0} to upload documents").format(self.chapter)
-                )
-
+            frappe.throw(
+                _("You must be an active board member of {0} to upload documents").format(self.chapter)
+            )
         elif self.organization_type == "Team":
-            if not self._is_team_member(volunteer_name, self.team):
-                frappe.throw(
-                    _("You must be an active member of team {0} to upload documents").format(self.team)
-                )
-
-        elif self.organization_type == "Movement":
-            if not self._is_movement_member(member_name, self.movement):
-                frappe.throw(
-                    _("You must be a member of movement {0} to upload documents").format(self.movement)
-                )
-
-    def _get_volunteer_for_user(self, user: str) -> Optional[str]:
-        """Get volunteer name for a user"""
-        member_name = self._get_member_for_user(user)
-        if not member_name:
-            return None
-
-        volunteer = frappe.db.get_value("Volunteer", {"member": member_name}, "name")
-        return volunteer
-
-    def _get_member_for_user(self, user: str) -> Optional[str]:
-        """Get member name for a user"""
-        return frappe.db.get_value("Member", {"user": user}, "name")
-
-    def _is_chapter_board_member(self, volunteer_name: str, chapter_name: str) -> bool:
-        """Check if volunteer is an active board member of the chapter"""
-        if not volunteer_name:
-            return False
-
-        from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
-
-        return volunteer_has_active_board_seat(volunteer_name, chapter_name)
-
-    def _is_team_member(self, volunteer_name: str, team_name: str) -> bool:
-        """Check if volunteer is an active member of the team"""
-        if not volunteer_name:
-            return False
-
-        return frappe.db.exists(
-            "Team Member",
-            {"parent": team_name, "volunteer": volunteer_name, "status": "Active"},
-        )
-
-    def _is_movement_member(self, member_name: str, movement_name: str) -> bool:
-        """Check if member is a member of the movement"""
-        if not member_name:
-            return False
-
-        return frappe.db.exists("Movement Member", {"parent": movement_name, "member": member_name})
+            frappe.throw(_("You must be an active member of team {0} to upload documents").format(self.team))
+        else:
+            frappe.throw(
+                _("You must be an active member of movement {0} to upload documents").format(self.movement)
+            )
 
     def _organize_file_storage(self):
         """
