@@ -1263,11 +1263,12 @@ def sync_user_role_profile(
     except NON_RESUMABLE_DB_ERRORS:
         # Every caller, event-driven or nightly (#1888): the server has discarded the
         # transaction, so the unit of work must be abandoned, not logged and resumed.
+        frappe.clear_cache(user=user)  # the save that is undone may have put its roles there
         raise
     except Exception as e:
+        frappe.clear_cache(user=user)  # as above
         reraise_if_job_timeout(e)
         rollback_to_savepoint(savepoint)
-        frappe.clear_cache(user=user)  # the undone save may have put its roles there
         return _sync_failed(user, e)
 
 

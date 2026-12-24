@@ -1262,6 +1262,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to suspend team membership {team_membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
@@ -1347,7 +1348,8 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
     Counterpart to `suspend_team_memberships_safe`. Only re-enables rows that
     carry a suspension marker in their `notes` that still holds (see
     `_suspended_by_a_suspension`), so team rows that were already inactive before
-    suspension are left untouched.
+    suspension are left untouched. A row that staff gave another status since then
+    (Completed, On Leave) stays as it is, and `failures` says so.
     Returns the number of memberships restored.
 
     `failures` (#2517): as for `suspend_team_memberships_safe`; a membership that stays
@@ -1368,7 +1370,7 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                 "notes": ["like", f"%{SUSPENSION_TEAM_MARKER}%"],
                 "docstatus": ["!=", 2],
             },
-            fields=["name", "parent", "notes", "team_role"],
+            fields=["name", "parent", "notes", "team_role", "status"],
             order_by="parent asc",  # as in suspend_team_memberships_safe
         )
 
@@ -1377,6 +1379,13 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
         for membership in suspended_memberships:
             try:
                 if not _suspended_by_a_suspension(membership.notes):
+                    continue
+                if membership.status != "Inactive":  # the suspension wrote Inactive; staff changed it
+                    if failures is not None:
+                        failures.append(
+                            f"The place in team {membership.parent} was NOT restored: its status is "
+                            f"{membership.status}. Change it in the team if it should be active."
+                        )
                     continue
                 restoration_note = f"{TEAM_RESTORED_NOTE} {today()} - {restoration_reason}"
                 new_notes = (
@@ -1417,6 +1426,7 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to restore team membership {membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
