@@ -422,18 +422,11 @@ sudo ufw enable
 
 ### 3. API Key Rotation
 
-```python
-# Initial API key setup
-bench --site prod.verenigingen.nl console
+Mollie does not support automatic API key rotation, and the app does not schedule it. Rotate by hand:
 
-from verenigingen.verenigingen_payments.core.security import MollieSecurityManager
-
-manager = MollieSecurityManager("Production")
-manager.rotate_api_key()
-
-# Schedule automatic rotation
-frappe.db.set_value("Mollie Settings", "Production", "api_key_rotation_days", 90)
-```
+1. Generate a new API key in the Mollie dashboard.
+2. Enter it in **Mollie Settings** (*Mollie API Live Secret Key*) and save.
+3. Check that a payment still works.
 
 ### 4. Webhook Security
 
