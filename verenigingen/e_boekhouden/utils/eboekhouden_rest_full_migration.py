@@ -1472,25 +1472,31 @@ def _process_single_mutation(mutation, company, cost_center, debug_info):
 
         if existing_je or existing_pe or existing_si or existing_pi or existing_sr:
             existing_doc = existing_je or existing_pe or existing_si or existing_pi or existing_sr
-            # Mutation already imported
-            return frappe.get_doc(
-                (
-                    "Journal Entry"
-                    if existing_je
+            existing_doctype = (
+                "Journal Entry"
+                if existing_je
+                else (
+                    "Payment Entry"
+                    if existing_pe
                     else (
-                        "Payment Entry"
-                        if existing_pe
-                        else (
-                            "Sales Invoice"
-                            if existing_si
-                            else "Purchase Invoice"
-                            if existing_pi
-                            else "Stock Reconciliation"
-                        )
+                        "Sales Invoice"
+                        if existing_si
+                        else "Purchase Invoice"
+                        if existing_pi
+                        else "Stock Reconciliation"
                     )
-                ),
-                existing_doc,
+                )
             )
+            if frappe.db.get_value(existing_doctype, existing_doc, "docstatus") == 2:
+                # A cancelled document is not an import: returning it reported success while the
+                # books lack the mutation (audit M1-03). Its mutation number is unique, so a new
+                # document cannot sit beside it; overwrite replaces it.
+                frappe.throw(
+                    f"{existing_doctype} {existing_doc} for mutation {mutation_id} is cancelled, so the "
+                    "mutation is not booked. Re-import it with 'Overwrite if exists' to replace it."
+                )
+            # Mutation already imported
+            return frappe.get_doc(existing_doctype, existing_doc)
 
         # CRITICAL: Fetch full mutation details for complete data
         from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import EBoekhoudenRESTIterator

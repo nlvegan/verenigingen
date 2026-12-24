@@ -320,7 +320,9 @@ class TestSEPAIntegrationPerformance(EnhancedTestCase):
     def test_complete_error_to_recovery_workflow(self):
         """Test complete workflow from error detection to recovery with optimizations"""
         # Create scenario that will have validation errors
-        scenario = self.sepa_factory.create_sepa_test_scenario(scenario_name="error_recovery", member_count=2)
+        scenario = self.sepa_factory.create_sepa_test_scenario(
+            scenario_name="error_recovery", member_count=2, create_batch=False
+        )
 
         # Create a batch with intentional validation issues
         batch = frappe.new_doc("Direct Debit Batch")

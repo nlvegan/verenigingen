@@ -81,6 +81,7 @@ class DirectDebitBatch(Document):
         """Validation logic - runs on save"""
         # All document-modifying logic runs here during save
         self.validate_no_duplicate_invoices()
+        self.validate_invoices_not_in_another_open_batch()
         self.validate_invoices()
         self.validate_row_mandates_belong_to_row_members()
         self.validate_sequence_types()
@@ -188,6 +189,85 @@ class DirectDebitBatch(Document):
                 "duplicate rows."
             ).format(listed)
         )
+
+    def validate_invoices_not_in_another_open_batch(self):
+        """An invoice is in at most ONE open batch (#1222): two batches holding one invoice
+        are two debits of the member for one debt, and `validate_no_duplicate_invoices`
+        above cannot see that.
+
+        Checked on insert, on submit (the step that writes the SEPA file) and for rows a
+        save ADDS or re-points. A save that adds nothing (reject, annotate, edit a date) is
+        not re-checked, so the remedy path for a batch that already shares an invoice stays
+        open; it is only refused at submit. A row written DIRECTLY (REST on the child
+        doctype) never reaches this method; `DirectDebitBatchInvoice.validate` refuses that.
+
+        The check is check-then-write, so two concurrent saves would both pass it: each
+        one's read cannot see the other's uncommitted rows. Hence three steps:
+
+        1. A plain read. A holder that is already committed refuses right here, without
+           taking any lock. This matters for lock order: reconciliation locks a batch and
+           then (through the Payment Entry) its invoices, the reverse of step 2. Someone
+           adding an already-batched invoice to another batch while that batch is being
+           reconciled would otherwise deadlock with it (measured, 1213, the reconciliation
+           as victim); with this step they are refused before any lock is taken. The
+           reconciliation can still deadlock with a save when the holder committed AFTER
+           this transaction's snapshot: step 1 cannot see it, and step 3 then waits on
+           rows the reconciliation holds (shown with two connections in review).
+        2. Lock the invoices (SELECT ... FOR UPDATE on the Sales Invoice rows, sorted by
+           name so two batches sharing several invoices lock in one order). A competitor
+           now waits instead of both taking compatible gap locks and one dying as a
+           deadlock victim.
+        3. Read again with LOCK IN SHARE MODE, which sees the latest COMMITTED rows rather
+           than this transaction's older snapshot. The lookup is by the indexed
+           `Direct Debit Batch Invoice.invoice` (child JSON `search_index`); without an
+           index InnoDB would lock every row of the table.
+
+        A unique key cannot express this: "open" depends on the parent batch's status.
+        Step 1 reads this transaction's snapshot, so a holder released since the snapshot
+        refuses spuriously; that fails closed and a retry succeeds.
+        """
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_holders
+
+        invoices = self._invoices_to_check_against_other_batches()
+        if not invoices:
+            return
+        holders = get_open_batch_holders(invoices, exclude_batch=self.name)
+        if not holders:
+            frappe.db.sql(
+                "SELECT name FROM `tabSales Invoice` WHERE name IN %(invoices)s ORDER BY name FOR UPDATE",
+                {"invoices": tuple(invoices)},
+            )
+            holders = get_open_batch_holders(invoices, exclude_batch=self.name, for_share=True)
+        if holders:
+            self._refuse_invoices_held_elsewhere(holders)
+
+    @staticmethod
+    def _refuse_invoices_held_elsewhere(holders):
+        from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
+
+        pairs = sorted((holder.invoice, holder.parent) for holder in holders)
+        listed = "; ".join("{0} (in {1})".format(invoice, batch) for invoice, batch in pairs)
+        try:
+            frappe.throw(
+                _(
+                    "These invoices are already in another open Direct Debit Batch, so adding them here "
+                    "would debit the member twice for one debt: {0}. Remove them from this batch."
+                ).format(listed),
+                InvoiceInAnotherOpenBatch,
+            )
+        except InvoiceInAnotherOpenBatch as refusal:
+            refusal.holders = pairs
+            raise
+
+    def _invoices_to_check_against_other_batches(self):
+        """Every row's invoice on insert and on submit; otherwise only rows the save adds
+        or re-points at another invoice."""
+        rows = [row for row in (self.invoices or []) if row.invoice]
+        before_save = self.get_doc_before_save()
+        if self.is_new() or self.docstatus != 0 or not before_save:
+            return sorted({row.invoice for row in rows})
+        saved = {row.name: row.invoice for row in before_save.invoices or []}
+        return sorted({row.invoice for row in rows if saved.get(row.name) != row.invoice})
 
     def validate_invoices(self):
         """Validate that ALL invoices are valid for direct debit (#1455).

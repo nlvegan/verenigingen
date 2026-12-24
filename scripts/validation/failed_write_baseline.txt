@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 105 sites across 88 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 91
+# Totals at generation: 101 sites across 87 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 87
 
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
@@ -42,7 +42,6 @@ verenigingen/api/mollie_payment.py::update_mollie_bank_account::2
 verenigingen/api/payment_plan_management.py::initiate_installment_payment::1
 verenigingen/api/sepa_phantom_hash_admin.py::retry_phantom_attachment::1
 verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::import_opening_balances_only::1
-verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::import_single_mutation::4
 verenigingen/e_boekhouden/utils/cleanup_utils.py::cleanup_cancelled_payment_gl_entries::1
 verenigingen/e_boekhouden/utils/eboekhouden_cost_center_fix.py::create_cost_center_safe::1
 verenigingen/e_boekhouden/utils/eboekhouden_cost_center_fix.py::fix_cost_center_groups::1

@@ -469,9 +469,14 @@ def cancel_future_invoices_safe(customer_name, termination_date):
 
 
 @owned_by_status_flow("member_termination")
-def update_member_status_safe(member_name, termination_type, termination_date, termination_request=None):
+def update_member_status_safe(
+    member_name, termination_type, termination_date, termination_request=None, failures=None
+):
     """
     Update member status safely using standard fields
+
+    Returns False when the member could not be saved. ``failures``, when given, receives the
+    reason, so a caller that must refuse to go on can say why (#4681).
     """
     try:
         member = frappe.get_doc("Member", member_name)
@@ -550,6 +555,7 @@ def update_member_status_safe(member_name, termination_type, termination_date, t
                         f"Failed to update member termination status (retry): {'; '.join(retry_result.errors)}",
                         "Member Termination Security",
                     )
+                    _note_status_update_failure(failures, "; ".join(str(e) for e in retry_result.errors))
                     return False
             except NON_RESUMABLE_DB_ERRORS:
                 raise
@@ -557,6 +563,7 @@ def update_member_status_safe(member_name, termination_type, termination_date, t
                 frappe.log_error(
                     f"Failed member termination status update: {str(e)}", "Member Termination Security"
                 )
+                _note_status_update_failure(failures, str(e))
                 return False
 
         frappe.logger().info(f"Updated member {member_name} status to {member.status}")
@@ -566,7 +573,13 @@ def update_member_status_safe(member_name, termination_type, termination_date, t
         raise
     except Exception as e:
         frappe.logger().error(f"Failed to update member {member_name}: {str(e)}")
+        _note_status_update_failure(failures, str(e))
         return False
+
+
+def _note_status_update_failure(failures, reason):
+    if failures is not None:
+        failures.append(reason)
 
 
 PROTECTED_USERS_FLAG = "termination_protected_users"
