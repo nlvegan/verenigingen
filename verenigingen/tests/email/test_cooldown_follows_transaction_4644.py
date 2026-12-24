@@ -18,11 +18,12 @@ from unittest.mock import patch
 import frappe
 import MySQLdb
 from frappe.utils import add_days, now, today
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.events import chapter_events
 from verenigingen.services.communication.email_configuration_service import get_email_configuration_service
 from verenigingen.services.communication.email_service import get_email_service
-from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_select_statement, is_write_statement
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_select_statement
 from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.payment.test_payment_plan_paid_after_pe import _create_pp1288_plan
 from verenigingen.tests.support.invoice_payments import member_with_customer
@@ -30,6 +31,7 @@ from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.notification_state import queued_mail_count
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.utils.financial_history_batch_processor import FinancialHistoryBatchProcessor
+from verenigingen.verenigingen_payments.doctype.payment_plan import payment_plan
 
 CONFIG = "Verenigingen Email Configuration"
 KEY = "payment_reminder_urgent"
@@ -284,46 +286,73 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
         self.assertFalse(self._redis_key_is_set_4644())
         self.assertTrue(self._send_4644())
 
-    def _cleanup_committed_member_4644(self, member, customer):
-        for doctype, name in (("Member", member), ("Customer", customer)):
-            if frappe.db.exists(doctype, name):
+    def _cleanup_committed_member_4644(self, member, customer, plan=None):
+        for doctype, name in (("Payment Plan", plan), ("Member", member), ("Customer", customer)):
+            if name and frappe.db.exists(doctype, name):
                 frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
         frappe.db.commit()
 
-    def test_overdue_job_that_swallows_a_deadlock_leaves_no_cooldown(self):
-        """The job swallows the 1213, so nobody calls rollback() and the scheduler then COMMITS."""
-        from verenigingen.verenigingen_payments.doctype.payment_plan.payment_plan import (
-            process_overdue_installments,
-        )
+    def _create_overdue_member_4644(self, label):
+        """A committed member with one overdue installment; returns the member's address and the plan."""
+        member = member_with_customer(self, label)
+        self._recipients_4644.append(member.email)
+        plan = _create_pp1288_plan(self, member.name)
+        plan.installments[0].due_date = add_days(today(), -1)
+        plan.save()
+        self._create_committed_rows_4644()
+        self.addCleanup(self._cleanup_committed_member_4644, member.name, member.customer, plan.name)
+        return member.email, plan.name
 
-        members = [member_with_customer(self, f"Cooldown4644{letter}") for letter in "AB"]
-        emails = [m.email for m in members]
-        self._recipients_4644.extend(emails)
-        for member in members:
-            plan = _create_pp1288_plan(self, member.name)
-            plan.installments[0].due_date = add_days(today(), -1)
-            plan.save()
+    def _overdue_mails_4644(self, plans):
+        """Overdue mails queued per plan. Not per address: the member's chapter mails a welcome too."""
+        return [
+            frappe.db.count("Email Queue", {"reference_doctype": "Payment Plan", "reference_name": plan})
+            for plan in plans.values()
+        ]
 
+    def _assert_next_overdue_run_mails_both_4644(self, plans):
+        """The job has just ended on an error while notifying the second member of ``plans``."""
+        frappe.db.rollback()  # as the scheduler does
+        self.assertEqual(self._overdue_mails_4644(plans), [0, 0], "control: the rollback took the mail")
+        self.assertEqual([self._redis_key_is_set_4644(e) for e in plans], [False, False])
+
+        payment_plan.process_overdue_installments()
+        self._create_committed_rows_4644()
+        self.assertEqual(self._overdue_mails_4644(plans), [1, 1])
+
+    def test_overdue_job_ended_by_a_deadlock_mails_every_member_on_the_next_run(self):
+        plans = dict(self._create_overdue_member_4644(f"Cooldown4644Dead{letter}") for letter in "AB")
         mailed = []
 
-        def first_plan_write_after_a_mail(text, args):
-            # Order independent: whichever plan the job reaches first gets its mail, the next one deadlocks.
-            is_mail = "insert into `tabemail queue recipient`" in text.lower()
-            if is_mail and any(e in str(args) for e in emails):
-                mailed.extend(e for e in emails if e in str(args))
+        def _mail_to_the_second_member_4644(text, args):
+            # Order independent: whichever member the job reaches first gets the mail, the other deadlocks.
+            if "insert into `tabemail queue recipient`" not in text.lower():
                 return False
-            return bool(mailed) and is_write_statement(text) and "`tabPayment Plan`" in text
+            mailed.extend(e for e in plans if e in str(args))
+            return len(mailed) == 2
 
-        self.expectErrorLog("Error processing overdue installments")
-        with driver_fault(1213, predicate=first_plan_write_after_a_mail, rollback_sql="ROLLBACK") as fired:
-            self.assertEqual(process_overdue_installments(), 0)
+        with driver_fault(1213, predicate=_mail_to_the_second_member_4644, rollback_sql="ROLLBACK") as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                payment_plan.process_overdue_installments()
         self.assertTrue(fired, "the deadlock never fired")
-        self.assertEqual(queued_mail_count(mailed[0]), 0, "control: the deadlock took the mail")
-        self._create_committed_rows_4644()
+        self.assertTrue(self._redis_key_is_set_4644(mailed[0]), "control: the first mail started a cooldown")
+        self._assert_next_overdue_run_mails_both_4644(plans)
 
-        service = get_email_configuration_service()
-        key = service._get_cooldown_cache_key(KEY, mailed[0])
-        self.assertIsNone(frappe.cache().get_value(key, use_local_cache=False))
+    def test_overdue_job_ended_by_a_timeout_mails_every_member_on_the_next_run(self):
+        plans = dict(self._create_overdue_member_4644(f"Cooldown4644Time{letter}") for letter in "AB")
+        real_get_mollie_config = payment_plan.get_mollie_config
+
+        def _time_out_once_one_is_mailed_4644():
+            if any(self._overdue_mails_4644(plans)):
+                raise JobTimeoutException("300s")
+            return real_get_mollie_config()
+
+        with patch.object(payment_plan, "get_mollie_config", _time_out_once_one_is_mailed_4644):
+            with self.assertRaises(JobTimeoutException):
+                payment_plan.process_overdue_installments()
+        self.assertEqual(sum(self._overdue_mails_4644(plans)), 1, "control: one member was mailed")
+        self.assertEqual(sum(self._redis_key_is_set_4644(e) for e in plans), 1)
+        self._assert_next_overdue_run_mails_both_4644(plans)
 
     # -- not rolled back: no double mail ------------------------------------------------------
 
