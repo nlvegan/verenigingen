@@ -1254,20 +1254,28 @@ def process_individual_return(return_item):
         else:
             # Since #4741 this does write an Error Log row, unlike what the note at the file-level
             # "success" above still says (left alone there: #4768 rewrites that note).
-            frappe.log_error(
-                title="SEPA Return Not Matched",
-                message=(
-                    f"SEPA return for member reference {return_item.get('member_reference')} "
-                    f"(amount {return_item.get('amount')}, return code {return_item.get('return_code')}) "
-                    "matches no collected direct debit"
-                    + (
-                        "; a debit of this amount was already marked returned"
-                        if debit and debit.already_returned
-                        else ""
-                    )
-                    + ". Nothing was reversed; place this return by hand."
-                ),
-            )
+            # An XML status report names no member, and it also lists the accepted transactions.
+            if not return_item.get("is_accepted"):
+                if "end_to_end_id" in return_item:
+                    reference = f"EndToEndId {return_item['end_to_end_id']}"
+                    code = return_item.get("reason_code")
+                else:
+                    reference = f"member reference {return_item.get('member_reference')}"
+                    code = return_item.get("return_code")
+                amount = "not given" if return_item.get("amount") is None else return_item["amount"]
+                frappe.log_error(
+                    title="SEPA Return Not Matched",
+                    message=(
+                        f"SEPA return for {reference} (amount {amount}, return code {code}) "
+                        "matches no collected direct debit"
+                        + (
+                            "; a debit of this amount was already marked returned"
+                            if debit and debit.already_returned
+                            else ""
+                        )
+                        + ". Nothing was reversed; place this return by hand."
+                    ),
+                )
             return {
                 "member_reference": return_item.get("member_reference"),
                 "status": "not_found",

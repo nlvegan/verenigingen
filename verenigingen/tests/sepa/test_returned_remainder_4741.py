@@ -4,8 +4,12 @@ import frappe
 from frappe.utils import flt
 
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
+from verenigingen.tests.sepa.test_pain002_matches_generator_4002 import status_report_4002
 from verenigingen.tests.support.invoice_payments import receive_against_invoice
-from verenigingen.verenigingen_payments.api.sepa_reconciliation import process_individual_return
+from verenigingen.verenigingen_payments.api.sepa_reconciliation import (
+    process_individual_return,
+    process_sepa_return_file,
+)
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
 )
@@ -119,3 +123,48 @@ class TestReturnOfARemainder4741(SecondDebitBase4741):
         self.expectErrorLog("SEPA Return Not Matched")
         self.assertEqual(self._return_4741(chain)["status"], "not_found")
         self.assertEqual(self._outstanding_4741(other.name), 0.0)
+
+    def test_a_transfer_after_staff_cancelled_the_batchs_entry_stands(self):
+        """The batch's own entry is known and gone, so another entry of 15.00 is not it."""
+        chain, batch, transfer = self._collected_by_hand_instead_4741("ReturnHand", "reference_no")
+        self._assert_refused_4741(chain, 15.0, transfer)
+        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+        self.assertEqual(self._row_4741(batch.name, chain).status, "Successful")
+
+    def test_two_entries_that_can_be_the_returned_debit(self):
+        chain = self._chain_4741("ReturnUnsure")
+        batch = self._another_batch_4741(chain, 10)
+        self._mark_collected_4741(batch)
+        entries = [self._bank_made_entry_4741(chain, 10) for _ in range(2)]
+        self._assert_refused_4741(chain, 10.0, *entries)
+
+    def test_one_invoice_debited_twice_for_the_same_amount(self):
+        """Each batch has its own entry, and the return does not say which debit came back."""
+        chain = self._chain_4741("ReturnSame")
+        entries = []
+        for batch in [self._another_batch_4741(chain, 10) for _ in range(2)]:
+            entry = self._bank_made_entry_4741(chain, 10)
+            frappe.db.set_value("Payment Entry", entry.name, "custom_sepa_batch", batch.name)
+            self._mark_collected_4741(batch)
+            entries.append(entry)
+        self._assert_refused_4741(chain, 10.0, *entries)
+
+    def _assert_refused_4741(self, chain, amount, *entries):
+        self.expectErrorLog("SEPA Return Ambiguous")
+        self.assertEqual(self._return_4741(chain, amount)["status"], "ambiguous")
+        self.assertEqual([self._docstatus_4741(entry.name) for entry in entries], [1] * len(entries))
+
+    def test_an_xml_file_logs_only_what_was_not_accepted_by_its_end_to_end_id(self):
+        self.expectErrorLog("SEPA Return Not Matched")
+        since = frappe.utils.now()
+        accepted, rejected = (f"INV-4741-{frappe.generate_hash(length=8)}" for _ in range(2))
+        xml = status_report_4002(
+            {"msg_id": "MSG-4741", "pmt_inf_id": "PMT-4741"}, rejected=[rejected], accepted=[accepted]
+        )
+        self.assertEqual(process_sepa_return_file(xml, "xml")["total_processed"], 2)
+        (logged,) = frappe.get_all(
+            "Error Log", {"method": "SEPA Return Not Matched", "creation": [">=", since]}, pluck="error"
+        )
+        self.assertIn(rejected, logged)
+        self.assertIn("AM04", logged)
+        self.assertNotIn("None", logged)

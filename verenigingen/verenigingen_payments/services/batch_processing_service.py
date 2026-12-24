@@ -313,31 +313,34 @@ class BatchProcessingService:
         `row` has invoice, parent, amount and status. Mark-paid stamps the batch in `reference_no`, SEPA
         reconciliation in `custom_sepa_batch`. The bank matcher stamps neither: it writes the bank's own
         reference and "SEPA Direct Debit", and it writes the same for a member's own transfer. Such an entry
-        is this row's only when the row is collected, the amount is the row's, and nothing else fits.
+        is this row's only when the row is collected, the amount is the row's, and nothing else fits. When
+        an entry that names this batch was cancelled, the row's own entry is known and it is not this one.
         """
         entries = frappe.db.sql(
             """
-            SELECT pe.name, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment,
+            SELECT pe.name, pe.docstatus, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment,
                 SUM(per.allocated_amount) AS allocated
             FROM `tabPayment Entry` pe
             JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
             WHERE per.reference_doctype = 'Sales Invoice'
               AND per.reference_name = %s
-              AND pe.docstatus = 1
+              AND pe.docstatus IN (1, 2)
               AND pe.payment_type = 'Receive'
-            GROUP BY pe.name, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment
+            GROUP BY pe.name, pe.docstatus, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment
             """,
             (row.invoice,),
             as_dict=True,
         )
-        named = [e.name for e in entries if row.parent in (e.reference_no, e.custom_sepa_batch)]
+        all_named = [e for e in entries if row.parent in (e.reference_no, e.custom_sepa_batch)]
+        named = [e.name for e in all_named if e.docstatus == 1]
         if named or row.status not in COLLECTED_ROW_STATUSES:
             return named, True
 
         unnamed = [
             e
             for e in entries
-            if e.mode_of_payment == "SEPA Direct Debit"
+            if e.docstatus == 1
+            and e.mode_of_payment == "SEPA Direct Debit"
             and not e.custom_sepa_batch
             and not (e.reference_no and frappe.db.exists("Direct Debit Batch", e.reference_no))
         ]
@@ -352,7 +355,7 @@ class BatchProcessingService:
                 "status": ["in", COLLECTED_ROW_STATUSES],
             },
         )
-        if len(fitting) == 1 and not in_another_batch:
+        if len(fitting) == 1 and not in_another_batch and not all_named:
             return fitting, True
         return [e.name for e in unnamed], False
 

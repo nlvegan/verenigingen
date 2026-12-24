@@ -3,31 +3,12 @@
 import frappe
 
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
-from verenigingen.tests.support.invoice_payments import receive_against_invoice
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
 )
-from verenigingen.verenigingen_payments.utils.sepa_rollback_manager import initiate_sepa_batch_rollback
 
 
 class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
-    def _rollback_4741(self, batch_name):
-        result = initiate_sepa_batch_rollback(batch_name, "technical_error", "full_batch")
-        for table in ("Compensation_Transaction", "Rollback_Audit", "Rollback_Operation"):
-            self.addCleanup(
-                frappe.db.sql,
-                f"DELETE FROM `tabSEPA_{table}` WHERE operation_id = %s",
-                (result.get("operation_id"),),
-            )
-        return result
-
-    def _docstatus_4741(self, entry_name):
-        return frappe.db.get_value("Payment Entry", entry_name, "docstatus")
-
-    def _bank_made_entry_4741(self, chain, amount):
-        """As the bank matcher books it: the bank's own reference, no batch, only the mode of payment."""
-        return receive_against_invoice(self, chain["invoice"].name, amount, "SEPA Direct Debit")[1]
-
     def test_the_collection_of_a_row_this_batch_never_sent_stands(self):
         stale, control, batch, _first = self._left_out_4741()
         other = self._another_batch_4741(stale, 15)
@@ -50,15 +31,34 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
         self.assertEqual(self._invoice_state_4741(stale), ("Paid", 0.0))
         self.assertEqual(self._row_4741(batch.name, stale).status, "Failed")
         self.assertEqual(self._invoice_state_4741(control), ("Unpaid", 25.0))
-        compensated = frappe.db.sql_list(
-            "SELECT original_invoice FROM `tabSEPA_Compensation_Transaction` WHERE operation_id = %s",
-            (result["operation_id"],),
-        )
-        self.assertEqual(set(compensated), {control["invoice"].name})
+        self.assertEqual(self._compensated_4741(result), {control["invoice"].name})
 
-    def _mark_collected_4741(self, batch):
-        """Shortcut: the row status the bank reconciliation needs before it books an entry."""
-        frappe.db.set_value("Direct Debit Batch Invoice", batch.invoices[0].name, "status", "Successful")
+    def _compensated_4741(self, result):
+        return set(
+            frappe.db.sql_list(
+                "SELECT original_invoice FROM `tabSEPA_Compensation_Transaction` WHERE operation_id = %s",
+                (result["operation_id"],),
+            )
+        )
+
+    def test_a_partial_rollback_skips_the_row_this_batch_never_sent(self):
+        stale, control, batch, _first = self._left_out_4741()
+        other = self._another_batch_4741(stale, 15)
+        self.assertEqual(mark_invoices_as_paid(other.name), 1)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        names = [chain["invoice"].name for chain in (stale, control)]
+
+        # Only the row that was never sent: nothing to roll back.
+        refused = self._rollback_4741(batch.name, "partial_batch", names[0])
+        self.assertIs(refused["success"], False)
+        self.assertIn("must be specified", refused["error"])
+
+        result = self._rollback_4741(batch.name, "partial_batch", ",".join(names))
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(result["affected_invoices_count"], 1)
+        self.assertEqual(self._compensated_4741(result), {names[1]})
+        self.assertEqual(self._booked_4741(other.name, stale), [15.0])
+        self.assertEqual(self._invoice_state_4741(control), ("Unpaid", 25.0))
 
     def test_an_entry_the_bank_matcher_made_for_this_batch_is_cancelled(self):
         chain = self._chain_4741("RollbackBank", paid=10)
@@ -84,11 +84,7 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
         entry = self._bank_made_entry_4741(chain, 15)
         for b in (batch, other):
             self._mark_collected_4741(b)
-        result = self._rollback_4741(batch.name)
-        self.assertIs(result["success"], False)
-        self.assertIn(entry.name, frappe.as_json(result["rollback_details"]["errors"]))
-        self.assertEqual(self._docstatus_4741(entry.name), 1)
-        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+        self._assert_left_for_staff_4741(chain, batch, entry, ("Paid", 0.0))
 
     def test_a_transfer_the_bank_matcher_booked_as_direct_debit_stands(self):
         """The matcher gives the member's own transfer the same mode of payment as a direct debit."""
@@ -106,3 +102,37 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
         self._pay_4741(chain["invoice"].name, 25)
         self.assertIs(self._rollback_4741(batch.name)["success"], True)
         self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+
+    def test_a_transfer_after_staff_cancelled_the_batchs_entry_stands(self):
+        """The batch's own entry is known and gone, so another entry of 15.00 is not it."""
+        for naming_field in ("reference_no", "custom_sepa_batch"):
+            with self.subTest(naming_field=naming_field):
+                chain, batch, transfer = self._collected_by_hand_instead_4741("RollbackHand", naming_field)
+                self._assert_left_for_staff_4741(chain, batch, transfer, ("Paid", 0.0))
+
+    def test_an_entry_of_another_amount_is_left_for_staff(self):
+        chain = self._chain_4741("RollbackAmount")
+        entry = self._bank_made_entry_4741(chain, 10)
+        batch = self._another_batch_4741(chain, 15)
+        self._mark_collected_4741(batch)
+        self._assert_left_for_staff_4741(chain, batch, entry, ("Partly Paid", 15.0))
+
+    def _assert_left_for_staff_4741(self, chain, batch, entry, invoice_state):
+        result = self._rollback_4741(batch.name)
+        self.assertIs(result["success"], False)
+        self.assertIn(entry.name, frappe.as_json(result["rollback_details"]["errors"]))
+        self.assertEqual(self._docstatus_4741(entry.name), 1)
+        self.assertEqual(self._invoice_state_4741(chain), invoice_state)
+
+    def test_an_entry_that_names_the_batch_only_in_its_own_field(self):
+        """As SEPA reconciliation books it. Both batches collected the invoice, so only the name tells."""
+        chain = self._chain_4741("RollbackField", paid=10)
+        batch, other = self._another_batch_4741(chain, 15), self._another_batch_4741(chain, 15)
+        entry = self._bank_made_entry_4741(chain, 15)
+        frappe.db.set_value("Payment Entry", entry.name, "custom_sepa_batch", batch.name)
+        for b in (batch, other):
+            self._mark_collected_4741(b)
+        self.assertIs(self._rollback_4741(other.name)["success"], True)
+        self.assertEqual(self._docstatus_4741(entry.name), 1)
+        self.assertIs(self._rollback_4741(batch.name)["success"], True)
+        self.assertEqual(self._docstatus_4741(entry.name), 2)
