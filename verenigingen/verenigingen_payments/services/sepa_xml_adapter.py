@@ -505,7 +505,7 @@ class SEPAXMLAdapter:
             )
 
         except NON_RESUMABLE_DB_ERRORS:
-            # A deadlock has undone the whole generation: the caller must not go on and make the file.
+            # A 1213 has undone every write of the batch: going on would leave a half-made batch (#3659).
             raise
         except Exception as e:
             reraise_if_job_timeout(e)
