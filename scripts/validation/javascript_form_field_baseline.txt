@@ -12,8 +12,6 @@ verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js
 verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::membership_debit_account::1
 verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::membership_payment_account::1
 verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::membership_print_format::1
-verenigingen/verenigingen/doctype/volunteer_interest_area/volunteer_interest_area.js::preferred_time_commitment::1
-verenigingen/verenigingen/doctype/volunteer_interest_area/volunteer_interest_area.js::training_required::1
 verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::batch_reference::2
 verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::frm.add_field::1
 verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::reference_doctype::3

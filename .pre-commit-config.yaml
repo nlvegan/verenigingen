@@ -138,10 +138,10 @@ repos:
 
       - id: javascript-doctype-validator
         name: JavaScript DocType field validation (ratchet)
-        # #4661, #1950: a form script naming a field its form does not have. Known references are
-        # in scripts/validation/javascript_form_field_baseline.txt; a new one fails the push.
-        # A field that does exist at runtime: `// js-field-ok: <reason>` on or above the line.
-        # Whole tree (~4 s), because a DocType JSON edit can orphan a reference in another file.
+        # #4661, #1950: a form script naming, through `frm`, a field its form does not have. Known
+        # references are in scripts/validation/javascript_form_field_baseline.txt; a new one fails
+        # the push. A field that does exist at runtime: end the line with `// js-field-ok: <reason>`.
+        # Whole tree, because a DocType JSON edit can orphan a reference in another file.
         entry: python scripts/validation/production/javascript_doctype_field_validator.py --ratchet
         language: system
         pass_filenames: false

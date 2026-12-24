@@ -196,18 +196,52 @@ class TestFormScriptFieldReferences(unittest.TestCase):
             self._findings(_form_script("Member", body)), [("zz_code", "Member"), ("zz_deep", "Member")]
         )
 
-    def test_the_opt_out_marker_needs_a_reason_and_covers_one_reference(self):
-        flagged = [("zz_missing", "Member")]
-        call = "frm.set_value('zz_missing', 1);"
+    def test_the_opt_out_marker_covers_one_line_and_needs_a_reason(self):
+        one, two = "frm.set_value('zz_one', 1);", "frm.set_value('zz_two', 1);"
+        marker = "// js-field-ok: added by a site customisation"
         cases = {
-            f"{call} // js-field-ok: added by a site customisation": [],
-            f"// js-field-ok: added by a site customisation\n{call}": [],
-            f"{call} // js-field-ok:": flagged,
-            f"// js-field-ok: too far away\n\n{call}": flagged,
+            "own line": (f"{one} {marker}", []),
+            "own line, every reference on it": (f"{one} {two} {marker}", []),
+            "comment line above": (f"{marker}\n{one}", []),
+            "block comment line above": (f"/* {marker} */\n{one}", []),
+            "own line only, not the next": (f"{one} {marker}\n{two}", ["zz_two"]),
+            "comment line covers one line": (f"{marker}\n{one}\n{two}", ["zz_two"]),
+            "comment line is not for the line before": (f"{one}\n{marker}\n{two}", ["zz_one"]),
+            "after unrelated code above": (f"let a = 1; {marker}\n{one}", ["zz_one"]),
+            "blank line between": (f"{marker}\n\n{one}", ["zz_one"]),
+            "no reason": (f"{one} // js-field-ok:", ["zz_one"]),
+            "no reason, code on the next line": (f"// js-field-ok:\n{one}", ["zz_one"]),
+            "in a string": (f"frm.set_value('zz_one', '{marker}');", ["zz_one"]),
+            "in a template line above": (f"const t = `\n{marker}\n${{{one[:-1]}}}`;", ["zz_one"]),
         }
-        for body, expected in cases.items():
-            with self.subTest(body=body):
-                self.assertEqual(self._findings(_form_script("Member", body)), expected)
+        for name, (body, expected) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self._findings(_form_script("Member", body)), [(f, "Member") for f in expected])
+
+    def test_a_workflow_state_field_is_known_on_a_form(self):
+        # Saving a Workflow adds this Custom Field to its DocType; no JSON in this app has to name it.
+        body = "if (frm.doc.workflow_state === 'x') {}\nfrm.toggle_display('workflow_state', true);"
+        self.assertEqual(self._findings(_form_script("Member", body)), [])
+        self.assertEqual(
+            self._findings(_form_script("Member", "frm.doc.workflow_status;")), [("workflow_status", "Member")]
+        )
+
+    def test_a_foreign_doctype_in_the_file_leaves_the_known_forms_checked(self):
+        # The text and the "}})" in the template must not end the Member block early.
+        member = _form_script("Member", "const t = `)}}) ${1}`; // )\nfrm.doc.zz_missing;")
+        foreign = _form_script("Sales Invoice", "frm.doc.zz_foreign;")
+        helper = "function shared(frm) { frm.doc.zz_either; }\n"
+        for name, source in {"after": member + foreign + helper, "before": foreign + helper + member}.items():
+            with self.subTest(foreign=name):
+                self.assertEqual(self._findings(source), [("zz_missing", "Member")])
+        # Control: without the foreign form, the shared helper can only be about Member.
+        self.assertEqual(self._findings(member + helper), [("zz_either", "Member"), ("zz_missing", "Member")])
+
+    def test_a_child_table_block_next_to_a_foreign_doctype_is_not_judged(self):
+        # The foreign form can hold the table through a Custom Field, so `frm` is not known there.
+        child = _form_script("Member SEPA Mandate Link", "frm.doc.zz_missing;")
+        self.assertEqual(self._findings(child), [("zz_missing", "Member")])
+        self.assertEqual(self._findings(child + _form_script("Sales Invoice", "")), [])
 
     def test_frm_in_a_child_table_script_is_the_parent_form(self):
         body = "frm.doc.sepa_mandates.forEach(() => {}); frm.refresh_field('is_current');"
@@ -227,13 +261,25 @@ class TestFormScriptFieldReferences(unittest.TestCase):
             [("zz_column", "Member SEPA Mandate Link"), ("zz_table", "Member")],
         )
 
-    def test_comments_and_another_doctype_named_nearby_are_not_findings(self):
-        # `volunteer_name` is on Volunteer, not on Member (#1950's false positive).
-        body = (
-            "// frm.doc.zz_missing\n/* frm.set_value('zz_missing', 1); */\n"
-            "frappe.call({ args: { doctype: 'Member' } });\nif (frm.doc.volunteer_name) {}"
-        )
-        self.assertEqual(self._findings(_form_script("Volunteer", body)), [])
+    def test_a_reference_in_a_comment_is_not_a_finding(self):
+        call = "frm.set_value('zz_missing', 1);"
+        self.assertEqual(self._findings(_form_script("Member", call)), [("zz_missing", "Member")])
+        for name, body in {"line": f"// {call}", "block": f"/*\n{call}\n*/", "trailing": f"let a; // {call}"}.items():
+            with self.subTest(comment=name):
+                self.assertEqual(self._findings(_form_script("Member", body)), [])
+                # Control: the comment ends where it ends.
+                self.assertEqual(
+                    self._findings(_form_script("Member", f"{body}\n{call}")), [("zz_missing", "Member")]
+                )
+
+    def test_a_commented_out_registration_does_not_add_a_form(self):
+        source = "// frappe.ui.form.on('Volunteer', {});\n" + _form_script("Member", "frm.doc.volunteer_name;")
+        self.assertEqual(self._findings(source), [("volunteer_name", "Member")])
+
+    def test_another_doctype_named_nearby_does_not_change_the_form(self):
+        # `volunteer_name` is on Volunteer and not on Member; `last_name` is the reverse (#1950).
+        body = "frappe.call({ args: { doctype: 'Member' } });\nfrm.doc.volunteer_name;\nfrm.doc.last_name;"
+        self.assertEqual(self._findings(_form_script("Volunteer", body)), [("last_name", "Volunteer")])
 
 
 class TestFormScriptFieldRatchet(unittest.TestCase):
@@ -261,7 +307,9 @@ class TestFormScriptFieldRatchet(unittest.TestCase):
     def _script(self, doctype, body):
         slug = doctype.lower().replace(" ", "_")
         path = self.app / "verenigingen" / "zz" / "doctype" / slug / f"{slug}.js"
-        path.write_text(_form_script(doctype, body))
+        # A line above the registration: the advisory look-back never reads a file's first line.
+        path.write_text("// probe\n" + _form_script(doctype, body))
+        return path
 
     def _ratchet(self, update=False):
         out = io.StringIO()
@@ -283,6 +331,26 @@ class TestFormScriptFieldRatchet(unittest.TestCase):
         self.assertIn("zz_form.js::gone", out)
         self.assertEqual(self._ratchet(update=True)[0], 0)
         self.assertEqual(self._ratchet()[0], 0)
+
+    def test_a_row_write_or_field_list_is_not_judged_by_a_doctype_named_nearby(self):
+        # These name no DocType the scan can be sure of; guessing one is what #1950 reported.
+        near = "frappe.call({ args: { doctype: 'Zz Form' } });\n"
+        bodies = {
+            "row handler": near + "frappe.model.set_value(cdt, cdn, 'column', 1);",
+            "added row": "const row = frm.add_child('rows');\nfrappe.model.set_value(row.doctype, row.name, 'column', 1);",
+            "commented out": near + "// frappe.model.set_value(cdt, cdn, 'gone', 1);",
+            "field list": near + "frappe.call({ args: { doctype: other, fields: ['column'] } });",
+        }
+        for name, body in bodies.items():
+            with self.subTest(body=name):
+                self._script("Zz Form", body)
+                code, out = self._ratchet()
+                self.assertEqual(code, 0, out)
+
+    def test_the_advisory_scan_still_guesses_about_row_writes(self):
+        path = self._script("Zz Row", "frappe.model.set_value(cdt, cdn, 'gone', 1);")
+        issues = self.module.AdvancedJavaScriptFieldValidator(self.app).validate_javascript_file(str(path))
+        self.assertEqual([(i.field_name, i.doctype) for i in issues], [("gone", "Zz Row")])
 
     def test_a_higher_count_on_a_known_key_fails_and_a_lower_one_passes(self):
         self._script("Zz Form", "frm.doc.gone;\nfrm.doc.gone;")

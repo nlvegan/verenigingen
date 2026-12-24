@@ -14,6 +14,14 @@ Key Features:
 
 This replaces the existing regex-based approach with a much more sophisticated
 analyzer that understands JavaScript code structure and context.
+
+What `--ratchet` (pre-push and CI) judges is narrower: only fields named through `frm`, against
+the forms the file registers (#4661). `frappe.model.set_value(cdt, cdn, ..)` and `fields: [..]`
+name no DocType, so the guess at one (#1950) is left to the advisory scan of a path.
+
+`// js-field-ok: <reason>` tells the ratchet that a field does exist at runtime. It covers every
+`frm` reference that starts on its own line or, when nothing but the comment is on that line, on
+the next line. It has no effect on the advisory guesses.
 """
 
 import ast
@@ -46,8 +54,8 @@ _FIELD_METHOD = re.compile(
 _SET_QUERY = re.compile(_FRM + r"set_query\(\s*(['\"])(\w+)\1\s*,\s*(?:(['\"])(\w+)\3)?")
 # Frappe's Form has no add_field (frm.page.add_field, which exists, does not match).
 _FRM_ADD_FIELD = re.compile(_FRM + r"add_field\s*\(")
-# On the reference's line or the line above; the reason is required.
-_OK_MARKER = re.compile(r"//\s*js-field-ok\s*:\s*\S")
+# What it covers is in the module docstring; the reason is required.
+_OK_MARKER = re.compile(r"//[ \t]*js-field-ok[ \t]*:[ \t]*\S")
 _REGEX_LITERAL = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
 # What can stand before a "/" that opens a regex rather than divides.
 _BEFORE_REGEX = re.compile(r"(?:^|[(=,:\[!&|?;{}>+]|\b(?:return|typeof|case))\s*$")
@@ -102,6 +110,17 @@ def _read_code(source: str) -> Tuple[str, List[bool]]:
                     stack[-1] -= 1
             i += 1
     return "".join(out), is_code
+
+
+def _call_end(code: str, is_code: List[bool], start: int) -> int:
+    """The offset after the `)` that closes the first call at or after `start`."""
+    depth = 0
+    for i in range(code.index("(", start), len(code)):
+        if is_code[i] and code[i] in "()":
+            depth += 1 if code[i] == "(" else -1
+            if depth == 0:
+                return i + 1
+    return len(code)
 
 
 def _custom_fields_created_in_python(app_root: Path) -> Dict[str, Set[str]]:
@@ -248,12 +267,13 @@ class AdvancedJavaScriptFieldValidator:
             
         return doctypes
     
-    def validate_javascript_file(self, file_path: str) -> List[ValidationIssue]:
+    def validate_javascript_file(self, file_path: str, guess: bool = True) -> List[ValidationIssue]:
         """
         Validate JavaScript field references in a file
         
         Args:
             file_path: Path to JavaScript file
+            guess: also check references that name no DocType, against one named nearby (advisory)
             
         Returns:
             List of validation issues (empty if no issues)
@@ -276,46 +296,58 @@ class AdvancedJavaScriptFieldValidator:
             )]
         
         # Analyze each line for field references
-        for line_num, line in enumerate(lines, 1):
+        for line_num, line in enumerate(lines if guess else [], 1):
             line_issues = self._analyze_line(line, line_num, content)
             issues.extend(line_issues)
         
         issues.extend(self._form_reference_issues(content))
         return sorted(issues, key=lambda issue: issue.line_number)
 
-    def _form_doctypes(self, code: str, is_code: List[bool]) -> Set[str]:
-        """The DocTypes `frm` can be in this file; empty when that is not known.
+    def _form_doctypes(self, code: str, is_code: List[bool]) -> Tuple[Set[str], List[Tuple[int, int]]]:
+        """The DocTypes `frm` can be in this file, and the (start, end) offsets where that holds.
 
         `frm` is always the parent form, also inside a child table's handlers, so a file that
         registers only child DocTypes is checked against the forms that hold those tables.
 
         Only this app's own DocTypes: CI checks the app out without frappe or ERPNext, and a
-        field added to their forms can come from a Custom Field the loader does not read.
+        field added to their forms can come from a Custom Field the loader does not read. A file
+        that also registers another DocType is checked inside its own forms' `form.on(..)` calls
+        only: in a shared helper or a child table's handlers, `frm` can be the other form.
         """
         metas = {
             name: meta for name, meta in self.doctype_loader.get_doctypes().items()
             if meta.app == self.doctype_loader.local_app_name
         }
-        registered = {m.group(2) for m in _FORM_ON.finditer(code) if is_code[m.start()]}
-        if not registered or not registered <= set(metas):
-            return set()
-        forms = {d for d in registered if not metas[d].istable}
-        return forms or {
+        registrations = [m for m in _FORM_ON.finditer(code) if is_code[m.start()]]
+        registered = {m.group(2) for m in registrations}
+        forms = {d for d in registered if d in metas and not metas[d].istable}
+        if not registered <= set(metas):
+            return forms, [
+                (m.start(), _call_end(code, is_code, m.start())) for m in registrations if m.group(2) in forms
+            ]
+        parents = {
             name for name, meta in metas.items() if {child for _field, child in meta.child_tables} & registered
         }
+        return forms or parents, [(0, len(code))]
 
     def _form_reference_issues(self, content: str) -> List[ValidationIssue]:
         """Every field named through `frm` that none of the file's forms has (#4661)."""
         code, is_code = _read_code(content)
-        forms = self._form_doctypes(code, is_code)
+        forms, scopes = self._form_doctypes(code, is_code)
         if not forms:
             return []
-        lines = content.split('\n')
+        code_lines = code.split('\n')
+        opted_out = set()
+        for marker in _OK_MARKER.finditer(content):
+            if code[marker.start()] == '/':
+                continue  # text in a string or template, not a comment (those are blanked)
+            line_number = content.count('\n', 0, marker.start()) + 1
+            opted_out.add(line_number if code_lines[line_number - 1].strip() else line_number + 1)
         issues = []
 
         def report(match, name, doctypes, description, suggestion, key):
             line_number = code.count('\n', 0, match.start()) + 1
-            if any(_OK_MARKER.search(line) for line in lines[max(0, line_number - 2):line_number]):
+            if line_number in opted_out:
                 return
             issues.append(ValidationIssue(
                 line_number=line_number,
@@ -329,15 +361,19 @@ class AdvancedJavaScriptFieldValidator:
             ))
 
         def check(field, doctypes, match, key=""):
-            # A leading underscore or `localname` is client-side state, not a field.
-            if field.startswith('_') or field == 'localname' or any(field in self.doctypes[d] for d in doctypes):
+            # A leading underscore or `localname` is client-side state, not a field; `workflow_state`
+            # is the Custom Field that saving a Workflow adds to its DocType.
+            if field.startswith('_') or field in ('localname', 'workflow_state') or any(field in self.doctypes[d] for d in doctypes):
                 return
             where = ' / '.join(sorted(doctypes))
             report(match, field, doctypes, f"Field '{field}' not found in {where} doctype",
                    f"Check {where} doctype fields or use correct field name", key or field)
 
         def matches(pattern):
-            return (m for m in pattern.finditer(code) if is_code[m.start()])
+            return (
+                m for m in pattern.finditer(code)
+                if is_code[m.start()] and any(start <= m.start() < end for start, end in scopes)
+            )
 
         for match in matches(_DOC_FIELD):
             if not code[match.end():].startswith('('):  # frm.doc.hasOwnProperty(..) is a method
@@ -664,12 +700,13 @@ class AdvancedJavaScriptFieldValidator:
             
         return False
     
-    def validate_directory(self, directory_path: str) -> Dict[str, List[ValidationIssue]]:
+    def validate_directory(self, directory_path: str, guess: bool = True) -> Dict[str, List[ValidationIssue]]:
         """
         Validate all JavaScript files in a directory
         
         Args:
             directory_path: Path to directory to validate
+            guess: as for validate_javascript_file
             
         Returns:
             Dictionary mapping file paths to validation issues
@@ -685,7 +722,7 @@ class AdvancedJavaScriptFieldValidator:
                     if 'node_modules' in file_path or '__pycache__' in file_path:
                         continue
                     
-                    issues = self.validate_javascript_file(file_path)
+                    issues = self.validate_javascript_file(file_path, guess)
                     if issues:
                         relative_path = os.path.relpath(file_path, directory_path)
                         results[relative_path] = issues
@@ -778,14 +815,14 @@ def _unreadable_doctype_jsons(app_root: Path) -> List[str]:
 
 
 def ratchet(update: bool, app_root: Path = APP_ROOT) -> int:
-    """Scan the whole app; 1 on a finding the baseline does not hold, 2 when the scan cannot be trusted."""
+    """Scan the whole app's `frm` references; 1 on a finding the baseline does not hold, 2 when the scan cannot be trusted."""
     refusals = [f"unreadable DocType JSON {bad}" for bad in _unreadable_doctype_jsons(app_root)]
     validator = AdvancedJavaScriptFieldValidator(app_root)
     if not any(meta.app == validator.doctype_loader.local_app_name
                for meta in validator.doctype_loader.get_doctypes().values()):
         refusals.append(f"no DocTypes of this app found under {app_root}")
     found = {}
-    for rel, issues in validator.validate_directory(str(app_root / "verenigingen")).items():
+    for rel, issues in validator.validate_directory(str(app_root / "verenigingen"), guess=False).items():
         for issue in issues:
             if not issue.field_name:
                 refusals.append(f"{rel}: {issue.description}")
@@ -808,7 +845,7 @@ def ratchet(update: bool, app_root: Path = APP_ROOT) -> int:
         print("frm.set_value, frm.add_child and a grid set_query throw on a missing field; frm.doc.X is undefined;")
         print("toggle_*, set_df_property, refresh_field and a plain set_query do nothing. Fix the name or remove the")
         print("reference; before correcting a name, check what the code will start doing once it runs.")
-        print("If the field does exist at runtime, mark the line: // js-field-ok: <reason>")
+        print("If the field does exist at runtime, end its line with: // js-field-ok: <reason>")
         return 1
     print(f"No new references to missing fields ({sum(counts.values())} in the baseline).")
     return 0
