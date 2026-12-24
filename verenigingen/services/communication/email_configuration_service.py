@@ -76,6 +76,9 @@ class _OpenCooldown:
     - two workers that both pass the check and both roll back, the first writer first: the second puts the
       first's cooldown back;
     - a mail sent from an after_commit callback: it counts as committed at once, although it is not;
+    - a before_commit callback after our check fails, and the caller drops the mail but commits anyway
+      (swallows a deadlock, or rolls back to a savepoint): the check does not run a second time;
+    - ``frappe.connect()`` replaces the connection while a mail is open: the new one has no check queued;
     - for other workers only: a savepoint rollback, until this transaction ends or checks the key again.
 
     Not covered. The mail is committed but the cooldown is taken back (a second mail is possible):
@@ -282,7 +285,7 @@ class EmailConfigurationService:
 
         if open_cooldown:
             open_cooldowns = self._open_cooldowns()
-            # An unchecked one means the check is queued already: a rollback discards both together.
+            # An unchecked one means the check is queued already on this connection: a rollback discards both together.
             if all(cooldown.checked_at_commit for cooldown in open_cooldowns.values()):
                 frappe.db.before_commit.add(self._drop_rolled_back_cooldowns)
             open_cooldowns[cache_key] = open_cooldown

@@ -88,6 +88,8 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
     def _create_committed_rows_4644(self):
         """Make the open transaction permanent, as the job or request that sent the mail would.
 
+        It creates nothing itself. In most tests this commit is the act under test; the name puts it on
+        CI's record of deliberate test commits (COMMIT_EXEMPT), which counts this one line, not its callers.
         The module's only commit outside the cleanup. ``_cleanup_mails_4644`` owns what it leaves behind.
         """
         frappe.db.commit()
