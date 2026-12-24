@@ -374,7 +374,7 @@ function submit_for_approval(frm) {
 		error(r) {
 			frappe.msgprint({
 				title: __('Submission Failed'),
-				message: r.message || __('Failed to submit request. Please try again.'),
+				message: r?.message || __('Failed to submit request. Please try again.'),
 				indicator: 'red'
 			});
 		}
@@ -455,7 +455,7 @@ function approve_request(frm, decision) {
 
 					frappe.msgprint({
 						title: __('Operation Failed'),
-						message: r.message || __('Failed to process approval. Please try again.'),
+						message: r?.message || __('Failed to process approval. Please try again.'),
 						indicator: 'red'
 					});
 				}
@@ -504,7 +504,7 @@ function execute_termination(frm) {
 				error(r) {
 					frappe.msgprint({
 						title: __('Execution Failed'),
-						message: r.message || __('Failed to execute termination. Please try again or contact support.'),
+						message: r?.message || __('Failed to execute termination. Please try again or contact support.'),
 						indicator: 'red'
 					});
 				}
@@ -661,7 +661,17 @@ frappe.membership_termination.show_dialog = function (member_id, member_name) {
 						secondary_approver: termination_data.secondary_approver
 					},
 					callback(r) {
-						if (r.message) {
+						if (r.message && !r.message.success) {
+							// A refusal is a normal answer, not an error(): the dialog stays open so that
+							// what was typed is not lost (#4782).
+							frappe.msgprint({
+								title: __('Creation Failed'),
+								message:
+									frappe.utils.escape_html(r.message.error || '') ||
+									__('Failed to create termination request. Please try again.'),
+								indicator: 'red'
+							});
+						} else if (r.message) {
 							dialog.hide();
 							frappe.set_route('Form', 'Membership Termination Request', r.message.request_id);
 						} else {
@@ -681,7 +691,8 @@ frappe.membership_termination.show_dialog = function (member_id, member_name) {
 					error(r) {
 						frappe.msgprint({
 							title: __('Creation Failed'),
-							message: r.message || __('Failed to create termination request. Please try again.'),
+							// Frappe passes no response for most HTTP errors.
+							message: r?.message || __('Failed to create termination request. Please try again.'),
 							indicator: 'red'
 						});
 					}
