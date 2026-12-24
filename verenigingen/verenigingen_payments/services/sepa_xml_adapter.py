@@ -379,6 +379,7 @@ class SEPAXMLAdapter:
     def _send_validation_alert(self, batch_name: str, summary: BatchValidationSummary) -> None:
         """Send alert email to financial admins about validation issues."""
         try:
+            from verenigingen.services.communication.email_service import get_email_service
             from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
                 _is_enabled,
                 get_financial_admin_emails,
@@ -418,7 +419,8 @@ class SEPAXMLAdapter:
                 </table>
                 """
 
-            frappe.sendmail(
+            # Every batch is reported: the key's cooldown must not hold back the next one.
+            result = get_email_service().send_simple_email(
                 recipients=recipients,
                 subject=f"SEPA Batch {batch_name}: Validation Issues",
                 message=f"""
@@ -433,11 +435,22 @@ class SEPAXMLAdapter:
                 {details_html}
                 <p>Please review the batch and mandate data.</p>
                 """,
-                now=True,
+                notification_key="sepa_batch_warning",
+                bypass_cooldown=True,
             )
+            if not result.success or result.skip_reason:
+                frappe.log_error(
+                    title="SEPA validation alert failed",
+                    message=f"Batch {batch_name}: nobody was mailed: {result.skip_reason or result.error_message}",
+                )
+                return
+
+            # EmailService only queues (#2336); send this one right after the commit, like sendmail(now=True).
+            if email_queue := result.data["email_queue"]:
+                frappe.db.after_commit.add(frappe.get_doc("Email Queue", email_queue).send)
 
             frappe.logger().info(
-                f"Sent SEPA validation alert for batch {batch_name} to {len(recipients)} recipients"
+                f"Queued SEPA validation alert for batch {batch_name} to {result.data['recipients_count']} recipients"
             )
 
         except Exception as e:

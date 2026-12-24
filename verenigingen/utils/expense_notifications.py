@@ -8,7 +8,9 @@ from frappe import _
 from frappe.utils import add_days, cint, escape_html, flt, fmt_money, formatdate, today
 
 from verenigingen.permissions import _get_board_chapters_for_member
+from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
 # Mirrors the roles allowed on the Chapter Expense Report (its ref_doctype is
@@ -34,7 +36,9 @@ def send_overdue_reminders(days_overdue: int = 7):
             be considered overdue. Defaults to 7.
 
     Returns:
-        dict: {success, claims_found, approvers_notified, unassigned, message}.
+        dict: {success, claims_found, approvers_notified, not_notified, unassigned, message}.
+        ``not_notified`` lists {approver, reason} for each approver no mail was queued for; ``success``
+        is False when there were approvers to remind and none was.
     """
     if not any(role in frappe.get_roles() for role in _REMINDER_ROLES):
         frappe.throw(_("You are not permitted to send expense reminders"))
@@ -85,18 +89,31 @@ def send_overdue_reminders(days_overdue: int = 7):
             continue
         claims_by_approver.setdefault(approver, []).append(claim)
 
+    approvers_notified = 0
+    claims_covered = 0
+    not_notified = []
     for approver, approver_claims in claims_by_approver.items():
-        _send_reminder_email(approver, approver_claims, days_overdue)
+        result = _send_reminder_email(approver, approver_claims, days_overdue)
+        if result.success and not result.skip_reason:
+            approvers_notified += 1
+            claims_covered += len(approver_claims)
+        else:
+            not_notified.append({"approver": approver, "reason": result.skip_reason or result.error_message})
 
-    approvers_notified = len(claims_by_approver)
+    message = _("Sent {0} reminder(s) covering {1} overdue expense claim(s)").format(
+        approvers_notified, claims_covered
+    )
+    if not_notified:
+        message += ". " + _("Not mailed: {0}").format(
+            "; ".join(f"{row['approver']} ({row['reason']})" for row in not_notified)
+        )
     return {
-        "success": True,
+        "success": bool(approvers_notified or not not_notified),
         "claims_found": len(claims),
         "approvers_notified": approvers_notified,
+        "not_notified": not_notified,
         "unassigned": unassigned,
-        "message": _("Sent {0} reminder(s) covering {1} overdue expense claim(s)").format(
-            approvers_notified, len(claims) - unassigned
-        ),
+        "message": message,
     }
 
 
@@ -112,7 +129,7 @@ def _own_board_chapters_or_refuse() -> list:
     return chapters
 
 
-def _send_reminder_email(approver: str, claims: list, days_overdue: int) -> None:
+def _send_reminder_email(approver: str, claims: list, days_overdue: int) -> OperationResult:
     """Send a single approver a summary of their overdue pending claims."""
     rows = "".join(
         "<tr><td>{name}</td><td>{date}</td><td>{amount}</td><td>{claimant}</td></tr>".format(
@@ -130,7 +147,7 @@ def _send_reminder_email(approver: str, claims: list, days_overdue: int) -> None
         "<tr><th>Expense Claim</th><th>Date</th><th>Amount</th><th>Claimant</th></tr>"
         f"{rows}</table>"
     )
-    frappe.sendmail(
+    return get_email_service().send_simple_email(
         recipients=[approver],
         subject=_("Reminder: {0} expense claim(s) awaiting your approval").format(len(claims)),
         message=message,

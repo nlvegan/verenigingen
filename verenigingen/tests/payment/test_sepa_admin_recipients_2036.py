@@ -21,6 +21,7 @@ from verenigingen.tests.payment.test_sepa_literal_recipients import (
     _restore_rows,
     _snapshot_rows,
 )
+from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import (
     BatchValidationSummary,
@@ -36,6 +37,7 @@ ADMIN_EMAIL = "administrator-2036@example.org"
 class _Base(EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        ensure_outgoing_email_account(self)  # EmailService wants an account row; CI has none (#4804)
         rows = _snapshot_rows()
         self.addCleanup(_restore_rows, rows)
         old_email = frappe.db.get_value("User", "Administrator", "email")
