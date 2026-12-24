@@ -30,7 +30,9 @@ USAGE_LOOKUP = (
 )
 
 
-class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
+class RetryNowBase4659(ReleasesWhatTheBatcherCommitted, RetryBase):
+    """A due retry record and the outcome of pressing "Retry Now" on it."""
+
     @classmethod
     def setUpClass(cls):
         backup = CommittingSingletonBackup(*sepa_test_field_values(""))
@@ -83,6 +85,8 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
         for fact in facts:
             self.assertIn(fact, result["error"]["message"])
 
+
+class TestRetryNowOutcome4659(RetryNowBase4659):
     def test_control_a_real_retry_is_the_only_success(self):
         rec = self._due_record_4659()
         with patch(XML_GENERATION, return_value="/files/dummy-sepa.xml"):

@@ -118,7 +118,10 @@ def get_payments_settings() -> Optional[Any]:
         return frappe.get_single("Verenigingen Payments Settings")
     except NON_RESUMABLE_DB_ERRORS:
         raise
-    except Exception:  # swallow-ok: caller-checks (None = read failed; dereferencers guard, #4165)
+    except Exception as e:  # swallow-ok: caller-checks (None = read failed; dereferencers guard, #4165)
+        from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+
+        reraise_if_job_timeout(e)
         frappe.log_error(
             title="Failed to load Verenigingen Payments Settings",
             message=frappe.get_traceback(),

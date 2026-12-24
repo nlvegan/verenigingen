@@ -12,6 +12,7 @@ from verenigingen.api.sepa_duplicate_prevention import (
 )
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class SEPAMandateUsage(Document):
@@ -224,6 +225,7 @@ def get_mandate_sequence_type(mandate_name: str, reference_name: str = None):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Error determining sequence type for mandate {mandate_name}: {str(e)}")
         # "error" lets a caller that caches results (#2628) tell this guess from a determination.
         return {
