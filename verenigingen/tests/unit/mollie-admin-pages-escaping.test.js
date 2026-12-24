@@ -160,7 +160,7 @@ describe('mollie_dashboard.html: a part that could not be fetched (#4797)', () =
 				balances: IMG,
 				revenue_metrics: SVG,
 				recent_settlements: 'e3',
-				settlement_metrics: 'e4',
+				next_settlement: 'e4',
 				reconciliation_status: 'e5'
 			}
 		});
@@ -178,6 +178,8 @@ describe('mollie_dashboard.html: a part that could not be fetched (#4797)', () =
 			expect([id, text(id)]).toEqual([id, 'Not available']);
 		}
 		expect(text('reconciled-count') + text('total-count')).toBe('??');
+		const bar = document.getElementById('reconciliation-progress');
+		expect([bar.style.width, bar.classList.contains('bg-secondary')]).toEqual(['100%', true]);
 		expect(text('next-payout-date')).toBe('-');
 		const box = document.getElementById('dashboard-incomplete');
 		expect(box.style.display).toBe('block');
@@ -191,6 +193,21 @@ describe('mollie_dashboard.html: a part that could not be fetched (#4797)', () =
 		]);
 	});
 
+	test('a reason that several parts share is given once', () => {
+		show({ ...COMPLETE, errors: { revenue_metrics: 'down', balances: 'other', reconciliation_status: 'down' } });
+		const items = document.querySelectorAll('#dashboard-incomplete li');
+		expect([...items].map((li) => li.textContent)).toEqual([
+			'Balance: other',
+			'Revenue, Payment success rate: down'
+		]);
+	});
+
+	test('a part this page does not show gives no notice', () => {
+		show({ ...COMPLETE, errors: { open_settlement: 'down' } });
+		expect(document.getElementById('dashboard-incomplete').style.display).toBe('none');
+		expect(text('next-payout-status')).toBe('Accumulating');
+	});
+
 	test('without the balance there is no expected amount and no "No balance"', () => {
 		show({ ...COMPLETE, balances: { available: null, pending: null }, errors: { balances: 'down' } });
 		expect(text('next-payout-amount')).toBe('Not available');
@@ -199,7 +216,10 @@ describe('mollie_dashboard.html: a part that could not be fetched (#4797)', () =
 	});
 
 	test('control: a complete answer has no notice, also after an incomplete one, and zero stays zero', () => {
-		show({ ...COMPLETE, errors: { balances: 'down' } }, COMPLETE);
+		const noRate = { percentage: null, reconciled: null, total: null };
+		show({ ...COMPLETE, reconciliation_status: noRate, errors: { balances: 'down' } }, COMPLETE);
+		const bar = document.getElementById('reconciliation-progress');
+		expect([bar.style.width, bar.classList.contains('bg-secondary')]).toEqual(['50%', false]);
 		expect(document.getElementById('dashboard-incomplete').style.display).toBe('none');
 		expect(text('next-payout-amount')).toBe('€107.00');
 		expect(text('reconciliation-progress')).toBe('50%');

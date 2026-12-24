@@ -43,8 +43,13 @@ def get_columns():
 def get_data(filters=None):
     """Get balance data from Mollie dashboard.
 
-    A failure is thrown: an Auto Email Report and a Number Card do not show messages, so an empty
-    result would be mailed as "no data" and counted as 0 (#4797).
+    A failure is not an empty or zero result (#4797). In a web request it is thrown, because a Number
+    Card shows no messages and would add an empty result up to 0. In a background job it is one row
+    without amounts: frappe's ``send_monthly`` sends every monthly report in one unguarded loop, so
+    an exception here would roll back the mails of the other reports too.
+
+    Neither consumer works at present: the shipped report has an empty ``ref_doctype``, so frappe
+    cannot run it for anyone.
     """
     data = []
 
@@ -121,6 +126,18 @@ def get_data(filters=None):
     except Exception as e:
         reraise_if_job_timeout(e)
         frappe.log_error(f"Mollie Balance Report error: {str(e)}", "Mollie Balance Report")
-        frappe.throw(_("Error loading Mollie balance data: {0}").format(escape_html(str(e))))
+        reason = escape_html(str(e))
+        if frappe.request:
+            frappe.throw(_("Error loading Mollie balance data: {0}").format(reason))
+        return [
+            {
+                "currency": None,
+                "available": None,
+                "pending": None,
+                "total": None,
+                "status": _("Not available: {0}").format(reason),
+                "last_updated": None,
+            }
+        ]
 
     return data

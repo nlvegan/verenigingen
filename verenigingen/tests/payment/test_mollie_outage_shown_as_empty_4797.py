@@ -5,11 +5,14 @@
 The real clients run against a stubbed transport (``HTTPAdapter.send``), so nothing leaves the process.
 """
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import frappe
 import requests
+from frappe.email.doctype.auto_email_report.auto_email_report import send_monthly
+from frappe.utils import add_to_date, now_datetime, set_request
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.payment.test_mollie_reconciliation_engine import setup_mollie_backend_api
@@ -37,6 +40,17 @@ _NOT_MOLLIE_4797 = (frappe.QueryDeadlockError("stubbed"), frappe.QueryTimeoutErr
 def _markup_4797(request):
     # The real text of a refused connection holds "<urllib3.connection.HTTPSConnection object at 0x...>".
     raise requests.exceptions.ConnectionError("stubbed: <img src=x onerror=alert(1)>")
+
+
+@contextmanager
+def _web_request_4797():
+    """A test has no ``frappe.request``, like a background job; inside this block there is one."""
+    previous = getattr(frappe.local, "request", None)
+    set_request(method="GET", path="/api/method/frappe.desk.query_report.run")
+    try:
+        yield
+    finally:
+        frappe.local.request = previous
 
 
 FAILURES_4797 = {
@@ -123,6 +137,20 @@ class TestSettlementLookupOutage4797(_MollieFetchFailureMixin4776, Vereningingen
                 self.expectErrorLog("stubbed")
                 with self.assertRaises(type(error)):
                     api.process_settlement_deposit(settlement_id=self.settlement_id)
+                with self.assertRaises(type(error)):
+                    api.batch_process_recent_settlements(days=7)
+
+    def test_a_batch_stops_at_a_lock_error_or_job_timeout_in_one_settlement(self):
+        for error in _NOT_MOLLIE_4797:
+            self.cache.settlements_client.clear_cache()
+            self._stub_4776(settlements=[self.settlement])
+            # Mock justified: a database lock error or RQ's alarm while one settlement is booked.
+            with self.subTest(error=type(error).__name__), patch.object(
+                settlement_cache.SettlementCache, "get_settlement", side_effect=error
+            ) as looked_up:
+                with self.assertRaises(type(error)):
+                    api.batch_process_recent_settlements(days=7)
+                looked_up.assert_called_once()
 
 
 class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, VereningingenTestCase):
@@ -217,11 +245,12 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
 
     def test_a_next_payout_that_could_not_be_fetched_is_marked(self):
         for failure, answer in FAILURES_4797.items():
-            for resource in ("next", "open"):
+            for resource, other in (("next", "open"), ("open", "next")):
                 with self.subTest(failure=failure, resource=resource):
                     data = self._dashboard_4797(**{resource: answer})
-                    self.assertEqual(set(data["errors"]), {"settlement_metrics"})
+                    self.assertEqual(set(data["errors"]), {f"{resource}_settlement"})
                     self.assertIsNone(data["settlement_metrics"][f"{resource}_settlement"])
+                    self.assertEqual(data["settlement_metrics"][f"{other}_settlement"]["id"], f"stl_{other}")
                     self.assertEqual(len(data["recent_settlements"]), 1, "the list was fetched")
 
     def test_no_next_payout_is_not_an_error(self):
@@ -248,6 +277,15 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
                 values = set(value.values()) if isinstance(value, dict) else {value}
                 self.assertEqual(values, {None}, f"{section}.{name}")
 
+    def test_a_malformed_settlement_leaves_no_partial_figures(self):
+        malformed = {**self.good["settlements"][0], "id": "stl_bad", "amount": {"value": "?", "currency": "EUR"}}
+        self._stub_4776(**{**self.good, "settlements": [*self.good["settlements"], malformed]})
+        metrics = FinancialDashboard()._get_settlement_metrics()
+        self.assertTrue(metrics["error"])
+        self.assertIsNone(metrics["recent_settlements"])
+        for period in ("current_month", "last_30_days"):
+            self.assertEqual(set(metrics[period].values()), {None}, period)
+
     def test_the_cost_rate_is_not_given_without_revenue_but_the_costs_are(self):
         self._stub_4776(**{**self.good, "payments": _status_4776(500)})
         breakdown = FinancialDashboard()._get_cost_breakdown()
@@ -268,18 +306,82 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
         self.assertNotIn("vat_summary", report)
         self.assertEqual((report["summary"]["settlement_count"], report["summary"]["net_income"]), (1, 0.0))
 
+    def test_the_financial_report_gives_the_reason_its_totals_are_missing(self):
+        self._stub_4776(**{**self.good, "settlements": _status_4776(500), "invoices": _status_4776(401)})
+        report = get_financial_report("month")
+        self.assertIn("500 Server Error", report["error"])
+        self.assertNotIn("vat_summary", report)
+
     # -- Mollie Balance Report --------------------------------------------------------------
 
-    def test_the_balance_report_fails_instead_of_showing_a_zero_balance(self):
-        """Raised, because an Auto Email Report and a Number Card do not show a message: an empty
-        result is mailed as "no data" and counted as 0."""
+    def test_the_balance_report_fails_in_a_request_instead_of_showing_a_zero_balance(self):
+        """Raised, because a Number Card shows no messages and would add an empty result up to 0.
+
+        Called directly: the shipped report has no ``ref_doctype``, so no card can run it yet.
+        """
         for name, answer in {**FAILURES_4797, "markup": _markup_4797}.items():
             with self.subTest(failure=name):
                 self._stub_4776(**{**self.good, "balances": answer})
-                with self.assertRaises(frappe.ValidationError) as failed:
+                with _web_request_4797(), self.assertRaises(frappe.ValidationError) as failed:
                     balance_report.execute({})
                 self.assertIn("Error loading Mollie balance data", str(failed.exception))
                 self.assertNotIn("<", str(failed.exception))
+
+    def test_the_balance_report_has_a_row_without_amounts_in_a_background_job(self):
+        for name, answer in {**FAILURES_4797, "markup": _markup_4797}.items():
+            with self.subTest(failure=name):
+                self._stub_4776(**{**self.good, "balances": answer})
+                _columns, (row,) = balance_report.execute({})
+                self.assertRegex(row["status"], "^Not available: .+")
+                self.assertNotIn("<", row["status"])
+                self.assertEqual([row[amount] for amount in ("available", "pending", "total")], [None] * 3)
+
+    def test_a_failed_balance_report_does_not_stop_the_other_monthly_mails(self):
+        """frappe's ``send_monthly`` sends all reports in one unguarded loop.
+
+        The shipped report has no ``ref_doctype``, so no Auto Email Report of it works yet; this test
+        fills it in for itself.
+        """
+        frappe.db.set_value("Report", "Mollie Balance Report", "ref_doctype", "Mollie Settings")
+        frappe.clear_document_cache("Report", "Mollie Balance Report")
+        self.addCleanup(frappe.clear_document_cache, "Report", "Mollie Balance Report")
+        frappe.db.set_value("Auto Email Report", {"enabled": 1}, "enabled", 0)
+        mails = []
+        for position, report in enumerate(("ToDo", "Mollie Balance Report", "ToDo")):
+            mail = self._monthly_mail_4797(report)
+            # send_monthly takes the newest first
+            mail.db_set("creation", add_to_date(now_datetime(), hours=-position), update_modified=False)
+            mails.append(mail.name)
+        order = frappe.get_all("Auto Email Report", {"enabled": 1, "frequency": "Monthly"}, pluck="name")
+        self.assertEqual(order, mails, "premise: one before and one after the Mollie report")
+
+        self._stub_4776(**{**self.good, "balances": _markup_4797})
+        # Mock justified: in a test frappe.sendmail commits and opens an SMTP connection at once.
+        with patch.object(frappe, "sendmail") as sendmail:
+            send_monthly()
+
+        sent = {call.kwargs["reference_name"]: call.kwargs["message"] for call in sendmail.call_args_list}
+        self.assertEqual(list(sent), mails)
+        html = sent[mails[1]]
+        self.assertIn("Not available: ", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertNotRegex(html, r"0[.,]00")
+
+    def _monthly_mail_4797(self, report):
+        mail = frappe.get_doc(
+            {
+                "doctype": "Auto Email Report",
+                "report": report,
+                "user": "Administrator",
+                "enabled": 1,
+                "send_if_data": 0,
+                "email_to": "outage-4797@example.com",
+                "frequency": "Monthly",
+                "format": "HTML",
+            }
+        ).insert()
+        self.track_doc("Auto Email Report", mail.name)
+        return mail
 
     def test_the_balance_report_does_not_need_the_other_parts(self):
         down = _status_4776(500)
@@ -295,7 +397,15 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
     # -- not a Mollie failure ---------------------------------------------------------------
 
     def test_lock_errors_and_job_timeouts_are_not_turned_into_a_result(self):
-        calls = {"dashboard": get_dashboard_data, "balance report": lambda: balance_report.execute({})}
+        def report_in_a_request():
+            with _web_request_4797():
+                balance_report.execute({})
+
+        calls = {
+            "dashboard": get_dashboard_data,
+            "balance report in a job": lambda: balance_report.execute({}),
+            "balance report in a request": report_in_a_request,
+        }
         for error in _NOT_MOLLIE_4797:
             for client, method in (
                 (BalancesClient, "list_balances"),
@@ -327,7 +437,8 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
         with patch.dict(frappe.local.conf, {"developer_mode": 1}):
             self._stub_4776(**{name: refuse for name in self.good})
             shown = frappe.as_json(get_dashboard_data())
-            with self.assertRaises(frappe.ValidationError) as failed:
+            mailed = frappe.as_json(balance_report.execute({}))
+            with _web_request_4797(), self.assertRaises(frappe.ValidationError) as failed:
                 balance_report.execute({})
         (header,) = set(seen)
         token = header.removeprefix("Bearer ")
@@ -335,5 +446,5 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
         new_rows = set(frappe.get_all("Error Log", pluck="name", limit=0)) - rows_before
         self.assertTrue(new_rows, "premise: it was logged")
         logged = "".join(frappe.get_all("Error Log", filters={"name": ["in", list(new_rows)]}, pluck="error"))
-        for text in (shown, str(failed.exception), logged, frappe.as_json(frappe.local.message_log)):
+        for text in (shown, mailed, str(failed.exception), logged, frappe.as_json(frappe.local.message_log)):
             self.assertNotIn(token, text)

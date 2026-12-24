@@ -152,20 +152,24 @@ function euro(value) {
     return value == null ? NOT_AVAILABLE : '€' + value.toFixed(2);
 }
 
+// The parts this page shows; the server may report others (open_settlement)
 const PART_LABELS = {
     balances: 'Balance',
     revenue_metrics: 'Revenue',
     recent_settlements: 'Recent settlements',
-    settlement_metrics: 'Next payout',
+    next_settlement: 'Next payout',
     reconciliation_status: 'Payment success rate'
 };
 
 function showIncomplete(errors) {
     const box = document.getElementById('dashboard-incomplete');
-    const parts = Object.keys(errors || {});
-    box.style.display = parts.length ? 'block' : 'none';
+    const labelsByReason = new Map();
+    Object.keys(PART_LABELS).filter(part => errors && part in errors).forEach(part => {
+        labelsByReason.set(errors[part], [...(labelsByReason.get(errors[part]) || []), PART_LABELS[part]]);
+    });
+    box.style.display = labelsByReason.size ? 'block' : 'none';
     box.innerHTML = '<strong>Not everything could be fetched from Mollie.</strong><ul class="mb-0">' +
-        parts.map(part => `<li>${esc(PART_LABELS[part] || part)}: ${esc(errors[part])}</li>`).join('') + '</ul>';
+        [...labelsByReason].map(([reason, labels]) => `<li>${labels.join(', ')}: ${esc(reason)}</li>`).join('') + '</ul>';
 }
 
 // Helper to unwrap OperationResult format from security-decorated APIs
@@ -292,7 +296,7 @@ function displayDashboard(data) {
             }
             dateElement.textContent = `Next payout: ${nextMonth.toLocaleDateString()} (first weekday)`;
         }
-    } else if (errors.settlement_metrics) {
+    } else if ('next_settlement' in errors) {
         document.getElementById('next-payout-status').innerHTML = `<span class="badge badge-secondary">${NOT_AVAILABLE}</span>`;
         document.getElementById('next-payout-date').textContent = '-';
     } else {

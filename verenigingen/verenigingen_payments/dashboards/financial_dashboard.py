@@ -446,10 +446,10 @@ class FinancialDashboard:
                 "error": str(e),
             }
 
+        # Next and open settlement: apart, because each can be shown without the other
+        extractor = get_payment_data_extractor()
         try:
-            # Get next and open settlements
             next_settlement = self._settlement_or_none(self.settlements_client.get_next_settlement)
-            extractor = get_payment_data_extractor()
             if next_settlement:
                 metrics["next_settlement"] = {
                     "id": next_settlement.id,
@@ -467,7 +467,11 @@ class FinancialDashboard:
                         getattr(next_settlement, "settled_at_datetime", None)
                     ),
                 }
+        except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
+            metrics["next_settlement_error"] = str(e)
 
+        try:
             open_settlement = self._settlement_or_none(self.settlements_client.get_open_settlement)
             if open_settlement:
                 metrics["open_settlement"] = {
@@ -476,10 +480,9 @@ class FinancialDashboard:
                         open_settlement, source_type=MollieObjectType.SETTLEMENT, allow_zero=True
                     ),
                 }
-
         except Exception as e:
             _reraise_if_not_a_fetch_failure(e)
-            metrics["next_payout_error"] = str(e)
+            metrics["open_settlement_error"] = str(e)
 
         return metrics
 
@@ -920,7 +923,8 @@ def get_dashboard_data():
             "balances": summary["balance_overview"].get("error"),
             "revenue_metrics": summary["revenue_analysis"].get("error"),
             "recent_settlements": summary["settlement_metrics"].get("error"),
-            "settlement_metrics": summary["settlement_metrics"].get("next_payout_error"),
+            "next_settlement": summary["settlement_metrics"].get("next_settlement_error"),
+            "open_settlement": summary["settlement_metrics"].get("open_settlement_error"),
             "reconciliation_status": summary["reconciliation_status"].get("error"),
         }
 
