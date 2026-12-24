@@ -1623,17 +1623,34 @@ class PaymentReconciliationManager:
 
         booked_earlier = self._booked_before_an_unread_payment_list(transaction, settlement_id)
         if booked_earlier:
-            self._comment_transaction_failure(
-                transaction,
+            account = (
                 f"{reason}. The payments of Mollie settlement {settlement_id} could not be read and this "
                 f"run booked nothing. An earlier run booked {', '.join(booked_earlier)} and left at least "
-                "one payment of the settlement open",
+                "one payment of the settlement open"
             )
+            self._comment_transaction_failure(transaction, account)
+            self._tell_staff_partly_booked_settlement_given_up(transaction, account)
         elif self._settlement_has_posted_accounting(settlement_id):
             self._mark_transaction_unreconciled(transaction, reason)
             self._tell_staff_posted_vouchers_unlinked(transaction, settlement_id, reason)
         else:
             self._comment_transaction_failure(transaction, reason)
+
+    def _tell_staff_partly_booked_settlement_given_up(self, transaction, account):
+        """Alert staff when the retries of a partly booked deposit have ended (#4776). Once: only a
+        row that is now terminal, and a terminal row is out of the pool."""
+        if frappe.db.get_value("Bank Transaction", transaction["name"], bank_transaction_status.FIELD) != (
+            bank_transaction_status.FAILED
+        ):
+            return
+        from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
+
+        PaymentAlertService().send_reconciliation_alert(
+            source="Mollie settlement reconciliation",
+            transaction_id=transaction["name"],
+            issue_type="Settlement only partly booked, no more automatic retries",
+            details=f"{account}. The settlement must be completed by hand.",
+        )
 
     def _booked_before_an_unread_payment_list(self, transaction, settlement_id):
         """The Payment Entries an earlier run booked for a deposit that stays retryable because this

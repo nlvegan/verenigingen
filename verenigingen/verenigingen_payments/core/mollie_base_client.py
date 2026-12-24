@@ -417,14 +417,14 @@ class MollieBaseClient:
             self._validate_response(response, status_code)
 
             # The HTTP client wraps a body that is not JSON; it is not an item of the list (#4776)
-            if "raw_response" in response:
+            if not isinstance(response, dict) or "raw_response" in response:
                 raise IncompleteListError(
                     _("Mollie did not answer with a list for {0} (page {1}).").format(endpoint, page_count)
                 )
 
             # Extract items based on response structure
             items_this_page = 0
-            if "_embedded" in response:
+            if isinstance(response.get("_embedded"), dict):
                 # Mollie uses _embedded for collections
                 for key in response["_embedded"]:
                     items = response["_embedded"][key]

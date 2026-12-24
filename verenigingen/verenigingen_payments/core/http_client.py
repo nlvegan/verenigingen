@@ -225,8 +225,9 @@ class ResilientHTTPClient:
                 response = self.session.request(**request_kwargs)
             except ValueError as e:
                 # requests / http.client quote a header value they refuse to send, and that is
-                # the API key (#4776). Callers show and store str(error).
-                if "Bearer" not in str(e):
+                # the API key (#4776). Callers show and store str(error). A character outside latin-1
+                # is not quoted, but the frames of that error hold the header value.
+                if not isinstance(e, UnicodeEncodeError) and "Bearer" not in str(e):
                     raise
                 raise requests.exceptions.InvalidHeader(
                     _("The Mollie API key or access token contains characters that cannot be sent.")
