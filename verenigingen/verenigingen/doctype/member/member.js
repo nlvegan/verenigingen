@@ -1615,18 +1615,6 @@ function ensure_fee_management_section_visibility(frm) {
 	}
 }
 
-// Fee and amendment reasons are stored either raw (application and desk writes) or already
-// entity-encoded (self-service writes, which pass through html.escape). Decode exactly those
-// entities once, then escape, so both read as the typed text and neither can become markup.
-function escape_text_once(value) {
-	const decoded_chars = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", '#x60': '`', '#x3d': '=' };
-	const decoded = String(value ?? '').replace(
-		/&(amp|lt|gt|quot|#39|#x27|#x60|#x3d);/gi,
-		(match, entity) => decoded_chars[entity.toLowerCase()]
-	);
-	return frappe.utils.escape_html(decoded);
-}
-
 function show_fee_details_dialog(frm) {
 	frappe.call({
 		method: 'get_current_membership_fee',
@@ -1643,7 +1631,7 @@ function show_fee_details_dialog(frm) {
                 `;
 
 				if (fee_info.source === 'custom_override' && fee_info.reason) {
-					html += `<tr><td><strong>Override Reason:</strong></td><td>${escape_text_once(fee_info.reason)}</td></tr>`;
+					html += `<tr><td><strong>Override Reason:</strong></td><td>${verenigingen.utils.escapeTextOnce(fee_info.reason)}</td></tr>`;
 				}
 
 				if (fee_info.membership_type) {
@@ -2276,7 +2264,7 @@ function display_amendment_status(frm) {
                                 <div class="col-md-8">
                                     <h6 style="margin: 0 0 5px 0;"><i class="fa fa-edit"></i> ${amendment.amendment_type}</h6>
                                     <p style="margin: 0;"><strong>Amount:</strong> ${frappe.format(amendment.requested_amount, { fieldtype: 'Currency' })}</p>
-                                    <p style="margin: 5px 0 0 0;"><small><strong>Reason:</strong> ${escape_text_once(amendment.reason)}</small></p>
+                                    <p style="margin: 5px 0 0 0;"><small><strong>Reason:</strong> ${verenigingen.utils.escapeTextOnce(amendment.reason)}</small></p>
                                 </div>
                                 <div class="col-md-4 text-right">
                                     <span class="badge badge-${status_color} badge-lg" style="font-size: 12px; padding: 4px 8px;">${amendment.status}</span>

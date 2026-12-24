@@ -20,6 +20,7 @@ const path = require('path');
 
 const MEMBER_DIR = path.join(__dirname, '../../verenigingen/doctype/member');
 const MEMBER_LIST_SRC = fs.readFileSync(path.join(MEMBER_DIR, 'member_list.js'), 'utf8');
+const HELPERS_SRC = fs.readFileSync(path.join(__dirname, '../../public/js/utils/operation-result-helpers.js'), 'utf8');
 const MEMBER_SRC = fs.readFileSync(path.join(MEMBER_DIR, 'member.js'), 'utf8');
 
 // Minimal stand-in for the jQuery calls the scripts make at load time; the dialogs under test
@@ -82,18 +83,26 @@ function context(extra = {}) {
 				}
 			},
 			datetime: { str_to_user: (x) => x },
-			utils: { escape_html },
+			utils: {
+				escape_html,
+				// verbatim from Frappe: an inert DOMParser document, never the live page
+				html2text: (html) => new window.DOMParser().parseFromString(html, 'text/html').body.textContent
+			},
 			format: (v) => String(v),
 			call() {},
 			confirm() {},
 			show_alert() {},
 			msgprint() {},
 			require() {},
-			provide() {}
+			provide(namespace) {
+				namespace.split('.').reduce((o, key) => (o[key] = o[key] || {}), ctx);
+			}
 		},
 		...extra
 	};
 	vm.createContext(ctx);
+	// the shared helper both scripts call; loaded app-wide in the desk
+	vm.runInContext(HELPERS_SRC, ctx);
 	return { ctx, dialogs };
 }
 
@@ -123,6 +132,7 @@ function mergeDialog({ fields = [], warnings = [], source = {}, target = {} }) {
 
 const mergeField = (over) => ({
 	fieldname: 'bank_account_name',
+	fieldtype: 'Data',
 	label: 'Account Holder Name',
 	source_value: 'Plain source',
 	target_value: 'Plain target',
@@ -194,6 +204,65 @@ describe('member merge dialog shows member text as text', () => {
 		const root = mergeDialog({ fields: [mergeField({ source_value: escape_html(MARKUP) })] });
 		expect(root.querySelectorAll('#typed-markup').length).toBe(0);
 		expect(root.textContent).toContain(MARKUP);
+	});
+
+	test('markup in a field label is text', () => {
+		const root = mergeDialog({ fields: [mergeField({ label: MARKUP })] });
+		expect(root.querySelectorAll('b').length).toBe(0);
+		expect(root.querySelector('.merge-field-row strong').textContent).toBe(MARKUP);
+	});
+
+	test.each(['source', 'target'])('markup in the %s record name is text', (side) => {
+		const root = mergeDialog({ [side]: { name: MARKUP } });
+		expect(root.querySelectorAll('b').length).toBe(0);
+		expect(root.querySelector('code').textContent.length).toBeGreaterThan(0);
+		expect(root.textContent).toContain(MARKUP);
+	});
+
+	test('control: a Data field shows a typed tag as text; entity-like text that is not an escape stays as typed', () => {
+		const typed = 'AT&T &copy; &nbsp; &lt x <b>y</b>';
+		const root = mergeDialog({ fields: [mergeField({ source_value: typed, target_value: typed })] });
+		root.querySelectorAll('label').forEach((el) => expect(el.textContent).toContain(typed));
+		expect(root.querySelectorAll('b').length).toBe(0);
+	});
+
+	test('control: the apostrophe entity Python escape_html emits reads as an apostrophe', () => {
+		const root = mergeDialog({ fields: [mergeField({ source_value: 'Jan&apos;s' })] });
+		expect(root.querySelector('label').textContent).toContain("Jan's");
+	});
+
+	describe('a Text Editor field (notes)', () => {
+		const note = (value) =>
+			mergeField({ fieldname: 'notes', fieldtype: 'Text Editor', label: 'Notes', source_value: value });
+		const noteText = (value) => {
+			const root = mergeDialog({ fields: [note(value)] });
+			return { root, text: root.querySelector('label').textContent };
+		};
+
+		test('a formatted note reads as text with its line breaks', () => {
+			const { root, text } = noteText(
+				'<div class="ql-editor"><p>Called <b>back</b></p><p>Second &amp; last<br>line</p></div>'
+			);
+			expect(root.querySelector('label').querySelectorAll('b, p, br').length).toBe(0);
+			expect(text).toContain('Called back\nSecond & last\nline');
+			expect(root.querySelector('label span[style*="pre-wrap"]')).not.toBeNull();
+		});
+
+		test('an img with a handler and a script create no element and run nothing', () => {
+			window.__noteRan = false;
+			const { root, text } = noteText(
+				'<p>hi</p><img id="n-img" src=x onerror="window.__noteRan=true"><script id="n-script">window.__noteRan=true</script>'
+			);
+			expect(root.querySelectorAll('img, script').length).toBe(0);
+			expect(window.__noteRan).toBe(false);
+			expect(text).toContain('hi');
+		});
+
+		test('an escaped tag typed into a note stays visible as typed text', () => {
+			const { root, text } = noteText('<p>&lt;b id="n-b"&gt;x&lt;/b&gt;</p>');
+			expect(root.querySelectorAll('b').length).toBe(0);
+			expect(text).toContain('<b id="n-b">x</b>');
+		});
 	});
 
 	test('control: an empty value still shows the empty marker, and a date still formats', () => {

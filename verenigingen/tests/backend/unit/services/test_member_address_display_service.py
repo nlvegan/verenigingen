@@ -222,6 +222,28 @@ class TestMemberAddressDisplayService(EnhancedTestCase):
         self.assertIn(other.name, html)
         self.assertIn("fa fa-users", html)
 
+    def test_address_card_decodes_only_what_escape_html_emits(self):
+        """Typed text that merely looks like an entity (or is one escape_html never emits) is kept."""
+        typed = "AT&T &copy; &nbsp; &lt x"
+        card = self._stored_address_card(address_line1=typed)
+        self.assertIn(f"<strong>{escape_html(typed)}</strong>", card)
+        encoded = "Jan&apos;s &#39;x&#39; &quot;y&quot; &#x60;z&#x60; &#x27;w&#x27;"
+        card = self._stored_address_card(address_line1=encoded)
+        decoded = "Jan's 'x' \"y\" `z` 'w'"
+        self.assertIn(f"<strong>{escape_html(decoded)}</strong>", card)
+
+    def test_both_member_cards_render_the_same_name_the_same_way(self):
+        """The housemate card and the household list show one stored name identically."""
+        primary, other = self._colocated_pair()
+        frappe.db.set_value(
+            "Member", other.name, "full_name", "O&#x27;Brien & Sons", update_modified=False
+        )
+        typed = "O'Brien & Sons"
+        self.assertIn(escape_html(typed), self.service.get_address_members_html(primary))
+        household = self.service.update_other_members_at_address_display(primary)
+        self.assertIn(escape_html(typed), household)
+        self.assertNotIn("&amp;#", household)
+
     # ----- update_other_members_at_address_display -----
 
     def test_update_other_members_no_address_returns_empty_string(self):

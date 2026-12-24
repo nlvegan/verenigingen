@@ -584,19 +584,6 @@ function show_merge_dialog(source_name, target_name, listview) {
 	});
 }
 
-// Member text reaches this dialog either raw (application and desk writes) or already
-// entity-encoded (self-service writes, which pass through html.escape). Decode exactly
-// those entities once, then escape, so both read as the typed text and neither can
-// become markup.
-function escape_text_once(value) {
-	const decoded_chars = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", '#x60': '`', '#x3d': '=' };
-	const decoded = String(value ?? '').replace(
-		/&(amp|lt|gt|quot|#39|#x27|#x60|#x3d);/gi,
-		(match, entity) => decoded_chars[entity.toLowerCase()]
-	);
-	return frappe.utils.escape_html(decoded);
-}
-
 function render_merge_dialog(preview, listview) {
 	const { source, target, fields, warnings } = preview;
 
@@ -617,21 +604,27 @@ function render_merge_dialog(preview, listview) {
 	const fields_html = fields
 		.map((field) => {
 			// Format display values with context
-			const format_value = (value, fieldname) => {
+			const format_value = (value, fieldname, fieldtype) => {
 				if (!value) {
 					return '<em>(empty)</em>';
 				}
 
 				// Format date fields for readability
 				if (fieldname === 'birth_date' && value) {
-					return escape_text_once(frappe.datetime.str_to_user(value));
+					return verenigingen.utils.escapeTextOnce(frappe.datetime.str_to_user(value));
 				}
 
-				return escape_text_once(value);
+				if (fieldtype === 'Text Editor') {
+					return `<span style="white-space: pre-wrap;">${verenigingen.utils.editorTextAsEscapedText(
+						value
+					)}</span>`;
+				}
+
+				return verenigingen.utils.escapeTextOnce(value);
 			};
 
-			const source_display = format_value(field.source_value, field.fieldname);
-			const target_display = format_value(field.target_value, field.fieldname);
+			const source_display = format_value(field.source_value, field.fieldname, field.fieldtype);
+			const target_display = format_value(field.target_value, field.fieldname, field.fieldtype);
 			const has_conflict = field.has_conflict;
 			const suggested = field.suggested || 'target';
 
@@ -669,14 +662,14 @@ function render_merge_dialog(preview, listview) {
 							<div style="flex: 1; padding: 12px; background: #fff3cd; border-radius: 6px;">
 								<strong>🗑️ Source (Will be Deleted)</strong><br>
 								<code>${frappe.utils.escape_html(source.name)}</code><br>
-								${escape_text_once(source.full_name)}<br>
-								<small>${escape_text_once(source.email || '')}</small>
+								${verenigingen.utils.escapeTextOnce(source.full_name)}<br>
+								<small>${verenigingen.utils.escapeTextOnce(source.email || '')}</small>
 							</div>
 							<div style="flex: 1; padding: 12px; background: #d4edda; border-radius: 6px;">
 								<strong>✅ Target (Will be Kept)</strong><br>
 								<code>${frappe.utils.escape_html(target.name)}</code><br>
-								${escape_text_once(target.full_name)}<br>
-								<small>${escape_text_once(target.email || '')}</small>
+								${verenigingen.utils.escapeTextOnce(target.full_name)}<br>
+								<small>${verenigingen.utils.escapeTextOnce(target.email || '')}</small>
 							</div>
 						</div>
 					</div>
