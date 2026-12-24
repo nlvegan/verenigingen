@@ -942,6 +942,82 @@ Action Required: Investigate source of excess payment
 # ========================
 
 
+def _return_file_message(return_items, results):
+    """Plain text for staff: what was reversed, and what still needs work and where (#4789).
+
+    It contains text from the file, so a page must escape it.
+    """
+    if not results:
+        return _("The file contains no returns. Nothing was changed.")
+
+    places = {}
+    for position, (item, result) in enumerate(zip(return_items, results), start=1):
+        if item.get("line"):
+            place, reference = _("line {0}").format(item["line"]), item.get("member_reference")
+        else:  # an XML file has no useful line numbers
+            place, reference = _("transaction {0}").format(position), item.get("end_to_end_id")
+        outcome = result.get("status")
+        if outcome == "not_found":
+            # A bank status report also lists the debits that did not come back.
+            if item.get("is_accepted"):
+                outcome = "accepted"
+            elif item.get("status") == "PDNG":
+                outcome = "pending"
+            elif result.get("already_returned"):
+                outcome = "already_returned"
+        places.setdefault(outcome, []).append(f"{place} ({reference})" if reference else place)
+
+    def count(*outcomes):
+        return sum(len(places.get(outcome, [])) for outcome in outcomes)
+
+    returns = len(results) - count("accepted", "pending")
+    done, not_found, stopped = count("processed"), count("not_found", "already_returned"), count("error")
+    refused = returns - done - not_found - stopped
+    texts = [
+        _("Returns in the file: {0}. Reversed: {1}. Refused: {2}. Not found: {3}.").format(
+            returns, done, refused, not_found
+        )
+    ]
+    if stopped:
+        texts.append(_("Stopped with an error: {0}.").format(stopped))
+    if done:
+        texts.append(_("The reversed returns are done. Do not upload the whole file again."))
+
+    # What staff must do differs per outcome. "Not reversed" can also be a return that was processed before.
+    advice = {
+        "not_reversed": _(
+            "Refused, because the invoice has no direct debit payment that can be reversed: {0}. Nothing was "
+            "changed. Check the invoice first: the return may have been processed before. See Error Log "
+            "'SEPA Return Not Reversed'."
+        ),
+        "ambiguous": _(
+            "Refused, because it is not certain which payment came back: {0}. Nothing was changed. Check if the "
+            "return was processed before; if not, choose the payment and reverse it by hand. See Error Log "
+            "'SEPA Return Ambiguous'."
+        ),
+        "not_found": _(
+            "Not found, because no collected direct debit matches: {0}. Nothing was changed. Check if the "
+            "return was processed before; if not, reverse it by hand. See Error Log 'SEPA Return Not Matched'."
+        ),
+        "already_returned": _(
+            "Not found, but a debit of the same amount is already marked as returned: {0}. Nothing was "
+            "changed. If it is the same return, it is done: do not reverse it again."
+        ),
+        "error": _(
+            "Stopped with an error: {0}. The payment may already be reversed, so check it before you do "
+            "anything. See Error Log 'SEPA Return Processing Failed'."
+        ),
+    }
+    texts += [
+        text.format(", ".join(places[outcome])) for outcome, text in advice.items() if outcome in places
+    ]
+    if "accepted" in places:
+        texts.append(_("Accepted by the bank, nothing to do: {0}.").format(count("accepted")))
+    if "pending" in places:
+        texts.append(_("The bank has not decided yet, nothing to do now: {0}.").format(count("pending")))
+    return " ".join(texts)
+
+
 @critical_api(operation_type=OperationType.FINANCIAL)
 @require_sepa_permission(SEPAPermissionLevel.PROCESS, SEPAOperation.BATCH_PROCESS)
 @frappe.whitelist()
@@ -970,11 +1046,11 @@ def process_sepa_return_file(file_content, file_type="csv"):
         # cannot be a lying success; the per-row flag alone is easy to miss.
         dunning_failed = sum(1 for result in processed_returns if result.get("dunning_failed"))
 
-        # Read by the dashboard (getErrorMessage -> "message") to show a PARTIAL result.
+        # Shown by the dashboard: "message" says that the file was read, "error" that it was not.
         # A "processed" row can equally carry row_update_failed (#4005): the reversal stands but
         # the batch row / mandate usage were not marked returned.
         row_update_failed = sum(1 for result in processed_returns if result.get("row_update_failed"))
-        partial_messages = []
+        partial_messages = [_return_file_message(return_items, processed_returns)]
         if dunning_failed:
             from verenigingen.services.billing.sepa_return_dunning_service import dunning_failed_message
 
@@ -1040,6 +1116,7 @@ def parse_sepa_return_csv(csv_content):
                 "amount": flt(row.get("Amount", 0)),
                 "return_reason": row.get("Return_Reason", row.get("Reason", "")),
                 "return_code": row.get("Return_Code", ""),
+                "line": csv_reader.line_num,
                 "transaction_date": row.get("Transaction_Date", ""),
                 "mandate_reference": row.get("Mandate_Reference", ""),
             }
@@ -1290,6 +1367,7 @@ def process_individual_return(return_item):
                 "member_reference": return_item.get("member_reference"),
                 "status": "not_found",
                 "action": "Could not identify member/invoice",
+                "already_returned": bool(debit and debit.already_returned),
             }
 
     except NON_RESUMABLE_DB_ERRORS:

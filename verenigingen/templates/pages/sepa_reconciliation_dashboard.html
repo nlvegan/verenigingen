@@ -399,20 +399,14 @@ function processReturnFile() {
                 file_type: fileType
             },
             callback: function(r) {
-                const data = unwrapOperationResult(r.message);
-                const partial = r.message;
-                if (partial && partial.dunning_failed > 0) {
-                    // PARTIAL result (#3347): the reversals stand, only the dues schedule was
-                    // not dunned. Not an "Error": warn, close and refresh so the user does
-                    // not re-upload a file that was applied.
+                const answer = r.message;
+                if (answer && answer.message) {
+                    // The file was read, and returns may have been reversed also when "success" is
+                    // false. Close and refresh, so that nobody processes them again (#3347, #4789).
                     frappe.msgprint({
-                        message: escapeHtml(partial.message || ''),
-                        indicator: 'orange'
+                        message: escapeHtml(answer.message),
+                        indicator: answer.success ? 'green' : 'orange'
                     });
-                    closeReturnFileModal();
-                    loadDashboardData();
-                } else if (data && (data.success !== false)) {
-                    frappe.msgprint(`Processed ${data.total_processed} return items`);
                     closeReturnFileModal();
                     loadDashboardData();
                 } else {
