@@ -4,6 +4,7 @@ Every file here is made by the real generator. Two batches for one invoice are m
 them: with the form's Duplicate, or by hand.
 """
 
+import re
 import threading
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
     process_batch,
 )
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
+from verenigingen.verenigingen_payments.utils.sepa_conflict_detector import SEPAConflictDetector
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 
@@ -45,8 +47,20 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         with self.assertRaises(frappe.ValidationError) as refused:
             batch.submit()
         frappe.db.rollback(save_point="refused_4741")
-        self.assertIn(chain["invoice"].name, str(refused.exception))
-        self.assertIn(holder.name, str(refused.exception))
+        message = str(refused.exception)
+        self.assertIn(chain["invoice"].name, message)
+        self._assert_holder_stays_4741(message, holder)
+        # The refused submit leaves a draft, and a draft cannot be cancelled.
+        self.assertNotIn("Cancel", message)
+
+    def _assert_holder_stays_4741(self, message, holder):
+        """The holder may be at the bank. Cancelling it lets a second file ask for the same money."""
+        warning = f"Do not cancel {holder.name} while the bank can still collect it"
+        self.assertIn(warning, message)
+        self.assertIn("process the return on that batch first", message)
+        rest = message.replace(warning, "")
+        self.assertNotRegex(rest, rf"(?i)cancel[^.]*{re.escape(holder.name)}")
+        self.assertNotRegex(rest, r"(?i)cancel (it|that|the)\b")
 
     def _copy_4741(self, batch):
         copy = self._duplicate_4741(batch.name)
@@ -109,7 +123,9 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         self.assertIn(batch.name, row.result_message)
         shown = " ".join(m["message"] for m in frappe.get_message_log())
         self.assertIn(control["invoice"].name, shown)
-        self.assertIn(batch.name, shown)
+        self._assert_holder_stays_4741(shown, batch)
+        self.assertIn("not collected automatically", shown)
+        self.assertIn("add it to a new batch by hand", shown)
 
     def test_two_batches_by_hand(self):
         chain = self._chain_4741("ByHand")
@@ -125,9 +141,12 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         self.expectErrorLog("DD SEPA Generation Error")
         with self.assertRaises(frappe.ValidationError) as refused:
             self._generate_4741(batch.name)
-        self.assertIn(other.name, str(refused.exception))
-        self.assertIn("only 15.00 is still owed", str(refused.exception))
-        self.assertIn(stale["invoice"].name, str(refused.exception))
+        message = str(refused.exception)
+        self.assertIn("only 15.00 is still owed", message)
+        self.assertIn(stale["invoice"].name, message)
+        # This batch is submitted, has no file and must go; the other one must stay.
+        self._assert_holder_stays_4741(message, other)
+        self.assertIn(f"Cancel batch {batch.name}", message)
 
     def test_a_generation_that_stopped_halfway_counts_as_a_file(self):
         """The alert mail commits in the middle of a generation, when only the message id is stored."""
@@ -142,7 +161,22 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         second = self._another_batch_4741(chain, 25, submit=False)
         with self.assertRaises(frappe.ValidationError) as refused:
             self._instructed_4741(second)
-        self.assertIn(first.name, str(refused.exception))
+        self._assert_holder_stays_4741(str(refused.exception), first)
+        self.assertNotIn("Cancel", str(refused.exception))
+
+    def test_the_conflict_check_does_not_advise_to_cancel_a_batch_with_a_file(self):
+        chain = self._chain_4741("Detector")
+        batch = self._another_batch_4741(chain, 25, submit=False)
+
+        def advice():
+            (conflict,) = SEPAConflictDetector()._detect_cross_batch_conflicts(
+                [{"invoice": chain["invoice"].name}]
+            )
+            return conflict.suggested_action
+
+        self.assertIn("or cancel that batch", advice(), "control: no file yet")
+        batch.submit()
+        self._assert_holder_stays_4741(advice(), batch)
 
     def test_a_released_invoice_is_collected_again(self):
         def returned(chain, batch):
@@ -181,6 +215,36 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
                 self.assertEqual(mark_invoices_as_paid(first.name), 1)
                 undo(frappe.get_last_doc("Payment Entry", {"reference_no": first.name}).name)
                 self._assert_no_file_4741(self._another_batch_4741(chain, 25, submit=False), chain, first)
+
+    def test_a_debit_that_is_booked_for_less_than_the_bank_was_asked(self):
+        """The bank was asked 25.00. A transfer of 10.00 came first, so only 15.00 was booked."""
+        self.expectErrorLog("SEPA Batch - Debited And Booked Amounts Differ")
+        chain = self._chain_4741("BookedLess")
+        first = self._sent_4741(chain)
+        transfer = self._pay_4741(chain["invoice"].name, 10)
+        self.assertEqual(mark_invoices_as_paid(first.name), 1)
+        self.assertEqual(self._booked_4741(first.name, chain), [15.0])
+        self._cancel_entry_4741(transfer.name)
+        self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 10.0))
+        self._assert_no_file_4741(self._another_batch_4741(chain, 10, submit=False), chain, first)
+
+        # The way out without a debit: the rest of what the bank collected is booked on the batch.
+        rest = self._bank_made_entry_4741(chain, 10)
+        frappe.db.set_value("Payment Entry", rest.name, "custom_sepa_batch", first.name)
+        self.assertEqual(SEPAXMLAdapter._other_files_asking([chain["invoice"].name], "none"), {})
+
+    def test_a_collected_remainder_does_not_ask_for_the_part_that_came_back(self):
+        """The bank was asked 15.00 and that is booked. The 10.00 of the member is owed again."""
+        chain = self._chain_4741("RestCollected", paid=10)
+        first = self._sent_4741(chain, 15)
+        self.assertEqual(mark_invoices_as_paid(first.name), 1)
+        (transfer,) = frappe.get_all(
+            "Payment Entry",
+            {"party": chain["invoice"].customer, "docstatus": 1, "reference_no": ["!=", first.name]},
+            pluck="name",
+        )
+        self._cancel_entry_4741(transfer)
+        self.assertEqual(self._file_asks_4741(self._sent_4741(chain, 10), chain), "10.00")
 
     def test_a_rebuilt_file_repeats_its_rows(self):
         """Two files from before this rule: the bank may have the first one already."""

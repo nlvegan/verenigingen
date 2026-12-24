@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
     ROW_NOT_IN_FILE_CODE,
+    keep_batch_advice,
     non_locking_batch_sql_condition,
     row_left_out_of_file,
     row_returned_by_bank,
@@ -53,7 +54,7 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
 # batch, also a row that is not in its file. Only the batch form offers it again.
 LEFT_OUT_ADVICE = (
     "An invoice left out here is not collected automatically while this batch exists: "
-    "add it to a new batch by hand."
+    "add it to a new batch by hand, once no other batch asks the bank for it."
 )
 
 
@@ -346,11 +347,24 @@ class SEPAXMLAdapter:
             shown = "; ".join(f"{d['invoice']}: {d['reason']}" for d in details[:10])
             more = f"; and {len(details) - 10} more" if len(details) > 10 else ""
             message += f": {shown}{more}."
-            if not batch_doc.sepa_file_generated:
+            if self._asked_elsewhere:
+                message += " " + keep_batch_advice(self._asked_elsewhere.values())
+            if self._stays_submitted_without_a_file(batch_doc):
                 message += " " + _(
-                    "If the batch is submitted, cancel it: its invoices can then be collected in a new batch."
-                )
+                    "Batch {0} is submitted without a SEPA file. Cancel batch {0}: an invoice that no other "
+                    "batch asks for can then be collected in a new batch."
+                ).format(batch_doc.name)
         frappe.throw(message)
+
+    @staticmethod
+    def _stays_submitted_without_a_file(batch_doc) -> bool:
+        """False during the submit itself: the refusal undoes that submit, and a draft cannot be cancelled."""
+        if not isinstance(batch_doc, Document) or batch_doc.sepa_file_generated:
+            return False
+        before = batch_doc.get_doc_before_save()
+        if before and before.docstatus == 0:
+            return False
+        return batch_processing_service.is_stored_as_submitted(batch_doc)
 
     def _handle_validation_issues(self, batch_name: str) -> None:
         """Handle validation issues based on strict mode setting."""
@@ -540,6 +554,7 @@ class SEPAXMLAdapter:
                 _("Not in the SEPA file, because another batch already asks the bank for it: {0}.").format(
                     ", ".join(f"{invoice} ({other})" for invoice, other in self._asked_elsewhere.items())
                 )
+                + f" {keep_batch_advice(self._asked_elsewhere.values())} {_(LEFT_OUT_ADVICE)}"
             )
         return transactions
 
@@ -548,8 +563,10 @@ class SEPAXMLAdapter:
 
         Two batches that make their file at the same time must not both pass. So: a plain read, which
         refuses without a lock; then lock the invoices, ordered by name; then read again with a locking
-        read, which sees what the other session committed in the meantime. Invoices before batches is
-        the order of sepa_race_condition_manager. The locks last until the transaction ends.
+        read. The session that has to wait does not go on to read the other's rows: it gets a deadlock
+        error (1213) and its whole transaction is undone. Trying again gives the clear refusal. Invoices
+        before batches is the order of sepa_race_condition_manager. The locks last until the transaction
+        ends.
         """
         names = {
             row.invoice
@@ -573,7 +590,8 @@ class SEPAXMLAdapter:
 
         A message id without a file counts as a file: the id is stored first, and a generation can stop
         halfway. A row no longer asks when it was left out of the file, when the bank returned it, or
-        when its Payment Entry stands: then the invoice's outstanding amount already counts it.
+        when its Payment Entries stand for its whole amount: then the invoice's outstanding amount
+        already counts the debit. Booked for less, the rest is with the bank and not in the books.
         """
         rows = frappe.db.sql(
             f"""
@@ -591,15 +609,15 @@ class SEPAXMLAdapter:
         )
         asking = {}
         for row in rows:
-            # The own batch is skipped here: in the SQL it can make a locking read lock every batch (#4702).
+            # Skipping the own batch here and not in the SQL (#4702) does not promise few locks: on a small
+            # table the plan is a full scan, and the locking read then holds every batch to the end.
             if (
                 row.parent == batch_name
                 or row_left_out_of_file(row.status, row.result_code)
                 or row_returned_by_bank(row.status, row.result_code)
             ):
                 continue
-            entries, certain = batch_processing_service.payment_entries_that_collected(row)
-            if not (entries and certain):
+            if not batch_processing_service.row_is_booked_in_full(row):
                 asking[row.invoice] = row.parent
         return asking
 

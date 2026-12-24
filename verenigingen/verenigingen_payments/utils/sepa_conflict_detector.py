@@ -22,6 +22,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTABLE_INVOICE_STATUSES,
     batch_is_submitted,
+    keep_batch_advice,
     non_locking_batch_sql_condition,
 )
 
@@ -161,6 +162,8 @@ class SEPAConflictDetector:
                     ddb.name as batch_name,
                     ddb.status as batch_status,
                     ddb.submitted_on,
+                    ddb.sepa_file_generated,
+                    ddb.sepa_message_id,
                     ddb.batch_date,
                     ddb.batch_type,
                     ddb.creation,
@@ -220,7 +223,11 @@ class SEPAConflictDetector:
                     "Failed",
                 ]:
                     severity = ConflictSeverity.CRITICAL
-                    action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
+                    # #4741: a batch with a file may be at the bank before anyone marks it as submitted.
+                    if recent_assignment.sepa_file_generated or recent_assignment.sepa_message_id:
+                        action = keep_batch_advice([recent_assignment.batch_name])
+                    else:
+                        action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
                 elif recent_assignment.batch_status in ["Submitted", "Processing"]:
                     severity = ConflictSeverity.CRITICAL
                     action = "Cannot include invoice - already being processed"

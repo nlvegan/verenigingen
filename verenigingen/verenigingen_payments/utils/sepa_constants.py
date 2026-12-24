@@ -15,6 +15,8 @@ Usage:
 import re
 from decimal import Decimal
 
+from frappe import _
+
 # =============================================================================
 # SEPA Character Set
 # =============================================================================
@@ -127,6 +129,18 @@ ROW_RETURNED_CODE = "RETURNED"
 def row_returned_by_bank(status, result_code) -> bool:
     """True for a batch row whose booked collection the bank later returned."""
     return status == "Failed" and result_code == ROW_RETURNED_CODE
+
+
+def keep_batch_advice(batches) -> str:
+    """What to do with batches whose file asks the bank for an invoice (#4741).
+
+    Cancelling such a batch frees its invoices here, but the bank keeps the file: a second file would
+    then debit the member twice.
+    """
+    return _(
+        "Do not cancel {0} while the bank can still collect it: the member would be debited twice. "
+        "If the bank returned the debit, process the return on that batch first."
+    ).format(", ".join(sorted(set(batches))))
 
 
 # =============================================================================

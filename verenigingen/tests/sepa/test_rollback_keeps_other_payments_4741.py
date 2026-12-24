@@ -126,6 +126,56 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
         self._unreconcile_entry_4741(entry.name)
         self._assert_left_for_staff_4741(chain, batch, entry, ("Partly Paid", 15.0))
 
+    def test_an_entry_taken_off_a_row_that_is_not_collected_is_reported(self):
+        """Booked by the bank reconciliation on a row that had failed (#2798), then taken off."""
+        chain = self._chain_4741("RollbackLooseFailed", paid=10)
+        batch = self._another_batch_4741(chain, 15)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        entry = frappe.get_last_doc("Payment Entry", {"reference_no": batch.name})
+        self._unreconcile_entry_4741(entry.name)
+        frappe.db.set_value(
+            "Direct Debit Batch Invoice",
+            batch.invoices[0].name,
+            {"status": "Failed", "result_code": "RJCT"},
+        )
+        self._assert_left_for_staff_4741(chain, batch, entry, ("Partly Paid", 15.0))
+
+    def test_an_entry_moved_to_an_invoice_of_another_batch_is_reported(self):
+        """The entry pays an invoice that batch B collects; it is still the money of batch A."""
+        chain = self._chain_4741("RollbackMoved", paid=10)
+        batch = self._another_batch_4741(chain, 15)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        entry = frappe.get_last_doc("Payment Entry", {"reference_no": batch.name})
+        self._unreconcile_entry_4741(entry.name)
+        target = self.factory.create_test_sales_invoice(
+            customer=chain["invoice"].customer, member=chain["member"].name, grand_total=15, submit=True
+        )
+        self._another_batch_4741(chain, 15, target.name)
+        self._reconcile_entry_4741(entry.name, target.name)
+        self._assert_left_for_staff_4741(chain, batch, entry, ("Partly Paid", 15.0))
+
+    def _reconcile_entry_4741(self, entry_name, invoice_name):
+        """ERPNext's Payment Reconciliation tool: the free entry goes to this invoice."""
+        entry = frappe.get_doc("Payment Entry", entry_name)
+        tool = frappe.new_doc("Payment Reconciliation")
+        tool.update(
+            {
+                "company": entry.company,
+                "party_type": entry.party_type,
+                "party": entry.party,
+                "receivable_payable_account": entry.paid_from,
+            }
+        )
+        tool.get_unreconciled_entries()
+        invoices = [i.as_dict() for i in tool.invoices if i.invoice_number == invoice_name]
+        payments = [p.as_dict() for p in tool.payments if p.reference_name == entry_name]
+        self.assertEqual((len(invoices), len(payments)), (1, 1))
+        tool.allocate_entries({"invoices": invoices, "payments": payments})
+        tool.reconcile()
+        self.assertTrue(
+            frappe.db.exists("Payment Entry Reference", {"parent": entry_name, "reference_name": invoice_name})
+        )
+
     def test_an_entry_of_another_amount_is_left_for_staff(self):
         chain = self._chain_4741("RollbackAmount")
         entry = self._bank_made_entry_4741(chain, 10)

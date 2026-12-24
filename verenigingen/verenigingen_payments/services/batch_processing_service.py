@@ -365,6 +365,26 @@ class BatchProcessingService:
         return loose_submitted + [e.name for e in unnamed], False
 
     @staticmethod
+    def row_is_booked_in_full(row) -> bool:
+        """True when this row's own Payment Entries put at least the row's amount on its invoice (#4741).
+
+        Mark-paid books what is owed at that moment. After a part payment that is less than the bank was
+        asked for, so the outstanding amount does not count the whole debit.
+        """
+        entries, certain = BatchProcessingService.payment_entries_that_collected(row)
+        if not (entries and certain):
+            return False
+        booked = frappe.db.sql(
+            """
+            SELECT SUM(allocated_amount)
+            FROM `tabPayment Entry Reference`
+            WHERE parent IN %s AND reference_doctype = 'Sales Invoice' AND reference_name = %s
+            """,
+            (tuple(entries), row.invoice),
+        )[0][0]
+        return flt(booked, 2) >= flt(row.amount, 2)
+
+    @staticmethod
     def _entries_taken_off_an_invoice(row) -> list:
         """This customer's Payment Entries that name the row's batch, but no invoice of that batch."""
         return frappe.db.sql(

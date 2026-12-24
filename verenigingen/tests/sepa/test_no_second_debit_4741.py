@@ -250,7 +250,7 @@ class TestFirstFileWithoutRows4741(SecondDebitBase4741):
         self.expectErrorLog("SEPA Direct Debit Batch Error")
         with self.assertRaises(frappe.ValidationError) as refused:
             frappe.get_doc("Direct Debit Batch", name).generate_sepa_xml()
-        for fact in (chain["invoice"].name, "only 15.00 is still owed", "cancel it"):
+        for fact in (chain["invoice"].name, "only 15.00 is still owed", f"Cancel batch {name}"):
             self.assertIn(fact, str(refused.exception))
 
         # The advice works: the remainder is collectable again.
