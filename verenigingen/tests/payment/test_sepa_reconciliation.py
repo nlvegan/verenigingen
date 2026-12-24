@@ -1369,6 +1369,27 @@ class TestSepaReturnParsing(ReconBase):
                 self.assertIsNone(rows[0]["amount"], msg=rows)
                 self.assertTrue(rows[0]["amount_error"], msg=rows)
 
+    def test_parse_csv_refuses_every_read_column_that_occurs_twice_4767(self):
+        """The last of two columns won. A second spelling that looks the same counts as a repeat."""
+        columns = ("Member_ID", "Reference", "Amount", "Return_Reason", "Reason")
+        columns += ("Return_Code", "Transaction_Date", "Mandate_Reference")
+        for column in columns:
+            others = [name for name in ("Member_ID", "Amount") if name != column]
+            for first, second in (
+                (column, column),
+                (column, f"{column} "),
+                (column, f' "{column}"'),
+                (column, column.lower()),
+                (f"\ufeff{column}", column),
+            ):
+                with self.subTest(first=first, second=second):
+                    header = ",".join([first, *others, second])
+                    row = ",".join(["42.00"] * (len(others) + 2))
+                    with self.assertRaises(ValueError) as refused:
+                        recon.parse_sepa_return_csv(f"{header}\n{row}\n")
+                    self.assertIn(f"'{column}' column occurs more than once", str(refused.exception))
+                    self.assertIn(f"(columns 1, {len(others) + 2})", str(refused.exception))
+
     def test_a_return_file_without_an_amount_column_says_so_4720(self):
         self.expectErrorLog("SEPA Return File Processing Failed")
         for separator in (";", "\t"):
@@ -1982,6 +2003,50 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
         self._assert_the_fixture_invoice_is_still_settled(bundle)
         self.assertFalse(result["success"], msg=result)
         self.assertIn("'Amount' column occurs more than once", result.get("error") or "", msg=result)
+
+    def _upload_return_file_as_the_dashboard_does(self, file_content):
+        """Dispatch the method path in sepa_reconciliation_dashboard.html, whitelist check included."""
+        from frappe.handler import execute_cmd
+
+        method = "verenigingen.api.sepa_reconciliation.process_sepa_return_file"
+        with patch.dict(frappe.local.form_dict, {"file_content": file_content, "file_type": "csv"}, clear=True):
+            return execute_cmd(method)
+
+    def test_a_return_file_with_two_member_columns_reverses_nobodys_payment_4767(self):
+        """The file from #4767: the last Member_ID won, so M-2's payment was cancelled, not M-1's."""
+        self.expectErrorLog("SEPA Return File Processing Failed")
+        first = self._settled_return_fixture("TwoMembersA")
+        second = self._settled_return_fixture("TwoMembersB")
+        result = self._upload_return_file_as_the_dashboard_does(
+            "Member_ID,Amount,Return_Reason,Return_Code,Member_ID\n"
+            f"{first['member_id']},42.00,Insufficient funds,AM04,{second['member_id']}\n"
+        )
+        self._assert_the_fixture_invoice_is_still_settled(second)
+        self._assert_the_fixture_invoice_is_still_settled(first)
+        self.assertFalse(result["success"], msg=result)
+        # No "message" key: the dashboard's getErrorMessage then shows the "error" text.
+        self.assertNotIn("message", result)
+        self.assertIn("'Member_ID' column occurs more than once (columns 1, 5)", result["error"])
+        self.assertIn("No return was processed", result["error"])
+
+    def test_a_repeated_column_that_is_not_read_does_not_refuse_the_file_4767(self):
+        header = "Member_ID,Amount,Return_Reason,Return_Code"
+        for i, (label, extra, cells) in enumerate(
+            (
+                ("same unread name", "Fee,Fee", "a,b"),
+                ("two columns without a name", ",", ","),
+                ("both spellings of the alternatives", "Reference,Reason", "R-1,x"),
+                ("lower case only, so not read", "transaction_date,transaction_date", "a,b"),
+            )
+        ):
+            with self.subTest(label):
+                bundle = self._settled_return_fixture(f"UnreadTwice{i}")
+                result = self._upload_return_file_as_the_dashboard_does(
+                    f"{header},{extra}\n{bundle['member_id']},42.00,Insufficient funds,AM04,{cells}\n"
+                )
+                self.assertEqual(result.get("status_counts"), {"processed": 1}, msg=result)
+                bundle["payment_entry"].reload()
+                self.assertEqual(bundle["payment_entry"].docstatus, 2)
 
     def test_a_row_that_names_no_invoice_also_costs_the_file_its_success(self):
         """CONTROL that `success` means APPLIED, not merely "nothing threw".

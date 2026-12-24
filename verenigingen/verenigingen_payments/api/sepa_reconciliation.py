@@ -1098,6 +1098,29 @@ def _split_amount_reason(header, fields):
     return None
 
 
+def _refuse_repeated_return_columns(header):
+    """Refuse the file when a column that parse_sepa_return_csv reads occurs twice (#4767).
+
+    dict(zip()) keeps the last one, so the return could be booked on another member. Names that
+    differ only in case or in surrounding spaces, quotes or a BOM look the same to the user and
+    count as a repeat. A row is read by the exact name only, so without that name nothing is read.
+    """
+    # Reference and Reason count even next to Member_ID and Return_Reason: a row that omits its
+    # last columns falls back to them.
+    read = ("Member_ID", "Reference", "Amount", "Return_Reason", "Reason")
+    read += ("Return_Code", "Transaction_Date", "Mandate_Reference")
+    names = [name.strip(" \t\u00a0\ufeff\"'").casefold() for name in header]
+    for column in read:
+        positions = [str(i) for i, name in enumerate(names, start=1) if name == column.casefold()]
+        if column in header and len(positions) > 1:
+            raise ValueError(
+                _(
+                    "The '{0}' column occurs more than once (columns {1}), so it is not certain which "
+                    "value is right. No return was processed. Remove the extra column and upload the file again."
+                ).format(column, ", ".join(positions))
+            )
+
+
 def parse_sepa_return_csv(csv_content):
     """Parse CSV return file
 
@@ -1114,8 +1137,7 @@ def parse_sepa_return_csv(csv_content):
         raise ValueError(
             _("The 'Amount' column was not found. The file must be comma-separated, with a header line.")
         )
-    if header.count("Amount") > 1:
-        raise ValueError(_("The 'Amount' column occurs more than once, so the amount is not certain."))
+    _refuse_repeated_return_columns(header)
 
     for fields in csv_reader:
         if not fields:
