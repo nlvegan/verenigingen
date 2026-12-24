@@ -13,7 +13,7 @@ Only requests with a noted subscription are looked at, so terminations from befo
 never touched. Only the noted id is cancelled: a member who rejoined keeps the new subscription.
 
 "Cancelled" is only recorded when Mollie proves it: the subscription is canceled or completed, Mollie
-accepted the cancellation, or Mollie says that the customer was deleted.
+accepted the cancellation, it is gone right after our cancellation, or the customer was deleted.
 """
 
 from functools import partial
@@ -256,10 +256,11 @@ def _cancel_live_subscription(service, customer_id, request):
         )
     except Exception as error:  # non-resumable-ok: the next line re-raises them
         _reraise_lock_or_timeout(error)
-        # Only the answer may be lost, or somebody else cancelled it just now: ask again.
+        # Only the answer may be lost, or somebody else cancelled it just now: ask again. "Not found" is
+        # proof here, unlike before: a moment ago the subscription was under this same customer.
         subscription = _find_subscription(service, customer_id, subscription_id)
-        ended = subscription == CUSTOMER_DELETED or getattr(subscription, "status", None) in ENDED_AT_MOLLIE
-        if not ended:
+        gone = subscription in (NOT_FOUND, CUSTOMER_DELETED)
+        if not gone and subscription.status not in ENDED_AT_MOLLIE:
             raise
     return "was cancelled at Mollie"
 
@@ -286,16 +287,20 @@ def _record_cancelled(request, outcome):
         note += f" The donation subscription of the same person was left as it is: {', '.join(donations)}."
     replacement = _unhandled_replacement(request, member)
     if replacement:
-        note += (
-            f" But the member record now has another subscription, {replacement}, for example after an "
-            f"amendment. It was not cancelled, so Mollie may still collect the dues."
-        )
+        note += _replacement_note(replacement)
         _add_note(doc, "Mollie Subscription Not Cancelled", note, mollie_cancellation_status=NOT_CANCELLED)
         _alert(request, note)
         return
     _add_note(doc, "Mollie Subscription Cancelled", note, mollie_cancellation_status=CANCELLED)
     # After the commit, because the event is stored at once and a rollback would not open it again.
     frappe.db.after_commit.add(partial(close_event, ALERT_KEY, REQUEST, request.name))
+
+
+def _replacement_note(replacement):
+    return (
+        f" But the member record now has another subscription, {replacement}, for example after an "
+        f"amendment. It was not cancelled, so Mollie may still collect the dues."
+    )
 
 
 def _unhandled_replacement(request, member):
@@ -314,6 +319,10 @@ def _record_not_cancelled(request, reason):
     if not doc:
         return
     note = f"The Mollie subscription was not cancelled, and this is not tried again: {reason}."
+    member = frappe.db.get_value("Member", request.member, ["status", "mollie_subscription_id"], as_dict=True)
+    replacement = _unhandled_replacement(request, member)
+    if replacement:
+        note += _replacement_note(replacement)
     _add_note(doc, "Mollie Subscription Not Cancelled", note, mollie_cancellation_status=NOT_CANCELLED)
     _alert(request, note)
 

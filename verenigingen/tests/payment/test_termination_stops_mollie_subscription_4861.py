@@ -526,6 +526,19 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
         self._run_queued()
         self.assertEqual(self._state(request), "Cancelled")
 
+    def test_gone_after_our_own_cancellation_is_done_4861(self):
+        """It was under this customer a moment ago, so it cannot be going on under another one."""
+
+        def gone_but_no_answer():
+            del self.mollie.customers[self.customer][self.sub]
+            return requests.exceptions.ConnectionError("connection lost")
+
+        request = self._create_termination_4861()
+        self.mollie.faults["DELETE", self.sub] = gone_but_no_answer
+        self._run_queued()
+        self.assertEqual(self._state(request), "Cancelled")
+        self.assertEqual(self.alerts, [])
+
     def test_a_refused_cancellation_stays_open_4861(self):
         request = self._create_termination_4861()
         self.mollie.faults["DELETE", self.sub] = _problem_4861(404, "Not found")
@@ -670,6 +683,19 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
         self.assertEqual(len(self.alerts), 1)
         self.assertIn("sub_replacement", self.alerts[0]["message"])
         self.assertEqual(self._member_row_4861(member).subscription_status, "active")
+
+    def test_a_replacement_is_named_when_the_noted_one_is_not_found_4861(self):
+        member = self._payer()
+        request = self._create_termination_4861(member)
+        self.mollie.customers[self.customer] = {"sub_replacement": "active"}
+        frappe.db.set_value("Member", member, "mollie_subscription_id", "sub_replacement")
+        self._run_queued()
+
+        self.assertEqual(self.mollie.deleted(), [])
+        self.assertEqual(self._state(request), "Not Cancelled")
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn(self.sub, self.alerts[0]["message"])
+        self.assertIn("sub_replacement", self.alerts[0]["message"])
 
     def test_a_replacement_that_a_later_termination_noted_is_not_reported_4861(self):
         member = self._payer()
