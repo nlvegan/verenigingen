@@ -231,9 +231,7 @@ class DuesScheduleHealthManager:
 
         try:
             # Create dues schedule
-            from verenigingen.services.billing.dues_schedule_auto_creator import (
-                _calculate_next_invoice_date,
-            )
+            from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
 
             member_doc = frappe.get_doc("Member", member_name)
@@ -247,7 +245,8 @@ class DuesScheduleHealthManager:
             dues_schedule.status = "Active"
 
             # Set billing frequency
-            billing_frequency = dues_data.get("billing_frequency", "Monthly")
+            # Maintainer ruling 2026-12-23: a source that carries no frequency (absent or blank) is Monthly
+            billing_frequency = dues_data.get("billing_frequency") or "Monthly"
             dues_schedule.billing_frequency = billing_frequency
 
             # Set dues rate
@@ -259,7 +258,7 @@ class DuesScheduleHealthManager:
             # was a second copy of the same table and it had already drifted --
             # it was missing Semi-Annual, so a Semi-Annual schedule reconstructed
             # by the health check was billed one MONTH out instead of six.
-            dues_schedule.next_invoice_date = _calculate_next_invoice_date(billing_frequency)
+            dues_schedule.next_invoice_date = calculate_next_invoice_date(billing_frequency)
 
             dues_schedule.notes = (
                 f"Reconstructed via health check on {today()} from source: {dues_data['source']}"

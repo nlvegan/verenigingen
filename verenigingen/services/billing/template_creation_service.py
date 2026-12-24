@@ -285,6 +285,11 @@ class TemplateCreationService(StatelessService):
             if value is not None and value != "":
                 setattr(schedule, field, value)
 
+        if not (template.billing_frequency or "").strip():
+            # Ruling 2026-12-23: a template that names no frequency gives Monthly. The copy above
+            # skips blanks, which would otherwise leave the doctype's own default (Annual).
+            schedule.billing_frequency = "Monthly"
+
         # Set instance-specific fields
         schedule.is_template = 0
         schedule.member = member_name

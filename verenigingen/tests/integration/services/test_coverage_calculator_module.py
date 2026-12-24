@@ -26,6 +26,7 @@ from datetime import date
 import frappe
 from frappe.utils import getdate
 
+from verenigingen.services.billing.billing_period_calculator import UnknownBillingFrequency
 from verenigingen.services.billing.coverage_calculator import (
     CoverageCalculator,
     calculate_coverage_for_payment_date,
@@ -230,12 +231,13 @@ class TestCoverageCalculatorCoverageEnd(EnhancedTestCase):
         # 0 (< 1) falls back to monthly: Feb 1 +1 month -1 day = Feb 28
         self.assertEqual(getdate(end), date(2025, 2, 28))
 
-    def test_unknown_frequency_defaults_to_monthly(self):
-        # Unknown billing_frequency hits the final else fallback in _calculate_coverage_end.
+    def test_unknown_or_blank_frequency_is_refused_not_guessed_as_monthly(self):
+        # Maintainer ruling 2026-12-23: _calculate_coverage_end used to fall back to Monthly for these.
         calc = CoverageCalculator(None)
-        calc.billing_frequency = "Fortnightly"  # not a recognised value
-        end = calc._calculate_coverage_end(date(2025, 2, 1))
-        self.assertEqual(getdate(end), date(2025, 2, 28))
+        for bad in ("Fortnightly", "", None):
+            calc.billing_frequency = bad
+            with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
+                calc._calculate_coverage_end(date(2025, 2, 1))
 
     def test_custom_unknown_unit_defaults_to_monthly(self):
         # Custom with an unrecognised unit hits the inner else fallback.

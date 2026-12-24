@@ -6,8 +6,9 @@ Scheduled task to auto-create missing dues schedules for members with assigned m
 """
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, getdate, today
+from frappe.utils import getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
@@ -24,25 +25,6 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 
 # One predicate for "the member already has a schedule" (#4015): any live status, not only Active.
 LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
-
-
-def _calculate_next_invoice_date(billing_frequency):
-    """Calculate next invoice date based on billing frequency"""
-    if billing_frequency == "Daily":
-        return add_days(today(), 1)
-    elif billing_frequency == "Weekly":
-        return add_days(today(), 7)
-    elif billing_frequency == "Monthly":
-        return add_months(today(), 1)
-    elif billing_frequency == "Quarterly":
-        return add_months(today(), 3)
-    elif billing_frequency == "Semi-Annual":
-        return add_months(today(), 6)
-    elif billing_frequency == "Annual":
-        return add_years(today(), 1)
-    else:
-        # Default to monthly for other frequencies
-        return add_months(today(), 1)
 
 
 def _get_template_dues_rate(template):
@@ -407,7 +389,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             dues_schedule.membership_type = member.membership_type
             dues_schedule.status = "Active"
             # Get billing frequency (and currency) from template if available.
-            billing_frequency = "Monthly"  # Explicit default for dues schedule auto-creation
+            billing_frequency = "Monthly"  # Explicit default for auto-creation (ruling 2026-12-23)
+            custom_frequency_number = custom_frequency_unit = None
             schedule_currency = None
             if membership_type_doc.dues_schedule_template:
                 try:
@@ -417,6 +400,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                     # Only use template frequency if it's explicitly set and not empty
                     if template.billing_frequency and template.billing_frequency.strip():
                         billing_frequency = template.billing_frequency
+                        custom_frequency_number = template.custom_frequency_number
+                        custom_frequency_unit = template.custom_frequency_unit
                     if template.currency:
                         schedule_currency = template.currency
                 except NON_RESUMABLE_DB_ERRORS:
@@ -424,6 +409,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 except Exception as template_error:
                     reraise_if_job_timeout(template_error)
             dues_schedule.billing_frequency = billing_frequency
+            # A Custom schedule is sized by its own number and unit, so they come with the frequency.
+            dues_schedule.custom_frequency_number = custom_frequency_number
+            dues_schedule.custom_frequency_unit = custom_frequency_unit
             # Ensure the mandatory currency field is populated (default to EUR for
             # the association rather than relying on the system default currency).
             dues_schedule.currency = schedule_currency or "EUR"
@@ -458,7 +446,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             dues_schedule.custom_amount_approved_date = today()
             dues_schedule.auto_generate = 1
             # Set next invoice date based on billing frequency
-            dues_schedule.next_invoice_date = _calculate_next_invoice_date(billing_frequency)
+            dues_schedule.next_invoice_date = calculate_next_invoice_date(
+                billing_frequency, None, custom_frequency_number, custom_frequency_unit
+            )
             dues_schedule.notes = f"Auto-created via manual trigger on {today()}"
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
@@ -865,14 +855,21 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             # DocType field default, so currency (a mandatory field) must be set
             # explicitly or insert fails with a "currency" mandatory error.
             schedule_currency = "EUR"
+            billing_frequency = "Monthly"  # Ruling 2026-12-23: neither template nor type names one
+            custom_frequency_number = custom_frequency_unit = None
             if membership_type_doc.dues_schedule_template:
-                template_currency = frappe.db.get_value(
+                template_terms = frappe.db.get_value(
                     "Membership Dues Schedule",
                     membership_type_doc.dues_schedule_template,
-                    "currency",
+                    ["currency", "billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
+                    as_dict=True,
                 )
-                if template_currency:
-                    schedule_currency = template_currency
+                if template_terms and template_terms.currency:
+                    schedule_currency = template_terms.currency
+                if template_terms and (template_terms.billing_frequency or "").strip():
+                    billing_frequency = template_terms.billing_frequency
+                    custom_frequency_number = template_terms.custom_frequency_number
+                    custom_frequency_unit = template_terms.custom_frequency_unit
 
             # Create dues schedule with new naming pattern
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
@@ -887,9 +884,13 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                     "membership_type": membership.membership_type,
                     "currency": schedule_currency,
                     "dues_rate": dues_rate,
-                    "billing_frequency": "Monthly",
+                    "billing_frequency": billing_frequency,
+                    "custom_frequency_number": custom_frequency_number,
+                    "custom_frequency_unit": custom_frequency_unit,
                     "status": "Active",
-                    "next_invoice_date": _calculate_next_invoice_date("Monthly"),
+                    "next_invoice_date": calculate_next_invoice_date(
+                        billing_frequency, None, custom_frequency_number, custom_frequency_unit
+                    ),
                     "contribution_mode": "Fixed",  # Auto-created schedules use Fixed mode
                     "uses_custom_amount": 1,  # Mark as custom amount
                     "custom_amount_approved": 1,  # Auto-approve for system creation

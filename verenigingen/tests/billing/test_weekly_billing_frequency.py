@@ -62,17 +62,17 @@ class TestWeeklyFrequencyIsDeclared(VereningingenTestCase):
             options = frappe.get_meta(doctype).get_field(fieldname).options.split("\n")
             self.assertIn("Weekly", options, f"{doctype}.{fieldname} must offer Weekly")
 
-    def test_auto_creator_sets_a_weekly_next_invoice_date(self):
-        """dues_schedule_auto_creator keeps its own frequency ladder; Weekly must be in it.
+    def test_the_calculator_the_creators_use_has_a_weekly_branch(self):
+        """The auto-creator, the selective creator and the health check all take their
+        next invoice date from the one canonical calculator; Weekly must be a week out.
 
-        Without a Weekly branch the ladder falls through to its monthly default,
-        so a Weekly schedule auto-created for a member was told to next invoice
-        in a month.
+        Without a Weekly branch a Weekly schedule created for a member was told to next
+        invoice in a month.
         """
-        from verenigingen.services.billing import dues_schedule_auto_creator as auto_creator
+        from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
 
         self.assertEqual(
-            getdate(auto_creator._calculate_next_invoice_date("Weekly")),
+            getdate(calculate_next_invoice_date("Weekly")),
             add_days(getdate(today()), 7),
         )
 
