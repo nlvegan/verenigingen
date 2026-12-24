@@ -549,7 +549,9 @@ class TestUpdateAllGoals4640(EnhancedTestCase):
                 raise ZeroDivisionError("calculation fails #4734")
             return real(goal)
 
-        with patch.object(MembershipGoal, "calculate_current_value", autospec=True, side_effect=fail_for_first):
+        with patch.object(
+            MembershipGoal, "calculate_current_value", autospec=True, side_effect=fail_for_first
+        ):
             result = self._run_job_4640()
 
         self.assertEqual([n for n in result["failed"] if n in names], [names[0]])
