@@ -124,15 +124,6 @@ def sync_email_groups_manually():
     try:
         active_group = frappe.get_doc("Email Group", {"title": "Active Members"})
 
-        # Get current group members
-        current_members = frappe.db.sql_list(
-            """
-            SELECT email FROM `tabEmail Group Member`
-            WHERE email_group = %s
-        """,
-            active_group.name,
-        )
-
         # Get active members from database
         active_members = frappe.db.sql_list(
             """
@@ -144,17 +135,7 @@ def sync_email_groups_manually():
         """
         )
 
-        # Add new members
-        for email in active_members:
-            if email not in current_members:
-                add_to_email_group(email, active_group.name)
-                sync_stats["added"] += 1
-
-        # Remove inactive members
-        for email in current_members:
-            if email not in active_members:
-                remove_from_email_group(email, active_group.name)
-                sync_stats["removed"] += 1
+        _reconcile_group(active_group.name, active_members, sync_stats)
 
     except Exception as e:
         sync_stats["errors"].append(f"Active Members group: {str(e)}")
@@ -167,15 +148,6 @@ def sync_email_groups_manually():
             group_title = f"{chapter.name} - All Members"
             if frappe.db.exists("Email Group", {"title": group_title}):
                 chapter_group = frappe.get_doc("Email Group", {"title": group_title})
-
-                # Get current group members
-                current_members = frappe.db.sql_list(
-                    """
-                    SELECT email FROM `tabEmail Group Member`
-                    WHERE email_group = %s
-                """,
-                    chapter_group.name,
-                )
 
                 # Get chapter members
                 chapter_members = frappe.db.sql_list(
@@ -194,17 +166,7 @@ def sync_email_groups_manually():
                     chapter.name,
                 )
 
-                # Add new members
-                for email in chapter_members:
-                    if email not in current_members:
-                        add_to_email_group(email, chapter_group.name)
-                        sync_stats["added"] += 1
-
-                # Remove inactive members
-                for email in current_members:
-                    if email not in chapter_members:
-                        remove_from_email_group(email, chapter_group.name)
-                        sync_stats["removed"] += 1
+                _reconcile_group(chapter_group.name, chapter_members, sync_stats)
 
         except Exception as e:
             sync_stats["errors"].append(f"{chapter.name}: {str(e)}")
@@ -212,15 +174,6 @@ def sync_email_groups_manually():
     # Sync volunteers
     try:
         volunteer_group = frappe.get_doc("Email Group", {"title": "All Volunteers"})
-
-        # Get current group members
-        current_members = frappe.db.sql_list(
-            """
-            SELECT email FROM `tabEmail Group Member`
-            WHERE email_group = %s
-        """,
-            volunteer_group.name,
-        )
 
         # Get all volunteers
         volunteers = frappe.db.sql_list(
@@ -235,17 +188,7 @@ def sync_email_groups_manually():
         """
         )
 
-        # Add new volunteers
-        for email in volunteers:
-            if email not in current_members:
-                add_to_email_group(email, volunteer_group.name)
-                sync_stats["added"] += 1
-
-        # Remove inactive volunteers
-        for email in current_members:
-            if email not in volunteers:
-                remove_from_email_group(email, volunteer_group.name)
-                sync_stats["removed"] += 1
+        _reconcile_group(volunteer_group.name, volunteers, sync_stats)
 
     except Exception as e:
         sync_stats["errors"].append(f"Volunteers group: {str(e)}")
@@ -261,16 +204,74 @@ def sync_email_groups_manually():
     }
 
 
-def add_to_email_group(email: str, email_group: str):
+def _reconcile_group(email_group: str, wanted_emails: List[str], sync_stats: Dict):
     """
-    Add an email to an email group if not already present
+    Add the wanted addresses that are missing and remove the others
+
+    The database compares addresses without regard to case, so this does too: otherwise
+    "Jan@x.nl" in the group is removed because the member has "jan@x.nl".
+    """
+    rows = frappe.get_all(
+        "Email Group Member", filters={"email_group": email_group}, fields=["email", "unsubscribed"]
+    )
+    current = {row.email.strip().lower() for row in rows}
+    wanted = {email.strip().lower() for email in wanted_emails}
+
+    for email in wanted_emails:
+        if email.strip().lower() not in current and add_to_email_group(email, email_group):
+            sync_stats["added"] += 1
+
+    # This also removes subscribers that were added by hand: nothing stored on the row
+    # tells them apart from rows the sync added (#4731).
+    for row in rows:
+        if row.email.strip().lower() not in wanted and not row.unsubscribed:
+            remove_from_email_group(row.email, email_group)
+            sync_stats["removed"] += 1
+
+
+def _has_unsubscribed(email: str, email_group: str) -> bool:
+    """
+    Whether the person behind an address unsubscribed from this group, or from all email
+
+    An unsubscribe is stored per address, so the earlier addresses of the member(s) with this
+    address count too. They come from the Member's change history (Version).
+    """
+    addresses = {email}
+    members = frappe.get_all("Member", filters={"email": email}, pluck="name")
+    if members:
+        for data in frappe.get_all(
+            "Version",
+            filters={"ref_doctype": "Member", "docname": ["in", members], "data": ["like", '%"email"%']},
+            pluck="data",
+        ):
+            for fieldname, old_value, _new_value in frappe.parse_json(data).get("changed") or []:
+                if fieldname == "email" and old_value:
+                    addresses.add(old_value)
+
+    in_addresses = ["in", list(addresses)]
+    return bool(
+        frappe.db.exists(
+            "Email Group Member", {"email": in_addresses, "email_group": email_group, "unsubscribed": 1}
+        )
+        or frappe.db.exists("Email Unsubscribe", {"email": in_addresses, "global_unsubscribe": 1})
+    )
+
+
+def add_to_email_group(email: str, email_group: str) -> bool:
+    """
+    Add an email to an email group if not already present and not unsubscribed
 
     Args:
         email: Email address to add
         email_group: Name of the email group
+
+    Returns:
+        True if a row was added
     """
     if not frappe.db.exists("Email Group Member", {"email": email, "email_group": email_group}):
         try:
+            if _has_unsubscribed(email, email_group):
+                return False
             member = frappe.get_doc(
                 {
                     "doctype": "Email Group Member",
@@ -283,25 +284,37 @@ def add_to_email_group(email: str, email_group: str):
             # Adding members to email groups based on their chapter/status is a
             # system-managed operation, not a user-initiated action.
             member.insert(ignore_permissions=True)
+            return True
         except Exception as e:
             # Log but don't fail the whole sync
             frappe.log_error(f"Error adding {email} to {email_group}: {str(e)}", "Email Group Sync")
+    return False
 
 
 def remove_from_email_group(email: str, email_group: str):
     """
-    Remove an email from an email group
+    Remove an email from an email group, unless it unsubscribed
+
+    A row with `unsubscribed = 1` is the only record of that unsubscribe. It gets no mail, and
+    without it add_to_email_group() would subscribe the address again (#4731).
 
     Args:
         email: Email address to remove
         email_group: Name of the email group
     """
     try:
-        member = frappe.db.get_value("Email Group Member", {"email": email, "email_group": email_group})
-        if member:
+        # Locked, so that an unsubscribe cannot arrive between this read and the delete.
+        member = frappe.db.get_value(
+            "Email Group Member",
+            {"email": email, "email_group": email_group},
+            ["name", "unsubscribed"],
+            as_dict=True,
+            for_update=True,
+        )
+        if member and not member.unsubscribed:
             # Security: Removing members from email groups when they leave chapter
             # or change status. System-managed cleanup operation.
-            frappe.delete_doc("Email Group Member", member, ignore_permissions=True)
+            frappe.delete_doc("Email Group Member", member.name, ignore_permissions=True)
     except Exception as e:
         # Log but don't fail the whole sync
         frappe.log_error(f"Error removing {email} from {email_group}: {str(e)}", "Email Group Sync")
