@@ -5,10 +5,7 @@ Every function in ``verenigingen/`` and ``scripts/`` that carries ``frappe.white
 endpoint: module functions, document methods, nested functions, in any file. ``www``, ``tests``
 and package ``__init__`` files count: they are part of the installed app, so ``frappe.get_attr``
 resolves them. (It refuses ``scripts.*`` paths, since that is not an installed app, but app
-modules import endpoints from there.)
-The one exception is a function defined inside another function under a ``tests`` directory: a
-test's local probe has no dotted path to be called by.
-An endpoint without one of this app's security decorators is a finding.
+modules import endpoints from there.) An endpoint without one of this app's security decorators is a finding.
 
 Endpoints and decorators are found from the ``ast`` and matched by RESOLVED NAME, through the
 module's own imports and assignments: ``from frappe import whitelist as wl`` is a whitelist
@@ -16,11 +13,24 @@ decorator, and a local ``standard_api_fake`` (or a local ``standard_api``) is no
 When a name has several bindings the audit fails closed: any binding that is ``frappe.whitelist``
 makes an endpoint, and every binding must be a security decorator to count as protection.
 
+Two shapes are findings because the audit cannot follow them: a decorator that does not resolve
+to a name (``@REGISTRY["x"]``), and ``frappe.whitelist`` mentioned anywhere but directly as a
+decorator (assigned, called on a function, put in a partial or a dict, wrapped in a helper, or
+read with ``getattr``), reported as ``<indirect whitelist>``.
+
+Under a ``tests`` directory those two shapes, and functions defined inside another function, are
+not reported: tests build such probes, and a local function has no dotted path to be called by.
+
 Findings that existed when the audit was widened are in ``api_security_audit_baseline.txt``, a
 per-key ratchet: a new key, or a higher count for a key, fails; the total may only shrink.
 
-Not seen: ``frappe.whitelist()(fn)`` applied as a call, a security decorator re-exported by
-another module (reported as unprotected), and whitelist re-exported under another name.
+Known to be missed (static analysis of one module at a time):
+  * whitelist imported under another name from a module other than ``frappe``;
+  * a direct write to ``frappe.whitelisted``, or whitelist reached through computed names;
+  * files behind a symlinked directory;
+  * protection replaced at run time (``globals()["critical_api"] = ...``, or an assignment to an
+    attribute of the framework module).
+A security decorator re-exported by another module is reported as unprotected.
 
 Modes:
   audit              exit 1 if an endpoint without a security decorator is not in the baseline
@@ -109,6 +119,8 @@ class _ModuleNames:
             self._bind(node.name, f"{self.module}.{node.name}")
         elif isinstance(node, ast.arg):
             self._bind(node.arg, None)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            self._bind(node.name, None)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 if isinstance(target, ast.Name) and node.value is not None:
@@ -142,13 +154,32 @@ class _ModuleNames:
         return names
 
 
-def _is_whitelist_name(name):
-    # The second form is frappe (or its whitelist) re-exported by a module of this app.
-    return name == "frappe.whitelist" or bool(name and re.match(r"(verenigingen|scripts)\..*\bwhitelist$", name))
+def _may_be_whitelist(name):
+    # None is a decorator the audit cannot resolve: it might be whitelist, so fail closed. The second form is frappe (or its
+    # whitelist) re-exported by a module of this app.
+    return name is None or bool(re.match(r"(frappe|(verenigingen|scripts)\..*)\.whitelist$", name))
 
 
 def _is_security_decorator(names):
     return all(name in SECURITY_DECORATORS or name in _UNBOUND_SECURITY_NAMES for name in names)
+
+
+def _indirect_whitelist_lines(tree, names):
+    """Lines that mention whitelist other than as the decorator itself."""
+    direct = set()
+    for node in ast.walk(tree):
+        for decorator in getattr(node, "decorator_list", ()):
+            direct.add(id(decorator.func if isinstance(decorator, ast.Call) else decorator))
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            found = names.resolve(node) - {None}
+            if id(node) not in direct and any(_may_be_whitelist(name) for name in found):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            if any(isinstance(arg, ast.Constant) and arg.value == "whitelist" for arg in node.args):
+                lines.append(node.lineno)
+    return lines
 
 
 def find_api_endpoints(source, filepath="<module>.py"):
@@ -166,7 +197,10 @@ def find_api_endpoints(source, filepath="<module>.py"):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, _FUNCTIONS) and not (is_test_file and in_function):
                 resolved = [names.resolve(d) for d in child.decorator_list]
-                if any(_is_whitelist_name(name) for found in resolved for name in found):
+                candidates = set().union(*resolved)
+                if is_test_file:
+                    candidates.discard(None)
+                if any(_may_be_whitelist(name) for name in candidates):
                     has_security = any(_is_security_decorator(found) for found in resolved)
                     endpoints.append((prefix + child.name, child.lineno, has_security))
             scoped = isinstance(child, (*_FUNCTIONS, ast.ClassDef))
@@ -177,6 +211,8 @@ def find_api_endpoints(source, filepath="<module>.py"):
             )
 
     visit(tree, "", False)
+    if not is_test_file:
+        endpoints += [("<indirect whitelist>", line, False) for line in _indirect_whitelist_lines(tree, names)]
     return endpoints
 
 
@@ -250,6 +286,7 @@ def run_audit():
         print()
         print("These endpoints must have security decorators (@critical_api, @high_security_api, etc.),")
         print("imported from the module that defines them. Do not add them to the baseline.")
+        print("Apply frappe.whitelist directly as a decorator; a decorator the audit cannot resolve is a finding.")
         return 1
     print("✅ API Security Audit Passed")
     print(f"No new endpoint without a security decorator; {found.total()} unreviewed one(s) are baselined.")

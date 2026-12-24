@@ -3,14 +3,14 @@
 
 ci.yml's api-security-audit used to match ``line.startswith('@frappe.whitelist')``,
 which counted decorator-shaped text inside a string literal as an endpoint.
-``_old_inline_decorator_lines`` reproduces that heuristic so the red is shown
-against the real old logic, not a paraphrase.
 """
 import contextlib
 import importlib.util
 import io
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -41,16 +41,7 @@ _REWRITER_SOURCE = textwrap.dedent(
 )
 
 
-def _old_inline_decorator_lines(source):
-    """The heuristic ci.yml used before #1096."""
-    return [i + 1 for i, line in enumerate(source.split("\n")) if line.strip().startswith("@frappe.whitelist")]
-
-
 class TestStringLiteralIsNotAnEndpoint(unittest.TestCase):
-    def test_old_heuristic_flags_the_rewriter_shape(self):
-        # Red evidence: the old logic does produce a finding here.
-        self.assertTrue(_old_inline_decorator_lines(_REWRITER_SOURCE))
-
     def test_ast_audit_finds_no_endpoint_in_the_rewriter_shape(self):
         self.assertEqual(audit.find_api_endpoints(_REWRITER_SOURCE), [])
 
@@ -247,6 +238,20 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             "name only in an argument": "@frappe.whitelist()\n@log_as('@critical_api')\n",
             "rebound after the import": _FRAMEWORK_IMPORT + local.format("critical_api"),
             "star import may define it": "from verenigingen.other import *\n\n@frappe.whitelist()\n@critical_api()\n",
+            "rebound as a parameter": _FRAMEWORK_IMPORT + (
+                "def make(critical_api):\n    @frappe.whitelist()\n    @critical_api()\n"
+                "    def inner():\n        pass\n    return inner\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound by a loop": _FRAMEWORK_IMPORT + (
+                "for critical_api in tools:\n    pass\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound by unpacking": _FRAMEWORK_IMPORT + (
+                "critical_api, other = tools\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound by except-as": _FRAMEWORK_IMPORT + (
+                "try:\n    pass\nexcept Exception as critical_api:\n    pass\n\n"
+                "@frappe.whitelist()\n@critical_api()\n"
+            ),
             "marker that checks nothing": (
                 "from verenigingen.utils.security.audit_logging import _development_only\n\n"
                 "@frappe.whitelist()\n@_development_only\n"
@@ -280,6 +285,56 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             with self.subTest(label):
                 code, out = self._run_planted("payment_g1.py", "import frappe\n" + source + _WRITER)
                 self.assertEqual(code, 0, out)
+
+    def test_relative_import_inside_a_package_init_resolves(self):
+        # In an __init__ file "." is the package itself, not its parent.
+        source = (
+            "import frappe\nfrom .api_security_framework import critical_api\n\n"
+            "@frappe.whitelist()\n@critical_api()\n" + _WRITER
+        )
+        code, out = self._run_planted("utils/security/__init__.py", source)
+        self.assertEqual(code, 0, out)
+
+    def test_unreadable_file_fails_the_audit(self):
+        code, out = self._run_planted("member_actions_g1.py", "def (:\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("UNREADABLE: verenigingen/member_actions_g1.py", out)
+
+    def test_decorator_that_does_not_resolve_fails(self):
+        for label, source in {
+            "dict": "from verenigingen.other import TOOLS\n\n@TOOLS['expose']()\n",
+            "conditional": "from verenigingen.other import a, b\n\n@(a if b else a)\n",
+            "loop variable": "for expose in TOOLS:\n    pass\n\n@expose()\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_planted_fails("member_actions_g1.py", source + _WRITER)
+
+    def test_whitelist_used_other_than_as_a_decorator_fails(self):
+        for label, source in {
+            "call": "frappe.whitelist()(planted)\n",
+            "conditional": "expose = frappe.whitelist if planted else None\n",
+            "getattr": "expose = getattr(frappe, 'whitelist')\n",
+            "tuple": "expose, other = frappe.whitelist, 1\n",
+            "walrus": "print(expose := frappe.whitelist)\n",
+            "class attribute": "class Tools:\n    expose = frappe.whitelist\n",
+            "partial": "expose = functools.partial(frappe.whitelist, methods=['POST'])\n",
+            "dict": "TOOLS = {'expose': frappe.whitelist}\n",
+            "local wrapper": "def expose(fn):\n    return frappe.whitelist()(fn)\n",
+            "imported alias": "from frappe import whitelist as wl\nTOOLS = [wl]\n",
+        }.items():
+            with self.subTest(label):
+                source = "import frappe\n" + _WRITER + source
+                self._assert_planted_fails("member_actions_g1.py", source, key="<indirect whitelist>")
+                self.assertEqual(self._run_planted("tests/test_g1.py", source)[0], 0)
+
+    def test_control_plain_decorators_and_other_whitelists_pass(self):
+        source = (
+            "import frappe\nimport functools\nfrom verenigingen.other import retry\n\n"
+            "@retry(times=2)\n@functools.lru_cache\n" + _WRITER
+            + "\nallowed = settings.whitelist\nknown = frappe.whitelisted\n"
+        )
+        code, out = self._run_planted("member_actions_g1.py", source)
+        self.assertEqual(code, 0, out)
 
     def test_only_a_function_local_probe_of_a_test_is_exempt(self):
         source = "import frappe\n\ndef outer():\n    @frappe.whitelist()\n    def planted():\n        pass\n"
@@ -331,30 +386,106 @@ class TestWholeTreeAndWorkflow(unittest.TestCase):
         # Those files had zero tolerance before the baseline existed (#4643); they keep it.
         self.assertEqual([k for k in audit.load_audit_baseline() if audit._is_high_risk(k)], [])
 
-    def test_ci_job_keeps_the_ratchet_steps_after_the_audit(self):
-        job = _CI.read_text().split("\n  api-security-audit:\n")[1]
-        job = re.split(r"\n  [a-z-]+:\n", job)[0]
-        order = ["api_security_audit.py audit", "baseline_shrink_gate.py", "baseline_growth_gate.py"]
-        positions = [job.index(step) for step in order]
-        self.assertEqual(positions, sorted(positions))
-        self.assertIn("fetch-depth: 0", job)
-        self.assertIn("--base-sha {0}", job)
-        self.assertNotIn("continue-on-error", job)
-
     def test_known_false_positive_file_is_not_an_endpoint_source(self):
-        # Control with a real row: the file that motivated #1096 still contains the
-        # decorator text, and the old heuristic still fires on it.
+        # The file that motivated #1096: decorator text at the start of a line, in a string.
         path = Path(__file__).resolve().parents[2] / "optimization" / "optimize_payment_dashboard.py"
         source = path.read_text()
-        self.assertTrue(_old_inline_decorator_lines(source))
+        self.assertRegex(source, r"(?m)^@frappe\.whitelist")
         self.assertEqual(audit.find_api_endpoints(source), [])
 
-    def test_ci_yml_uses_the_script_and_not_the_line_heuristic(self):
-        text = _CI.read_text()
-        self.assertIn("scripts/validation/api_security_audit.py audit", text)
-        self.assertIn("scripts/validation/api_security_audit.py report", text)
-        self.assertNotIn("startswith('@frappe.whitelist')", text)
-        self.assertNotIn("KNOWN_FALSE_POSITIVES", text)
+
+class TestCiJobSteps(unittest.TestCase):
+    """Runs the job's own step scripts, taken from ci.yml, on a small repository."""
+
+    _AUDIT, _SYNC, _GROWTH = (
+        "Run API Security Audit",
+        "Baseline is in sync with the tree",
+        "Baseline did not grow",
+    )
+    _ENDPOINT = "import frappe\n\n@frappe.whitelist()\ndef {0}():\n    pass\n"
+
+    def setUp(self):
+        job = re.split(r"\n  [a-z-]+:\n", _CI.read_text().split("\n  api-security-audit:\n")[1])[0]
+        self.job = job
+        self.steps = {}
+        for step in job.split("\n    - name: ")[1:]:
+            name, _nl, body = step.partition("\n")
+            script = re.search(r"(?m)^      run: \|\n((?:        .*\n|\n)*)", body + "\n")
+            self.steps[name] = textwrap.dedent(script.group(1)) if script else ""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        validation = self.repo / "scripts" / "validation"
+        validation.mkdir(parents=True)
+        for path in [_MOD_PATH, *_MOD_PATH.parent.glob("baseline_*.py")]:
+            shutil.copy(path, validation)
+        (self.repo / "verenigingen").mkdir()
+        self._write("old.py", self._ENDPOINT.format("old"))
+        # A second one, so removing "old" is a shrink and not the gate's empty-census refusal.
+        self._write("kept.py", self._ENDPOINT.format("kept"))
+        self._shell("python3 scripts/validation/api_security_audit.py --update-baseline", check=True)
+        self._git("init", "-q")
+        self.base = self._commit()
+
+    def _git(self, *args):
+        ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        done = subprocess.run(["git", *ident, *args], cwd=self.repo, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def _commit(self):
+        self._git("add", "-A")
+        self._git("commit", "-q", "--no-verify", "-m", "x")
+        return self._git("rev-parse", "HEAD")
+
+    def _write(self, name, source):
+        (self.repo / "verenigingen" / name).write_text(source)
+
+    def _shell(self, script, check=False):
+        env = {**os.environ, "FAIL_ON_SHRINK": "", "BASE_SHA": "", "BASE_SHA_ARG": ""}
+        if hasattr(self, "base"):
+            env.update(BASE_SHA=self.base, BASE_SHA_ARG=f"--base-sha {self.base}")
+        done = subprocess.run(
+            ["bash", "-e", "-c", script], cwd=self.repo, env=env, capture_output=True, text=True, check=check
+        )
+        return done.returncode
+
+    def _run_pr_job(self):
+        """Exit codes of the three gate steps, each on the committed tree."""
+        self._commit()
+        codes = []
+        for name in (self._AUDIT, self._SYNC, self._GROWTH):
+            codes.append(self._shell(self.steps[name]))
+            self._git("checkout", "-q", "--", ".")
+        return codes
+
+    def test_control_unrelated_change_passes_every_step(self):
+        self._write("other.py", "x = 1\n")
+        self.assertEqual(self._run_pr_job(), [0, 0, 0])
+
+    def test_new_endpoint_fails_the_audit_step(self):
+        self._write("new.py", self._ENDPOINT.format("new"))
+        self.assertEqual(self._run_pr_job()[0], 1)
+
+    def test_new_endpoint_recorded_in_the_baseline_fails_the_growth_step(self):
+        self._write("new.py", self._ENDPOINT.format("new"))
+        self._shell("python3 scripts/validation/api_security_audit.py --update-baseline", check=True)
+        self.assertEqual(self._run_pr_job(), [0, 0, 1])
+
+    def test_removed_endpoint_left_in_the_baseline_fails_the_sync_step(self):
+        self._write("old.py", "x = 1\n")
+        self.assertEqual(self._run_pr_job(), [0, 1, 0])
+
+    def test_report_step_writes_the_uploaded_file(self):
+        self.assertEqual(self._shell(self.steps["Generate Security Report"]), 0)
+        self.assertTrue((self.repo / "api-security-report.json").exists())
+
+    def test_job_settings_the_steps_depend_on(self):
+        # Not executable here: order, full history for the base sha, and no swallowed failure.
+        order = [name for name in self.steps if name in (self._AUDIT, self._SYNC, self._GROWTH)]
+        self.assertEqual(order, [self._AUDIT, self._SYNC, self._GROWTH])
+        self.assertIn("fetch-depth: 0", self.job)
+        self.assertIn("format('--base-sha {0}', github.event.pull_request.base.sha)", self.job)
+        self.assertNotIn("continue-on-error", self.job)
 
 
 if __name__ == "__main__":
