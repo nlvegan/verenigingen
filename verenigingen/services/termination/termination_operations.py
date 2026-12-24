@@ -14,6 +14,7 @@ import frappe
 
 from verenigingen.utils.status_transition_guard import status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
@@ -673,6 +674,7 @@ class TerminationExecutor:
             except MemberStatusUpdateFailed:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 error_msg = f"{operation.operation_name} failed: {str(e)}"
                 results.record_error(error_msg)
                 frappe.logger().error(error_msg)

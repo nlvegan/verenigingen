@@ -28,7 +28,12 @@ from verenigingen.utils import append_to_text_field
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import owned_by_status_flow
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+)
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Machine-readable marker written into a Team Member row's `notes` when a
 # membership is soft-disabled by suspension. Restoration (unsuspension) only
@@ -1005,6 +1010,89 @@ def _mark_team_changed(team_name, marked):
     marked.add(team_name)
 
 
+def _save_team_or_undo(team_doc):
+    """Savepoint (#2517): a save that fails AFTER team_lead was written (e.g. in on_update) must
+    not leave the lead changed while the failure says it was not. The error is raised again."""
+    savepoint_name = "team_lead_change"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        team_doc.save()
+        frappe.db.release_savepoint(savepoint_name)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        rollback_to_savepoint(savepoint_name)
+        raise
+
+
+def _restore_team_lead(member_name, team_name, failures):
+    """Save a team without a lead, so that Team.validate takes the restored leader as its lead (#4821).
+
+    The suspension cleared team_lead. While it is empty, the restored leader misses the "Team Lead"
+    role, and also the leader profile if the team has no profile of its own.
+    """
+    if frappe.db.get_value("Team", team_name, "team_lead"):
+        return
+    try:
+        _save_team_or_undo(frappe.get_doc("Team", team_name))
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        _record_termination_failure(
+            failures,
+            "Termination: team lead not restored",
+            f"Team {team_name} for member {member_name}: {e}\n{frappe.get_traceback()}",
+            f"Team lead was NOT restored in {team_name} (see Error Log)",
+        )
+
+
+def _recalculate_team_role_profile(member_name, failures, withdrawing):
+    """Recalculate the member's role profile after their Team Member rows were written directly (#4821).
+
+    Such a write does not run Team.on_update, which does this when a team is saved. The same
+    calculation is used here, so profiles and roles from elsewhere stay.
+
+    ``withdrawing`` (suspension, termination): a disabled account is included, because the
+    suspension disables it first, and a staff account is left alone (#3219). A failure is undone
+    and goes to ``failures``; it does not undo the change of the team rows.
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
+
+    user_email = frappe.db.get_value("Member", member_name, "user")
+    if not user_email or not frappe.db.exists("User", user_email):
+        return
+
+    protected, cause = user_protection(user_email) if withdrawing else (False, None)
+    savepoint_name = "team_role_profile_recalculation"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        result = sync_user_role_profile(user_email, dry_run=protected, allow_disabled=withdrawing)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        result = {"success": False, "error": str(e)}
+
+    if not result.get("success"):
+        rollback_to_savepoint(savepoint_name)
+        problem = f"{result.get('error')} (see Error Log)"
+    else:
+        release_savepoint_if_present(savepoint_name)
+        if not (protected and result.get("changed")):
+            return
+        problem = "staff account, left untouched" if cause is None else f"staff check failed: {cause}"
+
+    _record_termination_failure(
+        failures,
+        "Termination: role profile not recalculated after a team change",
+        f"User {user_email} (member {member_name}): {problem}",
+        f"Roles of {user_email} were NOT recalculated after the change in their teams: {problem}. "
+        "Check the roles on the user account by hand.",
+    )
+
+
 def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None):
     """
     Soft-disable all active team memberships for a suspended/terminated member.
@@ -1098,6 +1186,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                 )
 
         # Also check if member has any team leadership roles and remove those
+        teams_led = []
         user_email = frappe.db.get_value("Member", member_name, "user")
         if user_email:
             teams_led = frappe.get_all(
@@ -1117,18 +1206,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         else:
                             team_doc.description = termination_note
 
-                    # Savepoint (#2517): a save that fails AFTER team_lead was written (e.g. in
-                    # on_update) must not leave the lead removed while the failure says it was not.
-                    savepoint_name = "suspend_team_lead_removal"
-                    frappe.db.savepoint(savepoint_name)
-                    try:
-                        team_doc.save()
-                        frappe.db.release_savepoint(savepoint_name)
-                    except NON_RESUMABLE_DB_ERRORS:
-                        raise
-                    except Exception:
-                        rollback_to_savepoint(savepoint_name)
-                        raise
+                    _save_team_or_undo(team_doc)
 
                     frappe.logger().info(f"Removed team leadership from team {team.name}")
 
@@ -1145,6 +1223,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         f"Team lead was NOT removed from {team.name}: permission denied",
                     )
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.logger().error(f"Failed to remove team leadership from {team.name}: {str(e)}")
                     _record_termination_failure(
                         failures,
@@ -1153,11 +1232,15 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         f"Team lead was NOT removed from {team.name} (see Error Log)",
                     )
 
+        if teams_affected or teams_led:
+            _recalculate_team_role_profile(member_name, failures, withdrawing=True)
+
         return teams_affected
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to suspend team memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1195,11 +1278,12 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                 "notes": ["like", f"%{SUSPENSION_TEAM_MARKER}%"],
                 "docstatus": ["!=", 2],
             },
-            fields=["name", "parent", "notes"],
+            fields=["name", "parent", "notes", "team_role"],
             order_by="parent asc",  # as in suspend_team_memberships_safe
         )
 
         marked_teams = set()
+        teams_with_restored_leader = []
         for membership in suspended_memberships:
             try:
                 restoration_note = f"Team membership restored on {today()} - {restoration_reason}"
@@ -1219,6 +1303,10 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                     update_modified=False,
                 )
                 teams_restored += 1
+                if membership.team_role and frappe.db.get_value(
+                    "Team Role", membership.team_role, "is_team_leader"
+                ):
+                    teams_with_restored_leader.append(membership.parent)
                 frappe.logger().info(
                     f"Restored team membership for volunteer {volunteer_name} in team {membership.parent}"
                 )
@@ -1246,11 +1334,18 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                     f"Team membership in {membership.parent} was NOT restored (see Error Log)",
                 )
 
+        for team_name in teams_with_restored_leader:
+            _restore_team_lead(member_name, team_name, failures)
+
+        if teams_restored:
+            _recalculate_team_role_profile(member_name, failures, withdrawing=False)
+
         return teams_restored
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to restore team memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1593,6 +1688,7 @@ def suspend_member_safe(
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to suspend member {member_name}: {str(e)}")
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 
@@ -1718,6 +1814,7 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to unsuspend member {member_name}: {str(e)}")
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 

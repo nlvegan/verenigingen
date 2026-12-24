@@ -37,6 +37,7 @@ from verenigingen.utils.board_seat import count_live_seats, get_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Profile configuration cache (5 minute TTL)
 _profile_config_cache = {}
@@ -490,7 +491,10 @@ def get_board_member_profiles(user: str, member: str) -> list:
                         message=f"Hardcoded fallback profile '{PROFILE_BOARD_MEMBER}' does not exist - user {user} may lose board permissions",
                     )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.log_error(
                     title="Role Profile: Board Position Error",
                     message=f"Error processing board position {position.parent} for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -498,7 +502,10 @@ def get_board_member_profiles(user: str, member: str) -> list:
                 # Continue processing other positions
                 continue
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(
             title="Role Profile: Fatal Error",
             message=f"Fatal error getting board profiles for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -641,7 +648,10 @@ def get_team_profiles(user: str, member: str) -> list:
                                     message=f"Default role profile '{team_config['default_profile']}' for team {membership.parent} does not exist",
                                 )
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.log_error(
                         title="Role Profile: Team Membership Error",
                         message=f"Error processing team membership {membership.parent} for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -649,7 +659,10 @@ def get_team_profiles(user: str, member: str) -> list:
                     # Continue processing other memberships
                     continue
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(
             title="Role Profile: Fatal Error",
             message=f"Fatal error getting team profiles for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -1217,6 +1230,7 @@ def sync_user_role_profile(
         # transaction, so the unit of work must be abandoned, not logged and resumed.
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         if nightly:
             rollback_to_savepoint(savepoint)
         return _sync_failed(user, e)
@@ -1442,6 +1456,7 @@ def auto_sync_on_role_change(user: str):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Error in auto-sync for {user}: {str(e)}")
 
 
