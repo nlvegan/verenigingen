@@ -43,7 +43,8 @@ def process_settlement_deposit(
             "settlement_reference": str (bank reference),
             "amount": float,
             "linked_payment_entries": int (Payment Entries that got the settlement note in this call),
-            "unlinked_payments": int (payments whose note could not be added; call again to retry),
+            "unlinked_payments": int (payments whose Payment Entry could not get the note; call again to
+                retry). A payment without a submitted Payment Entry is in neither number.
             "link_errors": List[str] (why),
             "reconciliation_details": dict with counts,
             "message": str (if already processed or error),

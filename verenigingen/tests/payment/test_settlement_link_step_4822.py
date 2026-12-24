@@ -8,7 +8,7 @@ leaves the process.
 """
 
 import threading
-from contextlib import suppress
+from contextlib import contextmanager
 from datetime import datetime
 from unittest.mock import patch
 
@@ -30,6 +30,7 @@ from verenigingen.verenigingen_payments.api import settlement_processing as api
 from verenigingen.verenigingen_payments.core.compliance.audit_trail import get_audit_trail
 from verenigingen.verenigingen_payments.core.resilience.rate_limiter import AdaptiveRateLimiter
 from verenigingen.verenigingen_payments.services import settlement_cache
+from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 
 _UPDATE_4822 = "UPDATE `tabPayment Entry`"
 _WAIT_4822 = 60
@@ -68,7 +69,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         self.settlements = []
         self.payments = {}
         self.payment_answers = {}
-        self._stub_4776(
+        self.requested = self._stub_4776(
             settlements=lambda request: (200, self._page_4822("settlements", self.settlements)),
             payments=self._answer_payments_4822,
             refunds=[],
@@ -83,20 +84,15 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         return {"_embedded": {resource: items}, "count": len(items), "_links": {"next": None}}
 
     def _answer_payments_4822(self, request):
-        """The settlement's payments, unless ``payment_answers`` has something else for this call.
-
-        A call of the API asks for the payments twice: to reconcile and to add the notes.
-        """
+        """The settlement's payments, unless ``payment_answers`` has something else for the next call."""
         settlement_id = request.url.split("/settlements/")[1].split("/")[0]
-        planned = self.payment_answers.get(settlement_id)
-        if planned:
-            answer = planned.pop(0)
-            if answer:
-                return answer(request)
+        answer = self.payment_answers.pop(settlement_id, None)
+        if answer:
+            return answer(request)
         return 200, self._page_4822("payments", self.payments[settlement_id])
 
-    def _create_settlement_4822(self, payment_count=1):
-        """A paid out settlement in Mollie; returns its id and its submitted Payment Entries.
+    def _create_settlement_4822(self, payment_count=1, submit=True):
+        """A paid out settlement in Mollie; returns its id and its Payment Entries.
 
         Committed, because the injected deadlocks roll back and other connections read these rows. The
         harness deletes them after the test.
@@ -110,7 +106,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
             self.payments[settlement_id].append(
                 {"id": payment_id, "settlementAmount": {"value": "25.00", "currency": "EUR"}}
             )
-            entries.append(self._payment_entry_4822(payment_id))
+            entries.append(self._payment_entry_4822(payment_id, submit))
         self.settlements.append(
             {
                 "id": settlement_id,
@@ -124,7 +120,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         settlement_cache._settlement_cache = None  # setUp restores it
         return settlement_id, entries
 
-    def _payment_entry_4822(self, payment_id):
+    def _payment_entry_4822(self, payment_id, submit):
         company = self.accounts["company"]
         entry = frappe.get_doc(
             {
@@ -144,8 +140,33 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
                 "reference_date": today(),
             }
         ).insert()
-        entry.submit()
+        if submit:
+            entry.submit()
         return entry.name
+
+    @contextmanager
+    def _after_booking_4822(self, action):
+        """Run ``action`` right after the real Bank Transaction is made; its result replaces the name if given."""
+        real = BankTransactionCreator.create_from_settlement
+
+        def create(creator, **kwargs):
+            return action(real(creator, **kwargs))
+
+        with patch.object(BankTransactionCreator, "create_from_settlement", create):
+            yield
+
+    def _refused_update_4822(self, entry):
+        """The database refuses the note of this Payment Entry, once."""
+        return driver_fault(
+            1406,
+            predicate=lambda text, args: _UPDATE_4822 in text and entry in str(args),
+            message="stubbed: refused",
+        )
+
+    def _logged_4822(self, title, settlement_id):
+        return frappe.get_all(
+            "Error Log", {"method": title, "error": ["like", f"%{settlement_id}%"]}, pluck="error"
+        )
 
     # ---------------------------------------------------------------- assertions
 
@@ -212,39 +233,63 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
                 def answer(request, error=error):
                     raise error
 
-                self.payment_answers[settlement_id] = [None, answer]
+                self.payment_answers[settlement_id] = answer
                 with self.assertRaises(type(error)):
                     self._process_4822(settlement_id)
                 frappe.db.rollback()
                 self.assertEqual(self._booked_4822(settlement_id), [])
 
-    def test_a_deadlock_that_the_mollie_client_drops_is_not_reported_as_booked(self):
+    def test_a_booking_that_was_rolled_back_unnoticed_is_not_reported_as_booked(self):
+        """Code that runs on every document can drop a deadlock, and the server has then undone the booking."""
         settlement_id, entries = self._create_settlement_4822()
-        self.payment_answers[settlement_id] = [None, _status_4776(500)]
-        # The client writes its audit entries per hundred; here the failed call is the hundredth.
-        with (
-            patch.object(get_audit_trail(), "buffer_size", 1),
-            driver_fault(
-                1213,
-                frames={"handle_error"},
-                match="INSERT INTO `tabMollie Audit Log`",
-                rollback_sql="ROLLBACK",
-            ) as fired,
-        ):
-            # The client may also start to pass the lock error on (#4816 does): just as good.
-            with suppress(frappe.QueryDeadlockError):
-                result = self._process_4822(settlement_id)
-                self.assertEqual(result["status"], "error", result)
-                self.assertIn("rolled back", result["error"])
-        self.assertTrue(fired, "premise: the fault was raised")
+
+        def dropped_deadlock(bank_transaction):
+            frappe.db.rollback()
+            return bank_transaction
+
+        self.expectErrorLog("rolled back")
+        with self._after_booking_4822(dropped_deadlock):
+            result = self._process_4822(settlement_id)
+        self.assertEqual(result["status"], "error", result)
+        self.assertIn("rolled back", result["error"])
         self.assertEqual(self._booked_4822(settlement_id), [])
         self.assertEqual(self._process_4822(settlement_id)["status"], "success")
         self._assert_booked_with_notes_4822(settlement_id, entries, with_note=entries)
 
+    def test_an_error_after_the_booking_leaves_nothing_booked(self):
+        def fail(bank_transaction):
+            raise RuntimeError("stubbed: failed after the booking")
+
+        for name, action in {"error": fail, "no name returned": lambda bank_transaction: None}.items():
+            with self.subTest(failure=name):
+                settlement_id, _entries = self._create_settlement_4822()
+                self.expectErrorLog("Settlement Bank Transaction Processing Error")
+                with self._after_booking_4822(action):
+                    result = self._process_4822(settlement_id)
+                self.assertEqual(result["status"], "error", result)
+                # A request that returns normally commits, as does the next settlement of a batch.
+                self._process_4822(self._create_settlement_4822()[0])
+                self.assertEqual(self._booked_4822(settlement_id), [])
+
+    def test_mollie_is_not_called_between_the_booking_and_the_commit(self):
+        """An open booking blocks everybody who books a Bank Transaction, for as long as Mollie takes."""
+        settlement_id, _entries = self._create_settlement_4822()
+        before = []
+
+        def booked(bank_transaction):
+            before.extend(self.requested)
+            return bank_transaction
+
+        with self._after_booking_4822(booked):
+            self.assertEqual(self._process_4822(settlement_id)["linked_payment_entries"], 1)
+        self.assertIn(f"/v2/settlements/{settlement_id}/payments", before, "premise: fetched before it")
+        self.assertEqual(self.requested, before)
+
     def test_a_batch_keeps_what_it_did_before_the_lock_error_and_a_new_batch_does_the_rest(self):
         noted_late, late_entries = self._create_settlement_4822()
-        self.payment_answers[noted_late] = [None, _status_4776(500)]
-        self._process_4822(noted_late)
+        self.expectErrorLog("Settlement Notes Missing", "Settlement Batch Stopped")
+        with self._refused_update_4822(late_entries[0]):
+            self._process_4822(noted_late)
         self._assert_booked_with_notes_4822(noted_late, late_entries, with_note=[])
         new, new_entries = self._create_settlement_4822()
         locked, locked_entries = self._create_settlement_4822()
@@ -263,6 +308,16 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         self._assert_booked_with_notes_4822(new, new_entries, with_note=new_entries)
         self.assertEqual(self._booked_4822(locked), [])
         self.assertEqual(self._booked_4822(after), [])
+        # The rollback of the request does not take the report with it.
+        (report,) = self._logged_4822("Settlement Batch Stopped", locked)
+        self.assertIn("QueryDeadlockError", report)
+        done, not_done = report.split("Done: ")[1].split("Not done: ")
+        for settlement_id, status in ((noted_late, "already_processed"), (new, "success")):
+            self.assertIn(f"{settlement_id} ({status})", done)
+            self.assertNotIn(settlement_id, not_done)
+        for settlement_id in (locked, after):
+            self.assertIn(settlement_id, not_done)
+            self.assertNotIn(settlement_id, done)
 
         result = api.batch_process_recent_settlements(days=7)
         self.assertEqual(
@@ -272,6 +327,25 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         )
         self._assert_booked_with_notes_4822(locked, locked_entries, with_note=locked_entries)
         self._assert_booked_with_notes_4822(after, after_entries, with_note=after_entries)
+
+    def test_a_batch_stopped_by_a_job_timeout_does_not_book_half_a_settlement(self):
+        """A job timeout does not roll back by itself, so the booking is still open when the report is written."""
+        failed, _entries = self._create_settlement_4822()
+        stopped, (entry,) = self._create_settlement_4822()
+        self.payment_answers[failed] = _status_4776(500)
+        self.expectErrorLog("Settlement Bank Transaction Processing Error", "Settlement Batch Stopped")
+        with driver_fault(
+            0,
+            predicate=lambda text, args: _UPDATE_4822 in text and entry in str(args),
+            error_class=JobTimeoutException,
+        ) as fired:
+            with self.assertRaises(JobTimeoutException):
+                api.batch_process_recent_settlements(days=7)
+        self.assertTrue(fired, "premise: the fault was raised")
+        frappe.db.rollback()
+        self.assertEqual(self._booked_4822(stopped), [])
+        (report,) = self._logged_4822("Settlement Batch Stopped", stopped)
+        self.assertIn(f"Done: none\nNot done: {failed} (error), {stopped}\n", report)
 
     def test_a_real_deadlock_with_a_second_connection(self):
         settlement_id, entries = self._create_settlement_4822()
@@ -308,15 +382,12 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         thread.start()
         self.assertTrue(holds_entry.wait(_WAIT_4822))
 
-        def booked(request):
-            # The booking is in the database, uncommitted, and the notes come next.
-            self.assertTrue(self._booked_4822(settlement_id), "premise: booked before the notes")
-            wants_booking.set()
-            return 200, self._page_4822("payments", self.payments[settlement_id])
+        def booked(bank_transaction):
+            wants_booking.set()  # the booking is there, uncommitted, and the notes come next
+            return bank_transaction
 
-        self.payment_answers[settlement_id] = [None, booked]
         try:
-            with self.assertRaises(frappe.QueryDeadlockError):
+            with self._after_booking_4822(booked), self.assertRaises(frappe.QueryDeadlockError):
                 self._process_4822(settlement_id)
         finally:
             wants_booking.set()
@@ -329,44 +400,83 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
 
     # --------------------------------------------------- missing notes and re-runs
 
-    def test_a_failed_payments_list_is_in_the_result_and_the_next_call_adds_the_notes(self):
-        settlement_id, entries = self._create_settlement_4822(payment_count=2)
-        self.payment_answers[settlement_id] = [None, _status_4776(500)]
+    def test_a_failed_payments_list_is_an_error_and_changes_nothing(self):
+        settlement_id, entries = self._create_settlement_4822()
+        self.expectErrorLog("Settlement Notes Missing", "Settlement Bank Transaction Processing Error")
+        self.payment_answers[settlement_id] = _status_4776(500)
         result = self._process_4822(settlement_id)
-        self.assertEqual(result["status"], "success", result)
-        self.assertEqual((result["linked_payment_entries"], result["unlinked_payments"]), (0, 2))
-        self.assertEqual(len(result["link_errors"]), 1, result)
-        self.assertIn("could not be fetched from Mollie", result["link_errors"][0])
-        self.assertIn("500", result["link_errors"][0])
-        bank_transaction = self._assert_booked_with_notes_4822(settlement_id, entries, with_note=[])
+        self.assertEqual(result["status"], "error", result)
+        self.assertIn("500", result["error"])
+        self.assertEqual(self._booked_4822(settlement_id), [])
 
-        # A call that fails again says so, and does not present the settlement as complete.
-        self.payment_answers[settlement_id] = [None, _status_4776(500)]
-        again = self._process_4822(settlement_id)
-        self.assertEqual((again["status"], again["unlinked_payments"]), ("already_processed", 2), again)
+        # The same for a settlement that is booked and misses a note.
+        with self._refused_update_4822(entries[0]):
+            bank_transaction = self._process_4822(settlement_id)["bank_transaction"]
+        self.payment_answers[settlement_id] = _status_4776(500)
+        self.assertEqual(self._process_4822(settlement_id)["status"], "error")
+        self._assert_booked_with_notes_4822(settlement_id, entries, with_note=[])
 
-        for added in (2, 0):
+        for added in (1, 0):
             later = self._process_4822(settlement_id)
             self.assertEqual(
                 (later["status"], later["linked_payment_entries"], later["unlinked_payments"]),
                 ("already_processed", added, 0),
                 later,
             )
-            self.assertEqual(later["link_errors"], [])
             frappe.db.rollback()  # the notes do not depend on a commit by the caller
             self.assertEqual(
                 self._assert_booked_with_notes_4822(settlement_id, entries, with_note=entries),
                 bank_transaction,
             )
 
+    def test_an_error_before_the_booking_keeps_what_the_mollie_client_wrote(self):
+        """The client keeps its audit rows in this transaction; a failure of Mollie must not drop them."""
+        settlement_id, _entries = self._create_settlement_4822()
+        written = []
+
+        def answer(request):
+            written.append(frappe.get_doc({"doctype": "ToDo", "description": "4822"}).insert().name)
+            return _status_4776(500)(request)
+
+        self.expectErrorLog("Settlement Bank Transaction Processing Error")
+        self.payment_answers[settlement_id] = answer
+        self.assertEqual(self._process_4822(settlement_id)["status"], "error")
+        self.assertTrue(written, "premise: something was written during the call")
+        self.assertTrue(frappe.db.exists("ToDo", written[0]))
+
+    def test_a_draft_payment_entry_gets_no_note_and_is_not_a_failure(self):
+        settlement_id, drafts = self._create_settlement_4822(submit=False)
+        result = self._process_4822(settlement_id)
+        self.assertEqual(
+            (result["status"], result["linked_payment_entries"], result["unlinked_payments"]), ("success", 0, 0)
+        )
+        self._assert_booked_with_notes_4822(settlement_id, drafts, with_note=[])
+
+    def test_a_note_that_fails_again_does_not_lock_the_payment_entry_during_the_next_settlement(self):
+        booked, (entry,) = self._create_settlement_4822()
+        self.expectErrorLog("Settlement Notes Missing")
+        with self._refused_update_4822(entry):
+            self._process_4822(booked)
+        following, _entries = self._create_settlement_4822()
+        changed = []
+
+        def answer(request):
+            self._create_concurrent_change_4822(entry, {"clearance_date": today()})
+            changed.append(entry)
+            return 200, self._page_4822("payments", self.payments[following])
+
+        self.payment_answers[following] = answer
+        with self._refused_update_4822(entry) as fired:
+            result = api.batch_process_recent_settlements(days=7)
+        self.assertTrue(fired, "premise: the note failed again")
+        self.assertEqual(changed, [entry], "a colleague could not change the entry in the meantime")
+        self.assertEqual((result["already_processed"], result["processed"]), (1, 1), result)
+
     def test_one_payment_entry_that_cannot_be_updated_is_in_the_result(self):
         settlement_id, entries = self._create_settlement_4822(payment_count=3)
         failing = self.payments[settlement_id][1]["id"]
-        with driver_fault(
-            1406,
-            predicate=lambda text, args: _UPDATE_4822 in text and entries[1] in str(args),
-            message="stubbed: refused",
-        ) as fired:
+        self.expectErrorLog("Settlement Notes Missing")
+        with self._refused_update_4822(entries[1]) as fired:
             result = api.batch_process_recent_settlements(days=7)
         self.assertTrue(fired, "premise: the fault was raised")
         self.assertEqual((result["processed"], result["errors"], result["unlinked_payments"]), (1, 0, 1), result)
@@ -376,10 +486,15 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         self.assertIn(failing, detail["link_errors"][0])
         self.assertIn("refused", detail["link_errors"][0])
         self._assert_booked_with_notes_4822(settlement_id, entries, with_note=[entries[0], entries[2]])
+        (report,) = self._logged_4822("Settlement Notes Missing", settlement_id)
+        self.assertIn("1 of 3 payments", report)
+        self.assertIn(detail["link_errors"][0], report)
+        self.assertNotIn(self.customer, report)
 
         result = api.batch_process_recent_settlements(days=7)
         self.assertEqual((result["already_processed"], result["unlinked_payments"]), (1, 0), result)
         self.assertEqual(result["results"][0]["linked_payment_entries"], 1)
+        self.assertEqual(self._logged_4822("Settlement Notes Missing", settlement_id), [report])
         self._assert_booked_with_notes_4822(settlement_id, entries, with_note=entries)
 
     # ------------------------------------------------------- a colleague's change
@@ -403,13 +518,20 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
                 settlement_id, (entry,) = self._create_settlement_4822()
                 change = {**change, "modified": "2031-01-01 00:00:00", "modified_by": "Guest"}
 
+                status = "success"
+                if name == "note of another run":
+                    status = "already_processed"
+                    self.expectErrorLog("Settlement Notes Missing")
+                    with self._refused_update_4822(entry):
+                        bank_transaction = self._process_4822(settlement_id)["bank_transaction"]
+                    change["remarks"] = self._note_4822(settlement_id, bank_transaction)
+
                 def answer(request, entry=entry, change=change, settlement_id=settlement_id):
-                    if name == "note of another run":
-                        change["remarks"] = self._note_4822(settlement_id, *self._booked_4822(settlement_id))
+                    frappe.db.get_value("Payment Entry", entry, "remarks")  # this transaction has started
                     self._create_concurrent_change_4822(entry, change)
                     return 200, self._page_4822("payments", self.payments[settlement_id])
 
-                self.payment_answers[settlement_id] = [None, answer]
+                self.payment_answers[settlement_id] = answer
                 result = self._process_4822(settlement_id)
                 stored = frappe.db.get_value("Payment Entry", entry, list(change), as_dict=True)
                 remarks = stored.pop("remarks", None)
@@ -417,7 +539,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
                     {field: str(value) for field, value in stored.items()},
                     {field: str(value) for field, value in change.items() if field != "remarks"},
                 )
-                self.assertEqual((result["status"], result["linked_payment_entries"]), ("success", added), result)
+                self.assertEqual((result["status"], result["linked_payment_entries"]), (status, added), result)
                 self.assertEqual(result["link_errors"], [])
                 if "remarks" in change:
                     self.assertTrue(remarks.startswith(change["remarks"]), remarks)
@@ -431,6 +553,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
             try:
                 frappe.init(site=site)
                 frappe.connect()
+                frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
                 frappe.db.set_value("Payment Entry", entry, change, update_modified=False)
                 frappe.db.commit()
             except Exception as error:  # reported to the asserting thread
@@ -441,4 +564,4 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         thread = threading.Thread(target=session)
         thread.start()
         thread.join(_WAIT_4822)
-        self.assertEqual(out, {}, "premise: the other connection committed its change")
+        self.assertEqual(out, {}, "the other connection could not commit its change")
