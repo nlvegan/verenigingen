@@ -152,6 +152,14 @@ def verify_document_integrity(doc, bypass_validations: List[str] = None) -> List
     if not bypass_validations:
         return violations
 
+    known_links = {}
+
+    def _link_exists(doctype, name):
+        # Rows of one table mostly repeat the same links: look each one up once (#4655).
+        if (doctype, name) not in known_links:
+            known_links[doctype, name] = bool(frappe.db.exists(doctype, name))
+        return known_links[doctype, name]
+
     try:
         # If link validation was bypassed, verify links are actually valid
         if "link_validation" in bypass_validations:
@@ -161,7 +169,7 @@ def verify_document_integrity(doc, bypass_validations: List[str] = None) -> List
                 field_value = doc.get(df.fieldname)
                 if field_value:
                     # Verify the linked document exists
-                    if not frappe.db.exists(df.options, field_value):
+                    if not _link_exists(df.options, field_value):
                         violations.append(
                             f"Broken link in {df.fieldname}: {df.options} '{field_value}' does not exist"
                         )
@@ -174,7 +182,7 @@ def verify_document_integrity(doc, bypass_validations: List[str] = None) -> List
                     for child_df in child_meta.get_link_fields():
                         field_value = row.get(child_df.fieldname)
                         if field_value:
-                            if not frappe.db.exists(child_df.options, field_value):
+                            if not _link_exists(child_df.options, field_value):
                                 violations.append(
                                     f"Broken link in {df.fieldname}[{i}].{child_df.fieldname}: "
                                     f"{child_df.options} '{field_value}' does not exist"

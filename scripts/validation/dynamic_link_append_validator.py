@@ -373,7 +373,7 @@ def main(argv=None) -> int:
         for rel, doctype, dynlink_field, companion_field, problem in bad_definitions:
             print(f"  {rel}: {doctype}.{dynlink_field}: '{companion_field}' is {problem}")
 
-    findings = census(paths) if paths else []
+    findings = census(paths)
     if findings:
         print(
             "Dynamic Link Append Guard: a literal .append() dict sets a Dynamic Link "

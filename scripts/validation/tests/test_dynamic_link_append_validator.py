@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from snippet_parse_guard import write_py_snippet
@@ -248,6 +249,15 @@ class TestDynamicLinkDefinitions4655(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
                 _write_doctype_json(Path(d), "Widget Link", _companion_fields_4655(companion))
                 exit_code = validator.main([str(Path(d) / "widget_link" / "widget_link.json")])
+            self.assertEqual(exit_code, expected, out.getvalue())
+
+    def test_main_without_arguments_checks_the_whole_tree(self):
+        """The no-argument run CI uses."""
+        for companion, expected in (({"fieldtype": "Data"}, 1), ({"fieldtype": "Link", "options": "DocType"}, 0)):
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+                _write_doctype_json(Path(d), "Widget Link", _companion_fields_4655(companion))
+                with mock.patch.object(validator, "SCAN_ROOT", Path(d)):
+                    exit_code = validator.main([])
             self.assertEqual(exit_code, expected, out.getvalue())
 
     def test_the_shipped_doctypes_are_clean_and_were_read(self):

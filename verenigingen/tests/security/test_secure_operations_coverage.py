@@ -242,6 +242,42 @@ class TestSecureOperationsCoverage(EnhancedTestCase):
             f"Expected a broken child-table link violation, got: {violations}",
         )
 
+    def test_integrity_looks_up_a_repeated_link_once_and_reports_every_row(self):
+        """The query count must not grow with the rows of a history table (#4655)."""
+        from verenigingen.utils.secure_operations import verify_document_integrity
+
+        def _violations_and_queries_4655(row_count):
+            doc = frappe.new_doc("Member")
+            for _i in range(row_count):
+                doc.append(
+                    "payment_history",
+                    {"invoice_doctype": "Sales Invoice", "payment_entry_doctype": "No Such DocType 4655"},
+                )
+            queries = []
+            real_sql = frappe.db.sql
+
+            def counting_sql(*args, **kwargs):
+                queries.append(args[0] if args else kwargs.get("query"))
+                return real_sql(*args, **kwargs)
+
+            frappe.db.sql = counting_sql  # Mock justified: counts the real queries, replaces nothing
+            try:
+                return verify_document_integrity(doc, ["link_validation"]), len(queries)
+            finally:
+                del frappe.db.sql
+
+        _violations_and_queries_4655(1)  # warm the meta cache
+        one_row, one_row_queries = _violations_and_queries_4655(1)
+        many_rows, many_rows_queries = _violations_and_queries_4655(20)
+
+        self.assertEqual(len(one_row), 1)
+        self.assertGreater(one_row_queries, 0, "the counter saw no query, so it proves nothing")
+        self.assertEqual(many_rows_queries, one_row_queries)
+        for index in range(20):
+            reported = [v for v in many_rows if f"payment_history[{index}].payment_entry_doctype" in v]
+            self.assertEqual(len(reported), 1, f"row {index}")
+        self.assertEqual(len(many_rows), 20)
+
     def test_integrity_verification_failure_is_captured(self):
         from verenigingen.utils.secure_operations import verify_document_integrity
 
