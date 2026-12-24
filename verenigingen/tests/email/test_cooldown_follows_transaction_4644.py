@@ -19,6 +19,7 @@ import frappe
 import MySQLdb
 from frappe.utils import add_days, now, today
 
+from verenigingen.events import chapter_events
 from verenigingen.services.communication.email_configuration_service import get_email_configuration_service
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_select_statement, is_write_statement
@@ -66,6 +67,10 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
         self.recipient = f"cooldown.4644.{frappe.generate_hash(length=10)}@cooldown-4644.test"
         self._recipients_4644 = [self.recipient]
         self._started_4644 = now()
+        # A live worker would mail a new member's chapter welcome from its own process, also after the cleanup.
+        chapter_jobs = patch.object(chapter_events, "_emit_chapter_event")
+        chapter_jobs.start()
+        self.addCleanup(chapter_jobs.stop)
         self.addCleanup(self._cleanup_mails_4644)
         ensure_outgoing_email_account(self)
         # The code under test rolls back fully and commits, so the seed must be committed.
@@ -264,7 +269,7 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
         self.addCleanup(FinancialHistoryBatchProcessor._last_processed.update, last)
         FinancialHistoryBatchProcessor._last_processed.update(payments=now(), expenses=now())
         member = member_with_customer(self, "Cooldown4644Drain")
-        self._recipients_4644.append(member.email)  # its chapter mails a welcome, and a farewell at cleanup
+        self._recipients_4644.append(member.email)  # its chapter mails a farewell at cleanup
         self._create_committed_rows_4644()
         self.addCleanup(self._cleanup_committed_member_4644, member.name, member.customer)
         FinancialHistoryBatchProcessor.queue_payment_operation(member.name, "INV-4644", "remove")
