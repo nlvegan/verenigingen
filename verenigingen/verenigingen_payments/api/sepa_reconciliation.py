@@ -992,6 +992,14 @@ def process_sepa_return_file(file_content, file_type="csv"):
                     "Correct and upload only the refused lines, not the whole file again."
                 ).format(len(refused), "; ".join(refused))
             )
+        without_member = [r["action"] for r in processed_returns if r.get("status") == "missing_member"]
+        if without_member:
+            partial_messages.append(
+                _(
+                    "{0} returns were not processed because the row does not say which member it belongs "
+                    "to: {1}. Correct and upload only the refused lines, not the whole file again."
+                ).format(len(without_member), "; ".join(without_member))
+            )
         partial = {"message": " ".join(partial_messages)} if partial_messages else {}
 
         return {
@@ -1002,11 +1010,12 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # clawed back with nothing reversed, and needs a human: "error" threw,
             # "not_reversed" matched an invoice no direct debit settled, "ambiguous"
             # refused to choose between two, "invalid_amount" could not read the amount
-            # (#4720), and "not_found" could not identify the member at all.
+            # (#4720), "missing_member" had no value in the member column (#4770), and
+            # "not_found" could not identify the member at all.
             # Only "ambiguous" writes an Error Log row of its own (log_ambiguous_refusal);
             # "not_found" records nothing anywhere, which is exactly why it may not be
             # counted as a success. status_counts is what tells the operator
-            # which of the five they are looking at.
+            # which of the six they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
             "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
             "dunning_failed": dunning_failed,
@@ -1099,25 +1108,58 @@ def _split_amount_reason(header, fields):
     return None
 
 
+def _return_column_names(header):
+    """The header's names as the user sees them: without case or surrounding spaces, quotes or a BOM."""
+    return [name.strip(" \t\u00a0\ufeff\"'").casefold() for name in header]
+
+
 def _refuse_repeated_return_columns(header):
     """Refuse the file when a column that parse_sepa_return_csv reads occurs twice (#4767).
 
     dict(zip()) keeps the last one, so the return could be booked on another member. Names that
     differ only in case or in surrounding spaces, quotes or a BOM look the same to the user and
-    count as a repeat. A row is read by the exact name only, so without that name nothing is read.
+    count as a repeat. Member_ID is read in any of those spellings (#4770), the other columns by
+    their exact name only, so without that name nothing is read.
     """
-    # Reference and Reason count even next to Member_ID and Return_Reason: a row that omits its
-    # last columns falls back to them.
+    # Reason counts even next to Return_Reason: a row that omits its last columns falls back to it.
+    # Reference is not read next to Member_ID, but two of them still make the file doubtful.
     read = ("Member_ID", "Reference", "Amount", "Return_Reason", "Reason")
     read += ("Return_Code", "Transaction_Date", "Mandate_Reference")
+    # The helper checks a name only when the header has it exactly; Member_ID is read in any spelling.
+    names = zip(header, _return_column_names(header))
+    header = ["Member_ID" if look == "member_id" else name for name, look in names]
     refuse_repeated_columns(header, read, _("No return was processed."))
+
+
+def _find_return_member_column(header):
+    """Which column names the member, for the whole file: (name, position). Raises when unclear.
+
+    Decided per file, because a row that fell back to Reference on its own could reverse the
+    payment of another member (#4770). Reference is used only in a file without Member_ID. A name
+    such as 'Member ID' is not taken for Member_ID, but it does show that Reference is not meant.
+    """
+    import re
+
+    names = _return_column_names(header)
+    if "member_id" in names:
+        return "Member_ID", names.index("member_id")
+    if "Reference" in header and not any(re.sub(r"[\W_]", "", name) == "memberid" for name in names):
+        return "Reference", header.index("Reference")
+    raise ValueError(
+        _(
+            "The 'Member_ID' column was not found, so it is not certain which member each return "
+            "belongs to. No return was processed. Give the column with the member IDs the name "
+            "Member_ID and upload the file again."
+        )
+    )
 
 
 def parse_sepa_return_csv(csv_content):
     """Parse CSV return file
 
     A row whose amount cannot be read with certainty gets `amount` None plus `amount_error`
-    and `line`; process_individual_return refuses it (#4720).
+    and `line`; process_individual_return refuses it (#4720). A row without a value in the
+    file's member column likewise gets `member_error` and `line` (#4770).
     """
     import csv
     import io
@@ -1130,6 +1172,7 @@ def parse_sepa_return_csv(csv_content):
             _("The 'Amount' column was not found. The file must be comma-separated, with a header line.")
         )
     _refuse_repeated_return_columns(header)
+    member_column, member_position = _find_return_member_column(header)
 
     for fields in csv_reader:
         if not fields:
@@ -1138,15 +1181,19 @@ def parse_sepa_return_csv(csv_content):
         amount, amount_error = None, _split_amount_reason(header, fields)
         if not amount_error:
             amount, amount_error = _read_return_amount(row.get("Amount"))
+        member_reference = "".join(fields[member_position : member_position + 1])
+        errors = {"amount_error": amount_error} if amount_error else {}
+        if not member_reference.strip():
+            errors["member_error"] = _("'{0}' is empty or missing").format(member_column)
         returns.append(
             {
-                "member_reference": row.get("Member_ID", row.get("Reference", "")),
+                "member_reference": member_reference,
                 "amount": amount,
                 "return_reason": row.get("Return_Reason", row.get("Reason", "")),
                 "return_code": row.get("Return_Code", ""),
                 "transaction_date": row.get("Transaction_Date", ""),
                 "mandate_reference": row.get("Mandate_Reference", ""),
-                **({"amount_error": amount_error, "line": csv_reader.line_num} if amount_error else {}),
+                **({**errors, "line": csv_reader.line_num} if errors else {}),
             }
         )
 
@@ -1204,6 +1251,12 @@ def process_individual_return(return_item):
             "member_reference": return_item.get("member_reference"),
             "status": "invalid_amount",
             "action": _("line {0}: {1}").format(return_item["line"], return_item["amount_error"]),
+        }
+    if return_item.get("member_error"):
+        return {
+            "member_reference": return_item.get("member_reference"),
+            "status": "missing_member",
+            "action": _("line {0}: {1}").format(return_item["line"], return_item["member_error"]),
         }
 
     try:
