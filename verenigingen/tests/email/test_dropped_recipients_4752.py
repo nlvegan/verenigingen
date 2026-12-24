@@ -2,7 +2,7 @@
 
 ``frappe.sendmail`` leaves out unsubscribed and ``.invalid`` addresses without raising. With nobody left it
 returns ``[]`` and queues nothing. It returns the same ``[]`` when any address of the mail is invalid, then
-also for the valid recipients. ``None`` is different: more than 100 recipients, a job queues the mails.
+also for the valid recipients (EmailService leaves those out first, #4778; not an invalid sender). ``None`` is different: more than 100 recipients, a job queues the mails.
 
 Real sends and real Email Queue rows, never committed; the addresses are in the reserved ``.test`` TLD.
 """
@@ -120,10 +120,9 @@ class TestDroppedRecipients4752(VereningingenTestCase):
     # -- an invalid address: Frappe refuses the whole mail ------------------------------------
 
     def test_invalid_address_is_a_failure_without_a_cooldown(self):
-        """Also with a valid recipient next to it, or as the sender: nobody opted out, a mail was lost."""
+        """Also as the sender: nobody opted out, a mail was lost. Next to a valid recipient: see #4778."""
         for name, recipients, options in (
             ("sole recipient", ["not-an-address-4752"], {}),
-            ("next to a valid one", [self.valid, "not-an-address-4752"], {}),
             ("next to a dropped one", ["not-an-address-4752", "x@dropped-4752.invalid"], {}),
             ("in cc", ["x@dropped-4752.invalid"], {"cc": ["not-an-address-4752"]}),
             ("in bcc", ["x@dropped-4752.invalid"], {"bcc": ["not-an-address-4752"]}),
