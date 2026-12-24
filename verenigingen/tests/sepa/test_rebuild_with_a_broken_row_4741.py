@@ -148,6 +148,7 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self.assertIn("solve the reasons above and make the file again", not_used)
 
         self.assertIn("the IBAN on its row in this batch, and submit the batch first", may_be_used)
+        self.assertIn("After its collection date it cannot be submitted", may_be_used)
         frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", chain["mandate"].iban)
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
         batch._automated_processing = True  # as in _another_batch_4741
@@ -168,6 +169,11 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         may_be_used, not_used = self._refusal_4741(name)
         self.assertEqual(not_used, "")
         self.assertIn("The bank returned a debit of this file, so it was used", may_be_used)
+
+        # Marking as paid books the returned invoice too, although the bank gave the money back (#4717).
+        self.assertNotIn(f"Mark batch {name} as paid", may_be_used)
+        self.assertIn(f"Do not mark batch {name} as paid", may_be_used)
+        self.assertIn(f"Process the returns on batch {name}", may_be_used)
 
     def test_the_rulebook_check_refuses_too(self):
         broken, _control, name = self._sent_with_two_rows_4741()

@@ -397,10 +397,20 @@ class SEPAXMLAdapter:
             # A draft cannot be cancelled, and is only submitted while each mandate has the IBAN of its row.
             advice += " " + _(
                 "Batch {0} is a draft. Solve the reasons above so that each mandate has the IBAN on its row "
-                "in this batch, and submit the batch first."
+                "in this batch, and submit the batch first. After its collection date it cannot be submitted: "
+                "then book the payments that the bank collected by hand."
             )
-        advice += " " + _("Mark batch {0} as paid, or process the returns on it, when the bank has answered.")
-        if not returned:
+        if returned:
+            # Marking as paid books a returned row again, although the bank gave the money back (#4717).
+            advice += " " + _(
+                "Process the returns on batch {0}. Do not mark batch {0} as paid after a return: that also "
+                "books the returned invoices as paid. Book other payments of this batch that are not booked "
+                "yet by hand."
+            )
+        else:
+            advice += " " + _(
+                "Mark batch {0} as paid, or process the returns on it, when the bank has answered."
+            )
             advice += " " + _(
                 "Only if the bank confirms that the existing file was not used: solve the reasons above and "
                 "make the file again"
