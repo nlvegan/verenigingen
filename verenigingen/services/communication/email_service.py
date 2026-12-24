@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.email.doctype.email_queue.email_queue import QueueBuilder
 from frappe.model.document import Document
 from frappe.translate import print_language
 from frappe.utils import get_datetime, get_formatted_email
@@ -619,6 +620,23 @@ class EmailService(StatelessService):
 
             # Queue the email via frappe.sendmail
             queued = frappe.sendmail(**email_args)
+            accepted = self._addresses_frappe_mails(queued, email_args)
+
+            # [] means no mail at all. None does not: a job queues a mail to more than 100 recipients (#4752).
+            if queued == []:
+                if not accepted:
+                    return OperationResult.ok(
+                        {
+                            "skipped": True,
+                            "reason": "Frappe mails none of the recipients (unsubscribed, .invalid or empty address)",
+                        }
+                    )
+                # Nobody opted out: one invalid address makes Frappe refuse the mail for everybody.
+                return OperationResult.fail(
+                    "Email not queued: the sender, reply-to or a recipient is an invalid address "
+                    "(see the Error Log 'Invalid email address')"
+                )
+            mailed = [r for r in recipients if r and r.strip() in accepted]
 
             # NOTE: We don't create Communication records for queued emails because:
             # 1. Frappe's Email Queue system creates its own "Email Queue" records with proper status tracking
@@ -631,12 +649,12 @@ class EmailService(StatelessService):
             if notification_key and not bypass_cooldown:
                 # sendmail returns no row for >100 recipients (a job queues those mails) (#4644)
                 email_queue = queued.name if isinstance(queued, Document) else None
-                self._record_cooldown(notification_key, recipients, cooldown_scope, email_queue)
+                self._record_cooldown(notification_key, mailed, cooldown_scope, email_queue)
 
             return OperationResult.ok(
                 {
                     "queued": True,
-                    "message": f"Email queued for {len(recipients)} recipient(s)",
+                    "message": f"Email queued for {len(mailed)} recipient(s)",
                     "tracking": "Check Email Queue for delivery status",
                 }
             )
@@ -650,6 +668,19 @@ class EmailService(StatelessService):
                 f"Subject: {subject[:50] if subject else 'None'}..."
             )
             return OperationResult.fail(f"Failed to queue email: {str(e)}")
+
+    @staticmethod
+    def _addresses_frappe_mails(queued: Any, email_args: Dict[str, Any]) -> set:
+        """The addresses (cc and bcc too) Frappe did not drop as unsubscribed or ``.invalid`` (#4752).
+
+        Read from the Email Queue row; without one, from the filter ``frappe.sendmail`` itself applies.
+        """
+        if isinstance(queued, Document):
+            return {row.recipient for row in queued.recipients}
+        keys = ("recipients", "cc", "bcc", "reference_doctype", "reference_name")
+        builder = QueueBuilder(**{key: email_args.get(key) for key in keys})
+        kept = builder.final_recipients() + builder.final_cc() + builder.final_bcc()
+        return {address.strip() for address in kept}
 
     def _create_communication_record(
         self,
