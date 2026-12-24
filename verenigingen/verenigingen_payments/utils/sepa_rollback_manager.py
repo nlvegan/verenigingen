@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
@@ -25,6 +25,10 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
+    is_job_timeout,
+    reraise_if_job_timeout,
+)
 from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
 from verenigingen.verenigingen_payments.utils.shared.db_helpers import insert_audit_row
 
@@ -78,6 +82,9 @@ class RollbackOperation:
     status: str = "pending"
     completed_at: Optional[datetime] = None
     error_log: List[str] = field(default_factory=list)
+    # Records of this rollback that could not be written; staff read them in the result and the mail (#4791)
+    missing_records: List[str] = field(default_factory=list)
+    out_of_time: bool = False
 
 
 @dataclass
@@ -155,6 +162,8 @@ class SEPARollbackManager:
         Returns:
             Rollback operation result
         """
+        operation = rollback_result = None
+        steps_started = False
         try:
             # Generate operation ID
             operation_id = f"ROLLBACK_{batch_name}_{uuid.uuid4().hex[:8].upper()}"
@@ -217,20 +226,27 @@ class SEPARollbackManager:
             # Save operation to database
             self._save_rollback_operation(operation, metadata or {})
 
-            # Create audit entry
-            self._create_audit_entry(
-                operation_id=operation_id,
-                action="rollback_initiated",
-                details={
-                    "batch_name": batch_name,
-                    "reason": reason.value,
-                    "scope": scope.value,
-                    "affected_invoices_count": len(affected_invoices),
-                    "total_amount": float(total_amount),
-                },
+            # Create audit entry. The operation itself is stored, so a missing row does not stop the
+            # rollback; the end of the job does, because nothing has changed yet.
+            self._keep_record(
+                operation,
+                _("audit row {0}").format("rollback_initiated"),
+                lambda: self._create_audit_entry(
+                    operation_id=operation_id,
+                    action="rollback_initiated",
+                    details={
+                        "batch_name": batch_name,
+                        "reason": reason.value,
+                        "scope": scope.value,
+                        "affected_invoices_count": len(affected_invoices),
+                        "total_amount": float(total_amount),
+                    },
+                ),
+                stop_on_job_timeout=True,
             )
 
             # Execute rollback steps
+            steps_started = True
             rollback_result = self._execute_rollback_steps(operation, batch_info)
 
             # Generate compensation transactions if needed
@@ -239,8 +255,7 @@ class SEPARollbackManager:
                 rollback_result["compensation_result"] = compensation_result
 
             # Update operation status
-            final_status = "completed" if rollback_result["success"] else "failed"
-            self._update_operation_status(operation_id, final_status, rollback_result.get("errors", []))
+            self._store_final_status(operation, rollback_result)
 
             # Send notifications
             self._send_rollback_notifications(operation, rollback_result)
@@ -252,13 +267,22 @@ class SEPARollbackManager:
                 "affected_invoices_count": len(affected_invoices),
                 "total_amount": float(total_amount),
                 "rollback_details": rollback_result,
-                "message": f"Rollback {'completed' if rollback_result['success'] else 'failed'} for batch {batch_name}",
+                "missing_records": operation.missing_records,
+                "message": ". ".join(
+                    [
+                        f"Rollback {'completed' if rollback_result['success'] else 'failed'} for batch {batch_name}",
+                        *self._missing_records_remark(operation, rollback_result),
+                    ]
+                ),
             }
 
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            if is_job_timeout(e):
+                self._close_at_job_timeout(operation, rollback_result, steps_started)
+                raise
             error_msg = f"Rollback initiation failed: {str(e)}"
             log_error(
                 e,
@@ -273,6 +297,85 @@ class SEPARollbackManager:
                 "batch_name": batch_name,
             }
 
+    def _keep_record(
+        self,
+        operation: RollbackOperation,
+        record: str,
+        write: Callable[[], Any],
+        attempts: int = 1,
+        stop_on_job_timeout: bool = False,
+    ) -> bool:
+        """Write a record of the rollback; name it in ``missing_records`` when that fails (#4791).
+
+        The steps are committed one by one, so an error here cannot undo them and must not make a finished
+        rollback look failed. That holds for the end of the job too: RQ raises it once and stops the
+        worker a little later, so only the records that staff need most are still written.
+        """
+        for _attempt in range(attempts):
+            try:
+                write()
+                return True
+            except Exception as e:
+                frappe.logger().error(f"Rollback {operation.operation_id}: {record} not written: {e}")
+                if is_job_timeout(e):
+                    if stop_on_job_timeout:
+                        raise
+                    operation.out_of_time = True
+            self._drop_open_transaction()
+        operation.missing_records.append(record)
+        return False
+
+    @staticmethod
+    def _drop_open_transaction():
+        """So that the next commit does not store half of what failed."""
+        try:
+            frappe.db.rollback()
+        except Exception as e:  # non-resumable-ok: every caller has an outcome to report first
+            frappe.logger().error(f"Rollback of the open transaction failed: {e}")
+
+    def _store_final_status(self, operation: RollbackOperation, result: Dict[str, Any]):
+        status = "completed" if result["success"] else "failed"
+        self._keep_record(
+            operation,
+            _("status of rollback operation {0} (should be {1})").format(operation.operation_id, status),
+            lambda: self._update_operation_status(operation.operation_id, status, result.get("errors", [])),
+            attempts=2,
+        )
+
+    @staticmethod
+    def _missing_records_remark(operation: RollbackOperation, result: Dict[str, Any]) -> List[str]:
+        """The one text about records that are missing; empty when there are none."""
+        if not operation.missing_records:
+            return []
+        remark = _("These records of the rollback are missing or not up to date: {0}.").format(
+            "; ".join(operation.missing_records)
+        )
+        if result["success"]:
+            remark += " " + _("The rollback itself is done; do not run it again for this.")
+        return [remark]
+
+    def _close_at_job_timeout(
+        self,
+        operation: Optional[RollbackOperation],
+        result: Optional[Dict[str, Any]],
+        steps_started: bool,
+    ):
+        """The job ended: store how far the rollback came, before the timeout goes on to the caller."""
+        self._drop_open_transaction()
+        if not operation:
+            return
+        if result:
+            self._store_final_status(operation, result)
+            return
+        if steps_started:
+            error = _("The job ran out of time during the steps, so the rollback may be partly done")
+        else:
+            error = _("The job ran out of time before the first step; nothing was changed")
+        result = {"success": False, "errors": [error]}
+        self._store_final_status(operation, result)
+        if steps_started:
+            self._send_rollback_notifications(operation, result)
+
     def _get_batch_info(self, batch_name: str) -> Optional[Dict[str, Any]]:
         """Get comprehensive batch information"""
         try:
@@ -285,7 +388,10 @@ class SEPARollbackManager:
                 "invoices": batch.invoices,
                 "docstatus": batch.docstatus,
             }
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # not "Batch not found"
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error fetching batch info for {batch_name}: {str(e)}")
             return None
 
@@ -374,15 +480,20 @@ class SEPARollbackManager:
                 errors.extend(step_result.get("errors", []))
 
             # Create comprehensive audit entry
-            self._create_audit_entry(
-                operation_id=operation.operation_id,
-                action="rollback_steps_executed",
-                details={"steps": rollback_steps, "errors": errors, "success": len(errors) == 0},
+            self._keep_record(
+                operation,
+                _("audit row {0}").format("rollback_steps_executed"),
+                lambda: self._create_audit_entry(
+                    operation_id=operation.operation_id,
+                    action="rollback_steps_executed",
+                    details={"steps": rollback_steps, "errors": errors, "success": len(errors) == 0},
+                ),
             )
 
             return {"success": len(errors) == 0, "steps": rollback_steps, "errors": errors}
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             error_msg = f"Rollback execution failed: {str(e)}"
             frappe.logger().error(error_msg)
             return {"success": False, "steps": [], "errors": [error_msg]}
@@ -404,6 +515,7 @@ class SEPARollbackManager:
             return {"success": True, "message": f"Batch {batch_name} status updated to 'Rolled Back'"}
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Failed to update batch status: {str(e)}"]}
 
     def _rollback_batch_invoice_rows(
@@ -440,6 +552,7 @@ class SEPARollbackManager:
                 )
             return {"success": True, "processed_count": len(rows)}
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Failed to update batch invoice rows: {str(e)}"]}
 
     def _rollback_invoice_statuses(self, invoice_names: List[str]) -> Dict[str, Any]:
@@ -467,6 +580,7 @@ class SEPARollbackManager:
                         success_count += 1
 
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     errors.append(f"Failed to rollback invoice {invoice_name}: {str(e)}")
 
             frappe.db.commit()
@@ -474,6 +588,7 @@ class SEPARollbackManager:
             return {"success": len(errors) == 0, "processed_count": success_count, "errors": errors}
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Invoice status rollback failed: {str(e)}"]}
 
     def _rollback_payment_entries(self, invoice_names: List[str], batch_name: str) -> Dict[str, Any]:
@@ -500,6 +615,7 @@ class SEPARollbackManager:
                         cancelled_payments.append(payment_entry)
 
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     failed_invoices.append(invoice_name)
                     errors.append(f"Failed to rollback payments for invoice {invoice_name}: {str(e)}")
 
@@ -511,6 +627,7 @@ class SEPARollbackManager:
             }
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Payment entry rollback failed: {str(e)}"]}
 
     @staticmethod
@@ -559,6 +676,7 @@ class SEPARollbackManager:
                             updated_memberships.append(membership.name)
 
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     errors.append(f"Failed to rollback membership status for member {member_name}: {str(e)}")
 
             frappe.db.commit()
@@ -566,6 +684,7 @@ class SEPARollbackManager:
             return {"success": len(errors) == 0, "updated_memberships": updated_memberships, "errors": errors}
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Membership status rollback failed: {str(e)}"]}
 
     def _rollback_mandate_usage(self, invoice_names: List[str], batch_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -616,6 +735,7 @@ class SEPARollbackManager:
                     )
                     cancelled_usages.append(row.name)
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     errors.append(
                         f"Failed to cancel mandate usage {row.name} "
                         f"(invoice {row.reference_name}): {str(e)}"
@@ -644,6 +764,7 @@ class SEPARollbackManager:
             }
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Mandate usage rollback failed: {str(e)}"]}
 
     def _generate_compensation_transactions(
@@ -657,7 +778,13 @@ class SEPARollbackManager:
             # Determine appropriate compensation actions based on rollback reason
             compensation_actions = self._determine_compensation_actions(operation.reason)
 
-            for invoice_name in operation.affected_invoices:
+            for position, invoice_name in enumerate(operation.affected_invoices):
+                if operation.out_of_time:
+                    not_made = ", ".join(operation.affected_invoices[position:])
+                    operation.missing_records.append(_("compensation rows of invoices {0}").format(not_made))
+                    errors.append(f"No time left to create compensation for {not_made}")
+                    break
+
                 # Find invoice details
                 invoice_details = next(
                     (inv for inv in batch_info["invoices"] if inv.invoice == invoice_name), None
@@ -670,13 +797,16 @@ class SEPARollbackManager:
                 for action in compensation_actions:
                     try:
                         compensation = self._create_compensation_transaction(
-                            operation.operation_id, action, invoice_details, operation.reason
+                            operation, action, invoice_details, operation.reason
                         )
 
                         if compensation:
                             compensation_transactions.append(compensation)
+                        else:
+                            errors.append(f"Failed to create compensation for {invoice_name}")
 
                     except Exception as e:
+                        reraise_if_job_timeout(e)
                         errors.append(f"Failed to create compensation for {invoice_name}: {str(e)}")
 
             return {
@@ -686,6 +816,7 @@ class SEPARollbackManager:
             }
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "errors": [f"Compensation generation failed: {str(e)}"]}
 
     def _determine_compensation_actions(self, reason: RollbackReason) -> List[CompensationAction]:
@@ -704,24 +835,34 @@ class SEPARollbackManager:
         return compensation_map.get(reason, [CompensationAction.MANUAL_CORRECTION])
 
     def _create_compensation_transaction(
-        self, operation_id: str, action: CompensationAction, invoice_details: Any, reason: RollbackReason
+        self,
+        operation: RollbackOperation,
+        action: CompensationAction,
+        invoice_details: Any,
+        reason: RollbackReason,
     ) -> Optional[CompensationTransaction]:
-        """Create individual compensation transaction"""
-        try:
-            transaction_id = f"COMP_{operation_id}_{uuid.uuid4().hex[:8].upper()}"
+        """Create individual compensation transaction; None when its row could not be stored"""
+        operation_id = operation.operation_id
+        transaction_id = f"COMP_{operation_id}_{uuid.uuid4().hex[:8].upper()}"
 
-            compensation = CompensationTransaction(
-                transaction_id=transaction_id,
-                action_type=action,
-                original_invoice=invoice_details.invoice,
-                original_amount=Decimal(str(invoice_details.amount)),
-                compensation_amount=Decimal(str(invoice_details.amount)),
-                reason=f"Rollback compensation: {reason.value}",
-                status="pending",
-                created_at=datetime.now(),
-            )
+        compensation = CompensationTransaction(
+            transaction_id=transaction_id,
+            action_type=action,
+            original_invoice=invoice_details.invoice,
+            original_amount=Decimal(str(invoice_details.amount)),
+            compensation_amount=Decimal(str(invoice_details.amount)),
+            reason=f"Rollback compensation: {reason.value}",
+            status="pending",
+            created_at=datetime.now(),
+        )
 
-            # Save to database
+        def store_row():
+            # A commit that reports an error can have stored the row: never insert it twice.
+            if frappe.db.sql(
+                "SELECT name FROM `tabSEPA_Compensation_Transaction` WHERE transaction_id = %s",
+                (transaction_id,),
+            ):
+                return
             timestamp = now()
             user = frappe.session.user if frappe.session else "system"
             insert_audit_row(
@@ -744,15 +885,20 @@ class SEPARollbackManager:
                 },
             )
 
-            # Execute compensation action
+        def execute_action():
             self._execute_compensation_action(compensation)
-
             frappe.db.commit()
-            return compensation
 
-        except Exception as e:
-            frappe.logger().error(f"Error creating compensation transaction: {str(e)}")
+        invoice = compensation.original_invoice
+        if not self._keep_record(
+            operation, _("compensation row of invoice {0}").format(invoice), store_row, attempts=2
+        ):
             return None
+        status_record = _("status of the compensation row of invoice {0}").format(invoice)
+        if self._keep_record(operation, status_record, execute_action, attempts=2):
+            if compensation.status == "failed":
+                operation.missing_records.append(status_record)
+        return compensation
 
     def _execute_compensation_action(self, compensation: CompensationTransaction):
         """Execute the actual compensation action"""
@@ -768,8 +914,12 @@ class SEPARollbackManager:
             else:  # MANUAL_CORRECTION
                 self._flag_for_manual_correction(compensation)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # the caller tries again in a fresh transaction
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error executing compensation action: {str(e)}")
+            compensation.status = "failed"
             # Update compensation status to failed
             frappe.db.set_value(
                 "SEPA_Compensation_Transaction",
@@ -829,62 +979,54 @@ class SEPARollbackManager:
         )
 
     def _create_audit_entry(self, operation_id: str, action: str, details: Dict[str, Any]):
-        """Create audit trail entry"""
-        try:
-            entry_id = f"AUDIT_{operation_id}_{uuid.uuid4().hex[:8].upper()}"
+        """Create audit trail entry; raises, see _keep_record"""
+        entry_id = f"AUDIT_{operation_id}_{uuid.uuid4().hex[:8].upper()}"
 
-            # get_client_ip_or_none is safe outside an HTTP request (background
-            # jobs, scheduled tasks, tests), so the audit INSERT below is never
-            # swallowed there, and it resolves the real client behind the proxy.
-            ip_address = get_client_ip_or_none()
+        # get_client_ip_or_none is safe outside an HTTP request (background
+        # jobs, scheduled tasks, tests), so the audit INSERT below is never
+        # swallowed there, and it resolves the real client behind the proxy.
+        ip_address = get_client_ip_or_none()
 
-            timestamp = now()
-            insert_audit_row(
-                "tabSEPA_Rollback_Audit",
-                {
-                    "name": f"AUDIT_{entry_id}",
-                    "creation": timestamp,
-                    "modified": timestamp,
-                    "entry_id": entry_id,
-                    "operation_id": operation_id,
-                    "timestamp": timestamp,
-                    "action": action,
-                    "details": frappe.as_json(details),
-                    "user": frappe.session.user if frappe.session else "system",
-                    "system_info": frappe.as_json(
-                        {
-                            "site": frappe.local.site if frappe.local else "unknown",
-                            "ip_address": ip_address,
-                        }
-                    ),
-                },
-            )
-
-        except Exception as e:
-            frappe.logger().error(f"Error creating audit entry: {str(e)}")
+        timestamp = now()
+        insert_audit_row(
+            "tabSEPA_Rollback_Audit",
+            {
+                "name": f"AUDIT_{entry_id}",
+                "creation": timestamp,
+                "modified": timestamp,
+                "entry_id": entry_id,
+                "operation_id": operation_id,
+                "timestamp": timestamp,
+                "action": action,
+                "details": frappe.as_json(details),
+                "user": frappe.session.user if frappe.session else "system",
+                "system_info": frappe.as_json(
+                    {
+                        "site": frappe.local.site if frappe.local else "unknown",
+                        "ip_address": ip_address,
+                    }
+                ),
+            },
+        )
 
     def _update_operation_status(self, operation_id: str, status: str, errors: List[str] = None):
-        """Update rollback operation status"""
-        try:
-            frappe.db.sql(
-                """
-                UPDATE `tabSEPA_Rollback_Operation`
-                SET status = %s, completed_at = %s, error_log = %s, modified = %s
-                WHERE operation_id = %s
-            """,
-                (
-                    status,
-                    now() if status in ["completed", "failed"] else None,
-                    frappe.as_json(errors or []),
-                    now(),
-                    operation_id,
-                ),
-            )
+        """Update rollback operation status; raises, see _keep_record"""
+        frappe.db.sql(
+            """
+            UPDATE `tabSEPA_Rollback_Operation`
+            SET status = %s, completed_at = %s, error_log = %s, modified = %s
+            WHERE operation_id = %s
+        """,
+            (
+                status,
+                now() if status in ["completed", "failed"] else None,
+                frappe.as_json(errors or []),
+                now(),
+                operation_id,
+            ),
+        )
 
-            frappe.db.commit()
-
-        except Exception as e:
-            frappe.logger().error(f"Error updating operation status: {str(e)}")
+        frappe.db.commit()
 
     def _send_rollback_notifications(self, operation: RollbackOperation, result: Dict[str, Any]):
         """Send notifications about rollback operation"""
@@ -896,7 +1038,11 @@ class SEPARollbackManager:
                 return
 
             # Prepare notification content
-            subject = f"SEPA Batch Rollback {'Completed' if result['success'] else 'Failed'}: {operation.batch_name}"
+            state = "Completed" if result["success"] else "Failed"
+            remark = self._missing_records_remark(operation, result)
+            if remark:
+                state += " (records missing)"
+            subject = f"SEPA Batch Rollback {state}: {operation.batch_name}"
 
             message = f"""
             SEPA Batch Rollback Operation
@@ -905,7 +1051,7 @@ class SEPARollbackManager:
             Batch: {operation.batch_name}
             Reason: {operation.reason.value}
             Scope: {operation.scope.value}
-            Status: {'Completed' if result['success'] else 'Failed'}
+            Status: {state}
 
             Affected Invoices: {len(operation.affected_invoices)}
             Total Amount: €{operation.total_amount:,.2f}
@@ -913,7 +1059,8 @@ class SEPARollbackManager:
             Initiated by: {operation.initiated_by}
             Initiated at: {operation.initiated_at}
 
-            {'Rollback completed successfully.' if result['success'] else f"Rollback failed with errors: {'; '.join(result.get('errors', []))}"}
+            {'Rollback completed.' if result['success'] else f"Rollback failed with errors: {'; '.join(result.get('errors', []))}"}
+            {' '.join(remark)}
 
             Please review the rollback operation and take any necessary follow-up actions.
             """
@@ -934,6 +1081,7 @@ class SEPARollbackManager:
                     # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
                     raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.logger().warning(f"Failed to send notification to {recipient}: {str(e)}")
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -941,6 +1089,8 @@ class SEPARollbackManager:
             raise
         except Exception as e:
             frappe.logger().error(f"Error sending rollback notifications: {str(e)}")
+            if is_job_timeout(e):
+                operation.missing_records.append(_("the mail about this rollback"))
 
     def _get_notification_recipients(self, reason: RollbackReason) -> List[str]:
         """Get notification recipients based on rollback reason.
@@ -956,6 +1106,7 @@ class SEPARollbackManager:
 
             return get_financial_admin_emails("sepa_batch_error")
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA rollback notification recipients",
                 message=f"Error getting notification recipients: {e}\n{frappe.get_traceback(with_context=False)}",
@@ -1052,6 +1203,7 @@ class SEPARollbackManager:
             }
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             return {"success": False, "error": str(e)}
 
 
@@ -1179,4 +1331,5 @@ def list_rollback_operations(batch_name: str = None, days_back: int = 30) -> Dic
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         return {"success": False, "error": str(e)}
