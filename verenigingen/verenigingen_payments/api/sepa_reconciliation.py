@@ -1066,9 +1066,10 @@ def _split_amount_reason(header, fields):
     A row of another length is only accepted when the surplus cells are empty and nothing after
     Amount starts like a number: after any split, decimals or the real amount stand there.
 
-    Known gap: in a row as long as the header, a decimal comma split in an EARLIER column puts
-    another value under Amount. 'M,2,50,1250.00,x' (Fee '2,50') is refused, because a decimal
-    number follows a whole one; 'M,2,50,1250,x' and 'M,2,50,30.00,1250.00' are not recognised.
+    Known gap: a decimal comma split in an EARLIER column puts another value under Amount.
+    'M,2,50,1250.00,x' (Fee '2,50') is refused, because a decimal number follows a whole one. Not
+    recognised: 'M,2,50,1250,x' and 'M,2,50,30.00,1250.00' (as long as the header), and
+    'M,2,42,,x,' (longer, but nothing after the 42 starts like a number).
     """
     import re
 
@@ -1091,7 +1092,7 @@ def _split_amount_reason(header, fields):
         if len(fields) < len(header) and not later and not re.search(r"[.,]\d{2}$", amount):
             return length_differs
 
-    if re.fullmatch(r"[+-]?\d+", amount) and re.match(r"\W*(\d{1,3}(\D|$)|\d+[.,]\d)", "".join(later[:1])):
+    if re.fullmatch(r"[+-]?\d+", amount) and re.match(r"\W*(\d{1,3}(\D|$)|\d{4,6}$|\d+[.,]\d)", "".join(later[:1])):
         return _("the amount may be split by a comma: '{0},{1}'").format(amount, later[0])
     return None
 

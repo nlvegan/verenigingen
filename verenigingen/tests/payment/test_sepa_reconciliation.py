@@ -1908,6 +1908,8 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
                 ("decimals after a quote", header, "42,'50,Insufficient funds"),
                 ("one decimal", header, "42,5,Insufficient funds"),
                 ("three digits", header, "42,500,Insufficient funds"),
+                ("four decimals", header, "42,5000,Insufficient funds"),
+                ("five decimals", header, "42,50000,Insufficient funds"),
                 ("delimiter at the end of the row", header, "42,50,Insufficient funds,"),
                 ("line cut off inside the amount", header, "42"),
             )
