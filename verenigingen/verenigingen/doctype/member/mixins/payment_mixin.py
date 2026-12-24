@@ -12,7 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
-from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_sepa_iban
 
 
 class PaymentMixin:
@@ -268,6 +268,12 @@ class PaymentMixin:
 
             if not self.bank_account_name:
                 frappe.throw(_("Account Holder Name is required for SEPA Direct Debit payment method"))
+
+            # A new or changed IBAN must be a SEPA country's; a stored non-SEPA one stays saveable
+            if self.is_new() or self.has_value_changed("iban"):
+                sepa_result = validate_sepa_iban(self.iban)
+                if not sepa_result["valid"]:
+                    frappe.throw(sepa_result["message"])
 
     def validate_iban_format(self, iban):
         """
