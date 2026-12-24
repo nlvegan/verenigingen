@@ -205,6 +205,34 @@ class TestRevokeMandateNeedsSubscriptions4859(EnhancedTestCase):
         self._assert_done(mollie, self._revoke(mollie), ["sub_a", "sub_b"])
         self.assertEqual(mollie.deletes, ["sub_a", "sub_b", MANDATE])
 
+    def test_unknown_status_is_cancelled_too(self):
+        mollie = _Mollie4859(one="a_new_status")
+        self._assert_done(mollie, self._revoke(mollie), ["sub_one"])
+
+    def test_lasting_refusal_points_to_the_mollie_dashboard(self):
+        mollie = _Mollie4859(one="suspended")
+        mollie.faults["DELETE", "sub_one"] = _problem_4859(422, "The subscription cannot be cancelled")
+        result = self._revoke(mollie)
+        self._assert_refused(mollie, result, cancelled=[], active=["sub_one"])
+        self.assertIn("cancel them in the Mollie dashboard", result["error"])
+
+        # Staff cancel it there; the next run finishes
+        mollie.subscriptions["sub_one"] = "canceled"
+        self._assert_done(mollie, self._revoke(mollie), [])
+
+    def test_gone_second_page_is_not_read_as_a_deleted_customer(self):
+        self.expectErrorLog("Mollie Client")
+        mollie = _Mollie4859(page_size=1, one="active", two="active")
+        requested = []
+
+        def second_page_gone():
+            requested.append(1)
+            return _problem_4859(410, "The page is no longer available") if len(requested) > 1 else None
+
+        mollie.faults["GET", "subscriptions"] = second_page_gone
+        self._assert_refused(mollie, self._revoke(mollie), cancelled=[], active=None)
+        self.assertEqual(mollie.deletes, [])
+
     def test_member_without_subscriptions(self):
         mollie = _Mollie4859()
         self._assert_done(mollie, self._revoke(mollie), [])

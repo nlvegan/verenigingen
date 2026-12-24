@@ -40,7 +40,8 @@ from verenigingen.verenigingen_payments.utils.timezone_utils import mollie_times
 # orphan check (#4011) can tell an admin-made subscription from a member-owned one.
 DEBUG_SERVICE_ORIGIN = "mollie_debug_service"
 
-# Any other status can still collect. "suspended" can too: it resumes with a new valid mandate.
+# Any other status, also an unknown one, is treated as able to collect. That includes "suspended": the
+# Mollie library describes it as active with a mandate that became invalid.
 _ENDED_SUBSCRIPTION_STATUSES = ("canceled", "completed")
 
 
@@ -444,7 +445,8 @@ class MollieDebugService(StatelessService):
         1. Cancel all subscriptions of the customer that have not ended
         2. Revoke the mandate
 
-        This prevents subscriptions from going into 'pending' state waiting for a new mandate.
+        The app cancels the subscriptions itself. Mollie documents that revoking a mandate also cancels the
+        subscriptions connected to it; that was not tested, and it does not cover those on another mandate.
 
         When step 1 is not complete, the mandate is not revoked and the result has status "error" with
         the cancelled and the still active subscriptions (#4859).
@@ -459,13 +461,15 @@ class MollieDebugService(StatelessService):
         mandate_revoked = False
 
         try:
-            # STEP 1: Cancel every live subscription first, to prevent the pending state. While one may
-            # still be live, the mandate stays, so that a second run can finish the work (#4859).
+            # STEP 1: Cancel every live subscription first. While one may still be live, the mandate
+            # stays, so that a second run can finish the work (#4859).
             try:
                 live_subscription_ids = self._live_subscription_ids(customer_id)
             except MolliePaymentError as list_error:
                 if getattr(list_error.original_error, "status", None) == 410:
-                    raise  # Mollie deleted this customer, with its mandates and subscriptions
+                    # Raises when the customer itself is gone, with its mandates and subscriptions. A 410
+                    # for only a page of the list is an incomplete list, so a refusal.
+                    self.mollie_client.sdk_client.customers.get(customer_id)
                 return self._mandate_not_revoked(
                     customer_id,
                     mandate_id,
@@ -486,7 +490,7 @@ class MollieDebugService(StatelessService):
                     mandate_id,
                     reason,
                     _(
-                        "The mandate was not revoked, because not every subscription could be cancelled. Cancelled: {0}. Still active: {1}. Please try again later."
+                        "The mandate was not revoked, because not every subscription could be cancelled. Cancelled: {0}. Still active: {1}. Please try again later, or cancel them in the Mollie dashboard and try again."
                     ).format(
                         ", ".join(cancelled_subscriptions) or _("none"),
                         ", ".join(f"{sub_id} ({error})" for sub_id, error in still_active.items()),
@@ -571,7 +575,7 @@ class MollieDebugService(StatelessService):
                 raise api_error
 
     def _live_subscription_ids(self, customer_id):
-        """Every subscription that can still collect, now or (suspended, pending) with a new mandate."""
+        """Ids of every subscription, on all pages, that has not ended."""
         try:
             subscriptions = self.mollie_client.list_subscriptions(customer_id)
         except Exception as list_error:
