@@ -149,7 +149,9 @@ class SecureCertManager:
             if not settings.use_ibanity_mtls:
                 return False
 
-            if not settings.ibanity_certificate or not settings.ibanity_private_key:
+            # The key is a Password field: no document read returns it, only get_password does.
+            private_key = settings.get_password("ibanity_private_key", raise_exception=False)
+            if not settings.ibanity_certificate or not private_key:
                 frappe.logger().warning("mTLS enabled but certificate/key not configured")
                 return False
 
@@ -166,7 +168,7 @@ class SecureCertManager:
             # that and treat a missing passphrase as None — otherwise mTLS setup
             # would always fail for the common unencrypted-key case.
             passphrase = settings.get_password("ibanity_key_passphrase", raise_exception=False)
-            key_content = self._prepare_private_key(settings.ibanity_private_key, passphrase)
+            key_content = self._prepare_private_key(private_key, passphrase)
 
             key_fd, self._key_path = tempfile.mkstemp(suffix=".pem", prefix="ponto_key_")
             try:

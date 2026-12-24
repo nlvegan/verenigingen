@@ -32,6 +32,8 @@ from typing import Optional
 
 import frappe
 
+from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
+
 MANDATE_FIELDS = ["name", "mandate_id", "iban", "bic", "sign_date", "expiry_date", "status"]
 
 PURPOSE_FLAGS = ("used_for_memberships", "used_for_donations", "used_for_other")
@@ -326,6 +328,8 @@ def cancel_active_mandates(member: str, reason: str, purposes=None, new_status: 
             if row.get(flag):
                 purposes[flag] = 1
         doc = frappe.get_doc("SEPA Mandate", row.name)
+        # The member's own self-service replacement runs in the member's session (#3699).
+        doc.flags[LIFECYCLE_WRITE_FLAG] = True
         doc.status = new_status
         doc.is_active = 0
         if new_status == "Cancelled":

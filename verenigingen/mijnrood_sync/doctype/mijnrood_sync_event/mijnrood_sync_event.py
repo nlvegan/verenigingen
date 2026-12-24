@@ -4,6 +4,7 @@ from frappe.model.document import Document
 from frappe.utils import flt, now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 
 
 class MijnRoodSyncEvent(Document):
@@ -109,6 +110,9 @@ def get_member_comparison_data(event_name: str) -> dict:
     Returns:
         dict keyed by MijnRood column name → current Frappe value
     """
+    # #965: the event's own DocPerm (System Manager, Verenigingen Administrator) is the rule; the tier
+    # alone let any board member read an arbitrary event's linked member.
+    require_record_permission("MijnRood Sync Event", event_name)
     return _get_member_comparison_data(event_name)
 
 

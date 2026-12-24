@@ -16,6 +16,23 @@ frappe.ui.form.on('Ponto Settings', {
 			'signature_key_passphrase'
 		]);
 
+		// The two private keys are Password fields (stored encrypted, never returned by a read).
+		// They are hidden because a single-line password input cannot take a multi-line PEM, so
+		// they are set through a dialog with a multi-line field (as MijnRood Sync Settings does).
+		if (frm.doc.use_ibanity_mtls && frm.perm && frm.perm[0] && frm.perm[0].write) {
+			[
+				['ibanity_private_key', __('Set Private Key')],
+				['signature_private_key', __('Set Signature Private Key')]
+			].forEach(([fieldname, label]) => {
+				const state = frm.doc[fieldname] ? __('set') : __('not set');
+				frm.add_custom_button(
+					`${label} (${state})`,
+					() => frm.events.open_private_key_dialog(frm, fieldname, label),
+					__('mTLS Keys')
+				);
+			});
+		}
+
 		// Add custom button for fetching accounts
 		if (!frm.is_new()) {
 			frm.add_custom_button(__('Test Connection'), () => {
@@ -55,10 +72,52 @@ frappe.ui.form.on('Ponto Settings', {
 	},
 
 	use_ibanity_mtls(frm) {
-		// Update authorization status when mTLS is toggled
-		if (frm.doc && frm.doc.use_ibanity_mtls) {
-			frm.trigger('update_ibanity_authorization_status');
-		}
+		// Re-render so the key buttons follow the checkbox; refresh also updates the authorization status
+		frm.refresh();
+	},
+
+	open_private_key_dialog(frm, fieldname, title) {
+		const d = new frappe.ui.Dialog({
+			title,
+			fields: [
+				{
+					fieldname: 'pem',
+					fieldtype: 'Code',
+					label: __('Private Key (PEM)'),
+					options: 'Text',
+					description: __(
+						'Paste the full key including the -----BEGIN ... KEY----- and -----END ... KEY----- lines. Leave empty to remove the stored key'
+					)
+				}
+			],
+			primary_action_label: __('Set Key'),
+			primary_action(values) {
+				const pem = (values.pem || '').trim();
+				const apply = (value, message) => {
+					frm.set_value(fieldname, value);
+					frm.dirty();
+					d.hide();
+					frappe.show_alert({ message, indicator: 'green' });
+				};
+				if (!pem) {
+					// An empty submit removes the stored key, after an explicit confirmation.
+					frappe.confirm(__('Remove the stored key? mTLS will not work until a new key is set.'), () =>
+						apply('', __('Key removed. Save the document to apply.'))
+					);
+					return;
+				}
+				if (!pem.startsWith('-----BEGIN ')) {
+					frappe.msgprint({
+						title: __('Invalid Key'),
+						indicator: 'red',
+						message: __("Key must start with '-----BEGIN ... KEY-----'")
+					});
+					return;
+				}
+				apply(pem, __('Key set. Save the document to store it encrypted.'));
+			}
+		});
+		d.show();
 	},
 
 	update_ibanity_authorization_status(frm) {

@@ -250,11 +250,12 @@ class TestEmployeeUserLinkSecurityFixed(EnhancedTestCase):
             # Track for cleanup
             self._track_test_document("Employee", employee_id)
             
-            # If user was created, verify it exists
-            if employee.user_id:
-                user = frappe.get_doc("User", employee.user_id)
-                self.assertEqual(user.email, self.volunteer.email)
-                self._track_test_document("User", user.name)
+            # The volunteer has an email, so a User is created and linked (#4202: this was
+            # `if employee.user_id:`, which skips the User checks if the link silently fails).
+            self.assertTrue(employee.user_id, "the Employee should be linked to the volunteer's new User")
+            user = frappe.get_doc("User", employee.user_id)
+            self.assertEqual(user.email, self.volunteer.email)
+            self._track_test_document("User", user.name)
 
     def test_existing_user_linking_scenario(self):
         """Test linking to existing user accounts"""

@@ -33,8 +33,7 @@ verenigingen/verenigingen_payments/mollie/
 │   ├── bulk_payment_checker.py      # Batch payment verification
 │   ├── mollie_subscription_sync_service.py # Subscription sync
 │   └── handlers/               # Specialized handlers
-│       ├── donation_lookup.py  # Donation resolution
-│       └── refund_handler.py   # Refund processing
+│       └── donation_lookup.py  # Donation resolution
 ├── utils/                      # Utilities
 │   ├── logging.py              # Structured logging
 │   ├── monitoring.py           # Health checks & performance

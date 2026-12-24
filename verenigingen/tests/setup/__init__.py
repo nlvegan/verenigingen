@@ -528,6 +528,32 @@ def ensure_erpnext_base_masters():
     ensure_netherlands_territory()
 
 
+def _insert_tree_root(doctype, name_field, root_name):
+    """Insert a tree ROOT that is really parentless (#4675).
+
+    erpnext's Territory / Customer Group / Supplier Group ``validate()`` runs
+    ``set_root_as_default_parent``: an empty parent becomes ``get_root_of(doctype)``
+    unless that is the doc itself. With the root absent but its children still
+    present (a savepoint probe's raw DELETE, or a rolled-back root), ``get_root_of``
+    returns whichever top-level survivor the query yields first -- on a CI-shaped
+    site ``India`` / ``Donors``, both LEAVES -- so the "root" was inserted as a child
+    of a leaf. frappe's newer ``validate_nsm_parent`` refuses that ("... must be a
+    group node"); older frappe accepts it silently and leaves a tree with no root.
+
+    ``ignore_validate`` skips only the controller ``validate()`` (the defaulting);
+    the field/mandatory checks still run. When other rows survive, their lft/rgt
+    no longer nest inside the new root, so the tree is rebuilt from the
+    ``parent_*`` fields, which a raw DELETE leaves intact (a no-op rebuild on an
+    empty tree).
+    """
+    from frappe.utils.nestedset import rebuild_tree
+
+    root = frappe.get_doc({"doctype": doctype, name_field: root_name, "is_group": 1})
+    root.flags.ignore_validate = True
+    root.insert(ignore_permissions=True)
+    rebuild_tree(doctype)
+
+
 def ensure_root_territory():
     """Guarantee the root ``All Territories`` exists, named exactly that. Idempotent.
 
@@ -553,9 +579,7 @@ def ensure_root_territory():
     if frappe.db.exists("Territory", "All Territories"):
         return
 
-    frappe.get_doc({"doctype": "Territory", "territory_name": "All Territories", "is_group": 1}).insert(
-        ignore_permissions=True
-    )
+    _insert_tree_root("Territory", "territory_name", "All Territories")
 
     # "It did not raise" is not evidence the row landed under the name every
     # caller hardcodes -- that is exactly how the company-suffixed
@@ -722,9 +746,7 @@ def ensure_root_customer_group():
     if frappe.db.exists("Customer Group", "All Customer Groups"):
         return
 
-    frappe.get_doc(
-        {"doctype": "Customer Group", "customer_group_name": "All Customer Groups", "is_group": 1}
-    ).insert(ignore_permissions=True)
+    _insert_tree_root("Customer Group", "customer_group_name", "All Customer Groups")
 
     if not frappe.db.exists("Customer Group", "All Customer Groups"):
         raise RuntimeError(
@@ -743,15 +765,109 @@ def ensure_root_supplier_group():
     if frappe.db.exists("Supplier Group", "All Supplier Groups"):
         return
 
-    frappe.get_doc(
-        {"doctype": "Supplier Group", "supplier_group_name": "All Supplier Groups", "is_group": 1}
-    ).insert(ignore_permissions=True)
+    _insert_tree_root("Supplier Group", "supplier_group_name", "All Supplier Groups")
 
     if not frappe.db.exists("Supplier Group", "All Supplier Groups"):
         raise RuntimeError(
             "Root Supplier Group 'All Supplier Groups' still does not exist after "
             "creating it; every Supplier creation that defaults to it will fail."
         )
+
+
+def _is_company_scoped_fixture_fy(fy_name, companies):
+    """True for a row ``ensure_company_scoped_fiscal_year`` owns: ``FY-<company>-<year>``
+    listing that company (#3898). Matching on the listed company, not on a bare ``FY-``
+    prefix, because the shared ``FY-<year>`` rows carry the same prefix and must still be
+    unrestricted."""
+    return any(fy_name.startswith(f"FY-{company}-") for company in companies)
+
+
+def ensure_unrestricted_fiscal_year(target_date, company):
+    """Return ``(fy_name, cleared)``: a Fiscal Year covering ``target_date`` for EVERY company.
+
+    ``ensure_fiscal_year_exists`` (production, e-Boekhouden) takes the first covering row
+    with ``LIMIT 1`` and no ORDER BY, and appends ``company`` to it when it is restricted.
+    Stripping whatever it returned therefore also un-restricted #3898's company-scoped
+    ``FY-<company>-<year>`` rows (#4289). So this picks the row itself: an unrestricted
+    one, else a restricted non-fixture one (CI's erpnext may restrict the current year to
+    ``_Test Company``; inherited claim, unverified), and never a scoped fixture row. The production helper is called
+    only when nothing covers the date, and the production ordering is left alone.
+    """
+    from frappe.utils import getdate
+
+    from verenigingen.e_boekhouden.utils.consolidated.date_utils import (
+        ensure_fiscal_year_exists,
+    )
+
+    # Lazy: the factory imports this module at import time.
+    from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
+
+    target_date = getdate(target_date)
+    covering = frappe.db.sql_list(
+        """SELECT name FROM `tabFiscal Year`
+        WHERE %s BETWEEN year_start_date AND year_end_date AND disabled = 0
+        ORDER BY name""",
+        (target_date,),
+    )
+    rows = {
+        name: frappe.get_all("Fiscal Year Company", filters={"parent": name}, pluck="company")
+        for name in covering
+    }
+    candidates = [n for n in covering if not _is_company_scoped_fixture_fy(n, rows[n])]
+    if candidates:
+        # Prefer a row that is already unrestricted: nothing to strip.
+        fy_name = min(candidates, key=lambda n: (bool(rows[n]), n))
+    elif covering:
+        # Only scoped fixture rows cover the date. Production would hand one back and
+        # append `company` to it; add an unrestricted row beside them instead (the
+        # overlap check only rejects two rows that list the SAME company).
+        # Shared, session-wide master data built lazily from inside a test body: keep the
+        # captured-insert drain from deleting it at that test's teardown (#4289, same
+        # class as #3898/#4076), or every later class in the shard loses its FY.
+        with suspend_insert_capture():
+            fy_name = str(target_date.year)
+            if frappe.db.exists("Fiscal Year", fy_name):
+                fy_name = f"{fy_name}-unrestricted"
+            fy = frappe.get_doc(
+                {
+                    "doctype": "Fiscal Year",
+                    "year": fy_name,
+                    "year_start_date": f"{target_date.year}-01-01",
+                    "year_end_date": f"{target_date.year}-12-31",
+                }
+            )
+            fy.insert(ignore_permissions=True)
+    else:
+        with suspend_insert_capture():
+            fy_name = ensure_fiscal_year_exists(target_date, company)
+
+    listed = frappe.get_all("Fiscal Year Company", filters={"parent": fy_name}, pluck="company")
+    cleared = 0
+    if listed and not _is_company_scoped_fixture_fy(fy_name, listed):
+        cleared = len(listed)
+        frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+    return fy_name, cleared
+
+
+def unrestrict_current_fiscal_years(target_date=None):
+    """Drop the company restriction on every Fiscal Year covering ``target_date`` (default
+    today), EXCEPT #3898's ``FY-<company>-<year>`` scoped fixture rows (#4289: four test
+    helpers looped over every covering row and un-scoped those too). Does not commit.
+    Returns the names it unrestricted."""
+    from frappe.utils import getdate, today
+
+    covering = frappe.db.sql_list(
+        """SELECT name FROM `tabFiscal Year`
+        WHERE %s BETWEEN year_start_date AND year_end_date AND disabled = 0""",
+        (getdate(target_date or today()),),
+    )
+    cleared = []
+    for fy_name in covering:
+        listed = frappe.get_all("Fiscal Year Company", filters={"parent": fy_name}, pluck="company")
+        if listed and not _is_company_scoped_fixture_fy(fy_name, listed):
+            frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+            cleared.append(fy_name)
+    return cleared
 
 
 def ensure_test_fiscal_year_for_all_companies():
@@ -784,18 +900,8 @@ def ensure_test_fiscal_year_for_all_companies():
     # Fiscal Year" across whole shards instead (#309).
     from frappe.utils import today
 
-    from verenigingen.e_boekhouden.utils.consolidated.date_utils import (
-        ensure_fiscal_year_exists,
-    )
-
     company = frappe.defaults.get_global_default("company") or frappe.db.get_value("Company", {}, "name")
-    fy_name = ensure_fiscal_year_exists(today(), company)
-    # Drop any single-company restriction so the current FY covers every
-    # company the tests use (multi-company tests post against _Test Company 2).
-    cleared = 0
-    if fy_name and frappe.db.exists("Fiscal Year Company", {"parent": fy_name}):
-        cleared = frappe.db.count("Fiscal Year Company", {"parent": fy_name})
-        frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+    fy_name, cleared = ensure_unrestricted_fiscal_year(today(), company)
     frappe.db.commit()
     logger.info(
         f"ensure_test_fiscal_year_for_all_companies: fy={fy_name} cleared_company_restrictions={cleared}"

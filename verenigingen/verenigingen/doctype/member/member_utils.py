@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
     public_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.settings_utils import is_chapter_management_enabled as _is_chapter_management_enabled
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
@@ -549,6 +550,9 @@ def check_mandate_iban_mismatch(member: str, current_iban: str):
     if not member or not current_iban:
         return {"show_popup": False, "error": "Missing parameters"}
 
+    # The security tier is not an ownership check (#965): the answer names another member's IBAN.
+    require_record_permission("Member", member)
+
     current_iban_normalized = current_iban.replace(" ", "").upper()
 
     # Scoped to membership mandates (#605). This popup decides whether the member
@@ -602,6 +606,7 @@ def check_mandate_iban_mismatch(member: str, current_iban: str):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_member_termination_status(member: str):
     """Get termination status for a member"""
+    require_record_permission("Member", member)  # #965: tier is not ownership
     pending_requests = frappe.get_all(
         "Membership Termination Request",
         filters={"member": member, "status": ["in", ["Draft", "Pending Approval", "Approved"]]},
@@ -814,8 +819,7 @@ def get_next_member_id_preview():
         current_counter = MemberIDManager._initialize_counter()
 
     # The counter is stored via raw ``frappe.cache().set()``, so Redis returns it
-    # as bytes; coerce to int (matching MemberIDManager.migrate_member_id_counter)
-    # before arithmetic, otherwise ``current_counter + 1`` raises TypeError.
+    # as bytes; coerce to int before arithmetic, otherwise ``current_counter + 1`` raises TypeError.
     current_counter = cint(current_counter)
 
     return {"next_id": current_counter + 1, "current_counter": current_counter}

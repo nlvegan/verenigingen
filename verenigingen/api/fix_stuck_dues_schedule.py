@@ -16,6 +16,10 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
     utility_api,
 )
+from verenigingen.utils.security.permission_existence_guard import (
+    require_record_permission,
+    scope_condition_for_alias,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -31,6 +35,7 @@ def diagnose_stuck_schedule(schedule_name: str):
 def _diagnose_stuck_schedule(schedule_name: str):
     # Undecorated body: fix_stuck_schedule calls this, so one fix is one audit row and one
     # rate-limit bucket, not two (#2280).
+    require_record_permission("Membership Dues Schedule", schedule_name)  # #965: tier is not ownership
     schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
     member_doc = frappe.get_doc("Member", schedule.member) if schedule.member else None
 
@@ -113,6 +118,7 @@ def fix_stuck_schedule(schedule_name: str, force=False):
     """
     # Over HTTP the flag is a string and "0" is truthy; only an explicit yes counts (#2385).
     force = is_confirmed(force)
+    require_record_permission("Membership Dues Schedule", schedule_name, "write")  # #965
     schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
 
     # Diagnose first
@@ -207,9 +213,13 @@ def find_all_stuck_schedules():
     """
     from frappe.utils import date_diff
 
+    # Raw SQL never reaches permission_query_conditions: scope both queries to the caller's schedules (#965).
+    scope = scope_condition_for_alias("Membership Dues Schedule", "s")
+    scope_filter = f"AND {scope}" if scope else ""
+
     # Type A: Original stuck schedules (dates equal)
     type_a_schedules = frappe.db.sql(
-        """
+        f"""
         SELECT
             s.name,
             s.member,
@@ -239,6 +249,7 @@ def find_all_stuck_schedules():
             AND s.last_invoice_date IS NOT NULL
             AND s.next_invoice_date IS NOT NULL
             AND s.last_invoice_date = s.next_invoice_date
+            {scope_filter}
         ORDER BY s.last_invoice_date DESC
     """,
         as_dict=True,
@@ -246,7 +257,7 @@ def find_all_stuck_schedules():
 
     # Type B: Overdue schedules (validation-blocked)
     type_b_schedules = frappe.db.sql(
-        """
+        f"""
         SELECT
             s.name,
             s.member,
@@ -296,6 +307,7 @@ def find_all_stuck_schedules():
                 -- Custom frequencies: overdue by 7+ days (conservative)
                 (s.billing_frequency = 'Custom' AND DATEDIFF(CURDATE(), s.next_invoice_date) >= 7)
             )
+            {scope_filter}
         ORDER BY days_overdue DESC, s.next_invoice_date ASC
     """,
         as_dict=True,

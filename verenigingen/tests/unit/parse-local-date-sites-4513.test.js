@@ -31,7 +31,7 @@ const CHILD = path.join(__dirname, 'parse-local-date-4513.child.js');
 const PINNED = Date.UTC(2026, 11, 15, 2, 0);
 const ZONES = ['America/New_York', 'UTC', 'Pacific/Kiritimati'];
 // Pinned so a case that stops being emitted cannot pass by disappearing.
-const CASE_COUNT = 38;
+const CASE_COUNT = 47; // 38 base - 3 (#4608) + 12 (#4611)
 
 function runInZone(tz) {
 	const out = execFileSync(process.execPath, [CHILD, String(PINNED)], {

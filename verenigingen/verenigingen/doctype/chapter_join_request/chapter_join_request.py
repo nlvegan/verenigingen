@@ -15,6 +15,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # Fields approve_request writes; restored on the in-memory doc when the save is rolled back.
@@ -586,6 +587,7 @@ def reject_join_request(request_name: str, reason=None):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_member_chapter_join_requests(member_name: str):
     """Get all chapter join requests for a specific member"""
+    require_record_permission("Member", member_name)  # #965: tier is not ownership
     try:
         requests = frappe.get_all(
             "Chapter Join Request",
@@ -615,6 +617,12 @@ def get_member_chapter_join_requests(member_name: str):
 @high_security_api(operation_type=OperationType.ADMIN)
 def get_chapter_join_requests(chapter_name: str):
     """Get all chapter join requests for a specific chapter"""
+    from verenigingen.permissions import can_view_chapter_roster
+
+    # #965: the tier is not a seat on this chapter. A chapter the caller does not sit on (or that does
+    # not exist) answers with an empty list, the same as a chapter with no requests.
+    if not can_view_chapter_roster(chapter_name):
+        return []
     try:
         # Get requests first, then check permissions for approve/deny buttons
         # This allows all users to see requests but only authorized users to act on them

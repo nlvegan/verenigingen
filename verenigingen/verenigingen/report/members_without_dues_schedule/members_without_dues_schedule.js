@@ -174,6 +174,13 @@ frappe.query_reports['Members Without Dues Schedule'] = {
 											.map((entry) => `<li>${frappe.utils.escape_html(entry.message)}</li>`)
 											.join('')}</ul>`
 									: '';
+								// Fixed, but the schedule needs a human look (e.g. #4450 frequency mismatch).
+								const warned = (result.results || []).filter((entry) => entry.warning);
+								const warned_html = warned.length
+									? `<p><strong>${__('Check these schedules')}:</strong> ${warned.length}</p><ul>${warned
+											.map((entry) => `<li>${frappe.utils.escape_html(entry.message)}</li>`)
+											.join('')}</ul>`
+									: '';
 								frappe.msgprint({
 									title: __('Batch Fix Results'),
 									message: `
@@ -182,6 +189,7 @@ frappe.query_reports['Members Without Dues Schedule'] = {
 											<p><strong>Fixed:</strong> <span style="color: green;">${result.success_count}</span></p>
 											<p><strong>Failed:</strong> <span style="color: red;">${result.total_processed - result.success_count - (result.skipped_count || 0)}</span></p>
 											${skipped_html}
+											${warned_html}
 										</div>
 									`,
 									indicator:

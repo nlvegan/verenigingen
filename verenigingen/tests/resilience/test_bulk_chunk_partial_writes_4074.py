@@ -11,6 +11,13 @@ loop carried on over it and committed.
 Faults are injected at the REAL seam, ERPNext's ``SalesInvoice.submit`` / ``.insert`` (below
 orchestrator and generator), never above the orchestrator. Fixtures are committed first (as
 a real run's would be) so the full rollback a real 1213 performs cannot erase them.
+
+RULING 2026-12-22 (maintainer, #4598, as #4147/#4432): a 1213/1205 on one schedule means roll that
+schedule back, log it, count it failed and CARRY ON with the next. This replaces #4074's and #4095's
+original "abort the run", which these tests used to pin; the tests below were changed for that
+ruled behaviour (the abort assertions became skip-and-continue ones, with a control showing the
+schedule AFTER the faulted one is invoiced), not to fit an accident. #4074's other guarantee stands:
+nothing the faulted schedule wrote is ever committed.
 """
 
 from unittest.mock import patch
@@ -53,6 +60,8 @@ class TestBulkChunkPartialWrites4074(EnhancedTestCase):
         self.expectErrorLog("Chunk 1 Error")
         self.expectErrorLog("Invoice Gen Fail")
         self.expectErrorLog("Membership Dues Generation")
+        self.expectErrorLog("Chunk 1 Lock Error")
+        self.expectErrorLog("Invoice Generation Lock Error")
 
     def tearDown(self):
         # Invoices the code under test committed are outside the test rollback.
@@ -138,28 +147,33 @@ class TestBulkChunkPartialWrites4074(EnhancedTestCase):
     def test_sequential_failed_schedule_leaves_no_committed_draft(self):
         self._assert_failed_schedule_leaves_no_draft(_run_sequential_4074)
 
-    # ---- (2) a deadlock aborts the run ----------------------------------------------------
-    def _assert_deadlock_aborts(self, runner, error_class, label):
-        calls, commits_after, outcome = self._run_faulting(
+    # ---- (2) a deadlock skips that schedule, the next one is still invoiced (ruling #4598) ---
+    def _assert_lock_error_skips_schedule(self, runner, error_class, label):
+        calls, _, outcome = self._run_faulting(
             runner, "insert", 2, error_class, f"injected {label} (#4074)"
         )
-        self.assertIsInstance(outcome, error_class, f"the run must abort with the DB error, got {outcome!r}")
-        self.assertEqual(len(calls), 2, "the run carried on to the third schedule over a dead transaction")
-        self.assertEqual(commits_after, [], "the run committed after the deadlock")
-        # What the run committed before the fault is real; nothing from the faulted schedule.
+        self.assertNotIsInstance(outcome, BaseException, f"the run must carry on, got {outcome!r}")
+        self.assertEqual(len(calls), 3, "the schedule after the faulted one was never attempted")
+        # What the run committed before the fault is real; nothing from the faulted schedule ...
         self.assertEqual([i.docstatus for i in self._invoices_of(0)], [1])
-        self.assertEqual(self._invoices_of(1), [])
-        self.assertEqual(self._invoices_of(2), [])
+        self.assertEqual(self._invoices_of(1), [], "the faulted schedule's work was committed")
+        # ... and CONTROL: the schedule AFTER the faulted one IS invoiced and committed.
+        self.assertEqual([i.docstatus for i in self._invoices_of(2)], [1])
+        self.assertEqual(outcome.generated, 2)
+        self.assertEqual(len([e for e in outcome.errors if self.schedules[1] in e]), 1)
 
-    def test_chunk_deadlock_aborts_without_committing(self):
-        self._assert_deadlock_aborts(_run_chunk_4074, frappe.QueryDeadlockError, "1213")
+    def test_chunk_deadlock_skips_the_schedule_and_continues(self):
+        self._assert_lock_error_skips_schedule(_run_chunk_4074, frappe.QueryDeadlockError, "1213")
 
-    def test_sequential_deadlock_aborts_without_committing(self):
-        self._assert_deadlock_aborts(_run_sequential_4074, frappe.QueryDeadlockError, "1213")
+    def test_sequential_deadlock_skips_the_schedule_and_continues(self):
+        self._assert_lock_error_skips_schedule(_run_sequential_4074, frappe.QueryDeadlockError, "1213")
 
-    def test_chunk_lock_wait_timeout_aborts_without_committing(self):
+    def test_chunk_lock_wait_timeout_skips_the_schedule_and_continues(self):
         """Pins the NON_RESUMABLE tuple: 1205 is half-applied, not just 1213."""
-        self._assert_deadlock_aborts(_run_chunk_4074, frappe.QueryTimeoutError, "1205")
+        self._assert_lock_error_skips_schedule(_run_chunk_4074, frappe.QueryTimeoutError, "1205")
+
+    def test_sequential_lock_wait_timeout_skips_the_schedule_and_continues(self):
+        self._assert_lock_error_skips_schedule(_run_sequential_4074, frappe.QueryTimeoutError, "1205")
 
     # ---- controls ---------------------------------------------------------------------------
     def _assert_success_commits_all(self, runner):
@@ -174,7 +188,7 @@ class TestBulkChunkPartialWrites4074(EnhancedTestCase):
     def test_sequential_successful_run_commits_all_invoices(self):
         self._assert_success_commits_all(_run_sequential_4074)
 
-    # ---- (3) #4095: a 1213/1205 in the PAYMENT-HISTORY step aborts the run ----------------
+    # ---- (3) #4095: a 1213/1205 in the PAYMENT-HISTORY step skips that schedule (ruling #4598) --
     # Only _process_sequential writes history per schedule (process_invoice_chunk leaves it
     # to the invoice's on-submit hook), so the history seam exists on the sequential path only.
     def _run_history_faulting(self, target, attr, error_class, message, fault_on_call=2):
@@ -217,32 +231,36 @@ class TestBulkChunkPartialWrites4074(EnhancedTestCase):
             "manager": (MemberFinancialHistoryManager, "add_or_update_entry"),
         }
 
-    def _assert_history_fault_aborts(self, seam, error_class, label):
+    def _assert_history_fault_skips_schedule(self, seam, error_class, label):
         target, attr = self._history_seams_4095()[seam]
-        calls, commits_after, outcome = self._run_history_faulting(
+        calls, _, outcome = self._run_history_faulting(
             target, attr, error_class, f"injected {label} in history (#4095)"
         )
-        self.assertIsInstance(outcome, error_class, f"the run must abort with the DB error, got {outcome!r}")
-        self.assertEqual(len(calls), 2, "the run carried on past the faulted history update")
-        self.assertEqual(commits_after, [], "the run committed after the history fault")
-        self.assertEqual(self._invoices_of(2), [], "schedule 3 was reached and committed")
+        self.assertNotIsInstance(outcome, BaseException, f"the run must carry on, got {outcome!r}")
+        self.assertEqual(len(calls), 3, "the schedule after the faulted history update was not reached")
         self.assertEqual([i.docstatus for i in self._invoices_of(0)], [1])
+        # The schedule's invoice is still uncommitted when its history step faults, so it goes
+        # with the rollback, and is taken back out of the counts ...
+        self.assertEqual(self._invoices_of(1), [], "the rolled-back schedule's invoice was committed")
+        self.assertEqual(outcome.generated, 2)
+        self.assertEqual(len(outcome.invoices), 2)
+        # ... CONTROL: the schedule after it IS invoiced and committed.
+        self.assertEqual([i.docstatus for i in self._invoices_of(2)], [1])
         return outcome
 
-    def test_history_deadlock_in_service_aborts_sequential_run(self):
-        self._assert_history_fault_aborts("service", frappe.QueryDeadlockError, "1213")
-        self.assertEqual(self._invoices_of(1), [], "the rolled-back schedule's invoice was committed")
+    def test_history_deadlock_in_service_skips_the_schedule(self):
+        self._assert_history_fault_skips_schedule("service", frappe.QueryDeadlockError, "1213")
 
-    def test_history_deadlock_in_manager_aborts_sequential_run(self):
-        self._assert_history_fault_aborts("manager", frappe.QueryDeadlockError, "1213")
+    def test_history_deadlock_in_manager_skips_the_schedule(self):
+        self._assert_history_fault_skips_schedule("manager", frappe.QueryDeadlockError, "1213")
 
-    def test_history_lock_wait_timeout_aborts_sequential_run(self):
+    def test_history_lock_wait_timeout_skips_the_schedule(self):
         """Pins the NON_RESUMABLE tuple on this path too: 1205 (one run per test: a second
         run on the same schedules would skip the already-covered first one)."""
-        self._assert_history_fault_aborts("service", frappe.QueryTimeoutError, "1205")
+        self._assert_history_fault_skips_schedule("service", frappe.QueryTimeoutError, "1205")
 
-    def test_history_lock_wait_timeout_in_manager_aborts_sequential_run(self):
-        self._assert_history_fault_aborts("manager", frappe.QueryTimeoutError, "1205")
+    def test_history_lock_wait_timeout_in_manager_skips_the_schedule(self):
+        self._assert_history_fault_skips_schedule("manager", frappe.QueryTimeoutError, "1205")
 
     def test_history_ordinary_error_is_logged_and_run_continues(self):
         """CONTROL (#2446): an ordinary history failure is recorded, not fatal. Real rows:

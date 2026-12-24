@@ -30,6 +30,10 @@ RECONCILIATION_WINDOW_DAYS = 90
 # (most recent invoices first); a drained member stops being a gap.
 MAX_MEMBER_DRAINS_PER_RUN = 200
 
+# The System Alert's condition name. create_alert dedups on alert_type alone (#3774), so this
+# must name this one condition: the generic "Warning" it replaces would merge unrelated alerts.
+PAYMENT_HISTORY_ALERT_TYPE = "PAYMENT_HISTORY_SYNC"
+
 
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
@@ -64,6 +68,7 @@ def validate_and_repair_payment_history():
                 si.docstatus,
                 si.creation,
                 si.modified,
+                si.custom_coverage_end_date,
                 m.name as member_name,
                 mph.name as history_row,
                 mph.outstanding_amount as history_outstanding,
@@ -165,31 +170,53 @@ def validate_and_repair_payment_history():
 
 
 def _drop_unplaceable_missing(missing_rows):
-    """Drop 'missing' invoices of members already at the history row cap.
+    """Drop 'missing' invoices the trim would drop again (#4568).
 
     A member at the cap (`get_max_payment_history_entries()`, the one cap the trim and
     the rebuild use, #4547) has had its lowest-ranked rows trimmed away on purpose
-    (ranking: payment_history_rank_date, #3240/#4454); draining again only re-trims,
-    so the invoice would be re-reported every hour. The cap is read per call so it
-    always equals the trim's. One grouped query over the members concerned.
+    (ranking: payment_history_rank_date, #3240/#4454). A missing invoice that ranks BELOW
+    the member's lowest kept row would be inserted and trimmed straight away, so it would
+    be re-reported every hour: skip it. One that outranks the lowest kept row is a real
+    loss (a failed drain of the newest invoice) and is kept, because the drain would insert
+    it and trim the lowest row instead. The cap is read per call so it always equals the
+    trim's. One query over the members concerned.
     """
-    from verenigingen.utils.member_financial_history_manager import get_max_payment_history_entries
+    from verenigingen.utils.member_financial_history_manager import (
+        get_max_payment_history_entries,
+        payment_history_rank_date,
+        payment_history_rank_key,
+    )
 
     members = sorted({row.member_name for row in missing_rows})
     if not members:
         return missing_rows
-    at_cap = {
-        r[0]
-        for r in frappe.db.sql(
-            """
-            SELECT parent FROM `tabMember Payment History`
-            WHERE parenttype = 'Member' AND parent IN %s
-            GROUP BY parent HAVING COUNT(*) >= %s
-            """,
-            (members, get_max_payment_history_entries()),
+    cap = get_max_payment_history_entries()
+    kept_keys = {}
+    for r in frappe.db.sql(
+        """
+        SELECT parent, invoice, posting_date, coverage_end_date FROM `tabMember Payment History`
+        WHERE parenttype = 'Member' AND parent IN %s
+        """,
+        (members,),
+        as_dict=True,
+    ):
+        kept_keys.setdefault(r.parent, []).append(
+            payment_history_rank_key(
+                payment_history_rank_date(r.coverage_end_date, r.posting_date), r.posting_date, r.invoice
+            )
         )
-    }
-    return [row for row in missing_rows if row.member_name not in at_cap]
+    lowest_kept = {m: min(keys) for m, keys in kept_keys.items() if len(keys) >= cap}
+    return [
+        row
+        for row in missing_rows
+        if row.member_name not in lowest_kept
+        or payment_history_rank_key(
+            payment_history_rank_date(row.custom_coverage_end_date, row.posting_date),
+            row.posting_date,
+            row.invoice_name,
+        )
+        > lowest_kept[row.member_name]
+    ]
 
 
 def _is_stale_row(row):
@@ -228,12 +255,12 @@ def _create_payment_history_alert(missing_count, repaired_count, error_count):
     try:
         # Check if we have an alert system in place
         if frappe.db.exists("DocType", "System Alert"):
-            alert_doc = frappe.new_doc("System Alert")
-            alert_doc.alert_type = "Warning"
+            from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
+
             # System Alert has no "subject" field -- only alert_type + message. Put the
             # summary line at the top of message so it is actually persisted and
             # searchable (previously written to a non-existent subject -> dropped).
-            alert_doc.message = f"""
+            message = f"""
 Payment History Sync Issues Detected ({missing_count} missing entries)
 
 Payment History Validator found {missing_count} missing entries during scheduled validation.
@@ -247,10 +274,25 @@ This may indicate issues with the bulk invoice generation payment history update
 Please review the Payment History Validator logs for details.
             """.strip()
 
+            # Through create_alert, not a direct insert: while this alert is open (Active or
+            # Acknowledged) the next hourly run re-fires it instead of adding a row (#4331, #3774).
+            # LOW is the severity the direct insert got from the field's first Select option.
             # No commit here: the alert is the last write of the hourly job (or of a
             # whitelisted request), which commits at its end. A bare commit made the
             # alert durable at once, so tests could not roll it back (#4218).
-            alert_doc.insert()
+            alert = SystemAlert.create_alert(PAYMENT_HISTORY_ALERT_TYPE, "LOW", message)
+            if alert is None:
+                # create_alert swallows its own failure (and logs it under its own title);
+                # without this row staff would not know the integrity alert was not raised (#4238).
+                frappe.log_error(
+                    title="Payment History Alert Creation Failed",
+                    message=(
+                        f"Could not create the System Alert for {missing_count} missing payment history "
+                        f"entries (repaired {repaired_count}, repair errors {error_count}); "
+                        "SystemAlert.create_alert returned None, see its 'Failed to create system alert' "
+                        "Error Log row for the cause."
+                    ),
+                )
 
     except Exception as e:
         # frappe.logger() goes to a rotating file nobody reads; an Error Log row is what staff see (#4238).

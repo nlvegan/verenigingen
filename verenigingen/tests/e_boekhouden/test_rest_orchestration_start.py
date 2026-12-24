@@ -610,7 +610,7 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
             res = m.start_transaction_import(doc.name, mutation_types="[7]")
         self.assertTrue(res["success"], msg=res)
         method = enqueue.call_args.args[0] if enqueue.call_args.args else enqueue.call_args.kwargs["method"]
-        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types")}
+        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types", "prior_status")}
         with patch(ITERATOR_TARGET, new=_FakeIterator(per_type={7: []})):
             frappe.get_attr(method)(**kwargs)
         doc.reload()
@@ -748,7 +748,7 @@ class TestEnqueuedImportJobRecordsTerminalStatus3927(_StartImportBase):
         res, enqueue = self._start_again(doc)
         self.assertTrue(res["success"], msg=res)
         enqueue.assert_called_once()
-        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types")}
+        kwargs = {k: v for k, v in enqueue.call_args.kwargs.items() if k in ("migration_name", "mutation_types", "prior_status")}
         fake = _FakeIterator(per_type={7: [done, pending], 2: []})
         with patch(ITERATOR_TARGET, new=fake):
             result = frappe.get_attr(enqueue.call_args.args[0])(**kwargs)

@@ -81,7 +81,8 @@ class TestChapterAssignmentComprehensive(unittest.TestCase):
         # A Volunteer delete is refused, force included, while a board seat names it (#3250), so the
         # seats of these chapters and of these members' Volunteers go first.
         volunteers = frappe.get_all("Volunteer", {"member": ["in", list(member_names)]}, pluck="name")
-        vacate_board_seats_of_chapters(chapter_names, volunteers)
+        for stuck in vacate_board_seats_of_chapters(chapter_names, volunteers):  # #4392
+            failures.append(f"{stuck['doctype']} {stuck['name']}: {stuck['error']}")
 
         # Volunteers, then members, then chapters: each linked to the next blocks its deletion.
         for member_name in member_names:

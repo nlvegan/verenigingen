@@ -1,8 +1,9 @@
 """Integration tests for member_id_manager.py — the CANONICAL member ID generator.
 
 Covers MemberIDManager (atomic counter via tabSingles + FOR UPDATE), the
-validate_member_id_change hook, and the four whitelisted admin endpoints used by
-the Member Counter page (member_counter.js).
+validate_member_id_change hook, and MemberIDManager.reset_counter (the raise-only
+counter reset; its former whitelisted wrapper and the other Member Counter page
+endpoints were deleted in #4604).
 
 These tests assert real behaviour (monotonic assignment, uniqueness, self-heal,
 guard branches) against real Member documents and the live Verenigingen Settings
@@ -18,10 +19,6 @@ from frappe.utils import cint
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.member.member_id_manager import (
     MemberIDManager,
-    get_member_id_statistics,
-    get_next_member_id_preview,
-    migrate_member_id_counter,
-    reset_member_id_counter,
     validate_member_id_change,
 )
 
@@ -160,53 +157,12 @@ class TestMemberIDManager(EnhancedTestCase):
             with self.assertRaises(frappe.ValidationError):
                 validate_member_id_change(member)
 
-    # -------------------------------------------- whitelisted: preview endpoint
-    def test_preview_does_not_increment_counter(self):
-        before = self._get_singles_counter()
-        result = get_next_member_id_preview()
-        after = self._get_singles_counter()
-        self.assertEqual(before, after)
-        self.assertIn("next_id", result)
-        self.assertIn("current_counter", result)
-        self.assertEqual(result["next_id"], result["current_counter"] + 1)
-
-    def test_preview_survives_bytes_cache_value(self):
-        """Regression: frappe.cache().get() returns bytes; preview must coerce.
-
-        Before the fix this raised TypeError: can't concat int to bytes whenever
-        any member id had been generated (which sets the cache key).
-        """
-        MemberIDManager.get_next_member_id()  # populates cache with bytes
-        self.assertIsInstance(frappe.cache().get(COUNTER_KEY), (bytes, bytearray))
-        result = get_next_member_id_preview()  # must not raise
-        self.assertIsInstance(result["current_counter"], int)
-        self.assertEqual(result["next_id"], result["current_counter"] + 1)
-
-    # ----------------------------------------- whitelisted: statistics endpoint
-    def test_statistics_reports_real_counts(self):
-        MemberIDManager.get_next_member_id()  # ensure cache has a bytes value
-        target = MemberIDManager._get_max_numeric_member_id() + 9999
-        self._make_member_with_id(target)
-        stats = get_member_id_statistics()
-        self.assertGreaterEqual(stats["highest_assigned"], target)
-        self.assertGreaterEqual(stats["total_with_numeric_ids"], 1)
-        self.assertEqual(stats["next_id"], stats["current_counter"] + 1)
-        self.assertIsInstance(stats["gaps"], list)
-        self.assertGreaterEqual(stats["gap_count"], 0)
-
-    def test_statistics_survives_bytes_cache_value(self):
-        """Regression: statistics must coerce the bytes cache value too."""
-        MemberIDManager.get_next_member_id()
-        self.assertIsInstance(frappe.cache().get(COUNTER_KEY), (bytes, bytearray))
-        stats = get_member_id_statistics()  # must not raise
-        self.assertIsInstance(stats["current_counter"], int)
-
-    # ------------------------------------------- whitelisted: reset endpoint
+    # ------------------------------------------------ reset_counter (#2316)
     def test_reset_counter_rejects_non_positive(self):
         with self.assertRaises(frappe.ValidationError):
-            reset_member_id_counter(0)
+            MemberIDManager.reset_counter(0)
         with self.assertRaises(frappe.ValidationError):
-            reset_member_id_counter(-5)
+            MemberIDManager.reset_counter(-5)
 
     def test_reset_counter_rejects_below_minimum(self):
         start = cint(frappe.db.get_single_value(DOCTYPE, "member_id_start")) or 1000
@@ -214,15 +170,14 @@ class TestMemberIDManager(EnhancedTestCase):
         # MemberIDManager.reset_counter().
         if start > 1:
             with self.assertRaises(frappe.ValidationError):
-                reset_member_id_counter(start - 1)
+                MemberIDManager.reset_counter(start - 1)
 
     def test_reset_counter_sets_cache(self):
         start = cint(frappe.db.get_single_value(DOCTYPE, "member_id_start")) or 1000
         # Choose a value at/above the minimum AND above current data to avoid the
         # conflict warning path having side effects.
         target = max(start, MemberIDManager._get_max_numeric_member_id()) + 100000
-        result = reset_member_id_counter(target)
-        self.assertTrue(result["success"])
+        MemberIDManager.reset_counter(target)
         self.assertEqual(cint(frappe.cache().get(COUNTER_KEY)), target)
 
     # ---- #2316: a reset moves the REAL counter, and only upward
@@ -239,14 +194,14 @@ class TestMemberIDManager(EnhancedTestCase):
     def test_reset_counter_raises_the_persisted_counter_not_just_the_cache(self):
         issued = self._issue_ids_and_return_last()
         target = issued + 500
-        reset_member_id_counter(target)
+        MemberIDManager.reset_counter(target)
         self.assertEqual(self._get_singles_counter(), target)
         self.assertEqual(MemberIDManager.get_next_member_id(), target + 1)
 
     def test_reset_counter_refuses_to_lower_and_never_reissues_an_id(self):
         issued = self._issue_ids_and_return_last()
         with self.assertRaises(frappe.ValidationError):
-            reset_member_id_counter(issued - 1)
+            MemberIDManager.reset_counter(issued - 1)
         self.assertEqual(self._get_singles_counter(), issued)
         self.assertEqual(cint(frappe.cache().get(COUNTER_KEY)), issued)
         self.assertEqual(MemberIDManager.get_next_member_id(), issued + 1)
@@ -258,30 +213,29 @@ class TestMemberIDManager(EnhancedTestCase):
         self._make_member_with_id(top)
         self._set_singles_counter(top - 40000)  # drifted behind the real member
         with self.assertRaises(frappe.ValidationError):
-            reset_member_id_counter(top - 10)
+            MemberIDManager.reset_counter(top - 10)
         self.assertEqual(self._get_singles_counter(), top - 40000)
 
     def test_reset_counter_to_the_current_value_is_allowed_and_changes_nothing(self):
         issued = self._issue_ids_and_return_last()
-        reset_member_id_counter(issued)
+        MemberIDManager.reset_counter(issued)
         self.assertEqual(self._get_singles_counter(), issued)
         self.assertEqual(MemberIDManager.get_next_member_id(), issued + 1)
 
-    def test_reset_counter_blocks_non_system_manager(self):
+    def test_reset_counter_blocks_a_user_without_member_write(self):
         with self.as_user("Guest"):
             with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
-                reset_member_id_counter(99999)
+                MemberIDManager.reset_counter(99999)
 
-    # -------------------------------------- whitelisted: migrate endpoint
-    def test_migrate_counter_survives_bytes_cache_value(self):
-        """Regression: migrate -> sync_counter_with_settings compared int>bytes.
+    # ------------------------------------------------ sync_counter_with_settings
+    def test_sync_counter_survives_bytes_cache_value(self):
+        """Regression: sync_counter_with_settings compared int>bytes.
 
         Before the fix this raised TypeError: '>' not supported between
         instances of 'int' and 'bytes'.
         """
         MemberIDManager.get_next_member_id()  # cache now holds bytes
-        result = migrate_member_id_counter()  # must not raise
-        self.assertTrue(result["success"])
+        MemberIDManager.sync_counter_with_settings()  # must not raise
 
     def test_sync_counter_raises_to_settings_when_higher(self):
         start = cint(frappe.db.get_single_value(DOCTYPE, "member_id_start")) or 1000

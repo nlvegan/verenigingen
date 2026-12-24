@@ -485,6 +485,22 @@ def _has_admin_access(user_roles, admin_role_set=None):
     return any(role in user_roles for role in admin_role_set)
 
 
+def can_view_chapter_roster(chapter, user=None):
+    """May ``user`` see who belongs to / applies to ``chapter``? Staff, or a board seat ON that chapter (#965).
+
+    The chapter-keyed twin of ``has_member_permission``'s board rule: any active seat counts, only
+    the seats of the chapter asked about. A chapter name that does not exist is simply "not a
+    chapter this user sits on", so an unknown and a foreign chapter answer alike.
+    """
+    user = user or frappe.session.user
+    user_roles = frappe.get_roles(user)
+    if _has_admin_access(user_roles):
+        return True
+    if Roles.CHAPTER_BOARD_MEMBER not in user_roles:
+        return False
+    return chapter in get_user_chapter_memberships_cached(user, get_cache_key())
+
+
 def _check_chapter_board_access(user, target_member_name, include_pending=False):
     """Check if user has chapter board access to the target member.
 
@@ -921,7 +937,7 @@ def _make_member_linked_permission(doctype, member_field="member", include_pendi
 # remain importable (e.g. `from verenigingen.permissions import has_donor_permission`) and
 # resolvable by the hooks in hooks/permissions.py.
 has_donor_permission, get_donor_permission_query = _make_member_linked_permission("Donor")
-has_sepa_mandate_permission, get_sepa_mandate_permission_query = _make_member_linked_permission(
+_has_sepa_mandate_scoped_permission, get_sepa_mandate_permission_query = _make_member_linked_permission(
     "SEPA Mandate"
 )
 
@@ -938,9 +954,10 @@ _PAYMENT_PLAN_MUTATING_PTYPES = frozenset({"write", "create", "submit", "cancel"
 def has_payment_plan_permission(doc, user=None, ptype=None):
     """Member-linked scoping, but a chapter board member only READS plans of their chapter.
 
-    The shared factory also serves Donor and SEPA Mandate (board read+write there is
-    unchanged); for Payment Plan, board access is read-only: any mutating ptype is refused
-    unless the plan is the caller's OWN, or the caller is admin/staff or a service account.
+    The shared factory also serves Donor (board read+write there is unchanged) and SEPA
+    Mandate (``has_sepa_mandate_permission`` below); for Payment Plan, board access is
+    read-only: any mutating ptype is refused unless the plan is the caller's OWN, or the
+    caller is admin/staff or a service account.
     """
     user = user or frappe.session.user
     if not _has_payment_plan_scoped_permission(doc, user=user, ptype=ptype):
@@ -955,6 +972,35 @@ def has_payment_plan_permission(doc, user=None, ptype=None):
         frappe.db.get_value("Payment Plan", doc, "member") if isinstance(doc, str) else doc.get("member")
     )
     return bool(plan_member) and plan_member == get_member_name_for_board_access(user)
+
+
+def has_sepa_mandate_permission(doc, user=None, ptype=None):
+    """Member-linked scoping, but a board seat WRITES a mandate only with a write-capable seat (#3699).
+
+    The shared factory grants write to any active seat of the member's chapter, so a Basic seat
+    (read-only since #1596) could write. For a mutating ptype only admin/staff, the webhook
+    account, the member's OWN mandate, or an Admin/Financial seat of the member's chapter pass.
+    Which FIELDS of an existing mandate each of them may change is the controller's rule
+    (``enforce_money_field_authority``); this is the doc-level half.
+    """
+    user = user or frappe.session.user
+    if not _has_sepa_mandate_scoped_permission(doc, user=user, ptype=ptype):
+        return False
+    if ptype not in _PAYMENT_PLAN_MUTATING_PTYPES:
+        return True
+
+    user_roles = frappe.get_roles(user)
+    if _has_admin_access(user_roles) or Roles.WEBHOOK_USER in user_roles:
+        return True
+    linked_member = (
+        frappe.db.get_value("SEPA Mandate", doc, "member") if isinstance(doc, str) else doc.get("member")
+    )
+    if not linked_member:
+        return False
+    if linked_member == get_member_name_for_board_access(user):
+        return True
+    write_chapters = get_user_member_write_chapters_cached(user)
+    return bool(write_chapters) and _is_member_in_chapters(linked_member, write_chapters)
 
 
 # Membership has the same shape (a required `member` Link) and the same intended policy,

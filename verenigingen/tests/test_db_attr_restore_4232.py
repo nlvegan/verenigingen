@@ -111,6 +111,7 @@ class TestNamedLeakRealFlow(FrappeTestCase):
 class TestPatchDbAttrHelper(FrappeTestCase):
     def test_removes_the_instance_attribute_when_there_was_none(self):
         self.assertNotIn("get_value", frappe.db.__dict__)
+        # Mock justified: the subject under test is the swap/restore helper itself; the stub is a sentinel for the restore check, no production code runs against it
         with patch_db_attr("get_value", lambda *a, **k: "stub"):
             self.assertEqual(frappe.db.get_value("User", "y"), "stub")
         self.assertNotIn("get_value", frappe.db.__dict__)
@@ -118,8 +119,10 @@ class TestPatchDbAttrHelper(FrappeTestCase):
 
     def test_restores_a_preexisting_instance_attribute(self):
         mine = lambda *a, **k: "mine"  # noqa: E731
+        # Mock justified: the subject under test is the swap/restore helper itself; the stub is a sentinel for the restore check, no production code runs against it
         outer_restore = swap_db_attr("exists", mine)  # puts a pre-existing instance override in place
         self.addCleanup(outer_restore)
+        # Mock justified: the subject under test is the swap/restore helper itself; the stub is a sentinel for the restore check, no production code runs against it
         with patch_db_attr("exists", lambda *a, **k: "stub"):
             self.assertEqual(frappe.db.exists("User"), "stub")
         self.assertIs(frappe.db.__dict__["exists"], mine)
@@ -128,6 +131,7 @@ class TestPatchDbAttrHelper(FrappeTestCase):
 
     def test_restores_when_the_body_raises(self):
         with self.assertRaises(RuntimeError):
+            # Mock justified: the subject under test is the swap/restore helper itself; the stub is a sentinel for the restore check, no production code runs against it
             with patch_db_attr("set_value", lambda *a, **k: None):
                 raise RuntimeError("boom")
         self.assertNotIn("set_value", frappe.db.__dict__)

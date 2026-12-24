@@ -8,7 +8,6 @@ This test suite validates:
 4. Report filtering logic
 """
 
-import unittest.mock
 import frappe
 from frappe.utils import now_datetime
 from verenigingen.tests.utils.base import VereningingenTestCase
@@ -120,21 +119,18 @@ class TestChapterMemberStatus(VereningingenTestCase):
             execute as chapter_members_report,
         )
 
-        try:
-            # Test report execution with existing chapter
-            with unittest.mock.patch("frappe.get_roles", return_value=["System Manager"]):
-                with unittest.mock.patch("frappe.session.user", "Administrator"):
-                    columns, data = chapter_members_report({"chapter": self.test_chapter})
+        # No try/except: the old `except Exception: print(...)` swallowed the AssertionErrors
+        # below as well as a report failure, so the test could not fail (#4202).
+        # `patch("frappe.session.user", ...)` raised TypeError on every run ('NoneType' object is not
+        # subscriptable: frappe.session is a _dict), which the old except swallowed. Run as
+        # Administrator for real instead of mocking the session.
+        with self.as_user("Administrator"):
+            columns, data = chapter_members_report({"chapter": self.test_chapter})
 
-            # Check that status column exists
-            status_column = next((col for col in columns if col.get("fieldname") == "status"), None)
-            self.assertIsNotNone(status_column, "Report should include status column")
-            self.assertEqual(status_column.get("label"), "Status", "Status column should have correct label")
-
-        except Exception as e:
-            # If report fails due to permissions or data issues, that's acceptable
-            # The important thing is that the status column configuration is correct
-            print(f"Report test skipped due to: {str(e)}")
+        # Check that status column exists
+        status_column = next((col for col in columns if col.get("fieldname") == "status"), None)
+        self.assertIsNotNone(status_column, "Report should include status column")
+        self.assertEqual(status_column.get("label"), "Status", "Status column should have correct label")
 
     def test_status_field_default_value(self):
         """Test that new Chapter Member records get correct default status"""
