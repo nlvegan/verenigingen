@@ -43,6 +43,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.company_sources import pinned_company_sources
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
@@ -408,6 +409,58 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
             je_name,
             "Donation.journal_entry must be persisted (not clobbered by the status save)",
         )
+
+
+    # ------------------------------------------------- company lookup (#3901)
+    def _cleanup_commit_company_sources_3901(self):
+        # The webhook commits mid-flow, so a rollback would not undo the pinned values:
+        # the restore done on exit has to be committed too.
+        frappe.db.commit()
+
+    def _bank_transactions_3901(self):
+        return frappe.get_all("Bank Transaction", filters={"reference_number": self.payment_id}, pluck="name")
+
+    def test_blank_settings_company_books_the_donation_to_the_global_default_3901(self):
+        """Red on develop: the Bank Transaction landed on the Global default company, the
+        Journal Entry creator read Settings only, returned None, and the delivery answered
+        'error' for ever with a bank line and no Journal Entry."""
+        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        with pinned_company_sources(None, COMPANY, None):
+            result = self._run_webhook()
+        self.assertEqual(result["status"], "success", f"Unexpected result: {result}")
+        self.assertEqual(frappe.db.get_value("Journal Entry", result["journal_entry"], "company"), COMPANY)
+
+    def test_no_company_anywhere_books_nothing_and_answers_error_3901(self):
+        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self.expectErrorLog("financial_entry_error", "Mollie")
+        with pinned_company_sources(None, None, None):
+            result = self._run_webhook()
+        self.assertEqual(result["status"], "error", f"a donation with no company answered success: {result}")
+        self.assertEqual(self._bank_transactions_3901(), [])
+        self.assertFalse(frappe.db.exists("Journal Entry", {"cheque_no": self.payment_id}))
+        self.assertEqual(frappe.db.get_value("Donation", self.donation_name, "paid"), 0)
+
+    def test_a_refused_journal_entry_company_answers_error_keeps_the_bank_line_and_a_retry_completes_3901(self):
+        """Fault injected at ``resolve_donation_company`` (the creator's company lookup), AFTER
+        the Bank Transaction was created: the shape a raise from it takes in the webhook.
+        The wrapper answers 'error' (Mollie re-delivers); the redelivery finds the same Bank
+        Transaction and books the one missing Journal Entry."""
+        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self.expectErrorLog("financial_entry_error", "Mollie")
+        with patch(
+            "verenigingen.verenigingen_payments.services.donation_journal_entry_creator.resolve_donation_company",
+            side_effect=frappe.ValidationError("No company configured"),
+        ):
+            first = self._run_webhook()
+        self.assertEqual(first["status"], "error", f"a refused booking answered success: {first}")
+        bank_lines = self._bank_transactions_3901()
+        self.assertEqual(len(bank_lines), 1)
+        self.assertFalse(frappe.db.exists("Journal Entry", {"cheque_no": self.payment_id}))
+
+        second = self._run_webhook()
+        self.assertEqual(second["status"], "success", f"Unexpected result: {second}")
+        self.assertEqual(self._bank_transactions_3901(), bank_lines)
+        self.assertEqual(frappe.db.count("Journal Entry", {"cheque_no": self.payment_id}), 1)
 
 
 class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):

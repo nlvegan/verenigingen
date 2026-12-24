@@ -256,17 +256,43 @@ def get_brand_settings() -> Optional[Dict[str, Any]]:
 # Convenience functions for commonly accessed setting values
 
 
-def get_default_company() -> Optional[str]:
-    """
-    Get default company from Verenigingen Settings.
+def resolve_company(*, required: bool = True) -> Optional[str]:
+    """The one answer to "which company does this app act for".
 
-    Returns:
-        Company name if found, None otherwise
+    Order: Verenigingen Settings.company, then the Global Defaults company, then the
+    user's default Company. Settings come first so that every caller agrees with the
+    configured organization; the user default is the last resort, never the first.
+
+    A company that is set but no longer exists is refused here (``frappe.ValidationError``)
+    rather than handed on to fail at a later insert. It does NOT fall through to the next
+    source: a dangling Settings.company is a configuration error to fix, not to paper over.
+
+    Args:
+        required: raise ``frappe.ValidationError`` when no source names a company (the
+            default: a booking must be visibly refused, not skipped). ``False`` returns
+            None instead, for callers that can legitimately run without one.
     """
-    settings = get_verenigingen_settings()
-    if settings:
-        return settings.get("company")
-    return None
+    company = (
+        frappe.db.get_single_value("Verenigingen Settings", "company")
+        or frappe.defaults.get_global_default("company")
+        or frappe.defaults.get_user_default("Company")
+    )
+    if not company:
+        if required:
+            frappe.throw(
+                _(
+                    "No company configured. "
+                    "Please set company in Verenigingen Settings or configure a default company in Global Defaults."
+                ),
+                frappe.ValidationError,
+            )
+        return None
+    if not frappe.db.exists("Company", company):
+        frappe.throw(
+            _("Company '{0}' does not exist. Please check the company name.").format(company),
+            frappe.ValidationError,
+        )
+    return company
 
 
 def get_e_boekhouden_api_credentials() -> Optional[Dict[str, str]]:
