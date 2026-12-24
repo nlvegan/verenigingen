@@ -12,6 +12,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     UnknownBillingFrequency,
     require_known_billing_frequency,
 )
+from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -187,6 +188,12 @@ def get_columns():
             "fieldtype": "Check",
             "width": 100,
         },
+        {
+            "fieldname": "catchup_attention",
+            "label": _("Catch-up Needs Attention"),
+            "fieldtype": "Check",
+            "width": 100,
+        },
         {"fieldname": "catchup_amount", "label": _("Catch-up Amount"), "fieldtype": "Currency", "width": 120},
         {
             "fieldname": "catchup_periods",
@@ -303,7 +310,8 @@ def should_include_row(row, filters):
 
     # Show only members requiring catch-up
     if filters.get("show_only_catchup_required"):
-        if not row["catchup_required"]:
+        # A refused member or a held-back period is not "nothing to do": keep it visible
+        if not row["catchup_required"] and not row["catchup_attention"]:
             return False
 
     return True
@@ -859,7 +867,7 @@ def calculate_catchup_requirements(member_name, gaps):
         return {"periods": [], "total_amount": 0, "required": False, "summary": "No active dues schedule"}
 
     try:
-        # Ruling 2026-12-23: a blank or unknown frequency is refused for THIS member, in the row,
+        # a blank or unknown frequency is refused for THIS member, in the row,
         # not guessed as Monthly and not allowed to abort the report for everyone else.
         require_known_billing_frequency(dues_schedule["billing_frequency"])
     except UnknownBillingFrequency as refusal:
@@ -1140,7 +1148,7 @@ def calculate_billing_periods_for_gap(
     natural period forward gives exactly one period per period actually missed, whether or
     not it crosses 1 January.
 
-    The last period runs its FULL length even when that is past gap_end (ruling 2026-12-23): the invoice
+    The last period runs its FULL length even when that is past gap_end: the invoice
     charges the full dues_rate, so a clipped last period was a part period at full price. The
     regular generator carries on from the latest coverage end, so a full last period that
     ends after today does not get billed twice. If `next_coverage_start` (the start of
@@ -1192,7 +1200,7 @@ def _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate,
     period N-1's end + 1 (or gap_start for the first period), so a period can never land on
     a span other than one full billing_frequency period.
 
-    The last period is NOT clipped to gap_end (ruling 2026-12-23). Each period is labelled with the book
+    The last period is NOT clipped to gap_end. Each period is labelled with the book
     year its OWN start date falls in, purely for the informational ``book_year`` display key
     (not used to compute period boundaries).
     """
@@ -1234,7 +1242,7 @@ def build_member_row(member_data, coverage_analysis):
     current_gaps_text = format_gaps_for_display(gaps)
 
     # Format catch-up periods for display
-    catchup_periods_text = catchup.get("error") or format_catchup_periods_for_display(catchup["periods"])
+    catchup_periods_text = format_catchup_text(catchup)
 
     return {
         "member": member_data["member"],
@@ -1253,6 +1261,7 @@ def build_member_row(member_data, coverage_analysis):
         "last_invoice_date": member_data.get("last_invoice_date"),
         "next_invoice_due": member_data.get("next_invoice_due"),
         "catchup_required": 1 if catchup["required"] else 0,
+        "catchup_attention": 1 if catchup.get("error") or catchup.get("conflicts") else 0,
         "catchup_amount": catchup["total_amount"],
         "catchup_periods": catchup_periods_text,
     }
@@ -1274,6 +1283,34 @@ def format_gaps_for_display(gaps):
         gap_strings.append(gap_str)
 
     return "; ".join(gap_strings)
+
+
+def format_catchup_text(catchup):
+    """The row's catch-up text: the refusal, or the periods to bill plus any period held back."""
+    if catchup.get("error"):
+        return _("Catch-up refused: {0}").format(catchup["error"])
+    text = format_catchup_periods_for_display(catchup["periods"])
+    conflicts = catchup.get("conflicts")
+    if conflicts:
+        text += " | " + "; ".join(_conflict_text(c) for c in conflicts)
+    return text
+
+
+def _uncovered_dates(conflict):
+    """The days left uncovered: from the period's start to the day before the later coverage."""
+    return conflict["start"], add_days(conflict["overlaps_coverage_from"], -1)
+
+
+def _conflict_text(conflict):
+    first, last = _uncovered_dates(conflict)
+    return _(
+        "Not billed: {0} to {1} is uncovered, but a full period ({2} to {3}) would overlap the coverage "
+        "that starts {4}"
+    ).format(first, last, conflict["start"], conflict["end"], conflict["overlaps_coverage_from"])
+
+
+def _conflict_message(member_name, conflict):
+    return f"{member_name}: {_conflict_text(conflict)}"
 
 
 def format_catchup_periods_for_display(periods):
@@ -1354,11 +1391,16 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
             coverage_analysis = calculate_coverage_timeline(member_name, from_date, to_date)
 
             if coverage_analysis["catchup"].get("error"):
-                # Ruling 2026-12-23: refused for this member only (blank or unknown billing frequency)
+                # refused for this member only (blank or unknown billing frequency)
                 errors.append(f"{member_name}: {coverage_analysis['catchup']['error']}")
                 continue
 
             if not coverage_analysis["catchup"]["required"]:
+                # Nothing to bill, but periods held back for overlapping coverage are still reported
+                errors.extend(
+                    _conflict_message(member_name, c)
+                    for c in coverage_analysis["catchup"].get("conflicts", [])
+                )
                 continue
 
             # Get member document
@@ -1379,6 +1421,9 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
             # Get the schedule document
             schedule_doc = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
 
+            for conflict in coverage_analysis["catchup"].get("conflicts", []):
+                errors.append(_conflict_message(member_name, conflict))
+
             # Generate invoices for each catch-up period using InvoiceGenerator
             for period in coverage_analysis["catchup"]["periods"]:
                 # Validate period data
@@ -1392,30 +1437,25 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 period_start = period["start"]
                 period_end = period["end"]
 
-                # If this is the current/most recent period (ends close to today, or
-                # later: a catch-up period now runs its full length, r03),
-                # calculate proper period end based on billing frequency
-                # BUT only if the member hasn't indicated they're quitting (member_end_date)
+                # A member who leaves is billed for the period that was paid for, to its END, also
+                # past the end date; but no period that STARTS after the end date is created.
                 member_end_date = getattr(member_doc, "member_end_date", None)
-                is_current_period = (getdate(period_end) - getdate(today())).days >= -7
+                if member_end_date and getdate(period_start) > getdate(member_end_date):
+                    continue
 
-                if is_current_period and not member_end_date:
-                    # This period ends around today and member hasn't indicated end date.
-                    # Extend to a full RUNNING period from period_start (the member's own
-                    # anchor) - NOT the calendar period surrounding it. calculate_coverage_end
-                    # is how the coverage sequence is actually built (see its docstring and
-                    # CLAUDE.md's "running periods" section); calculate_billing_period returns
-                    # the calendar period and over/under-bills anyone not anchored to a
-                    # calendar boundary (#890).
+                # The current/most recent period (ends close to today, or later) is extended to a
+                # full RUNNING period from period_start (the member's own anchor) - NOT the calendar
+                # period surrounding it. calculate_coverage_end is how the coverage sequence is
+                # actually built (see its docstring and CLAUDE.md's "running periods" section);
+                # calculate_billing_period returns the calendar period and over/under-bills anyone
+                # not anchored to a calendar boundary (#890).
+                if (getdate(period_end) - getdate(today())).days >= -7:
                     period_end = calculate_coverage_end(
                         schedule_doc.billing_frequency,
                         period_start,
                         getattr(schedule_doc, "custom_frequency_number", None),
                         getattr(schedule_doc, "custom_frequency_unit", None),
                     )
-                elif is_current_period and member_end_date and getdate(member_end_date) < getdate(period_end):
-                    # Member is quitting - use their end date as the period end
-                    period_end = getdate(member_end_date)
 
                 # Check if invoice already exists for this period
                 existing_invoice = frappe.db.exists(
@@ -1432,20 +1472,11 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                     continue  # Skip if invoice already exists
 
                 # A full period must not bill days an existing invoice already covers (double billing)
-                overlapping_invoice = frappe.db.get_value(
-                    "Sales Invoice",
-                    {
-                        "customer": member_doc.customer,
-                        "docstatus": ["!=", 2],
-                        "custom_coverage_start_date": ["<=", getdate(period_end)],
-                        "custom_coverage_end_date": [">=", getdate(period_start)],
-                    },
-                    "name",
-                )
-                if overlapping_invoice:
+                overlapping = find_overlapping_invoices(member_doc.customer, period_start, period_end)
+                if overlapping:
                     errors.append(
                         f"Not billed for {member_name}: {period_start} to {period_end} overlaps the "
-                        f"coverage of invoice {overlapping_invoice}"
+                        f"coverage of invoice {overlapping[0]['name']}"
                     )
                     continue
 
@@ -1500,7 +1531,8 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
 
     message = f"Generated {success_count} catch-up invoices"
     if error_count > 0:
-        message += f" ({error_count} errors - check error log)"
+        message += f" ({error_count} not billed or failed - listed below and in the Error Log)"
+        frappe.log_error(title="Catchup: invoices not generated", message="\n".join(errors))
 
     return {"message": message, "generated_invoices": generated_invoices, "errors": errors}
 

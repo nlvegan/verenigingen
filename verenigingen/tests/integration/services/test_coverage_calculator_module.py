@@ -232,7 +232,7 @@ class TestCoverageCalculatorCoverageEnd(EnhancedTestCase):
         self.assertEqual(getdate(end), date(2025, 2, 28))
 
     def test_unknown_or_blank_frequency_is_refused_not_guessed_as_monthly(self):
-        # Maintainer ruling 2026-12-23: _calculate_coverage_end used to fall back to Monthly for these.
+        # _calculate_coverage_end used to fall back to Monthly for these.
         calc = CoverageCalculator(None)
         for bad in ("Fortnightly", "", None):
             calc.billing_frequency = bad

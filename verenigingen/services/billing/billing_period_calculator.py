@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from typing import Optional, Tuple
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, date_diff, getdate, today
+from frappe.utils import add_days, add_months, add_years, cint, date_diff, getdate, today
 
 # Nominal length in days of one billing period, per frequency. Approximate on
 # purpose - used only to scale gap-detection thresholds to a schedule's own
@@ -40,6 +40,39 @@ BILLING_PERIOD_TO_FREQUENCY = {
     "Annual": "Annual",
     "Custom": "Custom",
 }
+
+
+def frequency_from_membership_type(billing_period, billing_period_in_months=None):
+    """The (frequency, custom number, custom unit) a Membership Type's billing_period names.
+
+    Returns None when the type names none: blank, Lifetime (no schedule), or a Custom period
+    without its number of months. Callers decide what to do then.
+    """
+    frequency = BILLING_PERIOD_TO_FREQUENCY.get(billing_period or "")
+    if frequency != "Custom":
+        return (frequency, None, None) if frequency else None
+    months = cint(billing_period_in_months)
+    return ("Custom", months, "Months") if months >= 1 else None
+
+
+def frequency_for_new_schedule(template_terms=None, billing_period=None, billing_period_in_months=None):
+    """The (frequency, custom number, custom unit) a schedule is CREATED with.
+
+    The template's frequency wins, then the Membership Type's billing_period, then Monthly.
+    A Custom interval always comes from the same source as its frequency.
+    """
+    template_frequency = ((template_terms or {}).get("billing_frequency") or "").strip()
+    if template_frequency:
+        return (
+            template_frequency,
+            template_terms.get("custom_frequency_number"),
+            template_terms.get("custom_frequency_unit"),
+        )
+    return frequency_from_membership_type(billing_period, billing_period_in_months) or (
+        "Monthly",
+        None,
+        None,
+    )
 
 
 def get_nominal_period_days(billing_frequency: str) -> int:
@@ -73,7 +106,7 @@ FIXED_PERIOD_LENGTH = {
 
 
 class UnknownBillingFrequency(frappe.ValidationError):
-    """A billing frequency that is blank or not one of the schedule's options (ruling 2026-12-23)."""
+    """A billing frequency that is blank or not one of the schedule's options."""
 
 
 def require_known_billing_frequency(billing_frequency) -> str:

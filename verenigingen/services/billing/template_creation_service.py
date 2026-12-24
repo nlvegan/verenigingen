@@ -37,6 +37,8 @@ from frappe.utils import today
 
 from verenigingen.services.billing.billing_period_calculator import (
     NOMINAL_PERIOD_DAYS,
+    frequency_for_new_schedule,
+    frequency_from_membership_type,
     get_nominal_period_days,
 )
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -123,7 +125,14 @@ class TemplateCreationService(StatelessService):
             template.schedule_name = f"Default-Template-{membership_type}"
             template.membership_type = membership_type
             template.status = "Active"
-            template.billing_frequency = "Annual"
+            # The type's billing_period where it has one; the long-standing Annual otherwise
+            # (a fixed suggested amount below is sized for that period).
+            frequency, number, unit = frequency_from_membership_type(
+                membership_type_doc.billing_period, membership_type_doc.billing_period_in_months
+            ) or ("Annual", None, None)
+            template.billing_frequency = frequency
+            template.custom_frequency_number = number
+            template.custom_frequency_unit = unit
             template.contribution_mode = "Income-Based"
             template.minimum_amount = 0
             template.suggested_amount = 15.0  # Default template value
@@ -286,9 +295,22 @@ class TemplateCreationService(StatelessService):
                 setattr(schedule, field, value)
 
         if not (template.billing_frequency or "").strip():
-            # Ruling 2026-12-23: a template that names no frequency gives Monthly. The copy above
-            # skips blanks, which would otherwise leave the doctype's own default (Annual).
-            schedule.billing_frequency = "Monthly"
+            # The copy above skips blanks, which would leave the doctype's own default (Annual).
+            # A template that names no frequency gives the type's billing_period, else Monthly.
+            type_terms = frappe.db.get_value(
+                "Membership Type",
+                template.membership_type,
+                ["billing_period", "billing_period_in_months"],
+                as_dict=True,
+            )
+            frequency, number, unit = frequency_for_new_schedule(
+                None,
+                type_terms and type_terms.billing_period,
+                type_terms and type_terms.billing_period_in_months,
+            )
+            schedule.billing_frequency = frequency
+            schedule.custom_frequency_number = number
+            schedule.custom_frequency_unit = unit
 
         # Set instance-specific fields
         schedule.is_template = 0

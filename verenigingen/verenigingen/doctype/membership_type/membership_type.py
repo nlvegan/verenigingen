@@ -398,8 +398,21 @@ class MembershipType(Document):
             template.suggested_amount = 15.0  # Default template amount
 
         # Set/update template fields with sensible defaults, preserving existing values
-        if not template.billing_frequency:
-            template.billing_frequency = "Annual"  # Only set default if not already set
+        # A NEW template takes the type's billing_period where it has one (a new doc already carries
+        # the doctype's own Annual default, so "not set" never describes it); an existing template
+        # keeps what it has. With no billing_period the template stays Annual, because the suggested
+        # amount set below is sized for that period.
+        from verenigingen.services.billing.billing_period_calculator import frequency_from_membership_type
+
+        type_terms = frequency_from_membership_type(self.billing_period, self.billing_period_in_months)
+        if type_terms and (not existing_template or not template.billing_frequency):
+            (
+                template.billing_frequency,
+                template.custom_frequency_number,
+                template.custom_frequency_unit,
+            ) = type_terms
+        elif not template.billing_frequency:
+            template.billing_frequency = "Annual"
         if not template.contribution_mode:
             template.contribution_mode = "Income-Based"  # Only set default if not already set
         if not template.minimum_amount:

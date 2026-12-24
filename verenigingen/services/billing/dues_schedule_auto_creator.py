@@ -8,7 +8,10 @@ Scheduled task to auto-create missing dues schedules for members with assigned m
 import frappe
 from frappe.utils import getdate, today
 
-from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
+from verenigingen.services.billing.billing_period_calculator import (
+    calculate_next_invoice_date,
+    frequency_for_new_schedule,
+)
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
@@ -25,6 +28,24 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 
 # One predicate for "the member already has a schedule" (#4015): any live status, not only Active.
 LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
+
+
+def _creation_frequency(membership_type_doc):
+    """(frequency, custom number, custom unit) for a schedule created for this Membership Type:
+    the template's, else the type's billing_period, else Monthly."""
+    template_terms = None
+    if membership_type_doc.dues_schedule_template:
+        template_terms = frappe.db.get_value(
+            "Membership Dues Schedule",
+            membership_type_doc.dues_schedule_template,
+            ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
+            as_dict=True,
+        )
+    return frequency_for_new_schedule(
+        template_terms,
+        getattr(membership_type_doc, "billing_period", None),
+        getattr(membership_type_doc, "billing_period_in_months", None),
+    )
 
 
 def _get_template_dues_rate(template):
@@ -360,13 +381,14 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         # Just return the members that would be processed
         for member in members_without_schedules:
             _warn_if_ambiguous_membership_type(member, result, ambiguous_members)
+            membership_type_doc = frappe.get_doc("Membership Type", member.membership_type)
             result["created_schedules"].append(
                 {
                     "member": member.member_name,
                     "member_name": member.full_name,
                     "membership_type": member.membership_type,
                     "dues_rate": _get_validated_dues_rate(member),
-                    "billing_frequency": "Monthly",
+                    "billing_frequency": _creation_frequency(membership_type_doc)[0],
                 }
             )
         return result
@@ -388,20 +410,16 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             dues_schedule.membership = member.membership_name
             dues_schedule.membership_type = member.membership_type
             dues_schedule.status = "Active"
-            # Get billing frequency (and currency) from template if available.
-            billing_frequency = "Monthly"  # Explicit default for auto-creation (ruling 2026-12-23)
-            custom_frequency_number = custom_frequency_unit = None
+            # Frequency: the template's, else the type's billing_period, else Monthly.
+            billing_frequency, custom_frequency_number, custom_frequency_unit = _creation_frequency(
+                membership_type_doc
+            )
             schedule_currency = None
             if membership_type_doc.dues_schedule_template:
                 try:
                     template = frappe.get_doc(
                         "Membership Dues Schedule", membership_type_doc.dues_schedule_template
                     )
-                    # Only use template frequency if it's explicitly set and not empty
-                    if template.billing_frequency and template.billing_frequency.strip():
-                        billing_frequency = template.billing_frequency
-                        custom_frequency_number = template.custom_frequency_number
-                        custom_frequency_unit = template.custom_frequency_unit
                     if template.currency:
                         schedule_currency = template.currency
                 except NON_RESUMABLE_DB_ERRORS:
@@ -855,21 +873,15 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             # DocType field default, so currency (a mandatory field) must be set
             # explicitly or insert fails with a "currency" mandatory error.
             schedule_currency = "EUR"
-            billing_frequency = "Monthly"  # Ruling 2026-12-23: neither template nor type names one
-            custom_frequency_number = custom_frequency_unit = None
+            billing_frequency, custom_frequency_number, custom_frequency_unit = _creation_frequency(
+                membership_type_doc
+            )
             if membership_type_doc.dues_schedule_template:
-                template_terms = frappe.db.get_value(
-                    "Membership Dues Schedule",
-                    membership_type_doc.dues_schedule_template,
-                    ["currency", "billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
-                    as_dict=True,
+                template_currency = frappe.db.get_value(
+                    "Membership Dues Schedule", membership_type_doc.dues_schedule_template, "currency"
                 )
-                if template_terms and template_terms.currency:
-                    schedule_currency = template_terms.currency
-                if template_terms and (template_terms.billing_frequency or "").strip():
-                    billing_frequency = template_terms.billing_frequency
-                    custom_frequency_number = template_terms.custom_frequency_number
-                    custom_frequency_unit = template_terms.custom_frequency_unit
+                if template_currency:
+                    schedule_currency = template_currency
 
             # Create dues schedule with new naming pattern
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name

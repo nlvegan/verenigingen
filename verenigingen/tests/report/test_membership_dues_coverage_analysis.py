@@ -532,7 +532,7 @@ class TestMembershipDuesCoverageAnalysisReport(VereningingenTestCase):
             self.assertEqual(p["billing_frequency"], "Weekly")
 
     def test_calculate_billing_periods_weekly_partial_tail_runs_its_full_length(self):
-        # Boundary case: a gap that is NOT a whole number of periods. Maintainer ruling 2026-12-23
+        # Boundary case: a gap that is NOT a whole number of periods. 
         # (replaces the old "clip to gap_end" premise, which billed a part period
         # at the full dues_rate): the trailing period runs its FULL length, past
         # gap_end, and is billed once as a whole period. Not a third period, not

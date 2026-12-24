@@ -231,7 +231,10 @@ class DuesScheduleHealthManager:
 
         try:
             # Create dues schedule
-            from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
+            from verenigingen.services.billing.billing_period_calculator import (
+                calculate_next_invoice_date,
+                frequency_for_new_schedule,
+            )
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
 
             member_doc = frappe.get_doc("Member", member_name)
@@ -245,8 +248,23 @@ class DuesScheduleHealthManager:
             dues_schedule.status = "Active"
 
             # Set billing frequency
-            # Maintainer ruling 2026-12-23: a source that carries no frequency (absent or blank) is Monthly
-            billing_frequency = dues_data.get("billing_frequency") or "Monthly"
+            # A source that carries no frequency (absent or blank) gives the type's billing_period,
+            # else Monthly. A Custom interval comes with the type's frequency.
+            billing_frequency = dues_data.get("billing_frequency")
+            if not billing_frequency:
+                type_terms = frappe.db.get_value(
+                    "Membership Type",
+                    membership_type,
+                    ["billing_period", "billing_period_in_months"],
+                    as_dict=True,
+                )
+                billing_frequency, number, unit = frequency_for_new_schedule(
+                    None,
+                    type_terms and type_terms.billing_period,
+                    type_terms and type_terms.billing_period_in_months,
+                )
+                dues_schedule.custom_frequency_number = number
+                dues_schedule.custom_frequency_unit = unit
             dues_schedule.billing_frequency = billing_frequency
 
             # Set dues rate
@@ -258,7 +276,12 @@ class DuesScheduleHealthManager:
             # was a second copy of the same table and it had already drifted --
             # it was missing Semi-Annual, so a Semi-Annual schedule reconstructed
             # by the health check was billed one MONTH out instead of six.
-            dues_schedule.next_invoice_date = calculate_next_invoice_date(billing_frequency)
+            dues_schedule.next_invoice_date = calculate_next_invoice_date(
+                billing_frequency,
+                None,
+                dues_schedule.custom_frequency_number,
+                dues_schedule.custom_frequency_unit,
+            )
 
             dues_schedule.notes = (
                 f"Reconstructed via health check on {today()} from source: {dues_data['source']}"

@@ -214,10 +214,14 @@ frappe.query_reports['Membership Dues Coverage Analysis'] = {
 
 function generate_catchup_invoices(report) {
 	const selected_members = [];
+	const attention_rows = [];
 
 	// Get selected rows or all rows with catch-up required
 	const data = report.data;
 	for (let i = 0; i < data.length; i++) {
+		if (data[i].catchup_attention) {
+			attention_rows.push(data[i]);
+		}
 		if (data[i].catchup_required) {
 			selected_members.push({
 				member: data[i].member,
@@ -229,7 +233,7 @@ function generate_catchup_invoices(report) {
 	}
 
 	if (selected_members.length === 0) {
-		frappe.msgprint(__('No members require catch-up invoices.'));
+		frappe.msgprint(__('No members require catch-up invoices.') + catchup_attention_html(attention_rows));
 		return;
 	}
 
@@ -251,6 +255,7 @@ function generate_catchup_invoices(report) {
 					<div class="alert alert-info">
 						<strong>Members requiring catch-up invoices: ${selected_members.length}</strong>
 						${dateRangeText}
+						${catchup_attention_html(attention_rows)}
 						<ul>
 							${selected_members.map((m) => `<li>${m.member_name} (${m.member}) - €${m.catchup_amount}</li>`).join('')}
 						</ul>
@@ -285,8 +290,8 @@ function generate_catchup_invoices(report) {
 					if (r.message) {
 						frappe.msgprint({
 							title: __('Catch-up Invoices Generated'),
-							message: r.message,
-							indicator: 'green'
+							message: catchup_result_html(r.message),
+							indicator: (r.message.errors || []).length ? 'orange' : 'green'
 						});
 						report.refresh();
 					}
@@ -298,6 +303,28 @@ function generate_catchup_invoices(report) {
 	});
 
 	dialog.show();
+}
+
+function catchup_list_html(heading, items) {
+	if (!items.length) return '';
+	const escape = frappe.utils.escape_html;
+	return `<p><strong>${escape(heading)}</strong></p><ul>${items
+		.map((item) => `<li>${escape(item)}</li>`)
+		.join('')}</ul>`;
+}
+
+// Members the catch-up refused or held back (an overlap, a blank billing frequency).
+function catchup_attention_html(rows) {
+	return catchup_list_html(
+		__('Needs attention, not billed by this run:'),
+		rows.map((row) => `${row.member_name} (${row.member}): ${row.catchup_periods}`)
+	);
+}
+
+// The endpoint's answer: its summary line plus every error it recorded, escaped.
+function catchup_result_html(result) {
+	const summary = `<p>${frappe.utils.escape_html(result.message || '')}</p>`;
+	return summary + catchup_list_html(__('Not billed or failed:'), result.errors || []);
 }
 
 function export_gap_analysis(report) {

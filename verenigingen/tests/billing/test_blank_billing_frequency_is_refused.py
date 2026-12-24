@@ -1,8 +1,8 @@
 """A blank or unknown billing frequency is refused, never guessed as Monthly.
 
 The date calculators used to turn a blank or unknown frequency into one Monthly period, so a
-schedule with a damaged frequency was billed a wrong period and nobody saw it. Maintainer
-ruling: refuse with an error. The refusal must stay VISIBLE and LOCAL: one schedule with a blank
+schedule with a damaged frequency was billed a wrong period and nobody saw it. They now
+refuse with an error. The refusal must stay VISIBLE and LOCAL: one schedule with a blank
 frequency is named in the run's errors or in its own report row while every other schedule carries
 on (a scheduled run must not abort for everybody).
 
@@ -143,6 +143,13 @@ class TestScheduleWithBlankFrequency(ScheduleFrequencyFixtureMixin, Vereninginge
         self.assertIn("billing frequency is blank", blank_rows[0]["catchup_periods"].lower())
         self.assertEqual(blank_rows[0]["catchup_required"], 0)
 
+        # The catch-up filter must not drop it: a refused member is a reason to look, not "nothing to do"
+        _columns, filtered = report.execute(
+            {"show_only_catchup_required": 1, "member": blank_member.name}
+        )
+        self.assertEqual([row["member"] for row in filtered], [blank_member.name])
+        self.assertEqual(filtered[0]["catchup_attention"], 1)
+
         _columns, data = report.execute({"from_date": add_days(today(), -60), "to_date": today()})
         good_rows = [row for row in data if row["member"] == good_member.name]
         self.assertEqual(len(good_rows), 1, "one blank schedule must not remove the others")
@@ -205,7 +212,7 @@ class TestScheduleWithBlankFrequency(ScheduleFrequencyFixtureMixin, Vereninginge
 
 
 class TestHealthManagerFrequencyDefault(EnhancedTestCase):
-    """Creation time: a source that names no frequency gives Monthly (ruling 2026-12-23)."""
+    """Creation time: a source that names no frequency gives Monthly."""
 
     def setUp(self):
         super().setUp()
@@ -246,6 +253,20 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
         self.assertEqual(schedule.billing_frequency, "Monthly")
         self.assertEqual(getdate(schedule.next_invoice_date), add_months(getdate(today()), 1))
 
+    def test_a_blank_frequency_in_the_source_follows_the_types_billing_period(self):
+        """Red before: the rebuilt schedule was Monthly although the type bills Annually."""
+        original = frappe.db.get_value("Membership Type", "Monthly Membership", "billing_period")
+        frappe.db.set_value("Membership Type", "Monthly Membership", "billing_period", "Annual")
+        self.addCleanup(frappe.db.set_value, "Membership Type", "Monthly Membership", "billing_period", original)
+        member = self._member_with_only_a_fee_history_row("")
+
+        schedule_name = self.manager.reconstruct_dues_schedule(member.name)
+
+        self.assertIsNotNone(schedule_name, self.manager.results["errors"])
+        schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
+        self.assertEqual(schedule.billing_frequency, "Annual")
+        self.assertEqual(getdate(schedule.next_invoice_date), calculate_next_invoice_date("Annual"))
+
     def test_a_named_frequency_in_the_source_is_kept(self):
         """Control with a real row for a wrong 'always Monthly' fix to find."""
         member = self._member_with_only_a_fee_history_row("Quarterly")
@@ -260,11 +281,13 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
 
 class TestTemplateBuilderFrequencyDefault(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
     """create_from_template skips blank template values, which left the doctype's own default
-    (Annual). Maintainer ruling 2026-12-23: a template that names no frequency gives Monthly."""
+    (Annual). a template that names no frequency gives Monthly."""
 
-    def _schedule_built_from_template_with(self, frequency):
+    def _schedule_built_from_template_with(self, frequency, billing_period=None):
         member = self._create_schedule_test_member()
         membership_type = self.create_test_membership_type()
+        if billing_period:
+            frappe.db.set_value("Membership Type", membership_type.name, "billing_period", billing_period)
         template = frappe.db.get_value(
             "Membership Dues Schedule", {"is_template": 1, "membership_type": membership_type.name}
         )
@@ -284,6 +307,17 @@ class TestTemplateBuilderFrequencyDefault(ScheduleFrequencyFixtureMixin, Verenin
                 schedule = self._schedule_built_from_template_with(blank)
                 self.assertEqual(schedule.billing_frequency, "Monthly")
                 self.assertEqual(getdate(schedule.next_invoice_date), add_months(getdate(today()), 1))
+
+    def test_a_blank_template_frequency_follows_the_types_billing_period(self):
+        schedule = self._schedule_built_from_template_with("", billing_period="Annual")
+        self.assertEqual(schedule.billing_frequency, "Annual")
+        self.assertEqual(getdate(schedule.next_invoice_date), calculate_next_invoice_date("Annual"))
+
+    def test_the_default_template_takes_the_types_billing_period(self):
+        membership_type = self.create_test_membership_type()
+        frappe.db.set_value("Membership Type", membership_type.name, "billing_period", "Biannual")
+        template = get_template_creation_service().create_default_template(membership_type.name)
+        self.assertEqual(template.billing_frequency, "Semi-Annual")
 
     def test_a_named_template_frequency_is_kept(self):
         """Control with a real row for an 'always Monthly' wrong fix to find."""

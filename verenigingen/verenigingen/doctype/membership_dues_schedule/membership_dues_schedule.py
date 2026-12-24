@@ -1255,7 +1255,16 @@ def create_template_for_membership_type(membership_type: str, template_name: str
     template.status = "Active"
 
     # Set defaults from membership type
-    template.billing_frequency = "Annual"  # Default, since this is now owned by dues schedule
+    # The type's billing_period where it has one; Annual otherwise (the suggested amount below is
+    # sized for that period).
+    from verenigingen.services.billing.billing_period_calculator import frequency_from_membership_type
+
+    frequency, number, unit = frequency_from_membership_type(
+        membership_type_doc.billing_period, membership_type_doc.billing_period_in_months
+    ) or ("Annual", None, None)
+    template.billing_frequency = frequency
+    template.custom_frequency_number = number
+    template.custom_frequency_unit = unit
     template.contribution_mode = getattr(membership_type_doc, "contribution_mode", "Income-Based")
     template.minimum_amount = 0  # Will be set per schedule
     template.suggested_amount = 15.0  # Default template value - should be configured explicitly

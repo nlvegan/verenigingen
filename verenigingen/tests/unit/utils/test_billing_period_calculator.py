@@ -100,7 +100,7 @@ class TestCalculateNextInvoiceDate(unittest.TestCase):
         self.assertEqual(result, date(2025, 2, 15))
 
     def test_unknown_or_blank_frequency_is_refused_not_guessed(self):
-        """Maintainer ruling 2026-12-23: a blank or unknown frequency raises; it is not billed as Monthly."""
+        """a blank or unknown frequency raises; it is not billed as Monthly."""
         for bad in ("UnknownFrequency", "", None):
             with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
                 calculate_next_invoice_date(bad, date(2025, 1, 15))
@@ -232,7 +232,7 @@ class TestCalculateBillingPeriod(unittest.TestCase):
         self.assertEqual(end, date(2025, 1, 31))
 
     def test_unknown_or_blank_frequency_is_refused_not_guessed(self):
-        """Maintainer ruling 2026-12-23: a blank or unknown frequency raises; it is not a Monthly period."""
+        """a blank or unknown frequency raises; it is not a Monthly period."""
         for bad in ("UnknownFrequency", "", None):
             with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
                 calculate_billing_period(bad, date(2025, 1, 15))
