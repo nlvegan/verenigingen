@@ -40,7 +40,7 @@ def _row_names_4708():
 
 
 class TestEnhancedSEPAProcessingLeaves4708(unittest.TestCase):
-    def _assert_probe_leaves_nothing(self, test_class, methods):
+    def _assert_probe_leaves_no_watched_row(self, test_class, methods):
         class LeakProbe(test_class):
             pass
 
@@ -53,17 +53,17 @@ class TestEnhancedSEPAProcessingLeaves4708(unittest.TestCase):
         leaked = {dt: sorted(after[dt] - before[dt]) for dt in WATCHED_4708 if after[dt] - before[dt]}
         self.assertEqual(leaked, {}, f"{test_class.__name__} {methods} left committed rows behind")
 
-    def test_batch_creation_leaves_nothing(self):
-        self._assert_probe_leaves_nothing(sepa_module.TestEnhancedSEPAProcessing, ["test_dues_collection_batch_creation"])
+    def test_batch_creation_leaves_no_watched_row(self):
+        self._assert_probe_leaves_no_watched_row(sepa_module.TestEnhancedSEPAProcessing, ["test_dues_collection_batch_creation"])
 
-    def test_invoice_creation_leaves_nothing(self):
-        self._assert_probe_leaves_nothing(sepa_module.TestEnhancedSEPAProcessing, ["test_dues_invoice_creation"])
+    def test_invoice_creation_leaves_no_watched_row(self):
+        self._assert_probe_leaves_no_watched_row(sepa_module.TestEnhancedSEPAProcessing, ["test_dues_invoice_creation"])
 
-    def test_scheduled_task_leaves_nothing(self):
-        self._assert_probe_leaves_nothing(sepa_module.TestEnhancedSEPAProcessing, ["test_scheduled_collection_task"])
+    def test_scheduled_task_leaves_no_watched_row(self):
+        self._assert_probe_leaves_no_watched_row(sepa_module.TestEnhancedSEPAProcessing, ["test_scheduled_collection_task"])
 
-    def test_fee_override_migration_leaves_nothing(self):
-        self._assert_probe_leaves_nothing(
+    def test_fee_override_migration_leaves_no_watched_row(self):
+        self._assert_probe_leaves_no_watched_row(
             fee_module.TestFeeOverrideMigration,
             ["test_membership_type_change_amendment_applies_cleanly", "test_enhanced_fee_calculation_api"],
         )
