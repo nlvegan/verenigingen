@@ -141,8 +141,8 @@ def _log_unusable_client(error: Exception) -> None:
     """Write the one Error Log row for a run that had no MollieClient. Call inside ``except``.
 
     MollieClient sets ``original_error`` on every failure it wraps and leaves it empty only when
-    the API key is missing. Anything but a missing key is a defect, so it gets its own title and
-    the traceback.
+    the API key is missing. Anything but a missing key needs looking at, so it gets its own title
+    and the traceback.
     """
     if isinstance(error, MolliePaymentError) and error.original_error is None:
         frappe.log_error(title="Recurring Donation Charge Sweep Problems", message=str(error))

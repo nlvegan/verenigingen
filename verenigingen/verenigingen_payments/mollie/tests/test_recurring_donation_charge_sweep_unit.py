@@ -576,11 +576,16 @@ class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
 
         return patch("frappe.get_single", side_effect=_get_single)
 
-    def _no_test_key(self):
-        # The live key is set because MollieClient hands out a dummy key inside a test run when
-        # BOTH keys are empty; test_mode with no test key takes production's "not configured" raise.
+    def _missing_key_4690(self, mode):
+        # The other mode's key is set because MollieClient hands out a dummy key inside a test run when
+        # BOTH keys are empty; the missing key then takes production's "not configured" raise.
+        test_mode = mode == "test"
         return self._mollie_settings_read(
-            return_value=SimpleNamespace(test_mode=1, test_secret_key=None, live_secret_key="live_unused")
+            return_value=SimpleNamespace(
+                test_mode=int(test_mode),
+                test_secret_key=None if test_mode else "test_unused",
+                live_secret_key="live_unused" if test_mode else None,
+            )
         )
 
     def _sweep_log_count_4690(self, title):
@@ -589,15 +594,17 @@ class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
     def test_unconfigured_mollie_is_recorded_once_and_the_sweep_returns(self):
         self.expectErrorLog(self._PROBLEMS_TITLE)
         self._origin(frappe.generate_hash(length=8))  # a subscription the sweep would otherwise walk
-        before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
+        for mode in ("test", "live"):
+            with self.subTest(mode=mode):
+                before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
 
-        with self._no_test_key():
-            summary = sweep_recurring_donation_charges()
+                with self._missing_key_4690(mode):
+                    summary = sweep_recurring_donation_charges()
 
-        self.assertEqual(len(summary["errors"]), 1, summary)
-        self.assertIn("Mollie test API key not configured", summary["errors"][0]["error"])
-        self.assertEqual(summary["subscriptions_checked"], 0, summary)
-        self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE) - before, 1)
+                self.assertEqual(len(summary["errors"]), 1, summary)
+                self.assertIn(f"Mollie {mode} API key not configured", summary["errors"][0]["error"])
+                self.assertEqual(summary["subscriptions_checked"], 0, summary)
+                self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE) - before, 1)
 
     def test_control_the_reversal_sweep_records_the_same_condition(self):
         from verenigingen.verenigingen_payments.mollie.services.reversal_rediscovery_sweep import (
@@ -608,7 +615,7 @@ class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
         self.expectErrorLog(title)
         before = self._sweep_log_count_4690(title)
 
-        with self._no_test_key():
+        with self._missing_key_4690("test"):
             summary = sweep_missed_reversals()
 
         self.assertEqual(len(summary["errors"]), 1, summary)
@@ -634,7 +641,8 @@ class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
         self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE), problems_before)
 
     def test_unreadable_settings_get_their_own_title_and_a_traceback(self):
-        marker = f"Encryption key is invalid {frappe.generate_hash(length=8)}"
+        # The text says "not configured" on purpose: the title must not depend on the wording.
+        marker = f"Mollie Settings not configured properly {frappe.generate_hash(length=8)}"
         self._assert_logged_as_cannot_start_4690(
             self._mollie_settings_read(side_effect=frappe.ValidationError(marker)), marker
         )
