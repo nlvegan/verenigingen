@@ -15,6 +15,9 @@ from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.validation_utilities import DateRangeValidator, QueryBuilder
 
+# Ruling #4734: these rates can still turn until the period is over, so they get no final status before that.
+FINAL_ONLY_AFTER_END_DATE = ("Retention Rate", "Churn Reduction")
+
 
 class MembershipGoal(Document):
     def validate(self):
@@ -34,7 +37,9 @@ class MembershipGoal(Document):
         """Calculate current value and achievement percentage"""
         self.current_value = self.calculate_current_value()
 
-        if self.target_value and self.target_value > 0:
+        if self.goal_type == "Churn Reduction":
+            self.achievement_percentage = self._lower_is_better_percentage()
+        elif self.target_value and self.target_value > 0:
             self.achievement_percentage = (flt(self.current_value) / flt(self.target_value)) * 100
         else:
             self.achievement_percentage = 0
@@ -43,6 +48,13 @@ class MembershipGoal(Document):
 
         # Update status based on achievement and dates
         self.update_status()
+
+    def _lower_is_better_percentage(self) -> float:
+        """100% at or below the target; above it, the share target/current (twice the target is 50%)."""
+        current, target = flt(self.current_value), flt(self.target_value)
+        if current <= target:
+            return 100
+        return target / current * 100 if target > 0 else 0
 
     def calculate_current_value(self) -> Union[int, float]:
         """Calculate the current value based on goal type"""
@@ -249,9 +261,6 @@ class MembershipGoal(Document):
             "Member", filters={"status": "Active", "member_since": ["<", self.start_date]}
         )
 
-        if total_members == 0:
-            return 0
-
         # Members lost during period
         churned = frappe.db.count(
             "Membership Termination Request",
@@ -260,6 +269,10 @@ class MembershipGoal(Document):
                 "status": "Executed",
             },
         )
+
+        if total_members == 0:
+            # Nobody left to divide by: that is full churn if members were lost, not zero churn.
+            return 100 if churned else 0
 
         churn_rate = (churned / total_members) * 100
         return churn_rate
@@ -297,14 +310,26 @@ class MembershipGoal(Document):
             else:
                 self.status = "Missed"
         elif today >= getdate(self.start_date):
-            # Goal period is active
-            if self.achievement_percentage >= 100:
+            # Goal period is active; the end date itself still counts (the metrics include it)
+            if self.achievement_percentage >= 100 and self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
                 self.status = "Achieved"
             else:
                 self.status = "In Progress"
         else:
             # Goal hasn't started yet
             self.status = "Active"
+
+    def has_final_status(self) -> bool:
+        """Whether a churn or retention goal was closed after its end date.
+
+        Both rates count today's members, so recalculating later would keep changing a closed goal.
+        """
+        return (
+            self.goal_type in FINAL_ONLY_AFTER_END_DATE
+            and self.status in ("Achieved", "Missed")
+            and bool(self.last_updated)
+            and getdate(self.last_updated) > getdate(self.end_date)
+        )
 
 
 @frappe.whitelist()
@@ -314,14 +339,7 @@ def update_all_goals() -> str:
     """Update achievement for all active goals"""
     goals = QueryBuilder.get_all_active_records(
         "Membership Goal",
-        filters={
-            "status": ["in", ["Active", "In Progress"]],
-            # HELD (#4734): deliberately matches no goal (never submittable), so this job stays the
-            # no-op it has always been. The scoring must be settled first: zero churn scores 0% and
-            # ends Missed, churn above target scores Achieved, and a running goal (e.g. Retention
-            # Rate) becomes Achieved early and is never rechecked.
-            "docstatus": 1,
-        },
+        filters={"status": ["in", ["Active", "In Progress"]]},
     )
 
     for goal in goals:

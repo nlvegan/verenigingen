@@ -620,6 +620,8 @@ def get_goals_progress(year):
     # Update achievement for each goal
     for goal in goals:
         goal_doc = frappe.get_doc("Membership Goal", goal.name)
+        if goal_doc.has_final_status():
+            continue
         goal_doc.update_achievement()
         # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
         save_result = secure_document_operation(
