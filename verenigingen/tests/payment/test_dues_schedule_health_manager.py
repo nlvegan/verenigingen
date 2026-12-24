@@ -295,9 +295,8 @@ class TestDuesScheduleHealthManager(EnhancedTestCase):
         self.assertEqual(membership.member, member.name)
         self.assertEqual(membership.status, "Draft")
 
-        # Verify member field was updated
-        member_doc = frappe.get_doc("Member", member.name)
-        self.assertEqual(member_doc.current_membership_plan, result)
+        # A draft is not the current membership: the submit sets the field (#4828)
+        self.assertFalse(frappe.db.get_value("Member", member.name, "current_membership_plan"))
 
     def test_large_dataset_performance(self):
         """Test performance with larger datasets (simulation)"""
