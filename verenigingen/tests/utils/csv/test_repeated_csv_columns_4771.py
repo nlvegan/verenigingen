@@ -144,6 +144,14 @@ class TestParserRefusesRepeatedColumns4771(EnhancedTestCase):
                         to_bytes(rows), extension, "Type", "2, 3", accept_equal_repeats=True
                     )
 
+    def test_two_csv_cells_that_are_both_read_as_empty_agree(self):
+        """The parser reads "-", "nb" and an empty cell of a CSV file as no value."""
+        rows = [["Id", "Type", "Type"], ["1", "-", ""], ["2", " NB ", "-"], ["3", "x", "x"]]
+        parsed = self._read(_csv_bytes_4771(rows), "csv", accept_equal_repeats=True)
+        self.assertEqual([row["Type"] for row in parsed], [None, None, "x"])
+        rows.append(["4", "-", "x"])
+        self._assert_refused(_csv_bytes_4771(rows), "csv", "Type", "2, 3", accept_equal_repeats=True)
+
     def test_the_procurios_lists_hold_exactly_the_columns_that_map_row_reads(self):
         """A column that map_row reads but the list omits would be picked silently again."""
         dates = {"Datum van ondertekening", "Opzegdatum", "Ingangsdatum"}
@@ -226,6 +234,47 @@ class TestImportersRefuseRepeatedColumns4771(EnhancedTestCase):
                 doc = self._run_import_job("VIP Import", rows, extension, encoding="utf-8")
                 self._assert_import_refused(doc, "nvv_relatie_nummer", "2, 4")
                 self.assertFalse(frappe.db.exists("Volunteer", {"vip_user_id": suffix}))
+
+    # The next tests show that each importer hands its own list to the parser: a column that it does
+    # not read occurs twice with different values, and the job gets past reading the file. Member
+    # Import has no such test, because it stores every column.
+
+    def test_mijnrood_accepts_a_repeat_of_a_column_it_does_not_read(self):
+        rows = [
+            ["Voornaam", "Achternaam", "E-mailadres", "Opmerking", "Opmerking"],
+            ["Jan", "Berg", "not-an-address", "a", "b"],
+        ]
+        doc = self._run_import_job("Mijnrood CSV Import", rows, encoding="utf-8")
+        self.assertIn("Invalid email format", doc.error_log)
+
+    def test_vip_accepts_a_repeat_of_a_column_it_does_not_read(self):
+        from verenigingen.verenigingen.doctype.vip_import.vip_import import validate_import_file
+
+        suffix = frappe.generate_hash(length=8)
+        rows = [["id", "nvv_relatie_nummer", "groups", "groups"], [suffix, f"none{suffix}", "a", "b"]]
+        doc = self._run_import_job("VIP Import", rows, encoding="utf-8")
+        self.assertEqual(doc.members_not_found, 1, msg=doc.error_log)
+        result = validate_import_file(doc.name)
+        self.assertTrue(result["success"], msg=result)
+
+    def test_procurios_mandates_accept_a_repeat_of_a_column_that_is_not_read(self):
+        suffix = frappe.generate_hash(length=8)
+        header = ["Mandaatnummer", "IBAN", "Rekeninghouder", "Debiteur ID", "Datum van ondertekening"]
+        rows = [
+            [*header, "Incassant", "Incassant"],
+            [f"M{suffix}", "NL91ABNA0417164300", "J. Jansen", f"none{suffix}", "2024-01-01", "a", "b"],
+        ]
+        doc = self._run_import_job("Procurios Mandate Import", rows, csv_delimiter="Comma")
+        self.assertEqual((doc.import_status, doc.mandates_skipped), ("Completed", 1), msg=doc.error_log)
+        self.assertIn("no Member with procurios_id", doc.error_log)
+
+    def test_procurios_memberships_accept_a_repeat_of_a_column_that_is_not_read(self):
+        rows = [
+            ["Id", "Type", "Debiteur Id", "Ingangsdatum", "Herkomst", "Herkomst"],
+            ["7112", "Maandlid", "67017", "2024-01-01", "a", "b"],
+        ]
+        doc = self._run_import_job("Procurios Membership Import", rows, csv_delimiter="Comma")
+        self.assertIn("Complete the membership-type mapping", doc.error_log)
 
     def test_member_import(self):
         last_name = f"Dubbel{frappe.generate_hash(length=6)}"

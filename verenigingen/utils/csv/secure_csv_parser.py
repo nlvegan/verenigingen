@@ -490,6 +490,8 @@ class SecureCSVParser:
         # DictReader keeps only the last of two equal columns, so look at the raw rows.
         csvfile.seek(0)
         header, *raw_rows = csv.reader(csvfile, dialect=reader.reader.dialect) if data else [[]]
+        # "-" and "nb" are read as empty below, so they agree with an empty cell.
+        raw_rows = [["" if c.strip().lower() in ("-", "nb") else c for c in row] for row in raw_rows]
         self._refuse_repeated_columns(header, raw_rows)
 
         # Filter out completely empty rows and clean data
