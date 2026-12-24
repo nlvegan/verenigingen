@@ -1,0 +1,1 @@
+verenigingen.patches.v2_2.rescore_closed_churn_goals_4734
