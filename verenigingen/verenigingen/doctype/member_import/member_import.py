@@ -393,13 +393,26 @@ def process_import_background(import_doc_name: str, test_mode=False):
             doc._finalize_import_results(created, updated, skipped + refused, messages + error_log, *members)
             doc.db_set({"total_rows": total, "rows_processed": total}, commit=True)
 
+        # An import that aborts in its first batch may not keep the counts of an earlier run
+        doc.db_set({"rows_processed": 0, "members_created": 0, "members_skipped": 0})
         with bulk_member_operations(import_doc_name):
-            processor.process_import(
+            outcome = processor.process_import(
                 data_rows=mapped_data,
                 process_row_callback=doc._process_single_member,
                 finalize_callback=finalize,
                 batch_size=50,
                 batch_commit=True,
+            )
+        if not outcome["success"]:  # it aborted, so finalize was not called
+            doc.reload()
+            doc.db_set(
+                {
+                    "total_rows": total,
+                    "rows_processed": doc.rows_processed + refused,
+                    "members_skipped": doc.members_skipped + refused,
+                    "error_log": format_truncated_error_log([doc.error_log or "", *messages]),
+                },
+                commit=True,
             )
 
     except Exception as e:

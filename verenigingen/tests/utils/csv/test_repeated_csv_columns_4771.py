@@ -13,11 +13,13 @@ because a file may have both columns with only one of them filled.
 
 import csv
 import io
+from unittest.mock import Mock, patch
 
 import frappe
 import openpyxl
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.non_resumable_errors import deadlock
 from verenigingen.utils.csv.csv_data_validator import CSVDataValidator
 from verenigingen.utils.csv.procurios_data_validator import ProcuriosDataValidator
 from verenigingen.utils.csv.procurios_mandate_validator import READ_COLUMNS as MANDATE_COLUMNS
@@ -252,6 +254,7 @@ class TestTwoNamesForOneField4798(EnhancedTestCase):
         phones = ("Telefoon", "Telefoonnr.")
         for columns, one, other in (
             (phones, "0031699999999", "0612345678"),
+            (phones, "+31(0)699999999", "0612345678"),
             (phones, "+49301234567", "0301234567"),
             (phones, "+31101234567", "0101234568"),
             (("Tussenvoegsel", "middle_name"), "van der", "van den"),
@@ -286,6 +289,8 @@ class TestTwoNamesForOneField4798(EnhancedTestCase):
             "Triodos / 0123456789",
             "0123456789 INGBNL2A",
             "P 12345",
+            "64300",  # 5 or 6 digits at the end of the account number are too few to name it
+            "164300",
         ):
             for outcome in self._member_import(self.IBAN_COLUMNS, (other, self.IBAN)):
                 self._assert_row_refused(outcome, self.IBAN_COLUMNS)
@@ -326,6 +331,7 @@ class TestTwoNamesForOneField4798(EnhancedTestCase):
                     "37040044/0532013000",
                     "37040044 0532013000",
                     "0532013000 DEUTDE33",
+                    "COBADEFF370 0532013000",  # the BIC ends in digits
                 ),
                 ("0532013001", "0532013001 BLZ 37040044", "37040044/0532013001"),
             ),
@@ -613,6 +619,30 @@ class TestImportersRefuseRepeatedColumns4771(EnhancedTestCase):
         self.assertEqual((doc.import_status, *counts), ("Completed", 105, 105, 5, 100))
         self.assertTrue(doc.error_log.startswith("100 of the 105 rows were refused."), msg=doc.error_log)
         self.assertIn("... and 51 more errors", doc.error_log)
+
+    def test_member_import_counts_and_names_the_refused_rows_when_it_aborts_4798(self):
+        """The processor sees only the accepted rows: it left total 57 and skipped 0."""
+        from verenigingen.verenigingen.doctype.member_import import member_import
+
+        name = f"x{frappe.generate_hash(length=7)}"
+        iban, other = "NL91ABNA0417164300", "NL02ABNA0123456789"
+        rows = [
+            ["", f"R{name}{i}", f"Jan{i}", f"Jan{i} {name}", other if i < 3 else iban, iban]
+            for i in range(60)
+        ]
+        url = _create_import_file_4771(_csv_bytes_4771([self.MEMBER_HEADER, *rows]), "csv")
+        doc = frappe.get_doc({"doctype": "Member Import", "csv_file": url, "csv_delimiter": "Comma"}).insert()
+        # Counts are written per batch of 50. The second run aborts before that and may not keep the first's.
+        for handled, expected in ((52, (60, 53, 50, 3)), (0, (60, 3, 0, 3))):
+            stamp = Mock(side_effect=[None] * handled + [deadlock()])
+            with self.subTest(handled), patch.object(member_import, "mark_member_imported", stamp):
+                member_import.process_import_background(doc.name)
+                doc.reload()
+                counts = (doc.total_rows, doc.rows_processed, doc.members_created, doc.members_skipped)
+                self.assertEqual((doc.import_status, *counts), ("Failed", *expected), msg=doc.error_log)
+                self.assertTrue(doc.error_log.startswith("Import failed: Deadlock found"))
+                self.assertEqual(doc.error_log.count("3 of the 60 rows were refused."), 1)
+                self.assertIn("Row 4: ", doc.error_log)
 
     def test_member_import_test_mode_looks_at_the_first_25_rows_of_the_file_4798(self):
         name = f"x{frappe.generate_hash(length=7)}"
