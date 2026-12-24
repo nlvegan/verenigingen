@@ -107,10 +107,12 @@ class MemberImportService(StatelessService):
         "opgezegd": ("Quit", False),
         "terminated": ("Quit", False),
         "uitgeschreven": ("Quit", False),
+        "quit": ("Quit", False),  # convert_membership_type() makes this of the Dutch texts (#4827)
         "geroyeerd": ("Banned", False),
         "expelled": ("Banned", False),
         "dubbel": ("Rejected", False),
         "geschorst": ("Suspended", False),
+        "suspended": ("Suspended", False),
     }
 
     TERMINATED_TYPES = frozenset(
@@ -118,9 +120,11 @@ class MemberImportService(StatelessService):
             "opgezegd",
             "terminated",
             "uitgeschreven",
+            "quit",
             "geroyeerd",
             "expelled",
             "geschorst",
+            "suspended",
             "overleden",
             "deceased",
         ]
@@ -710,9 +714,11 @@ class MemberImportService(StatelessService):
             "opgezegd": "Resigned",
             "terminated": "Quit",
             "uitgeschreven": "Unregistered",
+            "quit": "Quit",
             "geroyeerd": "Expelled",
             "expelled": "Expelled",
             "geschorst": "Suspended",
+            "suspended": "Suspended",
             "overleden": "Deceased",
             "deceased": "Deceased",
         }

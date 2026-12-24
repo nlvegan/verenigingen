@@ -267,6 +267,22 @@ def get_termination_type_map() -> dict:
     return dict(_DEFAULT_STATUS_ID_TO_TERMINATION_TYPE)
 
 
+def get_status_id_for_membership_type(text: str) -> int | None:
+    """MijnRood status ID of a membership type text in an export file, or None if the table lacks it.
+
+    Compared after convert_membership_type(), which the file reader has already applied to ``text``.
+    """
+    from verenigingen.utils.csv.data_transformers import convert_membership_type
+
+    def meaning(value) -> str:
+        return convert_membership_type(str(value or "")).lower().strip()
+
+    for status_id, type_string in get_status_id_map().items():
+        if text and meaning(type_string) == meaning(text):
+            return status_id
+    return None
+
+
 def get_verenigingen_membership_type_for_status_id(status_id: int) -> str | None:
     """Get the explicit Verenigingen Membership Type for a MijnRood status ID.
 

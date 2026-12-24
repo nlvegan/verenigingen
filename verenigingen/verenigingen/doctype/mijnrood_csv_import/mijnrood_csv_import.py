@@ -14,6 +14,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, cstr, flt, getdate, today
 
+from verenigingen.services.approval import TerminationApprovalService
 from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
 from verenigingen.services.member.member_lookup_service import get_member_lookup_service
 from verenigingen.utils.account_creation_manager import queue_bulk_account_creation_for_members
@@ -44,7 +45,11 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 
 try:
     import pandas as pd
@@ -533,6 +538,11 @@ class MijnroodCSVImport(Document):
             self.error_log = truncate_error_log_for_display(
                 error_log, max_lines=50, full_log_filename=filename
             )
+
+        report_summary, report_details = self._staff_report_texts()
+        if report_details:
+            self.import_summary += report_summary
+            self.error_log = f"{self.error_log}\n\n{report_details}" if self.error_log else report_details
 
         # Update account creation tracking from Bulk Operation Tracker
         if self.create_user_accounts and processed_members:
@@ -1265,28 +1275,20 @@ class MijnroodCSVImport(Document):
                 )
 
         # Termination record - delegate to existing method for now
-        membership_type = (row_data.get("membership_type") or "").lower()
-        if membership_type in [
-            "opgezegd",
-            "terminated",
-            "uitgeschreven",
-            "geroyeerd",
-            "expelled",
-            "geschorst",
-            "overleden",
-            "deceased",
-        ]:
+        membership_type = (row_data.get("membership_type") or "").lower().strip()
+        termination_type = self._get_termination_type(membership_type, row_data)
+        if termination_type:
             try:
-                termination_data = {
-                    "membership_type": membership_type,
-                    "member_since": row_data.get("member_since"),
-                    "termination_reason": self._get_termination_reason(membership_type),
-                }
-                self._create_termination_record(member_doc, termination_data)
+                problem = self._create_termination_record(
+                    member_doc, termination_type, self._get_termination_reason(membership_type)
+                )
+                if problem:
+                    self._report_to_staff(self.TERMINATION_PROBLEM, row_data, problem)
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
                 failed_operations.append("termination")
+                self._report_to_staff(self.TERMINATION_PROBLEM, row_data, f"not created: {str(e)[:200]}")
                 frappe.log_error(
                     f"Termination record failed for {member_name}: {e}",
                     "CSV Import - Termination Error",
@@ -1370,19 +1372,84 @@ class MijnroodCSVImport(Document):
         )
         return not existing
 
+    def _get_termination_type(self, membership_type: str, row_data: Dict) -> Optional[str]:
+        """Termination type by the status table of the MijnRood sync, or None if the member has not left."""
+        from verenigingen.mijnrood_sync.field_mapping import (
+            get_status_id_for_membership_type,
+            get_terminated_status_ids,
+            get_termination_type_map,
+        )
+        from verenigingen.services.csv_import.member_import_service import MemberImportService
+
+        if not membership_type:
+            return None
+
+        status_id = get_status_id_for_membership_type(membership_type)
+        if status_id is not None:
+            left = status_id in get_terminated_status_ids()
+        else:
+            left = membership_type in MemberImportService.TERMINATED_TYPES
+
+        text = row_data["membership_type"]
+        if membership_type not in MemberImportService.STATUS_MAP and (
+            left or (status_id is None and not frappe.db.exists("Membership Type", text))
+        ):
+            self._report_to_staff(
+                self.TYPE_PROBLEM, row_data, f"'{text}' is not known, imported as an active member"
+            )
+        elif left and status_id is None:
+            self._report_to_staff(
+                self.TYPE_PROBLEM,
+                row_data,
+                f"'{text}' is not in the status table of MijnRood Sync Settings, termination type Administrative",
+            )
+
+        # The sync uses Administrative for a status without a type too
+        return get_termination_type_map().get(status_id, "Administrative") if left else None
+
     def _get_termination_reason(self, membership_type: str) -> str:
         """Get human-readable termination reason from membership type."""
         reason_mapping = {
             "uitgeschreven": "Voluntarily left membership",
             "opgezegd": "Membership cancelled/terminated voluntarily",
+            "quit": "Membership cancelled/terminated voluntarily",
             "terminated": "Membership terminated",
             "geroyeerd": "Expelled from organization for cause",
             "expelled": "Expelled from organization",
             "geschorst": "Membership suspended",
+            "suspended": "Membership suspended",
             "overleden": "Member deceased",
             "deceased": "Member deceased",
         }
         return reason_mapping.get(membership_type, f"Terminated ({membership_type})")
+
+    # What the import could not do for a member that it did import. {0} is the number of members.
+    TERMINATION_PROBLEM = "{0} member(s) without the right termination request"
+    TYPE_PROBLEM = "{0} Lidmaatschapstype to check"
+
+    def _report_to_staff(self, problem: str, row_data: Dict, text: str) -> None:
+        """Remember a problem of one member for the result of the import."""
+        number = row_data.get("member_id")
+        member = f"Lidnr {number}" if number else f"Row {row_data.get('row_number', '?')}"
+        if not hasattr(self, "_staff_report"):
+            self._staff_report = {}
+        self._staff_report.setdefault(problem, []).append((member, text))
+
+    def _staff_report_texts(self) -> Tuple[str, str]:
+        """The reported problems, as text for the import summary and for the error log.
+
+        The summary names members too: the form hides the error log when no user accounts are created.
+        """
+        summary, details = "", []
+        for problem, entries in getattr(self, "_staff_report", {}).items():
+            title = problem.format(len(entries))
+            names = [member for member, _text in entries]
+            more = f" and {len(names) - 20} more (see Error Log)" if len(names) > 20 else ""
+            summary += f". {title}: {', '.join(names[:20])}{more}"
+            details.append(
+                "\n".join([f"=== {title} ===", *(f"{member}: {text}" for member, text in entries)])
+            )
+        return summary, "\n\n".join(details)
 
     def _append_to_error_log(self, message: str, max_size: int = 50000):
         """Append message to error_log field with size management.
@@ -1479,46 +1546,76 @@ class MijnroodCSVImport(Document):
             )
             self.bulk_operation_tracker = tracker_name
 
-    def _create_termination_record(self, member_doc: Document, termination_data: dict):
-        """Create a membership termination record for historical accuracy."""
+    def _create_termination_record(
+        self, member_doc: Document, termination_type: str, reason: str
+    ) -> Optional[str]:
+        """Create an approved termination request for a member who has left, unless there is one.
+
+        The import has already given the member the final status, so that status says nothing about whether
+        there is a request (#4827). Returns what is wrong with the existing request, if anything.
+        """
+        existing = self._find_termination_request(member_doc)
+        if existing:
+            if self._termination_kind(existing.termination_type) == self._termination_kind(termination_type):
+                return None
+            return f"{existing.name} says {existing.termination_type}, the file says {termination_type}"
+
+        termination_doc = frappe.new_doc("Membership Termination Request")
+        termination_doc.member = member_doc.name
+        termination_doc.termination_type = termination_type
+        termination_doc.termination_reason = f"{reason} (imported from CSV: {self.name})"
+        # The file has no date on which the member left
+        termination_doc.request_date = today()
+        termination_doc.termination_date = today()
+        if termination_type in ("Voluntary", "Deceased"):
+            termination_doc.member_request_date = today()
+        mark_doc_in_status_flow(termination_doc, "termination_approval")
+        termination_doc.status = "Approved"  # Historical data is pre-approved
+        # As in the sync: the member has left in MijnRood, whatever is still open here
+        termination_doc.flags.skip_termination_validation = True
+
+        savepoint = safe_savepoint_name("csv_termination", member_doc.name)
+        frappe.db.savepoint(savepoint)
         try:
-            # Check if Member Termination Request DocType exists
-            if not frappe.db.exists("DocType", "Membership Termination Request"):
-                frappe.logger().info(
-                    "Membership Termination Request DocType not found, skipping termination record creation"
-                )
-                return
-
-            # Skip if member is already in a terminal state (Terminated, Banned)
-            if member_doc.status in ["Quit", "Banned"]:
-                frappe.logger().info(
-                    f"Member {member_doc.name} already has status {member_doc.status}, skipping termination request"
-                )
-                return
-
-            termination_doc = frappe.new_doc("Membership Termination Request")
-            termination_doc.member = member_doc.name
-            termination_doc.termination_reason = termination_data["termination_reason"]
-            # For imported terminated members, use today as both request and termination date
-            # since these are historical records
-            termination_doc.request_date = today()
-            termination_doc.termination_date = today()
-            termination_doc.notes = (
-                f"Imported from CSV - Original type: {termination_data['membership_type']}"
-            )
-            mark_doc_in_status_flow(termination_doc, "termination_approval")
-            termination_doc.status = "Approved"  # Historical data is pre-approved
-
-            # Set flags to bypass workflow for historical data
-            termination_doc._csv_import = True
-
-            # Insert termination record with proper permissions
             termination_doc.insert()
-            frappe.logger().info("Created termination record for member %s", member_doc.name)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            rollback_to_savepoint(savepoint)
+            raise
+        frappe.logger().info("Created termination record for member %s", member_doc.name)
+        return None
 
-        except Exception as e:
-            frappe.logger().error("Failed to create termination record for %s: %s", member_doc.name, str(e))
-            # Don't fail the entire import for termination record issues
+    @staticmethod
+    def _find_termination_request(member_doc: Document) -> Optional[Dict]:
+        """The request that is open, or that ended the present membership of this member."""
+        for request in frappe.get_all(
+            "Membership Termination Request",
+            filters={
+                "member": member_doc.name,
+                "status": ["in", ["Draft", "Pending", "Approved", "Executed"]],
+            },
+            fields=["name", "termination_type", "status", "termination_date", "execution_date"],
+            order_by="creation desc",
+        ):
+            ended = request.termination_date or request.execution_date
+            # Same rule as update_termination_status_display(): the member has joined again since
+            rejoined = (
+                request.status == "Executed"
+                and ended
+                and member_doc.member_since
+                and getdate(ended) <= getdate(member_doc.member_since)
+            )
+            if not rejoined:
+                return request
+        return None
+
+    @staticmethod
+    def _termination_kind(termination_type: str) -> str:
+        """Types that describe the same kind of leaving, whatever staff or the status table call it."""
+        if termination_type in TerminationApprovalService.DISCIPLINARY_TERMINATION_TYPES:
+            return "disciplinary"
+        return "deceased" if termination_type == "Deceased" else "other"
 
     def _create_volunteer_for_member(self, member_doc: Document):
         """Mark member for volunteer creation during batch processing.
@@ -1987,6 +2084,18 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
             batch_size=50,  # Process 50 members per batch
             batch_commit=True,  # Commit after each batch
         )
+
+        if not result["success"]:  # it aborted, so finalize was not called
+            _, report_details = import_doc._staff_report_texts()
+            if report_details:
+                error_log = frappe.db.get_value("Mijnrood CSV Import", import_doc_name, "error_log")
+                frappe.db.set_value(
+                    "Mijnrood CSV Import",
+                    import_doc_name,
+                    "error_log",
+                    f"{error_log or ''}\n\n{report_details}",
+                )
+                frappe.db.commit()
 
         frappe.logger().info(f"Background import completed for {import_doc_name}: {result}")
 

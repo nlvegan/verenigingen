@@ -684,14 +684,7 @@ class TestMijnroodRelatedRecords(_BaseMijnroodPipelineTest):
         doc = self._make_import_doc(
             [{"Voornaam": "Term", "Achternaam": "Member", "E-mailadres": _unique_email()}]
         )
-        doc._create_termination_record(
-            member,
-            {
-                "membership_type": "opgezegd",
-                "member_since": None,
-                "termination_reason": "Membership cancelled/terminated voluntarily",
-            },
-        )
+        doc._create_termination_record(member, "Voluntary", "Membership cancelled/terminated voluntarily")
         self._track_terminations_for(member.name)
         created = frappe.get_all(
             "Membership Termination Request",
@@ -700,11 +693,10 @@ class TestMijnroodRelatedRecords(_BaseMijnroodPipelineTest):
         )
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0]["status"], "Approved")
-        self.assertEqual(created[0]["termination_reason"], "Membership cancelled/terminated voluntarily")
+        self.assertIn("Membership cancelled/terminated voluntarily", created[0]["termination_reason"])
 
-    def test_create_termination_record_skips_terminal_status(self):
-        """A member already in a terminal state (Quit/Banned) gets no termination
-        request (early return)."""
+    def test_create_termination_record_does_not_look_at_the_member_status(self):
+        """The import sets Banned just before this step, so that status proves no request (#4827)."""
         member = self._make_active_member()
         member.status = "Banned"
         member.flags.ignore_permissions = True
@@ -712,15 +704,12 @@ class TestMijnroodRelatedRecords(_BaseMijnroodPipelineTest):
         doc = self._make_import_doc(
             [{"Voornaam": "Skip", "Achternaam": "Term", "E-mailadres": _unique_email()}]
         )
-        doc._create_termination_record(
-            member,
-            {
-                "membership_type": "geroyeerd",
-                "member_since": None,
-                "termination_reason": "Expelled from organization for cause",
-            },
-        )
-        self.assertFalse(frappe.db.exists("Membership Termination Request", {"member": member.name}))
+        for _attempt in range(2):
+            doc._create_termination_record(
+                member, "Disciplinary Action", "Expelled from organization for cause"
+            )
+        self._track_terminations_for(member.name)
+        self.assertEqual(frappe.db.count("Membership Termination Request", {"member": member.name}), 1)
 
     def test_related_records_termination_branch_for_opgezegd(self):
         """_create_related_records_via_services drives the termination branch when
