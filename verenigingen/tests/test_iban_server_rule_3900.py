@@ -16,6 +16,7 @@ from verenigingen.utils.validation.iban_validator import (
     derive_bic_from_iban,
     format_iban,
     get_bank_from_iban,
+    sepa_country_refusal,
     validate_iban,
     validate_sepa_iban,
 )
@@ -30,6 +31,10 @@ EE_IBAN = _valid_iban_3900("EE", "2200221020145685")  # Estonia: SEPA, outside t
 LV_IBAN = _valid_iban_3900("LV", "BANK0000435195001")
 US_IBAN = _valid_iban_3900("US", "0123456789012345678")  # not SEPA, passes the length fallback + mod-97
 BR_IBAN = _valid_iban_3900("BR", "00360305000010009795493C1")
+PINNED_SEPA_COUNTRIES_3900 = (
+    "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE "
+    "IS LI NO CH GB MC SM VA AD AL ME MD MK RS GI"
+)
 NBSP = "\u00a0"
 
 
@@ -118,7 +123,8 @@ class TestSepaCountryRule(IntegrationTestCase):
 
         self.assertLessEqual(set(IBAN_SPECS), SEPA_IBAN_COUNTRIES)
         self.assertEqual(len({"NL", "EE", "LV", "LT", "SI", "HR", "RS"} - SEPA_IBAN_COUNTRIES), 0)
-        self.assertEqual(len(SEPA_IBAN_COUNTRIES - {"GI"}), 41)  # the EPC list counts GI under GB
+        # the membership, so swapping one country goes red
+        self.assertEqual(SEPA_IBAN_COUNTRIES, frozenset(PINNED_SEPA_COUNTRIES_3900.split()))
         self.assertFalse({"US", "BR", "SA", "AE", "TR"} & SEPA_IBAN_COUNTRIES)
 
     def test_application_form_server_check_follows_the_rule(self):
@@ -168,3 +174,13 @@ class TestSepaCountryRule(IntegrationTestCase):
             unsaved_member(US_IBAN, "SEPA Direct Debit").validate_bank_details()
         unsaved_member(US_IBAN, "Bank Transfer").validate_bank_details()  # control: not a direct debit
         unsaved_member(EE_IBAN, "SEPA Direct Debit").validate_bank_details()  # control: SEPA country
+
+    def test_the_country_is_read_from_the_normalised_iban(self):
+        """Lower-case and leading whitespace must not change the country: a check on the raw
+        string would read " ee" / "us" and get both wrong."""
+        sepa = " " + EE_IBAN.lower()
+        non_sepa = " " + US_IBAN.lower()
+        self.assertTrue(validate_sepa_iban(sepa)["valid"])
+        self.assertIsNone(sepa_country_refusal(sepa))
+        self.assertFalse(validate_sepa_iban(non_sepa)["valid"])
+        self.assertIsNotNone(sepa_country_refusal(non_sepa))

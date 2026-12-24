@@ -104,11 +104,10 @@ def validate_iban(iban: str) -> dict:
     return {"valid": True, "message": _("Valid IBAN")}
 
 
-# IBAN country codes of the 41 SEPA scheme countries of the European Payments Council list
+# IBAN country codes of the SEPA scheme countries of the European Payments Council list
 # "EPC409-09 EPC List of SEPA Scheme Countries", v8.0 (24 December 2025). Keys are IBAN
 # prefixes: the overseas parts of FR, PT and ES share their country's prefix, and Guernsey,
-# Jersey and the Isle of Man share GB; GI (Gibraltar) is listed under the United Kingdom but
-# carries its own IBAN prefix.
+# Jersey and the Isle of Man share GB. GI (Gibraltar) is a territory with its own IBAN prefix.
 SEPA_IBAN_COUNTRIES = frozenset(
     # EU member states (27)
     "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split()
@@ -116,7 +115,7 @@ SEPA_IBAN_COUNTRIES = frozenset(
     + "IS LI NO".split()
     # Other scheme countries (11)
     + "CH GB MC SM VA AD AL ME MD MK RS".split()
-    # UK territory with its own IBAN prefix
+    # Gibraltar, own IBAN prefix
     + ["GI"]
 )
 

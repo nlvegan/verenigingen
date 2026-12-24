@@ -113,6 +113,21 @@ class TestMemberDirectDebitRule3900(EnhancedTestCase):
                 member.notes = f"touched {spaced}"
                 member.save()
 
+    def test_unrelated_edit_of_a_member_on_direct_debit_with_a_stored_non_sepa_iban_saves(self):
+        member = self._stored_member_3900(US_IBAN, "SEPA Direct Debit")
+        member.contact_number = "0612345678"
+        member.save()
+
+    def test_a_member_on_direct_debit_with_a_stored_non_sepa_iban_can_switch_to_bank_transfer(self):
+        other = frappe.db.get_value("Mode of Payment", {"name": ["!=", "SEPA Direct Debit"]}, "name")
+        if not other:
+            mode = frappe.get_doc({"doctype": "Mode of Payment", "mode_of_payment": "Bank Transfer"}).insert()
+            self.track_doc("Mode of Payment", mode.name)
+            other = mode.name
+        member = self._stored_member_3900(US_IBAN, "SEPA Direct Debit")
+        member.payment_method = other
+        member.save()
+
     def test_changing_the_iban_to_another_non_sepa_one_on_direct_debit_is_refused(self):
         member = self._stored_member_3900(US_IBAN, "SEPA Direct Debit")
         member.iban = BR_IBAN
