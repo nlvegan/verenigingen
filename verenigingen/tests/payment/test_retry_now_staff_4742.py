@@ -38,15 +38,21 @@ ALREADY_ALLOWED = {
 
 
 class TestStaffRetryNow4742(RetryNowBase):
-    def _user_4742(self, profile=None, roles=()):
+    def _user_4742(self, *profiles, roles=()):
         email = f"p4742-{frappe.generate_hash(length=8)}@example.com"
         self.create_test_user(email, roles=list(roles))
-        if profile:
-            grant_matching_role_profiles(email, profile)
-            self.assertEqual(
-                get_security_framework().auth_engine.get_user_role_profiles(email), [profile], "setup"
-            )
+        if profiles:
+            grant_matching_role_profiles(email, profiles)
+            held = get_security_framework().auth_engine.get_user_role_profiles(email)
+            self.assertEqual(set(held), set(profiles), "setup")
         return email
+
+    def _custom_staff_role_profile_4742(self):
+        """A profile an administrator made: it holds the Staff role, but it is not the Staff profile."""
+        profile = frappe.new_doc("Role Profile")
+        profile.role_profile = f"{STAFF} Helpers {frappe.generate_hash(length=8)}"
+        profile.append("roles", {"role": Roles.VERENIGINGEN_STAFF})
+        return profile.insert().name
 
     @staticmethod
     def _request_4742(method="POST"):
@@ -92,6 +98,15 @@ class TestStaffRetryNow4742(RetryNowBase):
         # A bare role never clears HIGH or CRITICAL; the exception keeps to that.
         callers["bare Staff role"] = self._user_4742(roles=[Roles.VERENIGINGEN_STAFF])
         callers["bare System Manager"] = self._user_4742(roles=[Roles.SYSTEM_MANAGER])
+        # These two may write the record, so only the admission itself can refuse them.
+        custom = self._custom_staff_role_profile_4742()
+        callers["custom profile"] = self._user_4742(custom)
+        callers["Chapter Board and custom profile"] = self._user_4742(
+            "Verenigingen Chapter Board Member", custom
+        )
+        for who in ("custom profile", "Chapter Board and custom profile"):
+            with self.as_user(callers[who]):
+                self.assertTrue(frappe.has_permission("SEPA Payment Retry", "write", doc=rec.name), "setup")
 
         admitted = set()
         for who, user in callers.items():
@@ -218,7 +233,7 @@ class TestStaffRetryNow4742(RetryNowBase):
         self.assertEqual(outside, [])
         ((batch_name, docstatus),) = self._batches_4659().items()
         self.assertIs(result["success"], True, result)
-        self.assertEqual((result["data"], docstatus), ({"batch": batch_name}, 1))
+        self.assertEqual((result["data"], docstatus), ({"batch": batch_name, "sepa_file_generated": False}, 1))
         rec.reload()
         self.assertEqual((rec.status, rec.modified_by), ("Retried", staff))
 
@@ -226,7 +241,8 @@ class TestStaffRetryNow4742(RetryNowBase):
         batch = frappe.get_doc("Direct Debit Batch", batch_name)
         self.assertEqual((batch.owner, batch.sepa_file_generated), (staff, 0))
         self.assertIn("SEPA file was not generated", batch.batch_log)
-        self.assertIn("The SEPA file was not generated", result["meta"]["message"])
+        self.assertIn("SEPA file was not generated", result["meta"]["message"])
+        self.assertNotIn("Treasurer", result["meta"]["message"], "other profiles may generate it too")
 
         (audit,) = self._audit_rows_4742(staff)
         self.assertEqual(audit.get("admitted_via"), "alternative_admission")
@@ -234,10 +250,16 @@ class TestStaffRetryNow4742(RetryNowBase):
 
     def test_control_treasurer_retry_generates_the_file(self):
         rec = self._due_record_4659()
-        result, error = self._dispatch_4742(self._user_4742(TREASURER), rec.name)
+        treasurer = self._user_4742(TREASURER)
+        try:
+            result, error = self._dispatch_4742(treasurer, rec.name)
+        finally:
+            # Written with raw SQL, so the harness does not see it; tearDown commits this delete.
+            frappe.db.delete("SEPA Batch Upload Log", {"uploaded_by": treasurer})
         self.assertIsNone(error)
         ((batch_name, docstatus),) = self._batches_4659().items()
         self.assertEqual(
             (docstatus, frappe.db.get_value("Direct Debit Batch", batch_name, "sepa_file_generated")), (1, 1)
         )
+        self.assertEqual(result["data"], {"batch": batch_name, "sepa_file_generated": True})
         self.assertNotIn("not generated", result["meta"]["message"])

@@ -241,10 +241,17 @@ const RETRY_OUTCOME_COLOURS = {
 
 function show_retry_outcome(result, body) {
 	if (result?.success) {
-		frappe.show_alert({
-			message: frappe.utils.escape_html(getSuccessMessage(result, __('Payment retried'))),
-			indicator: 'green'
-		});
+		const text = frappe.utils.escape_html(getSuccessMessage(result, __('Payment retried')));
+		if (result.data?.sepa_file_generated) {
+			frappe.show_alert({ message: text, indicator: 'green' });
+		} else {
+			// Nothing else tells anyone that this batch still needs its file (#4742).
+			frappe.msgprint({
+				title: __('Payment retried, but not collected yet'),
+				message: text,
+				indicator: 'orange'
+			});
+		}
 		return;
 	}
 

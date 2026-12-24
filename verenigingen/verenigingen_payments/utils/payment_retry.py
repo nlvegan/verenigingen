@@ -691,10 +691,14 @@ def execute_payment_retry(retry_record=None):
 
     # Outside the `try`: once the batch is submitted, a failure to report it must not mark it Error.
     message = _("Payment retried: Direct Debit Batch {0} was created and submitted.").format(batch.name)
-    if not batch.sepa_file_generated:
+    has_file = bool(batch.sepa_file_generated)
+    if not has_file:
         # DirectDebitBatch.on_submit leaves the file to a CRITICAL profile when Staff submits (#1224).
-        message += " " + _("The SEPA file was not generated: a Treasurer must still do that in the batch.")
-    return OperationResult.ok({"batch": batch.name}, message=message)
+        message += " " + _(
+            "The SEPA file was not generated, so nothing is collected yet. "
+            "Ask someone who may generate SEPA files to do that in the batch."
+        )
+    return OperationResult.ok({"batch": batch.name, "sepa_file_generated": has_file}, message=message)
 
 
 def execute_scheduled_payment_retries():

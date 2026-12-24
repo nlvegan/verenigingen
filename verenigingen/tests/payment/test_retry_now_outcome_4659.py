@@ -94,7 +94,8 @@ class TestRetryNowOutcome4659(RetryNowBase):
         ((batch, docstatus),) = self._batches_4659().items()
         self.assertEqual((rec.status, docstatus), ("Retried", 1))
         self.assertIs(result["success"], True)
-        self.assertEqual(result["data"], {"batch": batch})
+        # The stub writes no file, and the form must be told so (#4742).
+        self.assertEqual(result["data"], {"batch": batch, "sepa_file_generated": False})
         self.assertIn(batch, result["meta"]["message"])
 
         # A second click changes nothing and says so.

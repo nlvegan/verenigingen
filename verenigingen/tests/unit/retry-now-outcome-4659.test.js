@@ -80,7 +80,7 @@ function pressRetryNow(response) {
 describe('Retry Now (#4659)', () => {
 	test('a retry that was really made is the only green outcome', () => {
 		const { alerts, messages, frm } = pressRetryNow(
-			ok({ success: true, data: { batch: 'DD-1' }, meta: { message: RETRIED } })
+			ok({ success: true, data: { batch: 'DD-1', sepa_file_generated: true }, meta: { message: RETRIED } })
 		);
 		expect(alerts).toEqual([{ message: RETRIED, indicator: 'green' }]);
 		expect(messages).toEqual([]);
@@ -89,11 +89,34 @@ describe('Retry Now (#4659)', () => {
 
 	test('the batch name in the green message is shown as text, not as markup', () => {
 		const { alerts } = pressRetryNow(
-			ok({ success: true, meta: { message: 'Direct Debit Batch <img src=x> was submitted.' } })
+			ok({
+				success: true,
+				data: { sepa_file_generated: true },
+				meta: { message: 'Direct Debit Batch <img src=x> was submitted.' }
+			})
 		);
 		expect(alerts).toEqual([
 			{ message: 'Direct Debit Batch &lt;img src=x&gt; was submitted.', indicator: 'green' }
 		]);
+	});
+
+	// The invoice is then stuck in a submitted batch that collects nothing: a toast is not enough (#4742).
+	test.each([
+		['says the file is missing', { batch: 'DD-1', sepa_file_generated: false }],
+		['does not say whether there is a file', { batch: 'DD-1' }]
+	])('a retry stays on screen in orange when the server %s', (_label, data) => {
+		const { alerts, messages, frm } = pressRetryNow(
+			ok({ success: true, data, meta: { message: 'Batch <b>DD-1</b> has no SEPA file.' } })
+		);
+		expect(alerts).toEqual([]);
+		expect(messages).toEqual([
+			{
+				title: 'Payment retried, but not collected yet',
+				message: 'Batch &lt;b&gt;DD-1&lt;/b&gt; has no SEPA file.',
+				indicator: 'orange'
+			}
+		]);
+		expect(frm.reload_doc).toHaveBeenCalledTimes(1);
 	});
 
 	test.each([
