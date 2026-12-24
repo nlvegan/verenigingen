@@ -36,9 +36,11 @@ there.
 
 import sys
 import unittest
+from unittest import mock
 
 import frappe
 from cryptography.fernet import Fernet
+from frappe.database.database import Database
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils.password import encrypt, get_decrypted_password, set_encrypted_password
 
@@ -287,6 +289,46 @@ class TestSingletonBackupRestoresAStateSaveWouldReject(unittest.TestCase):
                 sys.modules[factory] = loaded
 
         self.assertTrue(_auth_ciphertext_4679() is None, "restore() imported the factory and stopped half way")
+
+    def test_a_failed_second_backup_does_not_reuse_the_first_ones_empty_fields(self):
+        """One object, two backups: a stale "was empty" entry made restore() delete a stored password."""
+        self._clear_secret_4679()
+        backup = CommittingSingletonBackup(DT)
+        backup.backup()
+        self._set_state(None, secret="stored-later-4679")
+
+        real_sql_list = Database.sql_list
+        failed = []
+
+        def fail_on_auth(db, query, *args, **kwargs):
+            if "__Auth" in str(query):
+                failed.append(1)
+                raise RuntimeError("planted")
+            return real_sql_list(db, query, *args, **kwargs)
+
+        with mock.patch.object(Database, "sql_list", fail_on_auth):
+            backup.backup()
+        self.assertTrue(failed, "staging: the second backup never reached the __Auth query")
+
+        backup.restore()
+
+        self.assertTrue(_auth_ciphertext_4679() is not None, "restore() deleted a password that was stored")
+
+    def test_a_failing_child_table_restore_does_not_keep_the_secret(self):
+        """The rollback stands in for the class cleanup: the cleared secret must already be committed."""
+        self._clear_secret_4679()
+        backup = CommittingSingletonBackup(DT)
+        backup.backup()
+        self._set_state(None, secret=LEAKED_SECRET)
+
+        with mock.patch.object(
+            CommittingSingletonBackup, "_restore_child_tables", side_effect=RuntimeError("planted")
+        ) as child_restore:
+            backup.restore()
+        child_restore.assert_called_once()
+        frappe.db.rollback()
+
+        self.assertTrue(_auth_ciphertext_4679() is None, "the test's credential is still in __Auth")
 
     def test_a_password_that_cannot_be_decrypted_is_not_deleted(self):
         """Control for #4679: unreadable is not empty.

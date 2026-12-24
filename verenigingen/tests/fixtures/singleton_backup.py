@@ -184,6 +184,8 @@ class _SingletonBackupBase:
 
     def _backup_singleton(self, doctype_name: str) -> None:
         """Backup a single singleton DocType."""
+        # A reused object must not keep an earlier answer if this backup fails half way (#4679).
+        self._empty_password_fields.pop(doctype_name, None)
         try:
             doc = frappe.get_single(doctype_name)
             meta = frappe.get_meta(doctype_name)
@@ -292,8 +294,6 @@ class _SingletonBackupBase:
             if field_values:
                 frappe.db.set_single_value(doctype_name, dict(field_values))
 
-            self._restore_child_tables(doctype_name)
-
             # Restore password fields
             password_values = self._password_backups.get(doctype_name, {})
             for fieldname, value in password_values.items():
@@ -327,6 +327,10 @@ class _SingletonBackupBase:
             for fieldname in self._empty_password_fields.get(doctype_name, []):
                 remove_encrypted_password(doctype_name, doctype_name, fieldname)
 
+            # Before the child tables: if their restore raises, no test secret may stay behind (#4679).
+            self._persist()
+
+            self._restore_child_tables(doctype_name)
             self._persist()
 
             self._clear_derived_caches(doctype_name)
@@ -385,8 +389,7 @@ class _SingletonBackupBase:
             frappe.db.delete(child_doctype, _child_filters(doctype_name, fieldname))
             # Also by NAME: a captured row that a test moved to another parentfield/parent is not
             # matched by the filter above, and re-inserting its name would raise IntegrityError
-            # after the delete, leaving the table half restored (and, since the error aborts
-            # `_restore_singleton`, the scalar and password restore skipped).
+            # after the delete, leaving the table half restored.
             if rows:
                 frappe.db.delete(child_doctype, {"name": ("in", [r["name"] for r in rows])})
             with suspend_insert_capture():
@@ -418,6 +421,10 @@ class CommittingSingletonBackup(_SingletonBackupBase):
     The cost: the commit also makes permanent anything else left uncommitted, and any
     incomplete restore for the rest of the shard (#2029, #2091). Where nothing commits, use
     `SingletonSnapshot`, which reddens the causing test instead.
+
+    WARNING: call `backup()` on COMMITTED state. After blanking a stored password uncommitted, `backup()`
+    records the field as empty; a rollback brings the real password back, and `restore()` then deletes
+    it and commits. The same holds for any other field: what is restored is what `backup()` saw.
     """
 
     def _persist(self) -> None:
