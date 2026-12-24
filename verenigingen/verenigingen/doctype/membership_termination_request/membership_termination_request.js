@@ -504,7 +504,8 @@ function execute_termination(frm) {
 				error(r) {
 					frappe.msgprint({
 						title: __('Execution Failed'),
-						message: r?.message || __('Failed to execute termination. Please try again or contact support.'),
+						message:
+							r?.message || __('Failed to execute termination. Please try again or contact support.'),
 						indicator: 'red'
 					});
 				}

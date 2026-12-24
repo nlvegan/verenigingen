@@ -125,8 +125,7 @@ class TerminationExecutionService(StatelessService):
         # The success entries the request already had: they belong to an earlier execution, and the
         # recovery after a failure must not take them for this attempt's own (#4781).
         earlier_entries = {
-            entry.name
-            for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
+            entry.name for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
         }
 
         # Manage savepoint manually rather than using frappe.database.savepoint(),
@@ -625,7 +624,9 @@ class TerminationExecutionService(StatelessService):
                 if reverted:
                     # Still "Executed": the savepoint was already gone, so this attempt's success entry
                     # survived too. Take out only that one, not one from an earlier execution (#4781).
-                    for entry in termination_request.get("audit_trail", {"name": ["in", own_success_entries]}):
+                    for entry in termination_request.get(
+                        "audit_trail", {"name": ["in", own_success_entries]}
+                    ):
                         termination_request.remove(entry)
                     mark_doc_in_status_flow(termination_request, "termination_approval")
                     termination_request.status = "Approved"
