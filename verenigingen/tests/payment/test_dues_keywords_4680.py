@@ -117,6 +117,25 @@ class TestDuesKeywords4680(EnhancedTestCase):
         picked = {s["id"] for s in self._service_4680()._filter_dues_subscriptions(subs)}
         self.assertEqual(picked, {linked_id, metadata_id, foreign_text_id})
 
+    def test_non_dict_metadata_is_no_metadata(self):
+        """Mollie allows metadata to be null, a string or a list: one such foreign subscription
+        must not break the whole page, and it still goes through the keyword rule."""
+        self._set_dues_keywords_4680("contributie")
+        cases = {
+            "none": None,
+            "empty": {},
+            "json_string": '{"subscription_type": "donation"}',
+            "plain_text": "just a note",
+            "list": ["subscription_type", "donation"],
+        }
+        subs = [{"id": f"sub_{name}", "description": "Contributie 2027", "metadata": m} for name, m in cases.items()]
+        subs.append({"id": "sub_other", "description": "Other thing", "metadata": "x"})
+        picked = {s["id"] for s in self._service_4680()._filter_dues_subscriptions(subs)}
+        self.assertEqual(picked, {f"sub_{name}" for name in cases})
+        # a real dict is still read: app-stamped donation is not keyword matched
+        donation = {"id": "sub_d", "description": "Contributie x", "metadata": {"subscription_type": "donation"}}
+        self.assertEqual(self._service_4680()._filter_dues_subscriptions([donation]), [])
+
     def test_donor_stored_subscription_is_not_keyword_matched(self):
         self._set_dues_keywords_4680("contributie")
         donor = self.create_test_donor(donor_name="Own Donor", donor_type="Individual")
@@ -146,6 +165,48 @@ class TestDuesKeywords4680(EnhancedTestCase):
         keyword_map, payment_type = self._keyword_map_4680()
         self.assertEqual(keyword_map, {payment_type.DUES: ["contributie"], payment_type.DONATION: ["donation", "donatie"]})
 
+    def test_blank_setting_routes_contributie_to_dues_and_donatie_not(self):
+        """Routing level (real router and classifier; only the two processors are recorders).
+        With a blank setting the default word applies, so a 'Contributie' payment now goes to
+        the dues processor; a 'Donatie' payment does not."""
+        from types import SimpleNamespace
+
+        from verenigingen.verenigingen_payments.mollie.domain.payment_classification import (
+            PaymentClassifier,
+        )
+        from verenigingen.verenigingen_payments.mollie.services.payment_type_router import (
+            PaymentTypeRouter,
+        )
+
+        calls = []
+
+        class _Recorder:
+            def __init__(self, name):
+                self.name = name
+
+            def process_dues_payment(self, payment_id, payment, alert_staff=False):
+                calls.append(("dues", payment_id))
+                return {"status": "success"}
+
+            def process_donation_payment(self, payment_id, payment):
+                calls.append(("donation", payment_id))
+                return {"status": "success"}
+
+        def _pay(pid, description):
+            return SimpleNamespace(
+                id=pid, description=description, subscription_id=None, customer_id=None, status="paid"
+            )
+
+        self._set_dues_keywords_4680(" ", donation="")
+        router = object.__new__(PaymentTypeRouter)
+        router.classifier = PaymentClassifier()
+        router.dues_processor = _Recorder("dues")
+        router.donation_processor = _Recorder("donation")
+        router.order_processor = _Recorder("order")
+        router.route_payment("tr_dues4680", _pay("tr_dues4680", "Contributie 2026 J. Jansen"))
+        router.route_payment("tr_don4680", _pay("tr_don4680", "Donatie 2026"))
+        self.assertEqual(calls, [("dues", "tr_dues4680"), ("donation", "tr_don4680")])
+
     # --- reader 2: membership analytics ----------------------------------------------
     def _member_with_customer_4680(self):
         member = self.create_test_member(
@@ -159,7 +220,7 @@ class TestDuesKeywords4680(EnhancedTestCase):
             customer.customer_group = "Individual"
             customer.territory = "Netherlands"
             customer.member = member.name  # Sales Invoice.member is fetched from customer.member
-            customer.insert(ignore_permissions=True)
+            customer.insert()
             self.track_doc("Customer", customer.name)
             customer_name = customer.name
         customer = frappe.get_doc("Customer", customer_name)
@@ -193,7 +254,7 @@ class TestDuesKeywords4680(EnhancedTestCase):
                 ],
             }
         )
-        doc.insert(ignore_permissions=True)
+        doc.insert()
         self.track_doc("Sales Invoice", doc.name)
         doc.submit()
         # control: the unflagged invoice really carries the member link the old filter keyed on
@@ -230,7 +291,7 @@ class TestDuesKeywords4680(EnhancedTestCase):
                     "allocated_amount": amount,
                 },
             )
-        doc.insert(ignore_permissions=True)
+        doc.insert()
         self.track_doc("Payment Entry", doc.name)
         doc.submit()
         return doc
@@ -271,6 +332,26 @@ class TestDuesKeywords4680(EnhancedTestCase):
         self.assertEqual(self._figures_4680()["direct_payments"], base)
         self._unlinked_member_payment_4680(member, 23, "xa_bx")
         self.assertEqual(self._figures_4680()["direct_payments"] - base, 23)
+
+    def test_analytics_two_keywords_and_backslash_on_real_rows(self):
+        member, _customer = self._member_with_customer_4680()
+        for account in ("", INCOME):
+            with self.subTest(dues_income_account=account):
+                self._set_income_account_4680(account)
+                self._set_dues_keywords_4680("contributie, lidmaatschap")
+                base = self._figures_4680()["direct_payments"]
+                # matches only the SECOND keyword
+                self._unlinked_member_payment_4680(member, 59, "Lidmaatschap 2026")
+                self.assertEqual(self._figures_4680()["direct_payments"] - base, 59)
+                self._unlinked_member_payment_4680(member, 61, "gift")
+                self.assertEqual(self._figures_4680()["direct_payments"] - base, 59)
+                # a backslash in a keyword is literal
+                self._set_dues_keywords_4680("c:\\fee")
+                bs = self._figures_4680()["direct_payments"]
+                self._unlinked_member_payment_4680(member, 67, "c:fee")
+                self.assertEqual(self._figures_4680()["direct_payments"], bs)
+                self._unlinked_member_payment_4680(member, 71, "paid c:\\fee today")
+                self.assertEqual(self._figures_4680()["direct_payments"] - bs, 71)
 
     def test_analytics_blank_keyword_does_not_match_every_payment(self):
         self._set_income_account_4680(INCOME)

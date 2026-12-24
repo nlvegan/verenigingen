@@ -194,7 +194,10 @@ class MollieReconciliationService:
         dues_subscriptions = []
         for sub in all_subscriptions:
             subscription_id = sub.get("id")
-            metadata = sub.get("metadata") or {}
+            metadata = sub.get("metadata")
+            if not isinstance(metadata, dict):
+                # Mollie allows a string, a list or null here: that is no usable metadata
+                metadata = {}
             subscription_type = metadata.get("subscription_type")
             if subscription_id in member_subscription_ids:
                 dues_subscriptions.append(sub)
