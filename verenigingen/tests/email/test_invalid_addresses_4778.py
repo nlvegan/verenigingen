@@ -26,6 +26,7 @@ class TestInvalidAddresses4778(VereningingenTestCase):
         self.addCleanup(self._clear_cooldowns_4778)
         self.expectErrorLog(INVALID_ADDRESS_LOG_TITLE)
         ensure_outgoing_email_account(self)
+        self.addCleanup(frappe.db.rollback)  # before the account cleanup, which commits
         own_notification_keys(self, KEY)
         configure_notification_key(KEY, enabled=1, cooldown_minutes=60)
         self.valid = self._address_4778()
