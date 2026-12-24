@@ -5,6 +5,7 @@ again. Every partly paid state here comes from a real submitted Payment Entry.
 """
 
 from decimal import Decimal
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, flt, getdate, today
@@ -12,6 +13,10 @@ from frappe.utils import add_days, flt, getdate, today
 from verenigingen.tests.payment.test_batch_one_row_per_invoice import TwoActiveMembershipsFixture
 from verenigingen.tests.support.batcher_commit_release import ReleasesWhatTheBatcherCommitted
 from verenigingen.verenigingen_payments.api import dd_batch_optimizer
+from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
+    mark_invoices_as_paid,
+)
+from verenigingen.verenigingen_payments.services.batch_processing_service import BatchProcessingService
 from verenigingen.verenigingen_payments.services.payment import payment_entry_service
 from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
 
@@ -85,6 +90,28 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         self.assertIs(result["success"], True, result)
         return result["batch_names"]
 
+    def _submitted_batch_4741(self, *chains):
+        """A batch of these invoices as the optimizer makes it, submitted with its file marked present."""
+        (name,) = self._optimizer_batches_4741()
+        batch = frappe.get_doc("Direct Debit Batch", name)
+        self.assertEqual({r.invoice for r in batch.invoices}, {c["invoice"].name for c in chains})
+        batch.sepa_file_generated = 1
+        batch.save()
+        batch.submit()
+        return batch
+
+    def _booked_4741(self, batch_name, chain):
+        """What Payment Entries of this batch allocated to the invoice."""
+        entries = frappe.get_all(
+            "Payment Entry", filters={"reference_no": batch_name, "docstatus": 1}, pluck="name"
+        )
+        rows = frappe.get_all(
+            "Payment Entry Reference",
+            filters={"parent": ["in", entries or [""]], "reference_name": chain["invoice"].name},
+            pluck="allocated_amount",
+        )
+        return [flt(a, 2) for a in rows]
+
 
 class TestRowAmountIsTheOutstanding4725(PartlyPaidBase4741):
     """#4725: every path that creates a batch writes what is still owed, not the invoice total."""
@@ -138,3 +165,111 @@ class TestRowAmountIsTheOutstanding4725(PartlyPaidBase4741):
                 "parent",
             )
             self._assert_row_and_usage_4741(batch_name, chain, amount)
+
+
+class TestMarkedAsPaidReportsADifference4718(PartlyPaidBase4741):
+    """#4718: the file asked for the row amount, the books get the live outstanding. The booking stays
+    as it was; the difference is told to whoever marks the batch and stays readable on the batch."""
+
+    LOG_TITLE = "SEPA Batch - Debited And Booked Amounts Differ"
+
+    def setUp(self):
+        super().setUp()
+        self._since_4718 = frappe.utils.now()
+        frappe.clear_messages()
+
+    def _reports_4718(self, batch_name, chain):
+        """Every place staff can read about this invoice: on screen, batch log, row, Error Log."""
+        invoice = chain["invoice"].name
+        batch_log = frappe.db.get_value("Direct Debit Batch", batch_name, "batch_log") or ""
+        return {
+            "screen": [m["message"] for m in frappe.get_message_log() if invoice in m["message"]],
+            "batch_log": [line for line in batch_log.splitlines() if invoice in line],
+            "row": self._row_4741(batch_name, chain).result_message,
+            "error_log": [
+                e
+                for e in frappe.get_all(
+                    "Error Log",
+                    filters={"method": self.LOG_TITLE, "creation": [">=", self._since_4718]},
+                    pluck="error",
+                )
+                if invoice in e
+            ],
+        }
+
+    def _assert_reported_4718(self, batch_name, chain, *amounts):
+        reports = self._reports_4718(batch_name, chain)
+        for place in ("screen", "batch_log", "error_log"):
+            self.assertEqual(len(reports[place]), 1, f"{place}: {reports[place]}")
+            for amount in amounts:
+                self.assertIn(amount, reports[place][0], place)
+        for amount in amounts:
+            self.assertIn(amount, reports["row"])
+
+    def test_a_payment_after_the_batch_was_submitted(self):
+        self.expectErrorLog(self.LOG_TITLE)
+        chain, control = self._chain_4741("DiffLess"), self._chain_4741("DiffControl")
+        batch = self._submitted_batch_4741(chain, control)
+        self._pay_4741(chain["invoice"].name, 5)
+
+        self.assertEqual(mark_invoices_as_paid(batch.name), 2)
+
+        # Booked as before: the live outstanding, and the row is collected.
+        self.assertEqual(self._booked_4741(batch.name, chain), [20.0])
+        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+        self.assertEqual(self._row_4741(batch.name, chain).status, "Successful")
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "status"), "Processed")
+        self._assert_reported_4718(batch.name, chain, "25.00", "20.00", "5.00")
+
+        # Control: the untouched invoice of the same batch is not mentioned anywhere.
+        quiet = self._reports_4718(batch.name, control)
+        self.assertEqual((quiet["screen"], quiet["batch_log"], quiet["error_log"]), ([], [], []))
+        self.assertRegex(quiet["row"], r"^Payment entry \S+ created$")
+
+    def test_a_second_click_does_not_report_again(self):
+        self.expectErrorLog(self.LOG_TITLE)
+        chain = self._chain_4741("DiffTwice")
+        batch = self._submitted_batch_4741(chain)
+        self._pay_4741(chain["invoice"].name, 5)
+        mark_invoices_as_paid(batch.name)
+        mark_invoices_as_paid(batch.name)
+        self._assert_reported_4718(batch.name, chain, "25.00", "20.00")
+
+    def test_a_payment_that_was_cancelled_after_the_batch_was_made(self):
+        """The other direction: more is booked than the bank was asked for."""
+        self.expectErrorLog(self.LOG_TITLE)
+        chain = self._chain_4741("DiffMore", overdue=True)
+        entry = self._pay_4741(chain["invoice"].name, 10)
+        batch = self._submitted_batch_4741(chain)
+        self.assertEqual(flt(batch.invoices[0].amount, 2), 15.0)
+        frappe.get_doc("Payment Entry", entry.name).cancel()
+
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertEqual(self._booked_4741(batch.name, chain), [25.0])
+        self._assert_reported_4718(batch.name, chain, "15.00", "25.00", "10.00")
+
+    def test_an_invoice_paid_in_full_after_the_batch_was_submitted(self):
+        """Nothing can be booked (as before), so the whole debit is the difference."""
+        self.expectErrorLog(self.LOG_TITLE, "SEPA Direct Debit Payment Error")
+        chain = self._chain_4741("DiffAll")
+        batch = self._submitted_batch_4741(chain)
+        self._pay_4741(chain["invoice"].name, 25)
+
+        self.assertEqual(mark_invoices_as_paid(batch.name), 0)
+        self.assertEqual(self._booked_4741(batch.name, chain), [])
+        self.assertEqual(self._row_4741(batch.name, chain).status, "Failed")
+        self._assert_reported_4718(batch.name, chain, "25.00", "0.00")
+
+    def test_an_ordinary_booking_failure_is_not_called_a_difference(self):
+        self.expectErrorLog("SEPA Direct Debit Payment Error")
+        chain = self._chain_4741("DiffNone")
+        batch = self._submitted_batch_4741(chain)
+        # Mock justified: injects a booking failure while the amounts agree.
+        with patch.object(
+            BatchProcessingService, "_create_payment_entry_for_invoice", side_effect=ValueError("probe")
+        ):
+            self.assertEqual(mark_invoices_as_paid(batch.name), 0)
+        reports = self._reports_4718(batch.name, chain)
+        self.assertEqual(
+            reports, {"screen": [], "batch_log": [], "error_log": [], "row": "Error: probe"}
+        )

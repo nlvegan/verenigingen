@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
@@ -88,6 +89,7 @@ class BatchProcessingService:
         success_count = 0
         already_collected = 0
         left_out = 0
+        differences = []
 
         for invoice_item in batch_doc.invoices:
             # #2839: the generated file does not contain this row, so the bank was never asked
@@ -104,6 +106,7 @@ class BatchProcessingService:
                 already_collected += 1
                 continue
 
+            invoice = None
             try:
                 # Get the invoice
                 invoice = frappe.get_doc("Sales Invoice", invoice_item.invoice)
@@ -122,9 +125,17 @@ class BatchProcessingService:
                 # db_set (the sanctioned pattern for tracking-field writes on a
                 # submitted document) instead of doc.save(), which would raise
                 # UpdateAfterSubmitError after the Payment Entry is already created.
-                self._set_invoice_status_after_submit(
-                    invoice_item, "Successful", "PDNG", f"Payment entry {payment_entry.name} created"
+                difference = self._describe_amount_difference(
+                    invoice_item, invoice.outstanding_amount, invoice.outstanding_amount
                 )
+                self._set_invoice_status_after_submit(
+                    invoice_item,
+                    "Successful",
+                    "PDNG",
+                    f"Payment entry {payment_entry.name} created" + (f". {difference}" if difference else ""),
+                )
+                if difference:
+                    differences.append(difference)
 
                 # Advance the mandate's sequence type FRST -> RCUR by marking this
                 # invoice's Pending SEPA Mandate Usage row as Collected. Only the
@@ -136,7 +147,17 @@ class BatchProcessingService:
                 success_count += 1
 
             except Exception as e:
-                self._set_invoice_status_after_submit(invoice_item, "Failed", "RJCT", f"Error: {str(e)}")
+                difference = invoice and self._describe_amount_difference(
+                    invoice_item, invoice.outstanding_amount, 0
+                )
+                self._set_invoice_status_after_submit(
+                    invoice_item,
+                    "Failed",
+                    "RJCT",
+                    f"Error: {str(e)}" + (f" {difference}" if difference else ""),
+                )
+                if difference:
+                    differences.append(difference)
                 frappe.log_error(
                     title="SEPA Direct Debit Payment Error",
                     message=f"Error processing payment for invoice {invoice_item.invoice}: {str(e)}",
@@ -152,9 +173,52 @@ class BatchProcessingService:
             + (f" ({already_collected} already collected, skipped)" if already_collected else "")
             + (f" ({left_out} not in the SEPA file, skipped)" if left_out else ""),
         )
+        self._report_amount_differences(batch_doc, differences)
         batch_doc.db_set("batch_log", batch_doc.batch_log, update_modified=False)
 
         return success_count
+
+    @staticmethod
+    def _describe_amount_difference(row, outstanding, booked) -> str | None:
+        """Say how the debited row amount differs from what the invoice still owed, or None (#4718).
+
+        The file carries the amount frozen on the row; the Payment Entry takes the live outstanding.
+        A payment, a cancelled payment or a credit note in between makes the two differ.
+        """
+        debited, outstanding, booked = flt(row.amount, 2), flt(outstanding, 2), flt(booked, 2)
+        if debited == outstanding:
+            return None
+        return _(
+            "Invoice {0}: the SEPA file collects {1}, but {2} was still owed and {3} was booked "
+            "(difference {4}). Settle the difference by hand."
+        ).format(
+            row.invoice,
+            f"{debited:.2f}",
+            f"{outstanding:.2f}",
+            f"{booked:.2f}",
+            f"{abs(debited - booked):.2f}",
+        )
+
+    @staticmethod
+    def _report_amount_differences(batch_doc, differences) -> None:
+        """Tell the user now, and keep it in the batch log and the Error Log (#4718).
+
+        The rows are booked, not refused: the bank has already debited, and an invoice left open
+        would be debited again.
+        """
+        if not differences:
+            return
+        for difference in differences:
+            BatchLoggingUtilities.add_to_document_batch_log(batch_doc, difference)
+        frappe.log_error(
+            title="SEPA Batch - Debited And Booked Amounts Differ",
+            message=f"Batch {batch_doc.name}:\n" + "\n".join(differences),
+        )
+        frappe.msgprint(
+            "<br>".join(frappe.utils.escape_html(difference) for difference in differences),
+            title=_("Debited and booked amounts differ"),
+            indicator="orange",
+        )
 
     def record_collected_by_bank_reconciliation(self, row, payment_entry_name: str) -> None:
         """Record that bank reconciliation booked this row's Payment Entry (#2798).
