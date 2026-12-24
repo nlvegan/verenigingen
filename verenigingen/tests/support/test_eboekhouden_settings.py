@@ -10,6 +10,7 @@ from verenigingen.tests.support.eboekhouden_settings import (
     _cleanup_eboekhouden_settings,
     own_eboekhouden_settings,
 )
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 
 TOKEN = "dummy-4753"
 
@@ -27,10 +28,14 @@ def _stored_4753():
     return singles, auth
 
 
+def _create_importer_commit_4753():
+    frappe.db.commit()
+
+
 class TestOwnEboekhoudenSettings(unittest.TestCase):
     def setUp(self):
         self.addCleanup(_cleanup_eboekhouden_settings, *_stored_4753())
-        self.company = frappe.get_all("Company", pluck="name", limit=1)[0]
+        self.company = get_eur_test_company()
 
     def _run_a_class_4753(self):
         """Run a class that pins, commits as the importer does, and reads the pin back."""
@@ -45,7 +50,7 @@ class TestOwnEboekhoudenSettings(unittest.TestCase):
                 settings = frappe.get_single(SETTINGS)
                 seen.update(token=settings.get_password("api_token"), mask=settings.api_token)
                 seen.update(url=settings.api_url, company=settings.default_company)
-                frappe.db.commit()
+                _create_importer_commit_4753()
 
         result = unittest.TestResult()
         unittest.defaultTestLoader.loadTestsFromTestCase(Pinning).run(result)
