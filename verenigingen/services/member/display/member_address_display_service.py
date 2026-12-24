@@ -18,15 +18,27 @@ Architecture:
 - Provides formatted address display HTML
 """
 
+import html
 from typing import TYPE_CHECKING
 
 import frappe
+from frappe.utils import cstr, escape_html
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.core.member_status_service import get_member_status_color
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
+
+
+def _text_once(value) -> str:
+    """Escape stored member text for HTML exactly once.
+
+    Stored text is either raw (application and desk writes) or already entity-encoded
+    (self-service writes pass through html.escape). Decoding first means both read as the
+    typed text, and neither can become markup.
+    """
+    return escape_html(html.unescape(cstr(value)))
 
 
 class MemberAddressDisplayService(StatelessService):
@@ -73,15 +85,15 @@ class MemberAddressDisplayService(StatelessService):
                     status_color = get_member_status_color(other.get("status", "Unknown"))
                     html_content += f"""
                     <div class="member-card" style="border: 1px solid #ddd; padding: 8px; margin: 4px 0; border-radius: 4px; background: #f8f9fa;">
-                        <strong>{other.get("full_name", "Unknown")}</strong>
-                        <span class="text-muted">({other.get("name", "Unknown ID")})</span>
+                        <strong>{_text_once(other.get("full_name", "Unknown"))}</strong>
+                        <span class="text-muted">({_text_once(other.get("name", "Unknown ID"))})</span>
                         <br><small class="text-muted">
-                            <i class="fa fa-users"></i> {other.get("relationship", "Unknown")} |
-                            <i class="fa fa-birthday-cake"></i> {other.get("age_group") or "Unknown"} |
-                            <i class="fa fa-circle text-{status_color}"></i> {other.get("status", "Unknown")}
+                            <i class="fa fa-users"></i> {_text_once(other.get("relationship", "Unknown"))} |
+                            <i class="fa fa-birthday-cake"></i> {_text_once(other.get("age_group") or "Unknown")} |
+                            <i class="fa fa-circle text-{status_color}"></i> {_text_once(other.get("status", "Unknown"))}
                         </small>
                         <br><small class="text-muted">
-                            <i class="fa fa-envelope"></i> {other.get("email", "Unknown")}
+                            <i class="fa fa-envelope"></i> {_text_once(other.get("email", "Unknown"))}
                         </small>
                     </div>
                     """
@@ -126,25 +138,25 @@ class MemberAddressDisplayService(StatelessService):
             html_content = '<div class="address-display" style="background: #f8f9fa; border-left: 3px solid #28a745; padding: 10px; margin: 5px 0;">'
 
             if address_doc.address_line1:
-                html_content += f"<strong>{address_doc.address_line1}</strong><br>"
+                html_content += f"<strong>{_text_once(address_doc.address_line1)}</strong><br>"
 
             if address_doc.address_line2:
-                html_content += f"{address_doc.address_line2}<br>"
+                html_content += f"{_text_once(address_doc.address_line2)}<br>"
 
             address_parts = []
             if address_doc.pincode:
-                address_parts.append(address_doc.pincode)
+                address_parts.append(_text_once(address_doc.pincode))
             if address_doc.city:
-                address_parts.append(address_doc.city)
+                address_parts.append(_text_once(address_doc.city))
 
             if address_parts:
                 html_content += f'{" ".join(address_parts)}<br>'
 
             if address_doc.state:
-                html_content += f"{address_doc.state}<br>"
+                html_content += f"{_text_once(address_doc.state)}<br>"
 
             if address_doc.country:
-                html_content += f'<small class="text-muted">{address_doc.country}</small>'
+                html_content += f'<small class="text-muted">{_text_once(address_doc.country)}</small>'
 
             html_content += "</div>"
 
