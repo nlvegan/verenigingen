@@ -137,19 +137,29 @@ class TestTerminationAuditTrailStored4781(EnhancedTestCase):
         TerminationExecutionService().execute(request)
         self.assertEqual(len(self._stored_details(request.name, "Termination Executed")), 1)
 
-    def test_a_stale_second_attempt_keeps_the_entry_of_the_real_execution(self):
-        """A second session that loaded the request before the execution and then fails on a lock."""
-        request = self._insert_request_4781()
-        request.submit_for_approval()
-        stale = frappe.get_doc(REQUEST, request.name)
-        TerminationExecutionService().execute(request)
-
+    def _assert_lock_error_keeps_the_real_execution(self, name, second_attempt):
         with patch.object(
             TerminationExecutionService,
             "_check_idempotency_with_lock",
             side_effect=frappe.QueryDeadlockError("injected 4781"),
         ):
             with self.assertRaises(frappe.QueryDeadlockError):
-                TerminationExecutionService().execute(stale)
+                TerminationExecutionService().execute(second_attempt)
 
-        self.assertEqual(len(self._stored_details(request.name, "Termination Executed")), 1)
+        self.assertEqual(len(self._stored_details(name, "Execution Failed")), 1, "precondition: recovery ran")
+        self.assertEqual(len(self._stored_details(name, "Termination Executed")), 1)
+        self.assertEqual(frappe.db.get_value(REQUEST, name, "status"), "Executed")
+
+    def test_a_second_attempt_loaded_before_the_execution_does_not_undo_it(self):
+        request = self._insert_request_4781()
+        request.submit_for_approval()
+        stale = frappe.get_doc(REQUEST, request.name)
+        TerminationExecutionService().execute(request)
+        self._assert_lock_error_keeps_the_real_execution(request.name, stale)
+
+    def test_a_second_attempt_loaded_after_the_execution_does_not_undo_it(self):
+        request = self._insert_request_4781()
+        request.submit_for_approval()
+        TerminationExecutionService().execute(request)
+        fresh = frappe.get_doc(REQUEST, request.name)
+        self._assert_lock_error_keeps_the_real_execution(request.name, fresh)
