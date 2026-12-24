@@ -57,7 +57,8 @@ def _ensure_staff_only_diagnostics_access():
     non-admin front door (no Page or Report grants a non-admin role access) -- unlike
     get_mandate_issues() above, there is no caller to preserve here, so this is
     Roles.ADMIN_ROLES only. Used by
-    sepa_mandate_management.detect_sepa_mandate_inconsistencies (#1329 sweep)."""
+    sepa_mandate_management.detect_sepa_mandate_inconsistencies (#1329 sweep) and by the
+    daily check there (#4858)."""
     _ensure_role_access(Roles.ADMIN_ROLES)
 
 

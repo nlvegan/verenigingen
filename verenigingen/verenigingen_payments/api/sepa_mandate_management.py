@@ -307,14 +307,15 @@ def periodic_sepa_mandate_child_table_sync():
     Does NOT auto-fix issues - instead alerts administrators when problems are detected.
     Admins should use the SEPA Mandate Diagnostics page to review and fix issues selectively.
     """
+    # Before the try, which would turn the refusal into a {"success": False} answer
+    _ensure_staff_only_diagnostics_access()
+
     try:
         from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
             _collect_mandate_issues,
-            _ensure_mandate_diagnostics_access,
         )
 
         # Get current issues of all members without fixing
-        _ensure_mandate_diagnostics_access()
         diagnostic_data = _collect_mandate_issues("")
         issues = diagnostic_data["issues"]
         summary = diagnostic_data["summary"]

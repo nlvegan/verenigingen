@@ -13,6 +13,7 @@ from frappe.utils import escape_html, get_url_to_form
 
 from verenigingen.setup.notification_registry_setup import ensure_notification_registry_rows
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
 from verenigingen.verenigingen.doctype.member.mixins import sepa_mixin
 from verenigingen.verenigingen_payments.api import sepa_mandate_management as mgmt
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics import (
@@ -305,6 +306,32 @@ class TestTheDailyCheckTellsStaff4858(_MandateChecks4858):
                     with self.assertRaises(error):
                         mgmt.periodic_sepa_mandate_child_table_sync()
         self.assertTrue(self._run()["alert_sent"], "the alert was lost with the transaction")
+
+
+class TestTheDailyCheckIsForStaff4858(MemberOwnershipProbeMixin, EnhancedTestCase):
+    def setUp(self):
+        super().setUp()
+        key = frappe.cache.make_key(mgmt.REPORTED_ISSUES_KEY)
+        frappe.cache.delete(key)
+        self.addCleanup(frappe.cache.delete, key)
+
+    def test_a_board_member_is_refused(self):
+        user, _member = self._board_member_linked_user("DailyCheckBoard")
+        with self.set_user(user):
+            with self.assertRaisesRegex(frappe.PermissionError, "not permitted to view SEPA mandate diagnostics"):
+                mgmt.periodic_sepa_mandate_child_table_sync()
+
+    def test_staff_can_run_it(self):
+        with self.set_user(self._staff_user("DailyCheckStaff", role="Verenigingen Staff")):
+            result = mgmt.periodic_sepa_mandate_child_table_sync()
+        self.assertTrue(result["success"], result)
+
+    def test_the_scheduler_can_run_it(self):
+        method = "verenigingen.verenigingen_payments.api.sepa_mandate_management.periodic_sepa_mandate_child_table_sync"
+        self.assertIn(method, frappe.get_hooks("scheduler_events")["daily"])
+        with self.set_user("Administrator"):  # the user of scheduled jobs
+            result = frappe.get_attr(method)()
+        self.assertTrue(result["success"], result)
 
 
 class TestWhoNeedsAMandate4858(_MandateChecks4858):
