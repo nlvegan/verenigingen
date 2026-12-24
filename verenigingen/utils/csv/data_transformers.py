@@ -156,7 +156,7 @@ def clean_phone_number(phone_number: str) -> str:
     # "(0)" is the 0 that is not dialled after a country code
     phone = re.sub(r"[\s.()-]", "", phone.replace("(0)", ""))
     # 00 is +. A Dutch number has 9 digits after the country code.
-    phone = re.sub(r"^00(?=310?[1-9][0-9]{8}$|(?!31)[1-9][0-9]{8,13}$)", "+", phone)
+    phone = re.sub(r"^00(?=310?[1-9][0-9]{8}$|(?!31)[1-9][0-9]{9,13}$)", "+", phone)
     phone = re.sub(r"^(?=31[1-9][0-9]{8}$)", "+", phone)
     phone = re.sub(r"^\+310(?=[1-9][0-9]{8}$)", "+31", phone)
     # Excel removes the 0 at the start of a Dutch number. Not made +31 here: MijnRood itself still has the
@@ -172,7 +172,8 @@ def clean_phone_number(phone_number: str) -> str:
         phone = "0" + phone[3:]  # +31201234567 → 0201234567
 
     # Step 3: Validate length and format for Dutch numbers
-    if not re.fullmatch(r"\+?[0-9]+", phone):
+    # What still starts with 00 has too few digits for a number with a country code
+    if not re.fullmatch(r"\+?[0-9]+", phone) or phone.startswith("00"):
         phone = ""
     if phone.startswith("06") and len(phone) == 10:  # Dutch mobile
         return phone
