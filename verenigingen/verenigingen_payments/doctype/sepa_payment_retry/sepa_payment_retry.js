@@ -67,8 +67,6 @@ frappe.ui.form.on('SEPA Payment Retry', {
 		}
 
 		// Add action buttons based on status
-		// Verenigingen Staff see the button too, but the CRITICAL endpoint refuses their profile (HIGH)
-		// with a permission message.
 		if (frm.doc.status === 'Scheduled' && frm.doc.next_retry_date) {
 			frm.add_custom_button(
 				__('Retry Now'),

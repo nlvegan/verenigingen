@@ -30,7 +30,9 @@ USAGE_LOOKUP = (
 )
 
 
-class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
+class RetryNowBase(ReleasesWhatTheBatcherCommitted, RetryBase):
+    """A due retry with real SEPA settings, for tests that execute it."""
+
     @classmethod
     def setUpClass(cls):
         backup = CommittingSingletonBackup(*sepa_test_field_values(""))
@@ -61,12 +63,6 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
         values = {"status": "Scheduled", "retry_count": 1, "next_retry_date": today(), **overrides}
         return self._make_retry_record(member, self.invoice, membership=membership.name, **values)
 
-    def _press_retry_now(self, rec):
-        result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
-        rec.reload()
-        self.assertIsInstance(result, dict, "the form is told nothing about what happened")
-        return result
-
     def _batches_4659(self):
         names = set(
             frappe.get_all(
@@ -74,6 +70,14 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
             )
         )
         return {name: frappe.db.get_value("Direct Debit Batch", name, "docstatus") for name in names}
+
+
+class TestRetryNowOutcome4659(RetryNowBase):
+    def _press_retry_now(self, rec):
+        result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
+        rec.reload()
+        self.assertIsInstance(result, dict, "the form is told nothing about what happened")
+        return result
 
     def _assert_not_retried(self, result, code, *facts):
         self.assertIs(result["success"], False)
