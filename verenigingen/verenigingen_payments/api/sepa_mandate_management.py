@@ -1,4 +1,5 @@
 import json
+import time
 
 import frappe
 from frappe import _
@@ -308,11 +309,13 @@ def periodic_sepa_mandate_child_table_sync():
     """
     try:
         from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
-            get_mandate_issues,
+            _collect_mandate_issues,
+            _ensure_mandate_diagnostics_access,
         )
 
-        # Get current issues without fixing
-        diagnostic_data = get_mandate_issues()
+        # Get current issues of all members without fixing
+        _ensure_mandate_diagnostics_access()
+        diagnostic_data = _collect_mandate_issues("")
         issues = diagnostic_data["issues"]
         summary = diagnostic_data["summary"]
 
@@ -325,8 +328,13 @@ def periodic_sepa_mandate_child_table_sync():
         critical_count = sum(i["count"] for i in serious.values() if i["severity"] == "critical")
         high_severity_count = sum(i["count"] for i in serious.values() if i["severity"] == "high")
         attention_count = critical_count + high_severity_count
-        found = {f"{key}:{row['member_id']}" for key, issue in serious.items() for row in issue["members"]}
-        reported_earlier = _reported_earlier(found)
+        found = {
+            problem
+            for key, issue in serious.items()
+            for row in issue["members"]
+            for problem in _problems(key, row)
+        }
+        new, due = _compare_with_last_message(found)
 
         results = {
             "total_issues": summary["total_issues"],
@@ -339,7 +347,7 @@ def periodic_sepa_mandate_child_table_sync():
         }
 
         # Alert if there are critical or high-severity issues that staff were not told about this week
-        if attention_count and not reported_earlier:
+        if attention_count and due:
             alert_message = f"Found {attention_count} critical or high-severity SEPA mandate issues affecting {summary['unique_members']} member(s).\n\n"
             alert_message += "Issue breakdown:\n"
             for key, issue in issues.items():
@@ -353,17 +361,18 @@ def periodic_sepa_mandate_child_table_sync():
             results["alert_sent"] = was_delivered(
                 notify_administrators(
                     subject=f"{attention_count} SEPA mandate problem(s) need attention",
-                    message=_alert_message(serious),
+                    message=_alert_message(serious, new),
                     notification_key="sepa_monitoring_alert",
+                    # One Staff Alert Event for every repeat: it needs a type next to the reference. With this
+                    # type and no document the bell opens the message itself.
+                    document_type="Notification Log",
                     event_reference=REPORTED_ISSUES_KEY,
                     exclude_users=["Administrator"],
                     staff_alert=True,
                 )
             )
             if results["alert_sent"]:
-                frappe.cache.set(
-                    frappe.cache.make_key(REPORTED_ISSUES_KEY), json.dumps(sorted(found)), ex=REALERT_SECONDS
-                )
+                _remember(found, time.time())
                 results["message"] = f"{attention_count} serious issues. Alert sent to administrators."
             else:
                 results["message"] = f"{attention_count} serious issues, but the alert reached nobody."
@@ -387,29 +396,49 @@ def periodic_sepa_mandate_child_table_sync():
         return {"success": False, "error": str(e)}
 
 
-def _reported_earlier(found):
-    """Were staff told about every one of these problems in the last week?"""
-    key = frappe.cache.make_key(REPORTED_ISSUES_KEY)
-    reported = frappe.cache.get(key)
-    if not reported or not found <= set(json.loads(reported)):
-        return False
-    # Forget what is solved, so that it is reported when it comes back. The week keeps running.
-    frappe.cache.set(key, json.dumps(sorted(found)), xx=True, keepttl=True)
-    return True
+def _problems(category, row):
+    """Names for the problems in one row, so that another mandate or another difference counts as new."""
+    mandates = (row.get("mandate_ids") or row.get("mandate_id") or "").split(", ")
+    kind = row.get("mismatch_type")
+    kinds = ("iban_mismatch", "holder_mismatch") if kind == "both_mismatch" else (kind,)
+    return {f"{category}:{row['member_id']}:{mandate}:{kind}" for mandate in mandates for kind in kinds}
 
 
-def _alert_message(serious):
+def _compare_with_last_message(found):
+    """``(new, due)``: the problems that were not in the last message, and whether to send one now."""
+    remembered = frappe.cache.get(frappe.cache.make_key(REPORTED_ISSUES_KEY))
+    if not remembered:
+        return set(), True  # a first message: marking everything as new says nothing
+    last = json.loads(remembered)
+    new = found - set(last["problems"])
+    due = bool(new) or time.time() - last["sent"] >= REALERT_SECONDS
+    if not due:
+        _remember(found, last["sent"])  # forget what is solved, so that it is new when it comes back
+    return new, due
+
+
+def _remember(problems, sent):
+    frappe.cache.set(
+        frappe.cache.make_key(REPORTED_ISSUES_KEY), json.dumps({"sent": sent, "problems": sorted(problems)})
+    )
+
+
+def _alert_message(serious, new):
     """One message for all members: a count and a few names per kind of problem, and where to look."""
     parts = ["<p>The daily check of the SEPA mandates found problems that need a person.</p>"]
-    for issue in serious.values():
+    for key, issue in serious.items():
         names = {row["member_id"]: row["full_name"] or row["member_id"] for row in issue["members"]}
-        listed = list(names.items())[:LISTED_IN_ALERT]
+        with_new = {row["member_id"] for row in issue["members"] if _problems(key, row) & new}
+        ordered = sorted(names, key=lambda member: member not in with_new)  # new ones first
         lines = [
-            f'<li><a href="{escape_html(get_url_to_form("Member", member))}">{escape_html(name)}</a></li>'
-            for member, name in listed
+            f'<li>{"<b>New:</b> " if member in with_new else ""}'
+            f'<a href="{escape_html(get_url_to_form("Member", member))}">{escape_html(names[member])}</a></li>'
+            for member in ordered[:LISTED_IN_ALERT]
         ]
-        if len(names) > len(listed):
-            lines.append(f"<li>and {len(names) - len(listed)} more</li>")
+        rest = ordered[LISTED_IN_ALERT:]
+        if rest:
+            new_in_rest = len(with_new.intersection(rest))
+            lines.append(f"<li>and {len(rest)} more{f' ({new_in_rest} new)' if new_in_rest else ''}</li>")
         parts.append(
             f"<p><b>{escape_html(issue['title'])}: {issue['count']}</b><br>{escape_html(issue['description'])}</p>"
             f"<ul>{''.join(lines)}</ul>"

@@ -5,6 +5,7 @@ The daily job found the members who pay by SEPA without a mandate, called them "
 missing mandates linked each new mandate twice.
 """
 
+import time
 from unittest.mock import patch
 
 import frappe
@@ -14,6 +15,9 @@ from verenigingen.setup.notification_registry_setup import ensure_notification_r
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.member.mixins import sepa_mixin
 from verenigingen.verenigingen_payments.api import sepa_mandate_management as mgmt
+from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics import (
+    sepa_mandate_diagnostics as diagnostics,
+)
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
     bulk_fix_mandate_issues,
     fix_member_mandate_issues,
@@ -81,13 +85,22 @@ class TestTheDailyCheckTellsStaff4858(_MandateChecks4858):
         self.addCleanup(self._forget)
 
     def _forget(self):
-        """A week later, or a first day: the job no longer remembers what it reported."""
+        """A first day: the job does not remember any report."""
         frappe.cache.delete(frappe.cache.make_key(mgmt.REPORTED_ISSUES_KEY))
 
-    def _run(self):
-        result = mgmt.periodic_sepa_mandate_child_table_sync()
+    def _run(self, day=0):
+        """Run the job, as if ``day`` days from now."""
+        with patch.object(time, "time", return_value=time.time() + day * 24 * 3600):
+            result = mgmt.periodic_sepa_mandate_child_table_sync()
         self.assertTrue(result["success"], result)
         return result["results"]
+
+    def _two_mandates(self, member):
+        """Two mandates that both collect the dues."""
+        first = self._mandate(member)
+        second = self._mandate(member, iban=OTHER_IBAN, status="Draft")
+        frappe.db.set_value("SEPA Mandate", second.name, {"status": "Active", "is_active": 1})
+        return first, second
 
     def _messages(self):
         return frappe.get_all(
@@ -107,7 +120,18 @@ class TestTheDailyCheckTellsStaff4858(_MandateChecks4858):
         self.assertIn(member.full_name, message.email_content)
         self.assertIn(get_url_to_form("Member", member.name), message.email_content)
         self.assertIn("/app/sepa_mandate_diagnostics", message.email_content)
-        self.assertNotIn(DUES_IBAN, message.email_content)
+
+    def test_no_iban_is_in_the_message(self):
+        self._payer()
+        member = self._payer()
+        self._mandate(member, iban=OTHER_IBAN)
+        self.assertTrue(self._listed(member, "mandate_member_data_mismatch"), "fixture")
+        self._run()
+        (message,) = self._messages()
+        self.assertIn(member.name, message.email_content)
+        text = message.email_content.replace(" ", "")  # stored as NL91ABNA... or as NL91 ABNA ...
+        for iban in (DUES_IBAN, OTHER_IBAN):
+            self.assertNotIn(iban, text)
 
     def test_many_members_give_one_message_with_a_count_and_a_short_list(self):
         for _i in range(mgmt.LISTED_IN_ALERT + 3):
@@ -126,14 +150,105 @@ class TestTheDailyCheckTellsStaff4858(_MandateChecks4858):
         self.assertFalse(results["alert_sent"])
         self.assertNotIn("All clear", results["message"])
 
-    def test_the_memory_ends_after_a_week(self):
+    def test_the_list_comes_back_after_a_week(self):
         self._payer()
         self._run()
-        ttl = frappe.cache.ttl(frappe.cache.make_key(mgmt.REPORTED_ISSUES_KEY))
-        self.assertTrue(6 * 24 * 3600 < ttl <= 7 * 24 * 3600, ttl)
-        self._forget()
+        self.assertFalse(self._run(day=6.9)["alert_sent"])
+        self.assertTrue(self._run(day=7)["alert_sent"])
+        self.assertFalse(self._run(day=13)["alert_sent"], "a new week starts with the second message")
+        _first, second = self._messages()
+        self.assertNotIn("New:", second.email_content)
+
+    def test_a_solved_problem_does_not_move_the_week(self):
+        first, _second = self._payer(), self._payer()
+        self._run()
+        self._mandate(first)
+        self.assertFalse(self._run(day=5)["alert_sent"])
+        self.assertTrue(self._run(day=7)["alert_sent"])
+
+    def test_a_second_mandate_with_the_same_problem_is_new(self):
+        member = self._payer()
+        frappe.db.set_value("Member", member.name, "bank_account_name", "Somebody Else")
+        self._mandate(member)
+        self._run()
+        self._mandate(member, used_for_memberships=0, used_for_donations=1, iban=OTHER_IBAN)
+        rows = get_mandate_issues()["issues"]["mandate_member_data_mismatch"]["members"]
+        self.assertEqual(len([row for row in rows if row["member_id"] == member.name]), 2, "fixture")
         self.assertTrue(self._run()["alert_sent"])
-        self.assertEqual(len(self._messages()), 2)
+        self.assertFalse(self._run()["alert_sent"])
+
+    def test_another_difference_in_the_same_mandate_is_new_and_half_a_repair_is_not(self):
+        member = self._payer()
+        self._mandate(member, iban=OTHER_IBAN)
+        self._run()
+        frappe.db.set_value("Member", member.name, "bank_account_name", "Somebody Else")
+        self.assertTrue(self._run()["alert_sent"])
+        frappe.db.set_value("Member", member.name, "bank_account_name", member.full_name)
+        self.assertFalse(self._run()["alert_sent"])
+
+    def test_another_kind_of_problem_with_the_same_mandates_is_new(self):
+        member = self._payer()
+        self._two_mandates(member)
+        frappe.db.delete("Member SEPA Mandate Link", {"parent": member.name})
+        self._run()
+        frappe.get_doc("Member", member.name).refresh_sepa_mandates_table()
+        self.assertFalse(self._listed(member, "missing_child_table_entries"), "fixture")
+        self.assertTrue(self._listed(member, "multiple_current_mandates"), "fixture")
+        self.assertTrue(self._run()["alert_sent"])
+
+    def test_new_problems_come_first_and_are_marked(self):
+        old = [self._payer() for _i in range(mgmt.LISTED_IN_ALERT + 1)]
+        self._run()
+        # The list has the order of the member names: this one would be last.
+        new = [self._payer() for _i in range(2)]
+        self._run()
+        first, second = self._messages()
+        self.assertNotIn("New:", first.email_content)
+        lines = second.email_content.split("<li>")[1:]
+        for line in lines[:2]:
+            self.assertIn("New:", line)
+            self.assertTrue(any(member.name in line for member in new), line)
+        self.assertEqual(second.email_content.count("New:"), 2)
+        self.assertTrue(any(member.name in lines[2] for member in old), lines[2])
+
+    def test_new_problems_that_are_not_named_are_counted(self):
+        self._payer()
+        self._run()
+        for _i in range(mgmt.LISTED_IN_ALERT + 2):
+            self._payer()
+        self._run()
+        self.assertIn("and 3 more (2 new)", self._messages()[1].email_content)
+
+    def test_a_repeated_message_is_one_staff_alert_event(self):
+        def events():
+            return frappe.get_all(
+                "Staff Alert Event",
+                filters={"notification_key": "sepa_monitoring_alert"},
+                fields=["name", "attempts", "outcome", "action_status"],
+            )
+
+        before = {event.name for event in events()}
+        self._payer()
+        self._run()
+        self._payer()
+        self._run()
+        (event,) = [event for event in events() if event.name not in before]
+        self.addCleanup(frappe.db.delete, "Staff Alert Event", {"name": event.name})
+        self.assertEqual((event.attempts, event.outcome, event.action_status), (2, "Delivered", "Open"))
+
+    def test_the_bell_opens_the_message_itself(self):
+        self._payer()
+        self._run()
+        log = frappe.get_last_doc("Notification Log", {"for_user": self.staff})
+        # The bell opens document_type + document_name, or its own name when there is no document_name
+        self.assertEqual((log.document_type, log.document_name), ("Notification Log", None))
+
+    def test_the_job_looks_at_all_members(self):
+        """The page can be limited to some members; the job never is."""
+        self._payer()
+        with patch.object(diagnostics, "_mandate_diagnostics_member_scope_sql", return_value="AND 1=0"):
+            self.assertEqual(get_mandate_issues()["summary"]["total_issues"], 0, "fixture")
+            self.assertGreaterEqual(self._run()["critical_issues"], 1)
 
     def test_a_new_problem_is_sent_and_a_solved_one_is_not(self):
         first, second = self._payer(), self._payer()
@@ -152,8 +267,6 @@ class TestTheDailyCheckTellsStaff4858(_MandateChecks4858):
         self._run()
         mandate = self._mandate(member)
         self._run()
-        ttl = frappe.cache.ttl(frappe.cache.make_key(mgmt.REPORTED_ISSUES_KEY))
-        self.assertGreater(ttl, 0, "a solved problem must not make the memory endless")
         frappe.db.set_value("SEPA Mandate", mandate.name, {"status": "Cancelled", "is_active": 0})
         self.assertTrue(self._run()["alert_sent"])
 
@@ -220,11 +333,12 @@ class TestWhoNeedsAMandate4858(_MandateChecks4858):
             "stopped": {"status": "Cancelled"},
             "paused": {"status": "Paused"},
             "no invoices": {"auto_generate": 0},
+            "template": {"is_template": 1},
         }.items():
             with self.subTest(label):
                 self.assertFalse(self._listed(self._payer(**dues)))
 
-    def _submitted_invoice_row(self, member, schedule, outstanding):
+    def _submitted_invoice_row(self, member, schedule, outstanding, docstatus=1):
         """Only the fields the check reads."""
         invoice = frappe.new_doc("Sales Invoice")
         invoice.update(
@@ -232,17 +346,18 @@ class TestWhoNeedsAMandate4858(_MandateChecks4858):
                 "name": f"TEST-4858-{frappe.generate_hash(length=8)}",
                 "member": member.name,
                 "membership_dues_schedule_display": schedule,
-                "docstatus": 1,
+                "docstatus": docstatus,
                 "outstanding_amount": outstanding,
             }
         )
         invoice.db_insert()
 
     def test_an_open_dues_invoice_is_something_to_pay(self):
-        for outstanding, listed in ((25, True), (0, False)):
-            with self.subTest(outstanding=outstanding):
+        for outstanding, docstatus, listed in ((25, 1, True), (0, 1, False), (25, 0, False), (25, 2, False)):
+            with self.subTest(outstanding=outstanding, docstatus=docstatus):
                 member = self._payer(rate=None)
-                self._submitted_invoice_row(member, self._dues(member.name, status="Paused"), outstanding)
+                schedule = self._dues(member.name, status="Paused")
+                self._submitted_invoice_row(member, schedule, outstanding, docstatus)
                 self.assertEqual(self._listed(member), listed)
 
     def test_an_open_invoice_for_something_else_does_not_count(self):
@@ -271,29 +386,48 @@ class TestFixReportsWhatItDid4858(_MandateChecks4858):
         self.assertFalse(result["success"])
         self.assertIn("Multiple Current Mandates", result["error"])
 
+    def _spoiled(self, category):
+        """A member with one problem that Fix can repair."""
+        member = self._payer()
+        self._mandate(member)
+        link = {"parent": member.name}
+        if category == "missing_child_table_entries":
+            frappe.db.delete("Member SEPA Mandate Link", link)
+        elif category == "orphaned_child_table_entries":
+            frappe.db.set_value("Member SEPA Mandate Link", link, "sepa_mandate", "gone-4858")
+        else:
+            frappe.db.set_value("Member SEPA Mandate Link", link, "status", "Draft")
+        self.assertTrue(self._listed(member, category), "fixture")
+        return member
+
+    REPAIRABLE = {
+        "missing_child_table_entries": "Missing Child Table Entries",
+        "orphaned_child_table_entries": "Orphaned Child Table Entries",
+        "outdated_child_table_data": "Outdated Child Table Data",
+    }
+
     def test_the_problems_it_can_repair_are_repaired(self):
-        def missing(member, mandate):
-            frappe.db.delete("Member SEPA Mandate Link", {"parent": member.name})
-
-        def orphaned(member, mandate):
-            frappe.db.set_value(
-                "Member SEPA Mandate Link", {"parent": member.name}, "sepa_mandate", "gone-4858"
-            )
-
-        def outdated(member, mandate):
-            frappe.db.set_value("Member SEPA Mandate Link", {"parent": member.name}, "status", "Draft")
-
-        for category, spoil in {
-            "missing_child_table_entries": missing,
-            "orphaned_child_table_entries": orphaned,
-            "outdated_child_table_data": outdated,
-        }.items():
+        for category in self.REPAIRABLE:
             with self.subTest(category):
-                member = self._payer()
-                spoil(member, self._mandate(member))
-                self.assertTrue(self._listed(member, category), "fixture")
+                member = self._spoiled(category)
                 self.assertTrue(fix_member_mandate_issues(member.name)["success"])
                 self.assertFalse(self._listed(member, category))
+
+    def test_a_repair_that_changed_nothing_is_not_a_success(self):
+        for category, title in self.REPAIRABLE.items():
+            with self.subTest(category):
+                member = self._spoiled(category)
+                with patch.object(
+                    sepa_mixin.SEPAMandateMixin, "refresh_sepa_mandates_table", return_value={"success": True}
+                ):
+                    result = fix_member_mandate_issues(member.name)
+                self.assertFalse(result["success"])
+                self.assertIn(title, result["error"])
+
+    def test_the_problem_of_another_member_does_not_make_it_fail(self):
+        self._spoiled("missing_child_table_entries")
+        member = self._spoiled("outdated_child_table_data")
+        self.assertTrue(fix_member_mandate_issues(member.name)["success"])
 
     def test_a_missing_mandate_does_not_make_another_repair_fail(self):
         member = self._payer()
