@@ -335,6 +335,11 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             "dict": "TOOLS = {'expose': frappe.whitelist}\n",
             "local wrapper": "def expose(fn):\n    return frappe.whitelist()(fn)\n",
             "imported alias": "from frappe import whitelist as wl\nTOOLS = [wl]\n",
+            # frappe registers the class, and a call to it runs __init__.
+            "class decorator": "@frappe.whitelist(allow_guest=True)\nclass Tool:\n    pass\n",
+            "iterable of a class-level comprehension": (
+                "class Tools:\n    from frappe import whitelist as wl\n    ALL = [f for f in [wl()(planted)]]\n"
+            ),
         }.items():
             with self.subTest(label):
                 source = "import frappe\n" + _WRITER + source
@@ -435,6 +440,38 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
                 "import frappe\n\n@getattr(frappe, NAME)()\n" + planted,
                 "planted",
             ),
+            "member of a local class": (
+                "class T:\n    from frappe import whitelist\n\n@T.whitelist()\n" + planted,
+                "planted",
+            ),
+            "member of a local class that also defines one": (
+                "class T:\n    def whitelist(f):\n        return f\n    from frappe import whitelist\n\n"
+                "@T.whitelist()\n" + planted,
+                "planted",
+            ),
+            "frappe as a member of a local class": (
+                "class T:\n    import frappe as f\n\n@T.f.whitelist()\n" + planted,
+                "planted",
+            ),
+            "result of a local function": (
+                "import frappe\n\ndef get():\n    return frappe\n\n@get().whitelist()\n" + planted,
+                "planted",
+            ),
+            "names defined through each other": ("a = b\nb = a\n\n@a()\n" + planted, "planted"),
+            "more names than the audit follows": (
+                "".join(f"from verenigingen.other import a{i} as expose\n" for i in range(audit._MAX_NAMES + 1))
+                + "\n@expose()\n" + planted,
+                "planted",
+            ),
+            "global read past an enclosing function": (
+                "for expose in TOOLS:\n    pass\n\ndef outer():\n    expose = None\n    def inner():\n"
+                "        global expose\n        @expose()\n        def planted():\n            pass\n",
+                "outer.inner.planted",
+            ),
+            "walrus in a comprehension": (
+                "ALL = [expose := tool for tool in TOOLS]\n\n@expose()\n" + planted,
+                "planted",
+            ),
             "star import after another binding": (
                 "def whitelist():\n    pass\n\nfrom frappe import *\n\n@whitelist()\n" + planted,
                 "planted",
@@ -475,6 +512,9 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
         marker = "  # whitelist-audit-ok: not-whitelist\n"
         imports = "import frappe\nfrom verenigingen.other import TOOLS\n\n"
         code, out = self._run_planted("member_actions_g1.py", imports + "@TOOLS['w']()" + marker + _WRITER)
+        self.assertEqual(code, 0, out)
+        multiline = "@TOOLS['w'](\n    1,\n)" + marker
+        code, out = self._run_planted("member_actions_g1.py", imports + multiline + _WRITER)
         self.assertEqual(code, 0, out)
         for label, source in {
             "endpoint": "@frappe.whitelist()" + marker,
@@ -524,6 +564,18 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             "imported function": ("from verenigingen.net import whitelist\nwhitelist('::1')\n", net),
             "local function": ("def whitelist(ip):\n    pass\n\nwhitelist('::1')\n", {}),
             "local function as a decorator": ("def whitelist(f):\n    return f\n\n@whitelist\n" + _WRITER, {}),
+            "function of a class as a decorator": (
+                "class T:\n    def whitelist(f):\n        return f\n\n    @whitelist\n    def m(self):\n        pass\n\n"
+                "@T.whitelist\n" + _WRITER,
+                {},
+            ),
+            "member of an imported class, not a decorator": (
+                "from verenigingen.net import Config\nALLOWED = Config.whitelist\n", net
+            ),
+            "submodule": (
+                "from verenigingen.pkg import whitelist\nprint(whitelist)\n",
+                {"pkg/__init__.py": "", "pkg/whitelist.py": "ALLOWED = ()\n"},
+            ),
             "local list": ("whitelist = ['::1']\nprint(whitelist)\n", {}),
             "imported value": (
                 "from verenigingen.conf import whitelist\nprint(whitelist)\n", {"conf.py": "whitelist = CONF['x']\n"}
@@ -547,6 +599,20 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             with self.subTest(label):
                 source = "from verenigingen.compat import whitelist\n\n@whitelist()\n" + _WRITER
                 code, out = self._run_planted("member_actions_g1.py", source, others=others)
+                self.assertEqual(code, 1, out)
+                self.assertIn("member_actions_g1.py::planted ", out)
+
+    def test_a_whitelist_inside_an_imported_class_or_package_is_found(self):
+        others = {
+            "holder.py": "import frappe\n\nclass T:\n    from frappe import whitelist\n",
+            "pkg/__init__.py": "",
+        }
+        for label, source in {
+            "class member": "from verenigingen.holder import T\n\n@T.whitelist()\n",
+            "submodule that is not there": "from verenigingen.pkg.gone import whitelist\n\n@whitelist()\n",
+        }.items():
+            with self.subTest(label):
+                code, out = self._run_planted("member_actions_g1.py", source + _WRITER, others=others)
                 self.assertEqual(code, 1, out)
                 self.assertIn("member_actions_g1.py::planted ", out)
 

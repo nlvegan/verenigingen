@@ -24,7 +24,8 @@ you have checked can never be ``frappe.whitelist``:
 
     @REGISTRY["x"]  # whitelist-audit-ok: not-whitelist
 
-It has no effect on an endpoint, or on a decorator that is an attribute called ``whitelist``.
+It has no effect on an endpoint, or on a decorator that is an attribute called ``whitelist``. The
+audit does not check the claim: the marker is there for the reviewer to see and judge.
 
 Under a ``tests`` directory nothing inside a function is reported: tests build such probes, and a
 local function has no dotted path to be called by. Module and class level count there too.
@@ -35,7 +36,14 @@ per-key ratchet: a new key, or a higher count for a key, fails; the total may on
 Known to be missed (static analysis of one module at a time):
   * whitelist imported under another name from a module other than ``frappe``, or imported from
     another app that re-exports it;
-  * an unknown object's attribute, unless it is called ``whitelist`` (``@self.register("x")``);
+  * an attribute that is not called ``whitelist``, of an object that is not an imported module:
+    ``@self.register("x")``, ``@T.w()`` where class ``T`` imports whitelist as ``w``, a member of a
+    ``SimpleNamespace``;
+  * ``importlib.import_module("frappe").whitelist()``: a call stands for the function called;
+  * for the same reason, ``noop = critical_api()(lambda f: f)`` counts as protection;
+  * a star import that replaces a security decorator imported by name before it;
+  * a decorator on a class, unless it is ``frappe.whitelist`` itself;
+  * under ``tests``, a function that assigns to a ``global`` name (``global planted``);
   * a module-level test function decorated with a wrapper whose own body uses whitelist;
   * a direct write to ``frappe.whitelisted``, or whitelist reached through computed names;
   * files behind a symlinked directory;
@@ -134,6 +142,7 @@ class _ModuleNames:
         self.package = module if is_package else module.rpartition(".")[0]
         self.star_modules = []
         self.scope_of = {}  # node -> the scope it is evaluated in
+        self.scopes_at = {}  # path of a class or function -> its scopes (it can be defined twice)
         self._resolved = {}
         self.top = _Scope("module")
         self._visit(tree, self.top)
@@ -184,6 +193,7 @@ class _ModuleNames:
         else:
             self._bind(scope, node.name, f"{self.module}.{scope.path}{node.name}")
             inner = _Scope("class" if isinstance(node, ast.ClassDef) else "function", scope, node.name)
+            self.scopes_at.setdefault(inner.path, []).append(inner)
         body = set(node.body if isinstance(node.body, list) else [node.body])
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.arguments):
@@ -257,7 +267,8 @@ class _ModuleNames:
         for value in scope.bindings.get(name, ()):
             names |= self.resolve(value) if isinstance(value, ast.AST) else {value}
         if scope is self.top:
-            # A star import can also replace a name bound elsewhere; that matters only for whitelist.
+            # A star import can also replace a name that is bound explicitly. Counted for whitelist only:
+            # for any other name it would refuse every explicit security import beside a star import.
             if not names or name == "whitelist":
                 names |= {f"{module}.{name}" for module in self.star_modules}
             return names or {name}
@@ -270,6 +281,12 @@ class _ModuleNames:
             return names
         # A class body reads the outer name until its own is bound.
         return names | self.look_up(name, outer)
+
+    def defines(self, dotted):
+        """Whether a class or function member is only ever a ``def`` of that name in this module."""
+        path, _dot, name = dotted.removeprefix(f"{self.module}.").rpartition(".")
+        scopes = self.scopes_at.get(f"{path}.", ())
+        return bool(scopes) and all(set(scope.bindings.get(name, ())) == {dotted} for scope in scopes)
 
     def _is_bound(self, name, scope):
         while scope:
@@ -305,7 +322,7 @@ def _may_be_whitelist(name, if_unknown=True, _seen=()):
     """Whether a dotted name can be ``frappe.whitelist``, also through a module of this app.
     ``if_unknown`` is the answer for an unknown value, or the ``whitelist`` attribute of one."""
     *owner, attribute = name.split(".")
-    if attribute != "whitelist" or name in _seen:  # seen: it is defined there, not imported
+    if attribute != "whitelist" or name in _seen:  # seen: a module-level definition, not an import
         return False
     if "frappe" in owner:
         return True
@@ -321,6 +338,9 @@ def _may_be_whitelist(name, if_unknown=True, _seen=()):
         if not names._is_bound(first, names.top):
             return bool(rest)  # rest: a submodule that cannot be read
         found = {".".join([base, *rest]) for base in names.look_up(first, names.top)}
+        if rest and name in found and not names.defines(name):
+            # A member of a class or function of that module, which can itself hold frappe's.
+            found = found - {name} | {_UNKNOWN}
         return any(
             if_unknown if base == _UNKNOWN else _may_be_whitelist(base, if_unknown, (*_seen, name))
             for base in found
@@ -357,7 +377,8 @@ def _indirect_whitelists(names):
     """Mentions of whitelist other than as the decorator itself."""
     direct = set()
     for node in names.scope_of:
-        for decorator in getattr(node, "decorator_list", ()):
+        # Only a function's: whitelist on a class is not reported anywhere else.
+        for decorator in node.decorator_list if isinstance(node, _FUNCTIONS) else ():
             is_factory = isinstance(decorator, ast.Call) and not _is_getattr(decorator)
             direct.add(decorator.func if is_factory else decorator)
     for node in names.scope_of:
@@ -458,13 +479,15 @@ _KINDS = {
     ),
     "indirect": (
         "INDIRECT WHITELIST: frappe.whitelist used other than as a decorator",
-        "What to do: apply frappe.whitelist directly as a decorator, so the audit can see the endpoint.",
+        "What to do: apply frappe.whitelist directly as a decorator of a function (not of a class), so the\n"
+        "audit can see the endpoint.",
     ),
     "unresolved": (
         "CANNOT RESOLVE THIS DECORATOR: it might be frappe.whitelist",
         "What to do: apply the decorator by a name that is imported or defined in the module. If that is\n"
         "not possible and it can never be frappe.whitelist, put this comment on its line, for the reviewer:\n"
-        "    # whitelist-audit-ok: not-whitelist",
+        "    # whitelist-audit-ok: not-whitelist\n"
+        "It is a claim the audit does not check; the reviewer must.",
     ),
 }
 
