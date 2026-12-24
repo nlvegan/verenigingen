@@ -46,6 +46,7 @@ class Membership(Document):
     def validate(self) -> None:
         self._membership_type_doc = None  # Reset per-validate cache
         self._drop_values_of_amended_membership()
+        self._drop_dates_of_old_start(self.amended_from if self.is_new() else self.name)
         self.validate_dates()
         self.validate_membership_type()
         self.validate_existing_memberships()
@@ -505,6 +506,24 @@ class Membership(Document):
         source = frappe.db.get_value("Membership", self.amended_from, copied, as_dict=True)
         if source and _same_date(self.cancellation_date, source.cancellation_date):
             self.update(dict.fromkeys(copied))
+
+    def _drop_dates_of_old_start(self, old_name) -> None:
+        """Clear the dates that were calculated from another start date: set_renewal_date fills them (#4854).
+
+        `old_name` is this membership as it is stored, or the one it amends. A date that was entered on purpose
+        stays, so that validate_dates still refuses a wrong one from the API: it differs from the stored date,
+        or, for the commitment, from the 12 months that set_commitment_end_date gives.
+        """
+        old = old_name and frappe.db.get_value(
+            "Membership", old_name, ["start_date", "renewal_date", "commitment_end_date"], as_dict=True
+        )
+        if not (old and old.start_date and self.start_date) or _same_date(self.start_date, old.start_date):
+            return
+        if _same_date(self.renewal_date, old.renewal_date):
+            self.renewal_date = None
+        standard = add_to_date(old.start_date, months=12)
+        if _same_date(old.commitment_end_date, standard) and _same_date(self.commitment_end_date, standard):
+            self.commitment_end_date = None
 
     def validate_dates(self):
         # Validate renewal date is not before start date

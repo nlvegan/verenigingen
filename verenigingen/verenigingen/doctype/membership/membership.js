@@ -136,7 +136,13 @@ frappe.ui.form.on('Membership', {
 	},
 
 	start_date(frm) {
-		frm.trigger('calculate_renewal_date');
+		// These dates belong to the old start date; the server calculates them on save (#4854).
+		if (frm.doc.docstatus === 0) {
+			frm.set_value('renewal_date', null);
+			if (frm.is_new()) {
+				frm.set_value('commitment_end_date', null);
+			}
+		}
 	},
 
 	payment_method(frm) {

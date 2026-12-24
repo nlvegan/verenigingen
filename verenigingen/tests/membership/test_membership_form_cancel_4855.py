@@ -255,6 +255,18 @@ class TestAmendAfterFormCancel4855(_FormCancelCase4855):
         self.assertEqual((submitted["docstatus"], submitted["status"]), (1, "Active"))
         self.assertEqual(self._schedules(), ["Active"])
 
+    def test_an_amended_draft_can_start_after_the_old_renewal_date(self):
+        source = self._submit_membership_via_template(self.member, "Monthly", "Monthly", today()).name
+        self._press_cancel(source)
+        old = self._stored(source, ["renewal_date", "commitment_end_date"])
+        start = add_days(old.renewal_date, 40)
+
+        draft = self._press_save(self._amended_values(source, start_date=start))
+
+        dates = self._stored(draft["name"], ["renewal_date", "commitment_end_date"])
+        self.assertGreater(getdate(dates.renewal_date), getdate(start))
+        self.assertGreater(getdate(dates.commitment_end_date), getdate(start))
+
     def test_a_cancellation_that_staff_enter_in_the_amendment_is_kept(self):
         draft = self._press_save(
             self._amended_values(
