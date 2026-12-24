@@ -26,6 +26,7 @@ from frappe.utils import now, today
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
+from verenigingen.utils.board_seat import count_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import owned_by_status_flow
@@ -38,10 +39,13 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 # *before* suspension are never wrongly reactivated.
 SUSPENSION_TEAM_MARKER = "[SUSPENDED-TEAM-MEMBERSHIP]"
 TEAM_RESTORED_NOTE = "Team membership restored on"
+TEAM_ENDED_NOTE = "Team membership had already ended on"
 # How every termination route starts its reason. The marker of a termination is not one to restore.
 MEMBER_TERMINATED_REASON = "Member terminated -"
 _TEAM_SUSPENSION_IS_OVER = re.compile(
-    rf"\A Suspended on \S+ - {re.escape(MEMBER_TERMINATED_REASON)}|^{re.escape(TEAM_RESTORED_NOTE)} ",
+    # The date can carry a time: "2026-12-24 00:00:00"
+    rf"\A Suspended on \S+(?: [\d:.]+)? - {re.escape(MEMBER_TERMINATED_REASON)}"
+    rf"|^(?:{re.escape(TEAM_RESTORED_NOTE)}|{re.escape(TEAM_ENDED_NOTE)}) ",
     re.MULTILINE,
 )
 
@@ -1065,8 +1069,37 @@ def _suspended_by_a_suspension(notes):
     return bool(marker) and not _TEAM_SUSPENSION_IS_OVER.search(after)
 
 
+def note_active_team_place(member_row):
+    """Close the suspension marker of a Team Member row that is active: that suspension is over."""
+    if member_row.is_active and _suspended_by_a_suspension(member_row.notes):
+        append_to_text_field(member_row, "notes", f"{TEAM_RESTORED_NOTE} {today()}")
+
+
+def _note_ended_team_place(row_name, team_name, marked_teams):
+    """Close the marker of a row that is inactive when a new suspension starts: it stays ended."""
+    notes = frappe.db.get_value("Team Member", row_name, "notes")
+    if not _suspended_by_a_suspension(notes):
+        return
+    _mark_team_changed(team_name, marked_teams)
+    frappe.db.set_value(
+        "Team Member", row_name, "notes", f"{notes}\n{TEAM_ENDED_NOTE} {today()}", update_modified=False
+    )
+
+
+def _all_board_seats_ended(user):
+    """Whether the member of ``user`` is a volunteer without a live board seat."""
+    member = frappe.db.get_value("Member", {"user": user}, "name")
+    volunteers = frappe.get_all("Volunteer", filters={"member": member}, pluck="name") if member else []
+    return bool(volunteers) and not any(count_live_seats(volunteer) for volunteer in volunteers)
+
+
 def _save_user_keeping_direct_roles(user_doc):
-    """Save a User; saving drops every role that is in none of the user's role profiles (#4821)."""
+    """Save a User; saving drops every role that is in none of the user's role profiles (#4821).
+
+    Disabling a user also ends their board seats (#2471). The board role goes with the last seat, so
+    it is not put back then. It must be left out here: withdrawing it afterwards saves the user
+    again, which drops the other roles.
+    """
     from verenigingen.services.member.account.user_role_profile_calculator import (
         _direct_roles,
         _restore_direct_roles,
@@ -1075,6 +1108,8 @@ def _save_user_keeping_direct_roles(user_doc):
 
     direct_roles = _direct_roles(user_doc.name, get_user_role_profiles(user_doc.name))
     user_doc.save()
+    if Roles.CHAPTER_BOARD_MEMBER in direct_roles and _all_board_seats_ended(user_doc.name):
+        direct_roles.remove(Roles.CHAPTER_BOARD_MEMBER)
     _restore_direct_roles(user_doc.name, direct_roles)
 
 
@@ -1186,8 +1221,9 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                 # always docstatus=0. We SOFT-disable (not delete) the row so that an
                 # unsuspension can restore it — mirroring how user-account suspension
                 # toggles `enabled` rather than deleting the User. Already-inactive rows
-                # are skipped so we never count or re-stamp them.
+                # are skipped so we never count or re-stamp them; an old marker is closed.
                 if not frappe.db.get_value("Team Member", team_membership.name, "is_active"):
+                    _note_ended_team_place(team_membership.name, team_membership.parent, marked_teams)
                     continue
 
                 try:

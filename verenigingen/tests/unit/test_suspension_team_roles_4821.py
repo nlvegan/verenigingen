@@ -12,16 +12,19 @@ from unittest.mock import patch
 import frappe
 import MySQLdb
 from frappe.core.doctype.user.user import User
-from frappe.utils import today
+from frappe.utils import get_datetime, getdate, today
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.api.suspension_api import bulk_suspend_members, suspend_member, unsuspend_member
+from verenigingen.permissions import assign_chapter_board_role
 from verenigingen.services.member.account import user_role_profile_calculator as calc
 from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below, driver_fault, persistent_select_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
 from verenigingen.tests.support.termination_request import execute_real_termination
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.project_permissions import has_project_permission_via_team
+from verenigingen.verenigingen.doctype.chapter.chapter import Chapter
 from verenigingen.verenigingen.doctype.team.team import Team
 
 NOT_RECALCULATED = "were NOT recalculated"
@@ -87,6 +90,30 @@ class TeamRoles4821Base(EnhancedTestCase):
 
     def _place_is_active(self):
         return bool(frappe.db.get_value("Team Member", {"parent": self.team, "volunteer": self.volunteer.name}, "is_active"))
+
+    def _seat_4821(self, profile):
+        """A board seat whose chapter gives ``profile``."""
+        chapter = frappe.get_doc("Chapter", self.create_test_chapter().name)
+        chapter.default_board_role_profile = profile
+        chapter.append("members", {"member": self.member.name, "enabled": 1})
+        chapter.append(
+            "board_members",
+            {
+                "volunteer": self.volunteer.name,
+                "chapter_role": self.factory.ensure_chapter_role("Board 4821").name,
+                "from_date": today(),
+                "is_active": 1,
+            },
+        )
+        chapter.save()
+        return chapter.name
+
+    def _seat_is_live(self, chapter):
+        return bool(
+            frappe.db.get_value(
+                "Chapter Board Member", {"parent": chapter, "volunteer": self.volunteer.name}, "is_active"
+            )
+        )
 
     def _assert_team_access(self, held):
         check = self.assertIn if held else self.assertNotIn
@@ -182,19 +209,7 @@ class TestOnlyWhatTheTeamGave(TeamRoles4821Base):
 
     def test_a_board_seat_keeps_its_profile(self):
         board_role, board_profile = self._role_and_profile("Board")
-        chapter = frappe.get_doc("Chapter", self.create_test_chapter().name)
-        chapter.default_board_role_profile = board_profile
-        chapter.append("members", {"member": self.member.name, "enabled": 1})
-        chapter.append(
-            "board_members",
-            {
-                "volunteer": self.volunteer.name,
-                "chapter_role": self.factory.ensure_chapter_role("Board 4821").name,
-                "from_date": today(),
-                "is_active": 1,
-            },
-        )
-        chapter.save()
+        self._seat_4821(board_profile)
         # An association-wide team stacks with a seat (#1969), so both are held at once.
         team = frappe.get_doc("Team", self.team)
         team.is_association_wide = 1
@@ -208,6 +223,38 @@ class TestOnlyWhatTheTeamGave(TeamRoles4821Base):
         self._assert_team_access(False)
         self.assertIn(board_profile, self._held_profiles_4821())
         self.assertIn(board_role, self._held_roles_4821())
+
+    def _hold_the_board_role_directly(self):
+        """A seat whose own profile lacks the board role, so that role is held directly."""
+        chapter = self._seat_4821(self._role_and_profile("Board")[1])
+        assign_chapter_board_role(self.user)
+        self.assertIn(Roles.CHAPTER_BOARD_MEMBER, self._held_roles_4821())
+        self.assertTrue(self._seat_is_live(chapter))
+        return chapter
+
+    def test_the_board_role_goes_with_the_seat_and_other_roles_stay(self):
+        """Disabling the account ends the seat; a role given by hand must survive that."""
+        chapter = self._hold_the_board_role_directly()
+        loose_role, _unused = self._role_and_profile("Loose")
+        self._give_role_by_hand(loose_role)
+
+        self._suspend(suspend_user=True)
+        self.assertFalse(self._seat_is_live(chapter))
+        self.assertNotIn(Roles.CHAPTER_BOARD_MEMBER, self._held_roles_4821())
+        self.assertIn(loose_role, self._held_roles_4821())
+
+        self._unsuspend()
+        self.assertNotIn(Roles.CHAPTER_BOARD_MEMBER, self._held_roles_4821())
+        self.assertIn(loose_role, self._held_roles_4821())
+
+    def test_the_board_role_stays_while_the_seat_does(self):
+        self.expectErrorLog("Board seats not ended", "Termination: ")
+        chapter = self._hold_the_board_role_directly()
+        # Mock justified: fault injection: the Chapter save that ends the seat fails
+        with patch.object(Chapter, "on_update", side_effect=Exception("late chapter failure")):
+            self._suspend(suspend_user=True)
+        self.assertTrue(self._seat_is_live(chapter), "premise: the seat could not be ended")
+        self.assertIn(Roles.CHAPTER_BOARD_MEMBER, self._held_roles_4821())
 
     def test_a_place_that_ended_before_the_suspension_does_not_come_back(self):
         other_role, other_profile = self._role_and_profile("Other")
@@ -237,6 +284,72 @@ class TestOnlyWhatTheTeamGave(TeamRoles4821Base):
 
         self.assertFalse(self._place_is_active())
         self._assert_team_access(False)
+
+    def _set_place_notes(self, notes):
+        frappe.db.set_value("Team Member", {"parent": self.team, "volunteer": self.volunteer.name}, "notes", notes)
+
+    def _place_notes(self):
+        return frappe.db.get_value("Team Member", {"parent": self.team, "volunteer": self.volunteer.name}, "notes")
+
+    def _activate_place_by_hand(self):
+        team = frappe.get_doc("Team", self.team)
+        team.team_members[0].update({"is_active": 1, "status": "Active"})
+        team.save()
+
+    def test_a_place_that_was_ended_stays_ended(self):
+        self._suspend(suspend_user=False)
+        self._activate_place_by_hand()
+        self._end_place_by_hand()
+        self._unsuspend()
+        self.assertFalse(self._place_is_active())
+        self._assert_team_access(False)
+
+    def test_an_ended_place_stays_ended_with_notes_from_an_older_version(self):
+        self._suspend(suspend_user=False)
+        notes = self._place_notes()
+        self._unsuspend()
+        self._end_place_by_hand()
+        self._set_place_notes(notes)
+
+        for _cycle in range(2):
+            self._suspend(suspend_user=False)
+            self._unsuspend()
+            self.assertFalse(self._place_is_active())
+        self.assertEqual(self._place_notes().count("already ended"), 1, "noted once")
+
+    def test_an_open_team_form_cannot_put_the_old_notes_back(self):
+        self._suspend(suspend_user=False)
+        notes = self._place_notes()
+        self._unsuspend()
+        self._end_place_by_hand()
+        self._set_place_notes(notes)
+        open_form = frappe.get_doc("Team", self.team)
+        self._suspend(suspend_user=False)
+        with self.assertRaises(frappe.TimestampMismatchError):
+            open_form.save()
+
+    def test_a_place_ended_by_a_termination_stays_ended_for_every_form_of_the_date(self):
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            restore_team_memberships_safe,
+            suspend_team_memberships_safe,
+        )
+
+        dates = (today(), getdate(), f"{today()} 00:00:00", get_datetime(f"{today()} 13:14:15.000016"))
+        reasons = (
+            (f"{MEMBER_TERMINATED_REASON} Request: Direct", False),
+            ("Member suspended - x", True),
+            (f"Member suspended - {MEMBER_TERMINATED_REASON} x", True),
+        )
+        for reason, comes_back in reasons:
+            for date in dates:
+                with self.subTest(reason=reason, date=repr(date)):
+                    self._activate_place_by_hand()
+                    self._set_place_notes(None)
+                    suspend_team_memberships_safe(self.member.name, date, reason)
+                    self.assertFalse(self._place_is_active())
+                    restore_team_memberships_safe(self.member.name, "test 4821")
+                    self.assertEqual(self._place_is_active(), comes_back)
 
     def test_a_second_suspension_is_restored_like_the_first(self):
         for _cycle in range(3):
@@ -566,6 +679,23 @@ class TestARecalculationThatFails(TeamRoles4821Base):
         after = self._held_profiles_4821(), self._held_roles_4821()
         self.assertEqual(after, before, "a half-written user was left behind")
 
+    def test_the_roles_in_the_cache_are_those_in_the_database(self):
+        """Permission checks read the cache, and the failed save filled it before it was undone."""
+
+        on_update = User.on_update
+
+        def read_roles_and_fail(user, *_args):
+            on_update(user)
+            self.assertNotIn(self.team_role, frappe.get_roles(user.name), "premise: the cache is filled")
+            raise Exception("late user failure")
+
+        # Mock justified: fault injection: User.save fails after its rows were written
+        with patch.object(User, "on_update", autospec=True, side_effect=read_roles_and_fail):
+            data = self._suspend(suspend_user=False)
+        self._assert_reported(data, "Suspended")
+        self._assert_team_access(True)
+        self.assertIn(self.team_role, frappe.get_roles(self.user))
+
     def test_the_restore_stays_and_says_so(self):
         self._suspend(suspend_user=False)
         before = self._held_profiles_4821(), self._held_roles_4821()
@@ -589,18 +719,25 @@ class TestARecalculationThatFails(TeamRoles4821Base):
         }
         for route, places in reads.items():
             for function, table in places:
-                with self.subTest(route=route, function=function, table=table):
-                    if route == "unsuspend":
-                        self._suspend(suspend_user=False)
-                    calc.invalidate_profile_config_cache()
-                    before = self._access_4821()
-                    with persistent_select_fault({function}, table, code=1064) as fired:
-                        data = self._suspend(suspend_user=False) if route == "suspend" else self._unsuspend()
-                    self.assertTrue(fired, "the fault never fired")
-                    self._assert_reported(data, "Suspended" if route == "suspend" else "Active")
-                    self.assertEqual(self._access_4821(), before)
-                    if route == "suspend":
-                        self._unsuspend()
+                self._assert_a_failed_read_changes_nothing(route, function, table)
+
+        chapter = self._seat_4821(self._role_and_profile("Board")[1])
+        frappe.clear_document_cache("Chapter", chapter)
+        self._assert_a_failed_read_changes_nothing("suspend", "_get_cached_chapter_profile_config", "Chapter")
+
+    def _assert_a_failed_read_changes_nothing(self, route, function, table):
+        with self.subTest(route=route, function=function, table=table):
+            if route == "unsuspend":
+                self._suspend(suspend_user=False)
+            calc.invalidate_profile_config_cache()
+            before = self._access_4821()
+            with persistent_select_fault({function}, table, code=1064) as fired:
+                data = self._suspend(suspend_user=False) if route == "suspend" else self._unsuspend()
+            self.assertTrue(fired, "the fault never fired")
+            self._assert_reported(data, "Suspended" if route == "suspend" else "Active")
+            self.assertEqual(self._access_4821(), before)
+            if route == "suspend":
+                self._unsuspend()
 
     def test_bulk_marks_the_member_as_partial(self):
         with self._failing_after_the_write():

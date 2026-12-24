@@ -1267,6 +1267,7 @@ def sync_user_role_profile(
     except Exception as e:
         reraise_if_job_timeout(e)
         rollback_to_savepoint(savepoint)
+        frappe.clear_cache(user=user)  # the undone save may have put its roles there
         return _sync_failed(user, e)
 
 

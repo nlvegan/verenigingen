@@ -476,6 +476,8 @@ class TeamValidationService(StatelessService):
         nor anything else, checked a per-row date range or is_active/status
         consistency, so this is what's left to port.
         """
+        from verenigingen.services.termination.termination_integration import note_active_team_place
+
         stored_rows = self._stored_rows(team_doc, "team_members")
         for member in team_doc.team_members or []:
             # getdate(), not a raw `<`: Frappe Date fields are not reliably typed --
@@ -490,6 +492,7 @@ class TeamValidationService(StatelessService):
 
             stored = stored_rows.get(member.name)
             self._settle_active_flag_and_status(member, stored)
+            note_active_team_place(member)
             self._hint_active_after_end_date(member, stored)
 
         return True
