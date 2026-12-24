@@ -99,8 +99,8 @@ class RecoveryBase(EnhancedTestCase):
         # in_test "both keys empty" bypass in MollieClient._get_api_key and makes
         # construction raise "Mollie test API key not configured". We never do
         # real Mollie I/O here, so force the api-key getter to hand back a dummy
-        # for the duration of each test, and reset the orchestrator singleton so a
-        # client built under polluted settings is not reused.
+        # for the duration of each test, and drop the orchestrator this run already
+        # has, so a client built under polluted settings is not reused.
         isolate_mollie_client(self)
 
     # --- fixture builders -------------------------------------------------

@@ -12,7 +12,7 @@ a test sees the key that would really be sent. Keys are stored without a documen
 replaced them, so no hook runs in this one.
 """
 
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -56,6 +56,8 @@ class _MollieKeyTestBase(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
+        # One thread for all runs of a test: a web process reuses its threads, so what stays behind must show.
+        self._process_4841 = self.enterContext(ThreadPoolExecutor(max_workers=1))
         self.sent_keys = []  # the key of every request, in order
         self.settlements = {OLD_TOKEN: [], NEW_TOKEN: []}
         stub_mollie_transport(
@@ -132,7 +134,6 @@ class _MollieKeyTestBase(EnhancedTestCase):
         """Do ``work`` as the next request of this process; ``db_name`` makes it a request for another site."""
         site, sites_path, db = frappe.local.site, frappe.local.sites_path, frappe.local.db
         user = frappe.session.user
-        results, errors = [], []
 
         def run():
             try:
@@ -142,20 +143,12 @@ class _MollieKeyTestBase(EnhancedTestCase):
                 frappe.flags.in_test = True
                 if db_name:
                     frappe.local.conf["db_name"] = db_name
-                results.append(work())
-            except BaseException as e:
-                errors.append(e)
+                return work()
             finally:
                 frappe.local.db = None  # the test still needs its connection
                 frappe.destroy()
 
-        thread = threading.Thread(target=run)
-        thread.start()
-        thread.join(120)
-        if errors:
-            raise errors[0]
-        self.assertTrue(results, "the run did not finish within 120s")
-        return results[0]
+        return self._process_4841.submit(run).result(timeout=120)
 
     @contextmanager
     def _settings_of_another_site(self, fieldname, own_secret, other_secret):

@@ -1187,13 +1187,12 @@ class PaymentReconciliationManager:
         report, and the second alters the bulk importer that shares the method.
 
         Deliberately NOT ``services/settlement_cache.SettlementCache``, which also
-        caches settlements and carries a ``_reference_index``. Three reasons: it
+        caches settlements and carries a ``_reference_index``. Two reasons: it
         indexes reference -> settlement, and this matcher has a description rather
         than a reference, so it must test candidate references against the text and
-        compare amounts across the whole window; it hands back ``Settlement`` model
+        compare amounts across the whole window; and it hands back ``Settlement`` model
         objects where this path (and ``bulk_transaction_importer``) reads the raw
-        dicts; and its 30-minute TTL spans runs, where a per-run dict is
-        deterministic within the run that owns it.
+        dicts.
         """
         key = (str(date_from), str(date_to))
         if key not in self._settlement_window_cache:
