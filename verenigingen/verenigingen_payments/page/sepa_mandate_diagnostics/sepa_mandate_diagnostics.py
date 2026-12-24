@@ -31,6 +31,15 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 _MANDATE_DIAGNOSTICS_ROLES = Roles.ADMIN_ROLES | {Roles.CHAPTER_BOARD_MEMBER}
 
 
+# What the Fix button can repair: the member's list of mandates, never a mandate itself.
+_FIXED_BY_REFRESH = (
+    "missing_child_table_entries",
+    "orphaned_child_table_entries",
+    "outdated_child_table_data",
+    "multiple_current_mandates",
+)
+
+
 def _ensure_role_access(allowed_roles):
     if not set(frappe.get_roles()) & allowed_roles:
         frappe.throw(
@@ -119,13 +128,16 @@ def get_mandate_issues():
         dict: Issue categories with counts and affected members
     """
     _ensure_mandate_diagnostics_access()
-    scope_sql = _mandate_diagnostics_member_scope_sql()
+    return _collect_mandate_issues(_mandate_diagnostics_member_scope_sql())
 
+
+def _collect_mandate_issues(scope_sql):
+    """The issues of the members that ``scope_sql`` (an AND condition on alias ``m``) allows. No access check."""
     issues = {
         "sepa_selected_no_mandate": {
             "title": _("SEPA Payment Method Without Mandate"),
             "description": _(
-                "Members have SEPA Direct Debit selected but lack an active mandate for the membership or required banking data (IBAN, account holder name)"
+                "Members with dues to pay have SEPA Direct Debit selected but lack an active mandate for the membership or required banking data (IBAN, account holder name)"
             ),
             "severity": "critical",
             "count": 0,
@@ -171,7 +183,9 @@ def get_mandate_issues():
     }
 
     # CRITICAL: Members with SEPA payment method but no active mandate for the dues; a donation mandate
-    # does not collect them (#4813)
+    # does not collect them (#4813). Only members with something to collect (#4858): not those who left, and
+    # only with a dues schedule that makes invoices or an open dues invoice. A suspended member is still
+    # billed (EligibilityChecker.check_member_status), so stays in the list.
     sepa_no_mandate = frappe.db.sql(
         f"""
         SELECT
@@ -190,6 +204,19 @@ def get_mandate_issues():
         FROM `tabMember` m
         LEFT JOIN `tabSEPA Mandate` sm ON sm.member = m.name
         WHERE m.payment_method = 'SEPA Direct Debit'
+        AND m.status NOT IN ('Quit', 'Banned', 'Deceased')
+        AND (
+            EXISTS (
+                SELECT 1 FROM `tabMembership Dues Schedule` mds
+                WHERE mds.member = m.name AND mds.is_template = 0
+                AND mds.status = 'Active' AND mds.auto_generate = 1 AND mds.dues_rate > 0
+            )
+            OR EXISTS (
+                SELECT 1 FROM `tabSales Invoice` si
+                WHERE si.member = m.name AND si.docstatus = 1 AND si.outstanding_amount > 0
+                AND COALESCE(si.membership_dues_schedule_display, '') != ''
+            )
+        )
         {scope_sql}
         GROUP BY m.name, m.full_name, m.payment_method, m.iban, m.bank_account_name
         HAVING active_mandates = 0
@@ -378,6 +405,16 @@ def fix_member_mandate_issues(member_id: str, issue_types=None):
 
         # Use the existing refresh method
         result = member.refresh_sepa_mandates_table()
+
+        error = None if result.get("success") else result.get("error")
+        if not error:
+            # Refreshing the list cannot, for example, choose between two real mandates (#4858)
+            left = _collect_mandate_issues(f"AND m.name = {frappe.db.escape(member_id)}")["issues"]
+            unsolved = [left[key]["title"] for key in _FIXED_BY_REFRESH if left[key]["count"]]
+            if unsolved:
+                error = _("Fix cannot solve this, please check the member: {0}").format(", ".join(unsolved))
+        if error:
+            return {"success": False, "member": member_id, "error": error, "details": result}
 
         return {"success": True, "member": member_id, "member_name": member.full_name, "details": result}
 

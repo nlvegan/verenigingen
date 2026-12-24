@@ -249,11 +249,10 @@ class TestPeriodicSepaMandateSync(EnhancedTestCase):
         for key in ("total_issues", "unique_members", "high_severity_issues", "issue_breakdown", "message"):
             self.assertIn(key, results)
         self.assertIsInstance(results["issue_breakdown"], dict)
-        # alert_sent reflects whether high-severity issues were found.
+        # Whether an alert goes out also depends on earlier runs (#4858): see
+        # tests/sepa/test_mandate_checks_say_the_truth_4858.py. Without a serious issue it never does.
         self.assertIn("alert_sent", results)
-        if results["high_severity_issues"] > 0:
-            self.assertTrue(results["alert_sent"])
-        else:
+        if not results["high_severity_issues"] + results["critical_issues"]:
             self.assertFalse(results["alert_sent"])
 
     def test_detects_missing_child_table_entry_as_high_severity(self):

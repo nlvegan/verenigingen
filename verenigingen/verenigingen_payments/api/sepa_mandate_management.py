@@ -1,7 +1,10 @@
+import json
+
 import frappe
 from frappe import _
-from frappe.utils import today
+from frappe.utils import escape_html, get_url, get_url_to_form, today
 
+from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 from verenigingen.utils.secure_operations import secure_document_operation
 
 # Import security framework
@@ -11,6 +14,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
@@ -19,6 +23,11 @@ from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_manda
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
 )
+
+# The daily job repeats a list that did not change only after a week (#4858)
+REPORTED_ISSUES_KEY = "sepa_mandate_issues_reported"
+REALERT_SECONDS = 7 * 24 * 3600
+LISTED_IN_ALERT = 10  # members named per kind of problem; the page has them all
 
 
 @frappe.whitelist()
@@ -142,43 +151,44 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
                 # (see `existing_active` a few lines below and in
                 # `fix_specific_member_sepa_mandate`).
 
-                # Link mandate to member
+                # Link mandate to member, unless the mandate's own after_insert already did (#4858)
                 member_doc = frappe.get_doc("Member", member.name)
-                member_doc.append(
-                    "sepa_mandates",
-                    {
-                        # sepa_mandate is a Dynamic Link whose target doctype is
-                        # read from sepa_mandate_doctype. That field carries a
-                        # DocField-level default ("SEPA Mandate") that
-                        # Document._set_defaults() copies onto a new row before
-                        # _validate_links() runs on the .save() path this append
-                        # feeds -- so leaving it unset happens not to throw here.
-                        # But that self-heal is skipped under
-                        # frappe.flags.in_import, and does not run at all on any
-                        # path that bypasses _save()/_insert() (e.g.
-                        # update_child_table()). Set it explicitly so this row
-                        # does not depend on which persistence path is used
-                        # (#667; this comment previously overstated the
-                        # mechanism -- see that issue for the measured behavior).
-                        "sepa_mandate_doctype": "SEPA Mandate",
-                        "sepa_mandate": mandate.name,
-                        "mandate_reference": mandate_id,
-                        "is_current": 1,
-                        "status": "Active",
-                        "valid_from": today(),
-                    },
-                )
-                # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-                member_result = secure_document_operation(
-                    operation="save",
-                    doc=member_doc,
-                    justification=f"Link SEPA mandate {mandate_id} to member {member.name} child table after mandate creation",
-                    required_permissions=["Member:write"],
-                )
-                if not member_result.success:
-                    raise Exception(
-                        f"Failed to link mandate to member {member.name}: {'; '.join(member_result.errors)}"
+                if not any(row.sepa_mandate == mandate.name for row in member_doc.sepa_mandates):
+                    member_doc.append(
+                        "sepa_mandates",
+                        {
+                            # sepa_mandate is a Dynamic Link whose target doctype is
+                            # read from sepa_mandate_doctype. That field carries a
+                            # DocField-level default ("SEPA Mandate") that
+                            # Document._set_defaults() copies onto a new row before
+                            # _validate_links() runs on the .save() path this append
+                            # feeds -- so leaving it unset happens not to throw here.
+                            # But that self-heal is skipped under
+                            # frappe.flags.in_import, and does not run at all on any
+                            # path that bypasses _save()/_insert() (e.g.
+                            # update_child_table()). Set it explicitly so this row
+                            # does not depend on which persistence path is used
+                            # (#667; this comment previously overstated the
+                            # mechanism -- see that issue for the measured behavior).
+                            "sepa_mandate_doctype": "SEPA Mandate",
+                            "sepa_mandate": mandate.name,
+                            "mandate_reference": mandate_id,
+                            "is_current": 1,
+                            "status": "Active",
+                            "valid_from": today(),
+                        },
                     )
+                    # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+                    member_result = secure_document_operation(
+                        operation="save",
+                        doc=member_doc,
+                        justification=f"Link SEPA mandate {mandate_id} to member {member.name} child table after mandate creation",
+                        required_permissions=["Member:write"],
+                    )
+                    if not member_result.success:
+                        raise Exception(
+                            f"Failed to link mandate to member {member.name}: {'; '.join(member_result.errors)}"
+                        )
 
                 results["created"] += 1
                 results["mandates"].append(
@@ -307,20 +317,30 @@ def periodic_sepa_mandate_child_table_sync():
         summary = diagnostic_data["summary"]
 
         # Check if there are any issues that need attention
-        high_severity_count = sum(issue["count"] for issue in issues.values() if issue["severity"] == "high")
+        serious = {
+            key: issue
+            for key, issue in issues.items()
+            if issue["severity"] in ("critical", "high") and issue["count"]
+        }
+        critical_count = sum(i["count"] for i in serious.values() if i["severity"] == "critical")
+        high_severity_count = sum(i["count"] for i in serious.values() if i["severity"] == "high")
+        attention_count = critical_count + high_severity_count
+        found = {f"{key}:{row['member_id']}" for key, issue in serious.items() for row in issue["members"]}
+        reported_earlier = _reported_earlier(found)
 
         results = {
             "total_issues": summary["total_issues"],
             "unique_members": summary["unique_members"],
+            "critical_issues": critical_count,
             "high_severity_issues": high_severity_count,
             "issue_breakdown": {
                 key: {"count": issue["count"], "severity": issue["severity"]} for key, issue in issues.items()
             },
         }
 
-        # Alert if there are high-severity issues
-        if high_severity_count > 0:
-            alert_message = f"Found {high_severity_count} high-severity SEPA mandate sync issues affecting {summary['unique_members']} member(s).\n\n"
+        # Alert if there are critical or high-severity issues that staff were not told about this week
+        if attention_count and not reported_earlier:
+            alert_message = f"Found {attention_count} critical or high-severity SEPA mandate issues affecting {summary['unique_members']} member(s).\n\n"
             alert_message += "Issue breakdown:\n"
             for key, issue in issues.items():
                 if issue["count"] > 0:
@@ -328,25 +348,28 @@ def periodic_sepa_mandate_child_table_sync():
 
             alert_message += "\nPlease review and fix these issues at: sepa_mandate_diagnostics"
 
-            # Create notification for administrators
             frappe.log_error(alert_message, "SEPA Mandate Sync - Issues Detected")
 
-            # Send realtime notification to System Managers
-            frappe.publish_realtime(
-                event="sepa_mandate_issues_detected",
-                message={
-                    "title": "SEPA Mandate Sync Issues Detected",
-                    "message": f"{high_severity_count} high-severity issues found. Check SEPA Mandate Diagnostics.",
-                    "indicator": "orange",
-                    "issue_count": high_severity_count,
-                },
-                user="Administrator",
+            results["alert_sent"] = was_delivered(
+                notify_administrators(
+                    subject=f"{attention_count} SEPA mandate problem(s) need attention",
+                    message=_alert_message(serious),
+                    notification_key="sepa_monitoring_alert",
+                    event_reference=REPORTED_ISSUES_KEY,
+                    exclude_users=["Administrator"],
+                    staff_alert=True,
+                )
             )
-
-            results["alert_sent"] = True
-            results[
-                "message"
-            ] = f"Detected {high_severity_count} high-severity issues. Alert sent to administrators."
+            if results["alert_sent"]:
+                frappe.cache.set(
+                    frappe.cache.make_key(REPORTED_ISSUES_KEY), json.dumps(sorted(found)), ex=REALERT_SECONDS
+                )
+                results["message"] = f"{attention_count} serious issues. Alert sent to administrators."
+            else:
+                results["message"] = f"{attention_count} serious issues, but the alert reached nobody."
+        elif attention_count:
+            results["alert_sent"] = False
+            results["message"] = f"{attention_count} serious issues, all reported earlier this week."
         else:
             results["alert_sent"] = False
             results[
@@ -355,11 +378,47 @@ def periodic_sepa_mandate_child_table_sync():
 
         return {"success": True, "results": results}
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise  # the alert is gone with the transaction, so the job did not succeed (#2700)
     except Exception as e:
         frappe.log_error(
             f"Error in periodic SEPA mandate monitoring: {str(e)}", "SEPA Periodic Monitoring Error"
         )
         return {"success": False, "error": str(e)}
+
+
+def _reported_earlier(found):
+    """Were staff told about every one of these problems in the last week?"""
+    key = frappe.cache.make_key(REPORTED_ISSUES_KEY)
+    reported = frappe.cache.get(key)
+    if not reported or not found <= set(json.loads(reported)):
+        return False
+    # Forget what is solved, so that it is reported when it comes back. The week keeps running.
+    frappe.cache.set(key, json.dumps(sorted(found)), xx=True, keepttl=True)
+    return True
+
+
+def _alert_message(serious):
+    """One message for all members: a count and a few names per kind of problem, and where to look."""
+    parts = ["<p>The daily check of the SEPA mandates found problems that need a person.</p>"]
+    for issue in serious.values():
+        names = {row["member_id"]: row["full_name"] or row["member_id"] for row in issue["members"]}
+        listed = list(names.items())[:LISTED_IN_ALERT]
+        lines = [
+            f'<li><a href="{escape_html(get_url_to_form("Member", member))}">{escape_html(name)}</a></li>'
+            for member, name in listed
+        ]
+        if len(names) > len(listed):
+            lines.append(f"<li>and {len(names) - len(listed)} more</li>")
+        parts.append(
+            f"<p><b>{escape_html(issue['title'])}: {issue['count']}</b><br>{escape_html(issue['description'])}</p>"
+            f"<ul>{''.join(lines)}</ul>"
+        )
+    parts.append(
+        f'<p>See them all on the page <a href="{get_url("/app/sepa_mandate_diagnostics")}">SEPA Mandate '
+        "Diagnostics</a>. A new problem is reported the next day; the same list only once a week.</p>"
+    )
+    return "".join(parts)
 
 
 @frappe.whitelist()
