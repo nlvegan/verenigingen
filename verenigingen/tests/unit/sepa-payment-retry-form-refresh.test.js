@@ -25,8 +25,10 @@ function refreshForm(values, isNew = false) {
 			utils: {
 				escape_html: escapeHtml,
 				// as frappe.utils.get_form_link
-				get_form_link: (doctype, name) =>
-					`<a href="/desk/${doctype.toLowerCase().replace(/ /g, '-')}/${encodeURIComponent(name)}">${escapeHtml(name)}</a>`
+				get_form_link: (doctype, name, html = false) => {
+					const route = `/desk/${doctype.toLowerCase().replace(/ /g, '-')}/${encodeURIComponent(name)}`;
+					return html ? `<a href="${route}">${escapeHtml(name)}</a>` : route;
+				}
 			},
 			datetime: { str_to_user: (d) => d || '' }
 		},
@@ -81,6 +83,15 @@ describe('SEPA Payment Retry form refresh', () => {
 	test('a new record has no cards and no buttons', () => {
 		const { buttons, sections } = refreshForm({ status: 'Pending', retry_count: undefined }, true);
 		expect({ buttons, sections }).toEqual({ buttons: [], sections: [] });
+	});
+
+	test('the member and the invoice are links that show their name', () => {
+		const { body } = refreshForm({ status: 'Failed', member: 'M 1', invoice: 'SI-1' });
+		const links = [...body.querySelectorAll('.member-info a')];
+		expect(links.map((a) => [a.getAttribute('href'), a.textContent])).toEqual([
+			['/desk/member/M%201', 'M 1'],
+			['/desk/sales-invoice/SI-1', 'SI-1']
+		]);
 	});
 
 	test('every value from the record is shown as text, never as markup', () => {

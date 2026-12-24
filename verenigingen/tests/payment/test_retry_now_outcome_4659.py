@@ -96,8 +96,13 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
         # A second click changes nothing and says so.
         modified = rec.modified
         again = self._press_retry_now(rec)
-        self._assert_not_retried(again, "RETRY_ALREADY_PROCESSED_TODAY", "Nothing was done", "Retried")
+        self._assert_not_retried(again, "RETRY_NOT_SCHEDULED", "Nothing was done", "Retried")
         self.assertEqual(rec.modified, modified)
+
+        # Nor does one after the record was set back to Scheduled on the same day.
+        rec.db_set("status", "Scheduled")
+        again = self._press_retry_now(rec)
+        self._assert_not_retried(again, "RETRY_ALREADY_PROCESSED_TODAY", "Nothing was done", "Scheduled")
         self.assertEqual(self._batches_4659(), {batch: 1})
 
     def test_not_due_yet(self):
@@ -121,6 +126,13 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
             rec.db_set("status", "Scheduled")
             self.assertIs(self._press_retry_now(rec)["success"], True)
         self.assertEqual(list(self._batches_4659().values()), [1])
+
+    def test_a_resolved_record_with_a_future_date_is_not_called_not_due(self):
+        """"Not due until ..." would promise a retry that will never run."""
+        rec = self._due_record_4659(status="Resolved", next_retry_date=add_days(today(), 3))
+        result = self._press_retry_now(rec)
+        self._assert_not_retried(result, "RETRY_NOT_SCHEDULED", "Nothing was done", "Resolved")
+        self.assertEqual((rec.status, self._batches_4659()), ("Resolved", {}))
 
     def test_no_mandate(self):
         rec = self._due_record_4659(mandate=False)
