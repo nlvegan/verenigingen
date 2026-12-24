@@ -12,6 +12,7 @@ import html
 import json
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from unittest import mock
 
 import frappe
@@ -20,7 +21,7 @@ from frappe.utils.background_jobs import execute_job
 
 from verenigingen.mijnrood_sync.services.event_application import termination_sync_service
 from verenigingen.mijnrood_sync.services.event_application.dispatcher import get_event_application_service
-from verenigingen.services.termination import TerminationExecutionService
+from verenigingen.services.termination import TerminationExecutionService, termination_execution_service
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.wsgi_http_session import CommittedLoginUsersMixin, api_path, run_wsgi_cases
@@ -225,6 +226,7 @@ class TestTerminationFailureKept4795(CommittedLoginUsersMixin, EnhancedTestCase)
     # -- jobs -----------------------------------------------------------------------------
 
     def _run_execution_job(self):
+        self.expectErrorLog(LIST_METHOD)  # Frappe logs a failed job under its method
         kwargs = {"request_name": self.request}
         execute_job(frappe.local.site, LIST_METHOD, None, "Execute 4795", kwargs, is_async=False)
 
@@ -269,37 +271,108 @@ class TestTerminationFailureKept4795(CommittedLoginUsersMixin, EnhancedTestCase)
         self.assertEqual(len(self._stored_failures()), 1)
         self.assertNotEqual(frappe.db.get_value("Member", self.member, "notes"), "caller 4795")
 
-    def test_an_edit_that_is_saved_while_the_entry_waits_is_kept(self):
-        """Another session holds the request at the moment of the rollback and changes it."""
-        site, held = frappe.local.site, threading.Event()
+    @contextmanager
+    def _row_held_elsewhere(self, doctype, name, on_release=lambda: None):
+        """Another session holds the row. Yields `release(after=seconds)`; leaving the block releases too."""
+        site, held, release = frappe.local.site, threading.Event(), threading.Event()
 
-        def edit():
+        def hold():
             frappe.init(site=site)
             frappe.connect()
             try:
-                frappe.db.get_value(REQUEST, self.request, "name", for_update=True)
+                frappe.db.get_value(doctype, name, "name", for_update=True)
                 held.set()
-                time.sleep(1.5)
-                self._create_committed_edit_4795("Edited meanwhile")
+                release.wait(WAIT)
+                on_release()
             finally:
                 frappe.destroy()
 
-        editor = threading.Thread(target=edit, daemon=True)
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        try:
+            self.assertTrue(held.wait(WAIT), "precondition: the other session has the row")
+            yield lambda after: threading.Timer(after, release.set).start()
+        finally:
+            release.set()
+            holder.join(WAIT)
+            frappe.db.rollback()
 
-        def start_editing():  # runs after the rollback released our locks and before the entry is stored
-            editor.start()
-            self.assertTrue(held.wait(WAIT))
-
-        frappe.db.after_rollback.add(start_editing)
+    def _roll_back_while_the_request_is_held(self, release_after=None, on_release=lambda: None):
+        """Another session takes the request after the rollback released our locks and before the entry
+        is stored. Returns how long the rollback, with its callbacks, took."""
         self._fail_directly()
+        queue, held = frappe.db.after_rollback, ExitStack()
+
+        def take():
+            release = held.enter_context(self._row_held_elsewhere(REQUEST, self.request, on_release))
+            if release_after:
+                release(after=release_after)
+
+        queue._functions.appendleft(take)
         started = time.monotonic()
-        frappe.db.rollback()
-        waited = time.monotonic() - started
-        editor.join(WAIT)  # before any assertion: the teardown deletes the row it holds
-        frappe.db.rollback()
+        with held:
+            frappe.db.rollback()
+            return time.monotonic() - started
+
+    def test_an_edit_that_is_saved_while_the_entry_waits_is_kept(self):
+        waited = self._roll_back_while_the_request_is_held(
+            release_after=1.5, on_release=lambda: self._create_committed_edit_4795("Edited meanwhile")
+        )
         self.assertGreater(waited, 1, "precondition: the entry waited for the edit")
         self.assertEqual(len(self._stored_failures()), 1)
         self.assertEqual(self._request_state(), ("Approved", None, None, "Edited meanwhile"))
+
+    def test_a_request_that_stays_locked_does_not_hold_up_the_answer(self):
+        self.expectErrorLog("Termination failure not stored")
+        timeout = int(frappe.db.sql("SELECT @@innodb_lock_wait_timeout")[0][0])
+        self.assertGreater(timeout, 10, "precondition: the ordinary lock wait is long")
+        # Mock justified: a shorter wait, only to keep the test fast.
+        with mock.patch.object(termination_execution_service, "FAILURE_ENTRY_LOCK_WAIT", 1):
+            waited = self._roll_back_while_the_request_is_held()
+        self.assertGreater(waited, 0.9, "it does wait a moment")
+        self.assertLess(waited, 8)
+        self.assertEqual(self._stored_failures(), [])
+        self._assert_error_log_names_the_request()
+
+    def test_an_attempt_that_waited_too_long_for_the_member_keeps_its_entry(self):
+        """A real 1205."""
+        timeout = frappe.db.sql("SELECT @@innodb_lock_wait_timeout")[0][0]
+        self.addCleanup(frappe.db.sql, f"SET SESSION innodb_lock_wait_timeout = {int(timeout)}")
+        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 1")
+        with self._row_held_elsewhere("Member", self.member):
+            with self.assertRaises(frappe.QueryTimeoutError):
+                TerminationExecutionService().execute(frappe.get_doc(REQUEST, self.request))
+            frappe.db.rollback()
+        (failure,) = self._stored_failures()
+        self.assertIn("1205", failure.details)
+
+    def test_the_entry_names_the_user_of_the_attempt(self):
+        """Not whoever is logged in when the rollback comes."""
+        self._login_admin()
+        self.addCleanup(frappe.set_user, frappe.session.user)
+        rollback_user = frappe.session.user
+        frappe.set_user(self.admin)
+        self._fail_directly()
+        frappe.set_user(rollback_user)
+        frappe.db.rollback()
+        frappe.db.rollback()
+        entry = frappe.db.get_value(
+            "Termination Audit Entry",
+            {"parent": self.request, "action": "Execution Failed"},
+            ["user", "owner", "modified_by"],
+        )
+        self.assertEqual(entry, (self.admin,) * 3)
+        self.assertEqual(frappe.db.get_value(REQUEST, self.request, "modified_by"), self.admin)
+
+    def test_open_forms_are_told_that_the_request_changed(self):
+        self._fail_directly()
+        # Mock justified: the socket.io transport.
+        with mock.patch("frappe.publish_realtime") as publish:
+            frappe.db.rollback()
+        told = [call.args[1] for call in publish.call_args_list if call.args[0] == "doc_update"]
+        self.assertEqual([(doc["doctype"], doc["name"]) for doc in told], [(REQUEST, self.request)])
+        modified = frappe.db.get_value(REQUEST, self.request, "modified")
+        self.assertEqual(frappe.utils.get_datetime(told[0]["modified"]), modified)
 
     def test_the_other_rollback_callbacks_still_run_outside_the_entrys_transaction(self):
         """A commit clears Frappe's queue of rollback callbacks (they release locks and clear caches)."""
@@ -329,6 +402,9 @@ class TestTerminationFailureKept4795(CommittedLoginUsersMixin, EnhancedTestCase)
         # Read in the transaction the caller goes on with: half an entry would be committed later.
         self.assertEqual(self._stored_entries(), entries)
         self.assertEqual(frappe.db.get_value(REQUEST, self.request, "modified"), modified)
+        self._assert_error_log_names_the_request()
+
+    def _assert_error_log_names_the_request(self):
         logged = frappe.get_all(
             "Error Log", {"method": "Termination failure not stored", "error": ["like", f"%{self.request}%"]}
         )
