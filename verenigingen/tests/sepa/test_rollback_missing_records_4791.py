@@ -39,7 +39,6 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
             chain = self._chain_4741("RollbackRecords")
             batch = self._submitted_batch_4741(chain)
             batch.mark_invoices_as_paid()
-            frappe.db.commit()  # order-dep-exempt: the injected ROLLBACK must not undo the fixture
         finally:
             self._customers_4741 = earlier + self._customers_4741
         self.invoice_4791 = chain["invoice"].name
@@ -155,15 +154,16 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
         self.assertEqual(seen.compensation, ["completed"])
 
     def test_the_end_of_the_job_before_the_steps_stops_the_rollback(self):
-        for fault, operation in (
-            ({"frames": {"_get_batch_info"}}, []),
-            ({"match": "INSERT INTO `tabSEPA_Rollback_Operation`"}, []),
-            ({"match": AUDIT}, ["failed"]),
+        for fault, operation, batch in (
+            # Draft: nothing at all was committed, not even the submit of this test
+            ({"frames": {"_get_batch_info"}}, [], "Draft"),
+            ({"match": "INSERT INTO `tabSEPA_Rollback_Operation`"}, [], "Draft"),
+            ({"match": AUDIT}, ["failed"], "Processed"),
         ):
             with self.subTest(fault=fault):
                 seen = self._rolled_back_4791(**fault, **JOB_TIMEOUT)
                 self.assertIsInstance(seen.raised, JobTimeoutException)
-                self.assertEqual((seen.operation, seen.batch), (operation, "Processed"))
+                self.assertEqual((seen.operation, seen.batch), (operation, batch))
                 self.assertEqual((seen.compensation, seen.mails), ([], []))
 
     def test_a_lock_error_while_the_batch_is_read_is_not_batch_not_found(self):
