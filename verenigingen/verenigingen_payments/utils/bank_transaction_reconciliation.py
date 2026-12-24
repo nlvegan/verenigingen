@@ -894,7 +894,7 @@ class PaymentReconciliationManager:
         choice = unambiguous_invoice(
             filters={
                 "member": member,
-                "status": ["in", ["Unpaid", "Overdue"]],
+                "status": ["in", COLLECTABLE_INVOICE_STATUSES],
                 "docstatus": 1,
             },
             amount=deposit,
@@ -1217,7 +1217,7 @@ class PaymentReconciliationManager:
                 JOIN `tabSales Invoice` si ON si.member = m.name
                 WHERE
                     si.outstanding_amount = %(amount)s
-                    AND si.status IN ('Unpaid', 'Overdue')
+                    AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                     AND si.docstatus = 1
                 ORDER BY si.due_date DESC
                 LIMIT 50
@@ -1261,7 +1261,7 @@ class PaymentReconciliationManager:
                 WHERE
                     si.member = %(member_id)s
                     AND si.outstanding_amount = %(amount)s
-                    AND si.status IN ('Unpaid', 'Overdue')
+                    AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                     AND si.docstatus = 1
                 ORDER BY si.due_date DESC
                 LIMIT 5

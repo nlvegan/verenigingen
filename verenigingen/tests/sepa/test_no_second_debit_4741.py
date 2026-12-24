@@ -23,6 +23,9 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
     mark_invoices_as_paid,
 )
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
+from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
+    PaymentReconciliationManager,
+)
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
@@ -204,3 +207,21 @@ class TestACopiedBatchHasNoFile4741(PartlyPaidBase4741):
             with open(os.path.join(root, doctype, f"{doctype}.json"), encoding="utf-8") as f:
                 no_copy = {d["fieldname"] for d in json.load(f)["fields"] if d.get("no_copy")}
             self.assertEqual(set(fields) - no_copy, set(), doctype)
+
+
+class TestTransferForTheRemainder4741(PartlyPaidBase4741):
+    """The member transfers the last 15.00: matched, so the next batch does not debit it again."""
+
+    def test_every_matcher_that_looks_for_an_open_invoice_finds_it(self):
+        self.expectErrorLog("Mollie Account Configuration")
+        chain = self._chain_4741("Transfer", paid=10)
+        self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 15.0))
+        member, name = chain["member"], chain["invoice"].name
+        manager = PaymentReconciliationManager()
+        self.assertEqual(manager._unambiguous_member_invoice(member.name, 15.0), name)
+        self.assertEqual(manager.get_member_unpaid_invoices(member.name, 15.0), [name])
+        full_name = frappe.db.get_value("Member", member.name, "full_name")
+        self.assertEqual(manager.fuzzy_match_member_name(full_name.upper(), 15.0)["reference"], name)
+        # The total is no longer owed.
+        self.assertEqual(manager.get_member_unpaid_invoices(member.name, 25.0), [])
+        self.assertIsNone(manager.fuzzy_match_member_name(full_name.upper(), 25.0))
