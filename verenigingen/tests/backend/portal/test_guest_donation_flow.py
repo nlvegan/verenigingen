@@ -10,6 +10,8 @@ The fix replaced all secure_document_operation calls in the guest donation path
 with secure_user_context() via the _save_donation_as_system_user() helper.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -121,9 +123,8 @@ class TestGuestDonationFlow(EnhancedTestCase):
     def test_guest_process_mollie_saves_payment_method(self):
         """REGRESSION: process_mollie_payment can save donation as guest.
 
-        Tests only the payment method save, not the Mollie API call.
-        If Mollie is not configured, the save should still succeed and the
-        function returns an error from the Mollie API, not a permission error.
+        Tests only the payment method save; the payment service behind it is stubbed. A failed save
+        returns an error of its own and never reaches that service.
         """
         from verenigingen.services.donation.donor_service import get_donation_donor_service
         from verenigingen.services.donation.public_donation_service import (
@@ -137,14 +138,16 @@ class TestGuestDonationFlow(EnhancedTestCase):
         service = get_public_donation_service()
         donation = service.create_donation(donor, form_data, draft=True)
 
-        result = service.process_mollie_payment(donation, form_data)
+        # With a Mollie key on the site this really created a payment at Mollie (#4753).
+        from_mollie = {"status": "error", "message": "refused by the stub"}
+        with patch(
+            "verenigingen.verenigingen_payments.mollie.services.complete_payment_service.CompletePaymentService"
+        ) as payment_service:
+            payment_service.return_value.create_donation_payment.return_value = from_mollie
+            result = service.process_mollie_payment(donation, form_data)
 
-        # The save must succeed. If we get an error, it must be from the
-        # Mollie API, not a permission/escalation error from secure_operations.
-        if result.get("status") == "error":
-            msg = result.get("message", "").lower()
-            self.assertNotIn("permission", msg, f"Should not get permission error: {result}")
-            self.assertNotIn("elevated system operations", msg, f"Should not get escalation error: {result}")
+        # Reached only when the save as Guest succeeded.
+        self.assertEqual(result, from_mollie)
 
         # Verify the payment method was persisted
         frappe.set_user(self._original_user)

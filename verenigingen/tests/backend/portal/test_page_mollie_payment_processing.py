@@ -46,8 +46,10 @@ import frappe
 
 from verenigingen.templates.pages import mollie_payment_processing as page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_client_test_isolation import isolate_mollie_client
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import PermissionError as SecurityPermissionError
+from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 
 # A Mollie payment id that satisfies ``^tr_[a-zA-Z0-9]{10,}$``.
 VALID_ID = "tr_abc123XYZ0"
@@ -298,21 +300,23 @@ class TestPageMolliePaymentProcessing(EnhancedTestCase):
     def test_bulk_retrieve_global_mode_returns_tagged_dict(self):
         """global_payments mode runs the internal orphan-finder via the real client.
 
-        ``_retrieve_global_payments_with_orphans`` wraps the whole pipeline in a
-        try/except and always returns a dict tagged ``retrieval_mode ==
-        "global_payments"`` (setting an ``error`` key instead of raising if the
-        Mollie SDK / credentials are unavailable). On this site Mollie test
-        creds happen to be configured, so the call completes and returns the
-        orphan report; without creds it would carry an ``error`` key. Either
-        way the contract under test is: a dict tagged for global mode, never an
-        exception. We do NOT assert on live payment counts (data-dependent).
+        ``_retrieve_global_payments_with_orphans`` catches everything and returns a dict tagged
+        ``retrieval_mode == "global_payments"``, with an ``error`` key when it failed. The page of
+        payments is stubbed: with a key on the site this read the real account (#4753).
         """
-        with self.as_role(Roles.VERENIGINGEN_ADMIN), self._patch_service():
+        isolate_mollie_client(self)
+        with (
+            self.as_role(Roles.VERENIGINGEN_ADMIN),
+            self._patch_service(),
+            patch.object(MollieClient, "list_resource_page", return_value=[]) as list_page,
+        ):
             result = page.bulk_retrieve_all_member_payments(
                 days_back=30, max_payments=250, retrieval_mode="global_payments"
             )
-        self.assertIsInstance(result, dict)
+        list_page.assert_called_once_with("payments", limit=250)
         self.assertEqual(result.get("retrieval_mode"), "global_payments")
+        self.assertNotIn("error", result)
+        self.assertEqual(result["total_payments_found"], 0)
 
     # ------------------------------------------------------------------
     # bulk_process_member_payments

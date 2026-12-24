@@ -16,11 +16,12 @@ needs no Mollie connectivity and is driven against real Member records, assertin
 the field changes actually persist.
 
 Permission paths use REAL users + roles via set_user(); no business-logic mocking.
-External Mollie connectivity is NOT mocked -- we test the real "no key" branch.
+Mollie itself is stubbed: it refuses the dummy key, as the real one did (#4753).
 """
 
 import frappe
 
+from verenigingen.tests.support.mollie_client_test_isolation import mollie_refuses_the_key
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.www import mollie_member_reconciliation as mmr, mollie_subscription_audit as msa
 
@@ -145,11 +146,13 @@ class TestMollieWwwPagesCoverage(VereningingenTestCase):
 
     def test_audit_run_audit_no_mollie_key_returns_failure(self):
         """Without a live Mollie key the audit fails gracefully and logs once."""
+        request = mollie_refuses_the_key(self)
         with self.set_user(self.admin_email):
             self.expectErrorLog("Subscription Audit Error")
             with self.assertErrorLog("Subscription Audit Error"):
                 result = msa.run_audit()
         self.assertIsInstance(result, dict)
+        self.assertTrue(request.called)
         self.assertFalse(result.get("success"))
 
     def test_audit_run_audit_writes_exactly_one_error_log_row(self):
@@ -162,6 +165,7 @@ class TestMollieWwwPagesCoverage(VereningingenTestCase):
         Only the last of those should remain -- it is this endpoint's canonical
         failure log, asserted separately above.
         """
+        request = mollie_refuses_the_key(self)
         with self.set_user(self.admin_email):
             self.expectErrorLog("Subscription Audit Error")
             marker = frappe.utils.now_datetime()
@@ -178,6 +182,7 @@ class TestMollieWwwPagesCoverage(VereningingenTestCase):
             )
             rows = [r for r in rows if r.name not in before]
 
+        self.assertTrue(request.called)
         self.assertFalse(result.get("success"))
         titles = [r.method for r in rows]
         self.assertEqual(
@@ -215,10 +220,12 @@ class TestMollieWwwPagesCoverage(VereningingenTestCase):
     # ===== get_member_reconciliation_data (no Mollie key) =====
 
     def test_recon_data_no_mollie_key_returns_failure(self):
+        request = mollie_refuses_the_key(self)
         with self.set_user(self.admin_email):
             self.expectErrorLog("Member Reconciliation Error")
             result = mmr.get_member_reconciliation_data()
         self.assertIsInstance(result, dict)
+        self.assertTrue(request.called)
         self.assertFalse(result.get("success"))
 
     def test_recon_data_key_lookup_failure_writes_exactly_one_error_log_row(self):

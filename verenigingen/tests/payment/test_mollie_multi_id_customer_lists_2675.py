@@ -83,11 +83,7 @@ class TestAttributionPerId(MultiIdBase):
 
     def test_csv_check_resolves_each_id_of_a_list(self):
         self._list_on(self.members[0], self.id_a, self.id_b)
-        self._act_as_admin()
-        from verenigingen.templates.pages.mollie_bulk_payment_creation import validate_csv_members
-
-        csv_content = f"customer_id,amount,charge_date\n{self.id_b},10.00,{add_days(today(), 5)}\n"
-        (row,) = validate_csv_members(csv_content)["results"]
+        (row,) = self._validate_csv_row(self.id_b)["results"]
         self.assertEqual(row["member_id"], self.members[0].name)
 
 
