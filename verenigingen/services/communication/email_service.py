@@ -793,7 +793,9 @@ class EmailService(StatelessService):
         try:
             config_service = self._get_config_service()
             if config_service and notification_key:
-                for recipient in recipients:
+                # Once per address: a duplicate would take the first's cooldown for an older one, and put
+                # it back on a rollback (#4644). Lower case, like the cooldown key.
+                for recipient in {r.lower(): r for r in recipients}.values():
                     config_service.record_send(
                         notification_key, self._cooldown_id(recipient, cooldown_scope), email_queue
                     )

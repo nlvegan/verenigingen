@@ -369,6 +369,7 @@ COMMIT_EXEMPT tests/e_boekhouden/test_rest_migration_payments.py::7  # order-dep
 COMMIT_EXEMPT tests/e_boekhouden/test_rest_orchestration_batch.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_rest_orchestration_start.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_settings.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/email/test_cooldown_follows_transaction_4644.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/financial/test_mollie_financial_safeguards.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/fixtures/enhanced_test_factory.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/fixtures/test_data_factory.py::1  # order-dep-exempt
