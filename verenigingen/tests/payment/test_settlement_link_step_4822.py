@@ -31,6 +31,9 @@ from verenigingen.verenigingen_payments.core.compliance.audit_trail import get_a
 from verenigingen.verenigingen_payments.core.resilience.rate_limiter import AdaptiveRateLimiter
 from verenigingen.verenigingen_payments.services import settlement_cache
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
+from verenigingen.verenigingen_payments.services.settlement_bank_transaction_processor import (
+    SettlementBankTransactionProcessor,
+)
 
 _UPDATE_4822 = "UPDATE `tabPayment Entry`"
 _WAIT_4822 = 60
@@ -168,6 +171,24 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
             "Error Log", {"method": title, "error": ["like", f"%{settlement_id}%"]}, pluck="error"
         )
 
+    @contextmanager
+    def _create_audit_rows_at_once_4822(self):
+        """The Mollie client stores each audit entry at once; gives a function that returns the new rows."""
+
+        def new_rows():
+            return set(frappe.get_all("Mollie Audit Log", pluck="name")) - before
+
+        before = set(frappe.get_all("Mollie Audit Log", pluck="name"))
+        try:
+            with patch.object(get_audit_trail(), "buffer_size", 1):
+                yield new_rows
+        finally:
+            frappe.db.rollback()
+            # The document itself refuses to be deleted.
+            for name in new_rows():
+                frappe.db.delete("Mollie Audit Log", {"name": name})
+            frappe.db.commit()
+
     # ---------------------------------------------------------------- assertions
 
     def _process_4822(self, settlement_id):
@@ -271,6 +292,21 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
                 self._process_4822(self._create_settlement_4822()[0])
                 self.assertEqual(self._booked_4822(settlement_id), [])
 
+    def test_a_failed_booking_keeps_the_audit_rows_of_the_mollie_client(self):
+        settlement_id, _entries = self._create_settlement_4822()
+        stored = set()
+
+        def fail(bank_transaction):
+            stored.update(new_rows())
+            raise RuntimeError("stubbed: failed after the booking")
+
+        self.expectErrorLog("Settlement Bank Transaction Processing Error")
+        with self._create_audit_rows_at_once_4822() as new_rows, self._after_booking_4822(fail):
+            self.assertEqual(self._process_4822(settlement_id)["status"], "error")
+            self.assertTrue(stored, "premise: the client stored audit rows before the booking")
+            self.assertEqual(stored - new_rows(), set())
+        self.assertEqual(self._booked_4822(settlement_id), [])
+
     def test_mollie_is_not_called_between_the_booking_and_the_commit(self):
         """An open booking blocks everybody who books a Bank Transaction, for as long as Mollie takes."""
         settlement_id, _entries = self._create_settlement_4822()
@@ -329,7 +365,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         self._assert_booked_with_notes_4822(after, after_entries, with_note=after_entries)
 
     def test_a_batch_stopped_by_a_job_timeout_does_not_book_half_a_settlement(self):
-        """A job timeout does not roll back by itself, so the booking is still open when the report is written."""
+        """A job timeout does not roll back by itself, so the report must not store the open booking."""
         failed, _entries = self._create_settlement_4822()
         stopped, (entry,) = self._create_settlement_4822()
         self.payment_answers[failed] = _status_4776(500)
@@ -346,6 +382,36 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         self.assertEqual(self._booked_4822(stopped), [])
         (report,) = self._logged_4822("Settlement Batch Stopped", stopped)
         self.assertIn(f"Done: none\nNot done: {failed} (error), {stopped}\n", report)
+
+    def test_a_batch_that_stops_after_the_last_settlement_is_reported(self):
+        """A job timeout can strike between the last settlement and the end of the loop."""
+        settlement_id = f"stl_4822{frappe.generate_hash(length=10)}"
+        self.expectErrorLog("Settlement Batch Stopped")
+        SettlementBankTransactionProcessor()._log_stopped_batch(
+            [settlement_id], [{"status": "success"}], JobTimeoutException("stubbed")
+        )
+        (report,) = self._logged_4822("Settlement Batch Stopped", settlement_id)
+        self.assertIn(f"Done: {settlement_id} (success)\nNot done: none\n", report)
+
+    def test_a_report_that_fails_does_not_replace_the_error_that_stopped_the_batch(self):
+        settlement_id, _entries = self._create_settlement_4822()
+
+        def answer(request):
+            raise frappe.QueryDeadlockError("stubbed: the original error")
+
+        self.payment_answers[settlement_id] = answer
+        real, refused = frappe.log_error, []
+
+        def log_error(*args, **kwargs):
+            if kwargs.get("title") != "Settlement Batch Stopped":
+                return real(*args, **kwargs)
+            refused.append(kwargs)
+            raise frappe.QueryTimeoutError("stubbed: the report")
+
+        with patch.object(frappe, "log_error", log_error):
+            with self.assertRaisesRegex(frappe.QueryDeadlockError, "the original error"):
+                api.batch_process_recent_settlements(days=7)
+        self.assertEqual(len(refused), 1, "premise: the report was refused")
 
     def test_a_real_deadlock_with_a_second_connection(self):
         settlement_id, entries = self._create_settlement_4822()

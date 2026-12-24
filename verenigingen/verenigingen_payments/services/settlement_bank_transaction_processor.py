@@ -91,7 +91,7 @@ class SettlementBankTransactionProcessor:
             frappe.ValidationError: If configuration is missing or invalid
             A lock error or job timeout: this settlement is then not booked by this call (#4822)
 
-        Commits when the settlement is booked, and rolls back when the booking fails, so call it
+        Commits before the booking and after it, and rolls back when the booking fails, so call it
         without uncommitted work of your own.
         """
         result = {"status": "pending", "settlement_id": None, "bank_transaction": None}
@@ -163,6 +163,8 @@ class SettlementBankTransactionProcessor:
             # Step 6: Create Bank Transaction using centralized service
             description = self._build_settlement_description(settlement, reconciliation)
 
+            # Keeps the audit rows of the Mollie client if the booking fails and is rolled back (#4822)
+            frappe.db.commit()
             booking_started = True
             bank_transaction_name = self.bank_tx_creator.create_from_settlement(
                 settlement=settlement,
@@ -220,7 +222,7 @@ class SettlementBankTransactionProcessor:
             reraise_if_job_timeout(e)
             if booking_started:
                 # "error" means not booked, but the caller commits after a normal return (#4822). An
-                # earlier error has nothing to undo, and the audit rows of the Mollie client must stay.
+                # earlier error has no booking to undo, and a rollback would drop the audit rows.
                 frappe.db.rollback()
             error_msg = str(e)
             frappe.log_error(
@@ -537,23 +539,25 @@ class SettlementBankTransactionProcessor:
         return True
 
     def _log_stopped_batch(self, settlement_ids: List[str], results: List[Dict], error: Exception) -> None:
-        """Log what a stopped batch did; the commit keeps the row when the caller rolls back (#4822)."""
+        """Log what a stopped batch did (#4822).
+
+        Error Log is a MyISAM table, so the row survives the rollback of the caller. No commit here: the
+        settlement the batch stopped at may be half booked.
+        """
         done, not_done = [], []
         for settlement_id, result in zip(settlement_ids, results):
             (not_done if result["status"] == "error" else done).append(
                 f"{settlement_id} ({result['status']})"
             )
-        not_done += settlement_ids[len(results) :]
-        frappe.db.rollback()  # the settlement it stopped at may be half booked, and the commit would keep that
+        rest = settlement_ids[len(results) :]
         frappe.log_error(
             title="Settlement Batch Stopped",
-            message=f"The batch stopped at settlement {settlement_ids[len(results)]}: "
+            message=f"The batch stopped {f'at settlement {rest[0]}' if rest else 'after the last settlement'}: "
             f"{type(error).__name__}: {error}\n"
             f"Done: {', '.join(done) or 'none'}\n"
-            f"Not done: {', '.join(not_done)}\n"
+            f"Not done: {', '.join(not_done + rest) or 'none'}\n"
             "Run the batch again to continue.",
         )
-        frappe.db.commit()
 
     def batch_process_recent_settlements(self, days: int = 7) -> Dict:
         """
@@ -603,7 +607,11 @@ class SettlementBankTransactionProcessor:
                 elif process_result["status"] == "error":
                     result["errors"] += 1
         except Exception as e:
-            self._log_stopped_batch(paid_out, result["results"], e)
+            try:
+                self._log_stopped_batch(paid_out, result["results"], e)
+            except Exception:
+                # The caller needs the error that stopped the batch, not this one
+                frappe.logger().error("The stopped settlement batch could not be reported", exc_info=True)
             raise
 
         frappe.logger().info(
