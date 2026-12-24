@@ -4,8 +4,8 @@ count, so the REST key ``rows`` (what E-Boekhouden's REST API actually returns) 
 it and a changed REST line count was never detected for Sales / Purchase Invoices.
 
 The invoices here come from the importer itself (``_create_sales_invoice`` /
-``_create_purchase_invoice``) fed REST-shaped mutations (``rows``, no ``Regels``). Nothing is
-stubbed. The controls matter as much as the positives (#3104: a false positive cancels and
+``_create_purchase_invoice``) fed REST-shaped mutations (``rows``, no ``Regels``). Only the
+two provider fetches are stubbed, in the shared base. The controls matter as much as the positives (#3104: a false positive cancels and
 re-imports every document on every run).
 
 Journal Entries stay "never re-imported automatically" (maintainer ruling on #3130): no change

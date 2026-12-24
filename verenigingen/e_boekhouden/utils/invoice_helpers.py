@@ -22,7 +22,7 @@ from .field_mapping import (
 
 
 def get_or_create_payment_terms(days):
-    """Get or create payment terms template with enhanced Dutch business logic"""
+    """Get or create the payment terms template for ``days``; None when it cannot be created."""
     if not days or days <= 0:
         days = 30  # Default to 30 days
 
@@ -73,10 +73,10 @@ def get_or_create_payment_terms(days):
         # #3308: a 1213/1205 is not a failure to degrade past; the handler below would
         # log it and carry on against a transaction the server has discarded or half-applied.
         raise
-    except Exception as e:
-        # If creation fails, return a default
+    except Exception as e:  # swallow-ok: caller-checks
+        # None: the caller sets the due date without a template
         frappe.log_error(f"Failed to create payment terms for {days} days: {str(e)}")
-        return "Net 30"  # ERPNext default
+        return None
 
 
 def process_line_items(invoice, regels, invoice_type, cost_center, debug_info):

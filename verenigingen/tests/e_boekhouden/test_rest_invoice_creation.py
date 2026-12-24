@@ -13,10 +13,10 @@ These feed SYNTHETIC eBoekhouden mutation dicts (no live API) and assert the
 REAL Sales/Purchase Invoice documents that come out: customer/supplier,
 posting date, grand_total, line items, title, is_return, docstatus.
 
-Party resolution (resolve_customer/resolve_supplier) tries a live API first but
-degrades gracefully: if a Customer/Supplier already exists with the matching
-``eboekhouden_relation_code`` it is reused, so we pre-create parties keyed on the
-relation id used in the mutations. Account/line-item resolution needs
+Party resolution (resolve_customer/resolve_supplier) asks the live API first; that is
+stubbed, and any outside connection fails the test (#4638). A Customer/Supplier that already
+exists with the matching ``eboekhouden_relation_code`` is reused, so we pre-create parties
+keyed on the relation id used in the mutations. Account/line-item resolution needs
 ``E-Boekhouden Ledger Mapping`` rows keyed on ledger_id == ledger_code so the
 two-hop resolution (ledgerId -> ledger_code -> erpnext_account) lands on a real
 account.
@@ -26,6 +26,8 @@ Run with:
         --app verenigingen \
         --module verenigingen.tests.e_boekhouden.test_rest_invoice_creation
 """
+
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import flt, getdate, nowdate
@@ -38,6 +40,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _setup_invoice_common,
     create_invoice_line_for_tegenrekening,
 )
+from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_test_accounts import (
     get_second_eur_test_company,
@@ -45,6 +48,7 @@ from verenigingen.tests.support.eboekhouden_test_accounts import (
     pin_eboekhouden_default_company,
 )
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
+from verenigingen.tests.support.no_outside_network import forbid_outside_network
 
 ABBR = "EBIC"
 COMPANY = "TEST-EB-Invoice-Company"
@@ -137,6 +141,20 @@ class _InvoiceClusterBase(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
+        forbid_outside_network(self)
+        # With a token stored on the site, both of these ask the real provider. The stubs answer as
+        # the real functions do without a token: the ledger fetch raises, which its callers handle.
+        no_answer = IncompleteMutationFetchError("no provider in tests")
+        for provider_fetch, behaviour in (
+            ("party_resolver.EBoekhoudenPartyResolver.fetch_relation_details", {"return_value": None}),
+            (
+                "eboekhouden_rest_full_migration._fetch_and_create_missing_ledger_mapping",
+                {"side_effect": no_answer},
+            ),
+        ):
+            stub = patch(f"verenigingen.e_boekhouden.utils.{provider_fetch}", **behaviour)
+            stub.start()
+            self.addCleanup(stub.stop)
         # Re-clear EVERY test: a concurrent module's setUpClass (e.g. the
         # opening-balance company) can re-populate the shared Stock Settings
         # default warehouse between our tests, so clearing once in setUpClass is
