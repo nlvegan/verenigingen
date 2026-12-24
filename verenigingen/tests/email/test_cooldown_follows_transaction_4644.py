@@ -6,11 +6,18 @@ cooldown": the member got nothing. The opposite failure is as bad: as long as th
 queued, a second one must be skipped, also before the commit.
 
 Real ``EmailService`` sends, real Email Queue rows, real savepoints/commits/rollbacks. No mail can leave:
-every row is deleted at cleanup and the addresses are in the reserved ``.invalid`` domain.
+every row is deleted at cleanup and the addresses are in the reserved ``.test`` TLD (Frappe itself drops
+``.invalid`` ones, so those would queue nothing in worker A).
 """
 
+import os
+import subprocess
+import sys
+from unittest.mock import patch
+
 import frappe
-from frappe.utils import add_days, today
+import MySQLdb
+from frappe.utils import add_days, now, today
 
 from verenigingen.services.communication.email_configuration_service import get_email_configuration_service
 from verenigingen.services.communication.email_service import get_email_service
@@ -21,15 +28,42 @@ from verenigingen.tests.support.invoice_payments import member_with_customer
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.notification_state import queued_mail_count
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
+from verenigingen.utils.financial_history_batch_processor import FinancialHistoryBatchProcessor
 
 CONFIG = "Verenigingen Email Configuration"
 KEY = "payment_reminder_urgent"
+
+# Worker A: passes the cooldown check, waits, queues its mail, waits, rolls back.
+WORKER_A = """
+import sys
+import frappe
+site, recipient, key = sys.argv[1:]
+frappe.init(site)
+frappe.connect()
+from verenigingen.services.communication.email_service import get_email_service
+real_sendmail = frappe.sendmail
+def say(text):
+    print("A:" + text, flush=True)
+    sys.stdin.readline()
+def paused_sendmail(**kwargs):
+    say("passed the check")
+    return real_sendmail(**kwargs)
+frappe.sendmail = paused_sendmail
+result = get_email_service().send_simple_email(
+    recipients=[recipient], subject="Cooldown 4644 A", message="<p>A</p>", notification_key=key)
+assert result.data.get("queued"), result.data
+assert frappe.db.count("Email Queue Recipient", {"recipient": recipient}), "worker A queued no mail"
+say("queued")
+frappe.db.rollback()
+say("rolled back")
+frappe.destroy()
+"""
 
 
 class TestCooldownFollowsTransaction4644(VereningingenTestCase):
     def setUp(self):
         super().setUp()
-        self.recipient = f"cooldown.4644.{frappe.generate_hash(length=10)}@test.invalid"
+        self.recipient = f"cooldown.4644.{frappe.generate_hash(length=10)}@cooldown-4644.test"
         self._recipients_4644 = [self.recipient]
         self.addCleanup(self._cleanup_mails_4644)
         ensure_outgoing_email_account(self)
@@ -74,9 +108,36 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
             return False
         return True
 
-    def _redis_key_is_set_4644(self):
+    def _start_worker_a_4644(self):
+        """A second real process with its own database connection; ``_until_4644`` steps it."""
+        worker = subprocess.Popen(
+            [sys.executable, "-c", WORKER_A, frappe.local.site, self.recipient, KEY],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            cwd=frappe.utils.get_bench_path() + "/sites",
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
+        )
+        self.addCleanup(worker.communicate)
+        self.addCleanup(worker.kill)
+        self._until_4644(worker, "passed the check")
+        return worker
+
+    def _until_4644(self, worker, step):
+        for line in worker.stdout:
+            if line.startswith("A:"):
+                self.assertEqual(line.strip(), f"A:{step}")
+                return
+        self.fail(f"worker A ended before it {step}")
+
+    def _next_4644(self, worker, step):
+        worker.stdin.write("\n")
+        worker.stdin.flush()
+        self._until_4644(worker, step)
+
+    def _redis_key_is_set_4644(self, recipient=None):
         service = get_email_configuration_service()
-        key = service._get_cooldown_cache_key(KEY, self.recipient)
+        key = service._get_cooldown_cache_key(KEY, recipient or self.recipient)
         return bool(frappe.cache().get_value(key, use_local_cache=False))
 
     # -- rolled back: the retry must go out ---------------------------------------------------
@@ -119,6 +180,33 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
         frappe.db.rollback()
         self.assertEqual(queued_mail_count(self.recipient), 0)
         self.assertFalse(self._redis_key_is_set_4644())
+
+    def test_deadlock_in_an_earlier_before_commit_callback_leaves_no_cooldown(self):
+        """The history drain, queued before the mail, re-raises a 1213: our own callbacks never run."""
+        self.addCleanup(FinancialHistoryBatchProcessor.reset_queues)
+        last = dict(FinancialHistoryBatchProcessor._last_processed)
+        self.addCleanup(FinancialHistoryBatchProcessor._last_processed.update, last)
+        FinancialHistoryBatchProcessor._last_processed.update(payments=now(), expenses=now())
+        member = member_with_customer(self, "Cooldown4644Drain")
+        frappe.db.commit()
+        self.addCleanup(self._delete_committed_member_4644, member.name, member.customer)
+        FinancialHistoryBatchProcessor.queue_payment_operation(member.name, "INV-4644", "remove")
+        self.assertTrue(self._send_4644())
+
+        with driver_fault(1213, frames={"force_process_all"}, rollback_sql="ROLLBACK") as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                frappe.db.commit()
+        self.assertTrue(fired, "the drain never ran")
+        frappe.db.rollback()
+        self.assertEqual(queued_mail_count(self.recipient), 0)
+        self.assertFalse(self._redis_key_is_set_4644())
+        self.assertTrue(self._send_4644())
+
+    def _delete_committed_member_4644(self, member, customer):
+        for doctype, name in (("Member", member), ("Customer", customer)):
+            if frappe.db.exists(doctype, name):
+                frappe.delete_doc(doctype, name, force=True, ignore_permissions=True)
+        frappe.db.commit()
 
     def test_overdue_job_that_swallows_a_deadlock_leaves_no_cooldown(self):
         """The job swallows the 1213, so nobody calls rollback() and the scheduler then COMMITS."""
@@ -177,7 +265,7 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
 
     def test_rollback_of_a_later_savepoint_keeps_the_cooldown_of_the_earlier_mail(self):
         self.assertTrue(self._send_4644())
-        other = f"cooldown.4644.{frappe.generate_hash(length=10)}@test.invalid"
+        other = f"cooldown.4644.{frappe.generate_hash(length=10)}@cooldown-4644.test"
         self._recipients_4644.append(other)
         frappe.db.savepoint("t4644")
         self.assertTrue(self._send_4644([other]))
@@ -188,9 +276,68 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
         self.assertFalse(self._send_4644())
         self.assertTrue(self._send_4644([other]), "control: the rolled-back one is free again")
 
+    def test_rollback_keeps_the_cooldown_another_worker_wrote_last(self):
+        """Both pass the check; A records, B records and commits, A rolls back. B's mail is out."""
+        worker = self._start_worker_a_4644()
+        real_sendmail = frappe.sendmail
+
+        def after_a_has_queued(**kwargs):
+            self._next_4644(worker, "queued")
+            return real_sendmail(**kwargs)
+
+        with patch("frappe.sendmail", after_a_has_queued):
+            self.assertTrue(self._send_4644())
+        frappe.db.commit()
+        self._next_4644(worker, "rolled back")
+        self.assertTrue(self._redis_key_is_set_4644())
+        self.assertFalse(self._send_4644(), "a second mail for the same member")
+        self.assertEqual(queued_mail_count(self.recipient), 1)
+
+    def test_rollback_restores_the_cooldown_another_worker_wrote_first(self):
+        """Both pass the check; B records and commits, A records over it and rolls back."""
+        worker = self._start_worker_a_4644()
+        self.assertTrue(self._send_4644())
+        frappe.db.commit()
+        self._next_4644(worker, "queued")
+        self._next_4644(worker, "rolled back")
+        self.assertTrue(self._redis_key_is_set_4644())
+        self.assertFalse(self._send_4644(), "a second mail for the same member")
+        self.assertEqual(queued_mail_count(self.recipient), 1)
+
+    def test_mail_without_a_queue_row_keeps_its_cooldown(self):
+        """>100 recipients: Frappe returns no row (a job queues the mails), so nothing can be checked."""
+        with patch("frappe.sendmail", return_value=None):
+            self.assertTrue(self._send_4644())
+        self.assertFalse(self._send_4644())
+        frappe.db.commit()
+        self.assertTrue(self._redis_key_is_set_4644())
+
+    def test_every_recipient_of_one_mail_is_tied_to_it(self):
+        other = f"cooldown.4644.{frappe.generate_hash(length=10)}@cooldown-4644.test"
+        self._recipients_4644.append(other)
+        frappe.db.savepoint("t4644")
+        self.assertTrue(self._send_4644([self.recipient, other]))
+        frappe.db.rollback(save_point="t4644")
+        frappe.db.commit()
+        for recipient in (self.recipient, other):
+            self.assertFalse(self._redis_key_is_set_4644(recipient), recipient)
+
+    def test_failed_read_of_the_queue_keeps_the_cooldown(self):
+        """Unknown is not "rolled back": the mail is still queued, dropping the key would double it."""
+        self.assertTrue(self._send_4644())
+        self.expectErrorLog("Email cooldown check failed")
+        with driver_fault(
+            1064,
+            predicate=lambda text, args: text.lower().startswith("select") and "`tabEmail Queue`" in text,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            frappe.db.commit()
+        self.assertTrue(fired, "the read never ran")
+        self.assertTrue(self._redis_key_is_set_4644())
+
     def test_many_mails_cost_one_email_queue_read_at_commit(self):
         for _ in range(3):
-            other = f"cooldown.4644.{frappe.generate_hash(length=10)}@test.invalid"
+            other = f"cooldown.4644.{frappe.generate_hash(length=10)}@cooldown-4644.test"
             self._recipients_4644.append(other)
             self.assertTrue(self._send_4644([other]))
         with driver_fault(predicate=lambda text, args: False, record_seen=True) as statements:
