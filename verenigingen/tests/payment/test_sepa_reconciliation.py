@@ -1897,7 +1897,19 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
                 ("two trailing commas in header", f"{header},,", "42,50,Insufficient funds,AM04,"),
                 ("unnamed column holds a value", f"{header},", "42,x,Insufficient funds,AM04"),
                 ("two columns omitted", header, "42,50"),
-                ("row shorter than header", header, "42,Insufficient funds"),
+                ("decimals with a sign", header, "42,50-,Insufficient funds"),
+                ("decimals with DR", header, "42,50 DR,Insufficient funds"),
+                ("decimals with CR", header, "42,50 CR,Insufficient funds"),
+                ("decimals with D", header, "42,50 D,Insufficient funds"),
+                ("decimals with euro", header, "42,50 euro,Insufficient funds"),
+                ("decimals with Eur", header, "42,50 Eur,Insufficient funds"),
+                ("decimals with EUR", header, "42,50 EUR,Insufficient funds"),
+                ("decimals with a point", header, "42,50.,Insufficient funds"),
+                ("decimals after a quote", header, "42,'50,Insufficient funds"),
+                ("one decimal", header, "42,5,Insufficient funds"),
+                ("three digits", header, "42,500,Insufficient funds"),
+                ("delimiter at the end of the row", header, "42,50,Insufficient funds,"),
+                ("line cut off inside the amount", header, "42"),
             )
         ):
             with self.subTest(label):
@@ -1909,6 +1921,65 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
                 self.assertFalse(result["success"], msg=result)
                 self.assertEqual(result["status_counts"], {"invalid_amount": 1}, msg=result)
                 self.assertIn("line 2", result["message"])
+
+    def test_a_split_in_an_earlier_column_does_not_shift_a_wrong_amount_in_4720(self):
+        """Fee '2,42' puts its decimals under Amount: 42 was read, the real amount is 1250.00."""
+        header = "Member_ID,Fee,Amount,Return_Reason,Return_Code"
+        for i, (label, rest) in enumerate(
+            (
+                ("same length", "2,42,1250.00,x"),
+                ("longer", "2,42,1250.00,x,AM04"),
+                ("longer, amount behind a word", "2,42,bedrag 1250.00,x,AM04"),
+                ("delimiter at the end of the row", "2,42,1250.00,x,"),
+                ("whole amount, delimiter at the end", "2,42,1250,x,"),
+                ("currency first, delimiter at the end", "2,42,EUR 1250,x,"),
+                ("last columns omitted", "2,42,1250.00"),
+                ("thousands comma, delimiter at the end", "1,042.00,1250.00,x,"),
+            )
+        ):
+            with self.subTest(label):
+                bundle = self._settled_return_fixture(f"ShiftReturn{i}")
+                result = recon.process_sepa_return_file(
+                    f"{header}\n{bundle['member_id']},{rest}\n", file_type="csv"
+                )
+                self._assert_the_fixture_invoice_is_still_settled(bundle)
+                self.assertEqual(result["status_counts"], {"invalid_amount": 1}, msg=result)
+
+    def test_empty_surplus_or_omitted_last_columns_do_not_refuse_the_row_4720(self):
+        """Such files were accepted before #4720; no cell in these rows can be part of an amount."""
+        header = "Member_ID,Amount,Return_Reason,Return_Code"
+        for i, (label, head, rest) in enumerate(
+            (
+                ("delimiter at the end of the row", header, "42.00,Insufficient funds,AM04,"),
+                ("two delimiters at the end", header, "42.00,Insufficient funds,AM04,,"),
+                ("whole euros, delimiter at the end", header, "42,Insufficient funds,AM04,"),
+                ("code omitted", header, "42.00,Insufficient funds"),
+                ("whole euros, code omitted", header, "42,Insufficient funds"),
+                ("reason and code omitted", header, "42.00"),
+                ("delimiter at the end of the header only", f"{header},", "42.00,Insufficient funds,AM04"),
+                ("date, delimiter at the end", "Member_ID,Amount,Transaction_Date", "42.00,2026-01-15,"),
+                ("whole euros before a Dutch date", "Member_ID,Amount,Transaction_Date", "42,15-01-2026"),
+            )
+        ):
+            with self.subTest(label):
+                bundle = self._settled_return_fixture(f"EmptyCells{i}")
+                result = recon.process_sepa_return_file(
+                    f"{head}\n{bundle['member_id']},{rest}\n", file_type="csv"
+                )
+                self.assertEqual(result["status_counts"], {"processed": 1}, msg=result)
+                bundle["payment_entry"].reload()
+                self.assertEqual(bundle["payment_entry"].docstatus, 2)
+
+    def test_a_return_file_with_two_amount_columns_is_refused_4720(self):
+        """The split check read the first Amount column, the value came from the last."""
+        self.expectErrorLog("SEPA Return File Processing Failed")
+        bundle = self._settled_return_fixture("TwoAmounts")
+        result = recon.process_sepa_return_file(
+            f"Member_ID,Amount,Return_Reason,Amount\n{bundle['member_id']},99.00,x,42.00\n", file_type="csv"
+        )
+        self._assert_the_fixture_invoice_is_still_settled(bundle)
+        self.assertFalse(result["success"], msg=result)
+        self.assertIn("'Amount' column occurs more than once", result.get("error") or "", msg=result)
 
     def test_a_row_that_names_no_invoice_also_costs_the_file_its_success(self):
         """CONTROL that `success` means APPLIED, not merely "nothing threw".

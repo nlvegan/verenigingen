@@ -1058,24 +1058,41 @@ def _read_return_amount(raw):
 
 
 def _split_amount_reason(header, fields):
-    """Why this row may hold an unquoted decimal comma ('42,50' split in two), or None.
+    """Why the value under Amount may be only part of an amount, or belong to another column; or None.
 
-    Such an amount would be read as 42. Usually it leaves the row longer than the header, but
-    not when a trailing column is omitted or the header ends in a comma.
+    An unquoted '42,50' is split into two fields and would be read as 42. Usually that leaves the
+    row longer than the header, but not when a last column is omitted or is empty.
+
+    A row of another length is only accepted when the surplus cells are empty and nothing after
+    Amount starts like a number: after any split, decimals or the real amount stand there.
+
+    Known gap: in a row as long as the header, a decimal comma split in an EARLIER column puts
+    another value under Amount. 'M,2,50,1250.00,x' (Fee '2,50') is refused, because a decimal
+    number follows a whole one; 'M,2,50,1250,x' and 'M,2,50,30.00,1250.00' are not recognised.
     """
     import re
 
-    if len(fields) != len(header):
-        return _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
+    length_differs = _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
+    if any(value.strip() for value in fields[len(header) :]):
+        return length_differs
     if any(value.strip() for name, value in zip(header, fields) if not name.strip()):
         return _("the row has a value in a column without a name")
 
     position = header.index("Amount")
-    amount, following = (fields[position : position + 2] + [""])[:2]
-    if re.fullmatch(r"[+-]?\d+", amount.strip()) and re.fullmatch(
-        r"\d{1,3}([.,]\d*)?(\s*(EUR|€))?", following.strip()
-    ):
-        return _("the amount may be split by a comma: '{0},{1}'").format(amount, following)
+    amount = "".join(fields[position : position + 1]).strip()
+    date = r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})"
+    later = [value.strip() for value in fields[position + 1 :]]
+    later = ["" if re.fullmatch(date, value) else value for value in later]
+
+    if len(fields) != len(header):
+        if any(re.match(r"\W*(EUR\W*)?\d", value, re.IGNORECASE) for value in later):
+            return length_differs
+        # A line cut off inside its amount ('1250.00' -> '12') also ends here.
+        if len(fields) < len(header) and not later and not re.search(r"[.,]\d{2}$", amount):
+            return length_differs
+
+    if re.fullmatch(r"[+-]?\d+", amount) and re.match(r"\W*(\d{1,3}(\D|$)|\d+[.,]\d)", "".join(later[:1])):
+        return _("the amount may be split by a comma: '{0},{1}'").format(amount, later[0])
     return None
 
 
@@ -1095,6 +1112,8 @@ def parse_sepa_return_csv(csv_content):
         raise ValueError(
             _("The 'Amount' column was not found. The file must be comma-separated, with a header line.")
         )
+    if header.count("Amount") > 1:
+        raise ValueError(_("The 'Amount' column occurs more than once, so the amount is not certain."))
 
     for fields in csv_reader:
         if not fields:
