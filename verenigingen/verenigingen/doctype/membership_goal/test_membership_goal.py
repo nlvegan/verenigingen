@@ -415,7 +415,7 @@ class TestMembershipGoalChapterScope(EnhancedTestCase):
 
 
 class TestUpdateAllGoals4640(EnhancedTestCase):
-    """HOLD: the daily scheduler job updates no goal, on purpose, until goal scoring is settled.
+    """HOLD: the daily scheduler job updates no goal, on purpose, until goal scoring is settled (#4734).
 
     It never found a goal (QueryBuilder added docstatus=1, which no Membership Goal has). Now that
     the helper is fixed, update_all_goals carries that filter itself. Before removing it, fix:
