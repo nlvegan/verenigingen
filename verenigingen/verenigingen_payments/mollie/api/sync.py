@@ -455,12 +455,14 @@ def _update_member_subscription_status(member, subscription_status: Dict[str, An
         member.subscription_status = new_status
         member.next_payment_date = subscription_status.get("next_payment_date")
 
-        # Handle status change notifications
+        # A save can fail after the row is written: a member reported as failed keeps the old values
+        with atomic_status_transition("mollie_member_sync"):
+            # Security: Called from admin sync endpoints protected by role-based access - updates authoritative Mollie data
+            member.save(ignore_permissions=True)
+
+        # Handle status change notifications: after the save, so that a failed one sends no mail (#4860)
         if old_status != new_status:
             _handle_subscription_status_change(member, old_status, new_status, subscription_status)
-
-        # Security: Called from admin sync endpoints protected by role-based access - updates authoritative Mollie data
-        member.save(ignore_permissions=True)
 
         return {
             "updated": True,

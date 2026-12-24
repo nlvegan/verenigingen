@@ -180,9 +180,10 @@ class TestEmailCallerLockErrors3002B3(EmailCallerLockErrorAssertions, Vereningin
         return lambda: mod.sync_member_subscriptions(member.name)
 
     def test_subscription_sync_propagates_deadlock_and_lock_timeout(self):
-        call = self._subscription_sync_call()
-        self._assert_deadlock_propagates(call, TEMPLATE_SELECT_B3)
-        self._assert_lock_timeout_propagates(call, "send_templated_email")
+        self._assert_deadlock_propagates(self._subscription_sync_call(), TEMPLATE_SELECT_B3)
+        # A new member: the injected 1213 rolls nothing back, and the save now comes before the mail (#4860),
+        # so for the first member there is no status change left to mail about.
+        self._assert_lock_timeout_propagates(self._subscription_sync_call(), "send_templated_email")
 
     def test_subscription_sync_still_swallows_an_ordinary_error(self):
         result = self._assert_ordinary_swallowed(self._subscription_sync_call(), TEMPLATE_SELECT_B3)

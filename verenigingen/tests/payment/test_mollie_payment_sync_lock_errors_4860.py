@@ -26,6 +26,7 @@ from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings 
 from verenigingen.verenigingen_payments.mollie.api.sync import (
     bulk_sync_recent_payments,
     sync_customer_payments,
+    sync_member_subscriptions,
     sync_payment_status,
     sync_subscription_status,
 )
@@ -168,6 +169,18 @@ class TestPaymentSyncErrors4860(_MollieSync4860):
                         call()
                 reached.assert_called_once()
 
+    def test_a_deadlock_while_the_payment_service_starts_is_not_swallowed(self):
+        for name, call in self._syncs_4860():
+            with self.subTest(sync=name):
+                self._mollie_4860()
+                # Mock justified: the gateway reads its settings here, from a cache in most runs.
+                with patch.object(
+                    PaymentGatewayFactory, "get_gateway", side_effect=frappe.QueryDeadlockError("stubbed")
+                ) as reached:
+                    with self.assertRaises(frappe.QueryDeadlockError):
+                        call()
+                reached.assert_called_once()
+
     def test_control_a_gateway_that_is_not_configured_does_not_stop_the_sync(self):
         self._mollie_4860()
         with patch.object(PaymentGatewayFactory, "get_gateway", side_effect=frappe.ValidationError("stubbed")):
@@ -301,11 +314,35 @@ class TestSubscriptionSyncErrors4860(_MollieSync4860):
         self.assertEqual(self._stored_4860(), ["active", "active"], "no half-saved member stays behind")
 
     def test_one_of_two_members_that_cannot_be_saved_is_an_error_and_the_other_is_kept(self):
-        with self._on_update_4860(self.members[0], error=frappe.ValidationError("refused 4860")):
-            result = self._sync_4860()
-        self.assertEqual((result["status"], result["local_updates"]["updated_records"]), ("error", 1), result)
-        self.assertIn("refused 4860", result["message"])
-        self.assertEqual(self._stored_4860(), ["active", "suspended"])
+        # The members are done in order of name: one failure before and one after the member that is saved.
+        for failing, stored in ((0, ["active", "suspended"]), (1, ["suspended", "active"])):
+            with self.subTest(failing=failing):
+                frappe.db.set_value("Member", {"name": ("in", self.members)}, "subscription_status", "active")
+                with self._on_update_4860(self.members[failing], error=frappe.ValidationError("refused 4860")):
+                    result = self._sync_4860()
+                self.assertEqual(
+                    (result["status"], result["local_updates"]["updated_records"]), ("error", 1), result
+                )
+                self.assertIn("refused 4860", result["message"])
+                self.assertEqual(self._stored_4860(), stored)
+
+    def test_the_member_sync_leaves_no_half_saved_member_and_sends_no_mail_about_it(self):
+        notify = "verenigingen.verenigingen_payments.mollie.api.sync._notify_subscription_status_change"
+        for error in (frappe.ValidationError("refused 4860"), None):
+            with self.subTest(error=error):
+                # Mock justified: whether the mail step is reached, not the mail itself.
+                with patch(notify) as mailed:
+                    if error:
+                        with self._on_update_4860(self.members[0], error=error):
+                            result = sync_member_subscriptions(self.members[0])
+                    else:
+                        result = sync_member_subscriptions(self.members[0])
+                expected = ("error", 0, "active", 0) if error else ("success", 1, "suspended", 1)
+                self.assertEqual(
+                    (result["status"], result["subscriptions_synced"], self._stored_4860()[0], mailed.call_count),
+                    expected,
+                    result,
+                )
 
     def test_control_saved_members_are_a_success(self):
         result = self._sync_4860()
