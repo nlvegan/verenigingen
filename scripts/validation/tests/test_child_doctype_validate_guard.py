@@ -228,7 +228,7 @@ BOILERPLATE_16 = (
     '// frappe.ui.form.on("Thing", {\n// \trefresh(frm) {\n\n// \t},\n// });\n'
 )
 BOILERPLATE_OLD = (
-    "/** @fileoverview Thing */\n"
+    "/**\n * @fileoverview Thing\n */\n"
     "frappe.ui.form.on('Thing', {\n\t// refresh: function(frm) {\n\n\t// }\n});\n"
 )
 
