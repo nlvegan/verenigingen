@@ -148,7 +148,6 @@ frappe.ui.form.on('Member Contact Request', {
 				frm.set_value('member_name', member.member_name);
 				frm.set_value('email', member.email_address);
 				frm.set_value('phone', member.phone_number);
-				frm.set_value('organization', member.organization);
 			});
 		}
 	},
