@@ -105,7 +105,9 @@ class ContributionAmendmentRequest(Document):
         )
 
         membership = frappe.get_doc("Membership", self.membership)
-        if membership.status not in ["Active", "Inactive"]:
+        # A request of a membership that has ended can still be closed (#4855).
+        closing = self.status in ("Rejected", "Cancelled") and not self.is_new()
+        if membership.status not in ["Active", "Inactive"] and not closing:
             frappe.throw(_("Can only create amendments for Active or Inactive memberships"))
 
     def validate_effective_date(self):

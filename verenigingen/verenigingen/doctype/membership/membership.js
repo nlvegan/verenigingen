@@ -79,6 +79,19 @@
 
 // Membership form controller with dues schedule integration
 frappe.ui.form.on('Membership', {
+	onload(frm) {
+		// Amend copies every field. The server drops the old cancellation as well (#4855); this is
+		// what staff see before they save.
+		if (frm.is_new() && frm.doc.amended_from) {
+			frm.set_value({
+				status: 'Draft',
+				cancellation_date: null,
+				cancellation_type: null,
+				cancellation_reason: null
+			});
+		}
+	},
+
 	refresh(frm) {
 		// Set up dues schedule buttons
 		if (frm.doc.docstatus === 1) {
