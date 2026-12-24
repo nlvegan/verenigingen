@@ -103,12 +103,28 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
         self.assertIs(self._rollback_4741(batch.name)["success"], True)
         self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
 
-    def test_a_transfer_after_staff_cancelled_the_batchs_entry_stands(self):
-        """The batch's own entry is known and gone, so another entry of 15.00 is not it."""
-        for naming_field in ("reference_no", "custom_sepa_batch"):
-            with self.subTest(naming_field=naming_field):
-                chain, batch, transfer = self._collected_by_hand_instead_4741("RollbackHand", naming_field)
+    def test_a_transfer_after_staff_undid_the_batchs_entry_stands(self):
+        """The batch's own entry is known, so another entry of 15.00 is not it."""
+        for naming_field, undo in (
+            ("reference_no", self._cancel_entry_4741),
+            ("custom_sepa_batch", self._cancel_entry_4741),
+            ("reference_no", self._unreconcile_entry_4741),
+            ("custom_sepa_batch", self._unreconcile_entry_4741),
+        ):
+            with self.subTest(naming_field=naming_field, undo=undo.__name__):
+                chain, batch, transfer = self._collected_by_hand_instead_4741(
+                    "RollbackHand", naming_field, undo
+                )
                 self._assert_left_for_staff_4741(chain, batch, transfer, ("Paid", 0.0))
+
+    def test_an_entry_that_staff_took_off_the_invoice_is_reported(self):
+        """No transfer followed: the batch's money is still booked, as a credit of the customer."""
+        chain = self._chain_4741("RollbackLoose", paid=10)
+        batch = self._another_batch_4741(chain, 15)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        entry = frappe.get_last_doc("Payment Entry", {"reference_no": batch.name})
+        self._unreconcile_entry_4741(entry.name)
+        self._assert_left_for_staff_4741(chain, batch, entry, ("Partly Paid", 15.0))
 
     def test_an_entry_of_another_amount_is_left_for_staff(self):
         chain = self._chain_4741("RollbackAmount")

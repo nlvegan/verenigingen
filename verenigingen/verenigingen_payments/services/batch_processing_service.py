@@ -315,6 +315,7 @@ class BatchProcessingService:
         reference and "SEPA Direct Debit", and it writes the same for a member's own transfer. Such an entry
         is this row's only when the row is collected, the amount is the row's, and nothing else fits. When
         an entry that names this batch was cancelled, the row's own entry is known and it is not this one.
+        "Unreconcile Payment" takes the invoice off an entry; that entry still names the batch.
         """
         entries = frappe.db.sql(
             """
@@ -333,8 +334,12 @@ class BatchProcessingService:
         )
         all_named = [e for e in entries if row.parent in (e.reference_no, e.custom_sepa_batch)]
         named = [e.name for e in all_named if e.docstatus == 1]
-        if named or row.status not in COLLECTED_ROW_STATUSES:
+        if named:
             return named, True
+        loose = BatchProcessingService._entries_taken_off_an_invoice(row)
+        loose_submitted = [e.name for e in loose if e.docstatus == 1]
+        if row.status not in COLLECTED_ROW_STATUSES:
+            return loose_submitted, not loose_submitted
 
         unnamed = [
             e
@@ -345,7 +350,7 @@ class BatchProcessingService:
             and not (e.reference_no and frappe.db.exists("Direct Debit Batch", e.reference_no))
         ]
         if not unnamed:
-            return [], True
+            return loose_submitted, not loose_submitted
         fitting = [e.name for e in unnamed if flt(e.allocated, 2) == flt(row.amount, 2)]
         in_another_batch = frappe.db.exists(
             "Direct Debit Batch Invoice",
@@ -355,9 +360,34 @@ class BatchProcessingService:
                 "status": ["in", COLLECTED_ROW_STATUSES],
             },
         )
-        if len(fitting) == 1 and not in_another_batch and not all_named:
+        if len(fitting) == 1 and not in_another_batch and not all_named and not loose:
             return fitting, True
-        return [e.name for e in unnamed], False
+        return loose_submitted + [e.name for e in unnamed], False
+
+    @staticmethod
+    def _entries_taken_off_an_invoice(row) -> list:
+        """This customer's Payment Entries that name the row's batch, but no invoice of that batch."""
+        return frappe.db.sql(
+            """
+            SELECT pe.name, pe.docstatus
+            FROM `tabPayment Entry` pe
+            WHERE pe.party_type = 'Customer'
+              AND pe.party = (SELECT customer FROM `tabSales Invoice` WHERE name = %(invoice)s)
+              AND %(batch)s IN (pe.reference_no, pe.custom_sepa_batch)
+              AND pe.docstatus IN (1, 2)
+              AND pe.payment_type = 'Receive'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM `tabPayment Entry Reference` per
+                JOIN `tabDirect Debit Batch Invoice` ddi ON ddi.invoice = per.reference_name
+                WHERE per.parent = pe.name
+                  AND per.reference_doctype = 'Sales Invoice'
+                  AND ddi.parent = %(batch)s
+              )
+            """,
+            {"invoice": row.invoice, "batch": row.parent},
+            as_dict=True,
+        )
 
     def _successful_row_for_returned_payment(self, invoice_name: str, payment_entry_name: str):
         """The Successful batch row the cancelled Payment Entry collected, else the newest one.
@@ -616,6 +646,13 @@ class BatchProcessingService:
         )
 
     @staticmethod
+    def row_in_existing_file(batch_doc, row) -> bool:
+        """True for a row that the batch's own SEPA file already asks the bank for."""
+        return bool(getattr(batch_doc, "sepa_file_generated", 0)) and not row_left_out_of_file(
+            row.status, row.result_code
+        )
+
+    @staticmethod
     def row_exceeds_remainder(batch_doc, row, invoice_data) -> bool:
         """True for a row that would debit an invoice for more than is still owed (#4741).
 
@@ -624,9 +661,7 @@ class BatchProcessingService:
         the bank, and the difference is reported when the batch is marked as paid (#4718). A row that file
         left out is judged like a new one, because the bank was never asked for it.
         """
-        in_existing_file = getattr(batch_doc, "sepa_file_generated", 0) and not row_left_out_of_file(
-            row.status, row.result_code
-        )
+        in_existing_file = BatchProcessingService.row_in_existing_file(batch_doc, row)
         return not in_existing_file and flt(row.amount, 2) > flt(invoice_data["outstanding_amount"], 2)
 
     def _create_payment_entry_for_invoice(

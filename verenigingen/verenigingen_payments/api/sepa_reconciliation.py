@@ -1151,19 +1151,22 @@ def process_individual_return(return_item):
             # Reversing nothing leaves the return for a human to place, which is
             # recoverable. Reversing the wrong invoice takes money back off a member
             # who paid, and tells them their payment failed.
+            judge = (
+                f" Judge Payment Entry {', '.join(debit.possible_entries)}." if debit.possible_entries else ""
+            )
             log_ambiguous_refusal(
                 title="SEPA Return Ambiguous",
                 refused=choice,
                 detail=(
                     f"SEPA return of {return_item['amount']} for member {member[0]} "
                     f"matches {choice.candidates} debited invoice(s) without telling which "
-                    "payment came back; refusing to choose. Reverse it manually."
+                    f"payment came back; refusing to choose. Reverse it manually.{judge}"
                 ),
             )
             return {
                 "member_reference": return_item.get("member_reference"),
                 "status": "ambiguous",
-                "action": f"{choice.candidates} invoice(s) of this amount; manual reversal required",
+                "action": f"{choice.candidates} invoice(s) of this amount; manual reversal required.{judge}",
             }
 
         if invoice:
@@ -1263,17 +1266,24 @@ def process_individual_return(return_item):
                     reference = f"member reference {return_item.get('member_reference')}"
                     code = return_item.get("return_code")
                 amount = "not given" if return_item.get("amount") is None else return_item["amount"]
+                status = return_item.get("status")
+                pending = status == "PDNG"
                 frappe.log_error(
                     title="SEPA Return Not Matched",
                     message=(
-                        f"SEPA return for {reference} (amount {amount}, return code {code}) "
+                        f"SEPA {'transaction' if pending else 'return'} for {reference} (amount {amount}, "
+                        f"{f'status {status}, ' if status else ''}return code {code}) "
                         "matches no collected direct debit"
                         + (
                             "; a debit of this amount was already marked returned"
                             if debit and debit.already_returned
                             else ""
                         )
-                        + ". Nothing was reversed; place this return by hand."
+                        + (
+                            ". The bank has not decided yet; nothing to reverse."
+                            if pending
+                            else ". Nothing was reversed; place this return by hand."
+                        )
                     ),
                 )
             return {
@@ -1334,6 +1344,7 @@ class ReturnedDebit(NamedTuple):
     payment_entry: str | None  # the entry that booked the returned row; None: nothing booked yet
     debited_invoices: list  # every invoice of this customer that a SEPA file asked for
     already_returned: bool  # a debit of this amount is already marked returned
+    possible_entries: tuple = ()  # on a refusal: the entries among which staff must judge
 
 
 def find_returned_debit(customer, amount) -> ReturnedDebit:
@@ -1375,7 +1386,13 @@ def find_returned_debit(customer, amount) -> ReturnedDebit:
         entries.update(names)
         certain = certain and row_certain
     if not certain or len(entries) > 1:
-        return ReturnedDebit(InvoiceChoice(None, 1, candidates), None, debited_invoices, already_returned)
+        return ReturnedDebit(
+            InvoiceChoice(None, 1, candidates),
+            None,
+            debited_invoices,
+            already_returned,
+            tuple(sorted(entries)),
+        )
     return ReturnedDebit(
         InvoiceChoice(candidates[0], 1, candidates),
         entries.pop() if entries else None,

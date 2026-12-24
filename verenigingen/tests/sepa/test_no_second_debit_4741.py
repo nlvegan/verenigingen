@@ -81,6 +81,12 @@ class SecondDebitBase4741(ConfiguredBase4741):
             batch.db_set("sepa_file_generated", 1)
         return batch
 
+    def _duplicate_4741(self, batch_name):
+        """The form's Duplicate."""
+        copy = frappe.copy_doc(frappe.get_doc("Direct Debit Batch", batch_name), ignore_no_copy=False)
+        copy.docstatus = 0  # copy_doc clears it everywhere except in a test
+        return copy
+
     def _rollback_4741(self, batch_name, scope="full_batch", invoices=None):
         return initiate_sepa_batch_rollback(batch_name, "technical_error", scope, affected_invoices=invoices)
 
@@ -95,8 +101,26 @@ class SecondDebitBase4741(ConfiguredBase4741):
     def _docstatus_4741(self, entry_name):
         return frappe.db.get_value("Payment Entry", entry_name, "docstatus")
 
-    def _collected_by_hand_instead_4741(self, first_name, naming_field):
-        """Batch A booked 15.00, staff cancelled that entry, and the member then transferred 15.00.
+    def _cancel_entry_4741(self, entry_name):
+        frappe.get_doc("Payment Entry", entry_name).cancel()
+
+    def _unreconcile_entry_4741(self, entry_name):
+        """ERPNext's "UnReconcile" button: the entry stays submitted and loses its invoice."""
+        unreconcile = frappe.new_doc("Unreconcile Payment")
+        unreconcile.update(
+            {
+                "company": frappe.db.get_value("Payment Entry", entry_name, "company"),
+                "voucher_type": "Payment Entry",
+                "voucher_no": entry_name,
+            }
+        )
+        unreconcile.add_references()
+        unreconcile.insert()
+        unreconcile.submit()
+        self.assertFalse(frappe.db.exists("Payment Entry Reference", {"parent": entry_name}))
+
+    def _collected_by_hand_instead_4741(self, first_name, naming_field, undo):
+        """Batch A booked 15.00, staff undid that entry, and the member then transferred 15.00.
 
         Returns (chain, batch A, the entry of the member's transfer)."""
         chain = self._chain_4741(first_name, paid=10)
@@ -105,7 +129,7 @@ class SecondDebitBase4741(ConfiguredBase4741):
         (booked,) = frappe.get_all("Payment Entry", {"reference_no": batch.name, "docstatus": 1}, pluck="name")
         if naming_field != "reference_no":
             frappe.db.set_value("Payment Entry", booked, {"reference_no": "BANK-4741", naming_field: batch.name})
-        frappe.get_doc("Payment Entry", booked).cancel()
+        undo(booked)
         self.assertEqual(self._row_4741(batch.name, chain).status, "Successful")
         return chain, batch, self._bank_made_entry_4741(chain, 15)
 
@@ -258,11 +282,6 @@ class TestRowAboveTheOutstanding4741(PartlyPaidBase4741):
 
 class TestACopiedBatchStartsAfresh4741(SecondDebitBase4741):
     """The form's Duplicate, on a batch that went through its whole life."""
-
-    def _duplicate_4741(self, batch_name):
-        copy = frappe.copy_doc(frappe.get_doc("Direct Debit Batch", batch_name), ignore_no_copy=False)
-        copy.docstatus = 0  # copy_doc clears it everywhere except in a test
-        return copy
 
     def test_the_copy_of_a_cancelled_batch_holds_its_invoice(self):
         chain = self._chain_4741("CopyCancelled")

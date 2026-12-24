@@ -124,12 +124,16 @@ class TestReturnOfARemainder4741(SecondDebitBase4741):
         self.assertEqual(self._return_4741(chain)["status"], "not_found")
         self.assertEqual(self._outstanding_4741(other.name), 0.0)
 
-    def test_a_transfer_after_staff_cancelled_the_batchs_entry_stands(self):
-        """The batch's own entry is known and gone, so another entry of 15.00 is not it."""
-        chain, batch, transfer = self._collected_by_hand_instead_4741("ReturnHand", "reference_no")
-        self._assert_refused_4741(chain, 15.0, transfer)
-        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
-        self.assertEqual(self._row_4741(batch.name, chain).status, "Successful")
+    def test_a_transfer_after_staff_undid_the_batchs_entry_stands(self):
+        """The batch's own entry is known, so another entry of 15.00 is not it."""
+        for undo in (self._cancel_entry_4741, self._unreconcile_entry_4741):
+            with self.subTest(undo=undo.__name__):
+                chain, batch, transfer = self._collected_by_hand_instead_4741(
+                    "ReturnHand", "reference_no", undo
+                )
+                self._assert_refused_4741(chain, 15.0, transfer)
+                self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+                self.assertEqual(self._row_4741(batch.name, chain).status, "Successful")
 
     def test_two_entries_that_can_be_the_returned_debit(self):
         chain = self._chain_4741("ReturnUnsure")
@@ -151,7 +155,15 @@ class TestReturnOfARemainder4741(SecondDebitBase4741):
 
     def _assert_refused_4741(self, chain, amount, *entries):
         self.expectErrorLog("SEPA Return Ambiguous")
-        self.assertEqual(self._return_4741(chain, amount)["status"], "ambiguous")
+        since = frappe.utils.now()
+        result = self._return_4741(chain, amount)
+        self.assertEqual(result["status"], "ambiguous")
+        (logged,) = frappe.get_all(
+            "Error Log", {"method": "SEPA Return Ambiguous", "creation": [">=", since]}, pluck="error"
+        )
+        for entry in entries:
+            self.assertIn(entry.name, result["action"])
+            self.assertIn(entry.name, logged)
         self.assertEqual([self._docstatus_4741(entry.name) for entry in entries], [1] * len(entries))
 
     def test_an_xml_file_logs_only_what_was_not_accepted_by_its_end_to_end_id(self):
@@ -167,4 +179,20 @@ class TestReturnOfARemainder4741(SecondDebitBase4741):
         )
         self.assertIn(rejected, logged)
         self.assertIn("AM04", logged)
+        self.assertIn("status RJCT", logged)
+        self.assertIn("place this return by hand", logged)
         self.assertNotIn("None", logged)
+
+    def test_a_pending_transaction_is_logged_but_not_as_a_return(self):
+        self.expectErrorLog("SEPA Return Not Matched")
+        since = frappe.utils.now()
+        pending = f"INV-4741-{frappe.generate_hash(length=8)}"
+        xml = status_report_4002({"msg_id": "MSG-4741", "pmt_inf_id": "PMT-4741"}, accepted=[pending])
+        process_sepa_return_file(xml.replace("ACSP", "PDNG"), "xml")
+        (logged,) = frappe.get_all(
+            "Error Log", {"method": "SEPA Return Not Matched", "creation": [">=", since]}, pluck="error"
+        )
+        self.assertIn(pending, logged)
+        self.assertIn("status PDNG", logged)
+        self.assertNotIn("place this return by hand", logged)
+        self.assertNotIn("SEPA return for", logged)
