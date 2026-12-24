@@ -336,6 +336,9 @@ class TestTwoSuspensionsAtOnce(TeamRows4812Base):
 
     def setUp(self):
         super().setUp()
+        self._create_second_member_in_the_same_two_teams()
+
+    def _create_second_member_in_the_same_two_teams(self):
         second_member = self.create_test_member()
         second_volunteer = self.create_test_volunteer(member_name=second_member.name)
         self.other_team = self._team_with(self.volunteer)
@@ -349,7 +352,7 @@ class TestTwoSuspensionsAtOnce(TeamRows4812Base):
                 stamp = add_days(today(), 0 if row.parent == newest.name else -1)
                 values = {"creation": stamp, "modified": stamp}
                 frappe.db.set_value("Team Member", row.name, values, update_modified=False)
-        frappe.db.commit()  # the other sessions must see these rows; the class drain deletes them
+        frappe.db.commit()  # the other sessions must see these rows; tearDown deletes them
 
     def _in_own_session(self, site, change, both_hold_a_team, out, key):
         try:
