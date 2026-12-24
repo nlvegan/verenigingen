@@ -487,7 +487,12 @@ class DocumentPortalService(StatelessService):
                     "file_hash": file_hash,
                 }
             )
-            org_doc.insert()
+            org_doc.flags.server_metadata = True  # uploaded_by and file_hash are set here, not by the caller
+            try:
+                org_doc.insert()
+            except Exception:
+                self._remove_stored_file(file_result)
+                raise
 
             self._end_operation("upload_document", start_time, success=True)
 
@@ -512,6 +517,13 @@ class DocumentPortalService(StatelessService):
                 "error": "server_error",
                 "message": _("An error occurred while uploading the document"),
             }
+
+    def _remove_stored_file(self, file_result: Dict[str, Any]) -> None:
+        """Delete the File row (and its stored file) this upload created, after the record failed to insert."""
+        # SECURITY JUSTIFICATION: ignore_permissions=True is acceptable here: the row was created by this
+        # very call for the caller, and nothing else refers to it yet.
+        if file_result.get("name") and frappe.db.exists("File", file_result["name"]):
+            frappe.delete_doc("File", file_result["name"], ignore_permissions=True, force=True)
 
     def delete_document(self, document_name: str) -> Dict[str, Any]:
         """

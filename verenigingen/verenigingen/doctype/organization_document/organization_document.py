@@ -55,6 +55,7 @@ class OrganizationDocument(Document):
         self._normalize_applies_on_precision()
         self._populate_metadata_fields()
         self._validate_upload_permission()
+        self._validate_document_file_access()
 
     def before_save(self):
         """Actions before saving"""
@@ -121,44 +122,93 @@ class OrganizationDocument(Document):
         elif precision == "Year" and (d.month != 1 or d.day != 1):
             self.applies_on = d.replace(month=1, day=1)
 
-    def _populate_metadata_fields(self):
-        """Auto-populate upload_date and uploaded_by if not set"""
-        if not self.upload_date:
-            self.upload_date = today()
+    # Fields the server owns: who uploaded, when, the content hash and the MijnRood source folder.
+    SERVER_OWNED_FIELDS = ("uploaded_by", "upload_date", "file_hash", "source_folder_id")
 
-        if not self.uploaded_by:
-            self.uploaded_by = frappe.session.user
+    def _populate_metadata_fields(self):
+        """Set the server-owned metadata on insert and keep it unchanged afterwards.
+
+        A caller cannot choose these values. The server flows that legitimately own them (the portal
+        upload and the MijnRood document import) set ``flags.server_metadata`` on the document, which
+        a request cannot do.
+        """
+        trusted = bool(self.flags.server_metadata)
+        if self.is_new():
+            if not trusted:
+                self.uploaded_by = frappe.session.user
+                self.upload_date = today()
+                self.file_hash = None
+                self.source_folder_id = 0
+            else:
+                self.upload_date = self.upload_date or today()
+                self.uploaded_by = self.uploaded_by or frappe.session.user
+            return
+
+        if trusted:
+            return
+        before = self.get_doc_before_save()
+        for fieldname in self.SERVER_OWNED_FIELDS:
+            self.set(fieldname, before.get(fieldname))
+
+    def _organizations_to_authorise(self):
+        """(type, name) pairs the caller must be allowed to upload to: where the document is going
+        and, for a saved document, where it is now."""
+        pairs = [self._organization_of(self)]
+        if not self.is_new():
+            pairs.append(self._organization_of(self.get_doc_before_save()))
+        return list(dict.fromkeys(pairs))
+
+    @staticmethod
+    def _organization_of(doc):
+        field = {"Chapter": "chapter", "Team": "team", "Movement": "movement"}.get(doc.organization_type)
+        return (doc.organization_type, doc.get(field) if field else None)
 
     def _validate_upload_permission(self):
         """
-        Validate user has permission to upload to this organization.
-
-        The rule is DocumentPortalService.can_upload_to, the same one the portal
-        applies (administrators, active board member, active team member, active
-        movement member); it is not restated here.
+        The session user must pass DocumentPortalService.can_upload_to (the portal's own rule:
+        administrators, active board member, active team member, active movement member) for the
+        organization the document is saved to AND, for a saved document, the one it had before.
         """
         from verenigingen.services.document.document_portal_service import get_document_portal_service
 
-        organization_name = {
-            "Chapter": self.chapter,
-            "Team": self.team,
-            "Movement": self.movement,
-        }.get(self.organization_type)
-
         service = get_document_portal_service()
-        if service.can_upload_to(frappe.session.user, self.organization_type, organization_name):
-            return
+        for organization_type, organization_name in self._organizations_to_authorise():
+            if not service.can_upload_to(frappe.session.user, organization_type, organization_name):
+                self._throw_not_entitled(organization_type, organization_name)
 
-        if self.organization_type == "Chapter":
+    @staticmethod
+    def _throw_not_entitled(organization_type, organization_name):
+        if organization_type == "Chapter":
             frappe.throw(
-                _("You must be an active board member of {0} to upload documents").format(self.chapter)
+                _("You must be an active board member of {0} to upload documents").format(organization_name)
             )
-        elif self.organization_type == "Team":
-            frappe.throw(_("You must be an active member of team {0} to upload documents").format(self.team))
-        else:
+        elif organization_type == "Team":
             frappe.throw(
-                _("You must be an active member of movement {0} to upload documents").format(self.movement)
+                _("You must be an active member of team {0} to upload documents").format(organization_name)
             )
+        frappe.throw(
+            _("You must be an active member of movement {0} to upload documents").format(organization_name)
+        )
+
+    def _validate_document_file_access(self):
+        """A stored file may be attached only if the caller uploaded it or may already read it.
+
+        Saving the document links the file to it, and the file then follows the document's read
+        permission, so a file the caller cannot read must not be nameable here. An http(s) link
+        names no stored file (the desk uploader offers web links). Unchanged values are not re-checked.
+        """
+        value = self.document_file
+        if not value or value.lower().startswith(("http://", "https://")):
+            return
+        if not self.is_new() and value == self.get_doc_before_save().document_file:
+            return
+        user = frappe.session.user
+        if user == "Administrator":
+            return
+        for file_name in frappe.get_all("File", filters={"file_url": value}, pluck="name"):
+            if frappe.has_permission("File", "read", doc=file_name, user=user):
+                return
+        frappe.throw(_("Document File must be a file you uploaded or may read."))
 
     def _organize_file_storage(self):
         """

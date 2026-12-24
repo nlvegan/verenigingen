@@ -16,6 +16,8 @@ doc through its child table, then saved.
 """
 
 import base64
+import hashlib
+import os
 
 import frappe
 
@@ -26,6 +28,22 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 # Roles that carry create permission on the Organization Document doctype itself; the rule under
 # test is the membership check, so every persona clears the doctype-level gate first.
 UPLOADER_ROLES = ["Verenigingen Member", "Verenigingen Chapter Board Member", "Team Lead"]
+
+
+def _setup_private_file(test, email):
+    """A private File row owned by ``email`` (what the desk uploader leaves behind); returns its url."""
+    with test.as_user(email):
+        file_doc = frappe.get_doc(
+            {
+                "doctype": "File",
+                "file_name": f"upr-{frappe.generate_hash(length=8)}.txt",
+                "content": f"upload rule {frappe.generate_hash(length=12)}".encode(),
+                "is_private": 1,
+            }
+        )
+        file_doc.insert()
+    test._file_urls.append(file_doc.file_url)
+    return file_doc.file_url
 
 
 def _text_b64():
@@ -103,8 +121,9 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
             self._file_urls.append(payload["file_url"])
         return payload
 
-    def _direct_insert(self, persona, org_type, org_name, title):
+    def _direct_insert(self, persona, org_type, org_name, title, document_file=None, **extra):
         fields = {org_type.lower(): org_name}
+        document_file = document_file or _setup_private_file(self, persona["email"])
         with self.as_user(persona["email"]):
             doc = frappe.get_doc(
                 {
@@ -112,8 +131,9 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
                     "organization_type": org_type,
                     "document_name": title,
                     "document_type": "Policy",
-                    "document_file": f"/private/files/upr-{frappe.generate_hash(length=8)}.txt",
+                    "document_file": document_file,
                     **fields,
+                    **extra,
                 }
             )
             doc.insert()
@@ -229,6 +249,231 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
                     finally:
                         service_class.can_upload_to = original
 
+    # -- saving a saved document: the rule holds for where it is now AND where it goes ----------
+
+    def _seed_doc(self, persona, movement):
+        return self._direct_insert(persona, "Movement", movement.name, f"Seed {frappe.generate_hash(length=6)}")
+
+    def _save_as(self, persona, doc_name, **changes):
+        with self.as_user(persona["email"]):
+            doc = frappe.get_doc("Organization Document", doc_name)
+            doc.update(changes)
+            doc.save()
+
+    def _set_value_as(self, persona, doc_name, fieldname, value):
+        with self.as_user(persona["email"]):
+            frappe.client.set_value("Organization Document", doc_name, fieldname, value)
+
+    def test_a_document_cannot_be_moved_in_from_an_organization_the_caller_may_not_upload_to(self):
+        seeded = self._seed_doc(self.active, self.movement)  # lives in movement B
+        for label, move in (
+            ("save", lambda: self._save_as(self.elsewhere, seeded.name, movement=self.other_movement.name)),
+            (
+                "set_value",
+                lambda: self._set_value_as(self.elsewhere, seeded.name, "movement", self.other_movement.name),
+            ),
+        ):
+            with self.subTest(route=label):
+                with self.assertRaises(frappe.ValidationError):
+                    move()
+                self.assertEqual(
+                    frappe.db.get_value("Organization Document", seeded.name, "movement"), self.movement.name
+                )
+
+    def test_a_document_cannot_be_moved_out_to_an_organization_the_caller_may_not_upload_to(self):
+        seeded = self._seed_doc(self.active, self.movement)
+        with self.assertRaises(frappe.ValidationError):
+            self._save_as(self.active, seeded.name, movement=self.other_movement.name)
+        self.assertEqual(
+            frappe.db.get_value("Organization Document", seeded.name, "movement"), self.movement.name
+        )
+
+    def test_editing_in_place_needs_the_rule_for_that_organization(self):
+        seeded = self._seed_doc(self.active, self.movement)
+        for persona in (self.elsewhere, self.outsider, self.inactive):
+            with self.subTest(persona=persona["email"]):
+                with self.assertRaises(frappe.ValidationError):
+                    self._save_as(persona, seeded.name, description="edited by someone else")
+        self.assertFalse(frappe.db.get_value("Organization Document", seeded.name, "description"))
+        self._save_as(self.active, seeded.name, description="edited by an active member")
+        self.assertEqual(
+            frappe.db.get_value("Organization Document", seeded.name, "description"),
+            "edited by an active member",
+        )
+
+    def test_a_document_moves_between_two_organizations_the_caller_may_upload_to(self):
+        third = frappe.get_doc(
+            {
+                "doctype": "Movement",
+                "movement_name": f"TEST-UPR-THIRD-{frappe.generate_hash(length=6)}",
+                "status": "Active",
+                "members": [{"volunteer": self.active["volunteer"], "status": "Active"}],
+            }
+        )
+        third.insert()
+        self.track_doc("Movement", third.name)
+        seeded = self._seed_doc(self.active, self.movement)
+        self._save_as(self.active, seeded.name, movement=third.name)
+        self.assertEqual(frappe.db.get_value("Organization Document", seeded.name, "movement"), third.name)
+        frappe.delete_doc("Organization Document", seeded.name, force=True, ignore_permissions=True)
+
+    def test_an_administrator_can_move_a_document(self):
+        seeded = self._seed_doc(self.active, self.movement)
+        doc = frappe.get_doc("Organization Document", seeded.name)
+        doc.movement = self.other_movement.name
+        doc.save()  # the test runs as Administrator
+        self.assertEqual(
+            frappe.db.get_value("Organization Document", seeded.name, "movement"), self.other_movement.name
+        )
+
+    def test_the_rule_is_applied_to_the_session_user_not_to_uploaded_by_or_owner(self):
+        with self.assertRaises(frappe.ValidationError):
+            self._direct_insert(
+                self.outsider, "Movement", self.movement.name, "Borrowed name", uploaded_by=self.active["email"]
+            )
+        seeded = self._seed_doc(self.active, self.movement)  # owner and uploaded_by are the active member
+        self.assertEqual(frappe.db.get_value("Organization Document", seeded.name, "owner"), self.active["email"])
+        with self.assertRaises(frappe.ValidationError):
+            self._save_as(self.outsider, seeded.name, description="not a member")
+
+    # -- server-owned metadata ------------------------------------------------------------------
+
+    def test_a_caller_cannot_choose_the_server_owned_metadata(self):
+        doc = self._direct_insert(
+            self.active,
+            "Movement",
+            self.movement.name,
+            "Metadata",
+            uploaded_by=self.outsider["email"],
+            upload_date="2001-01-01",
+            file_hash="a" * 64,
+            source_folder_id=77,
+        )
+        self._assert_server_metadata(doc.name, uploaded_by=self.active["email"])
+        for route in ("save", "set_value"):
+            with self.subTest(route=route):
+                if route == "save":
+                    self._save_as(
+                        self.active,
+                        doc.name,
+                        uploaded_by=self.outsider["email"],
+                        upload_date="2001-01-01",
+                        file_hash="b" * 64,
+                        source_folder_id=78,
+                    )
+                else:
+                    for fieldname, value in (
+                        ("uploaded_by", self.outsider["email"]),
+                        ("upload_date", "2001-01-01"),
+                        ("file_hash", "c" * 64),
+                        ("source_folder_id", 79),
+                    ):
+                        self._set_value_as(self.active, doc.name, fieldname, value)
+                self._assert_server_metadata(doc.name, uploaded_by=self.active["email"])
+
+    def _assert_server_metadata(self, name, uploaded_by):
+        stored = frappe.db.get_value(
+            "Organization Document",
+            name,
+            ["uploaded_by", "upload_date", "file_hash", "source_folder_id"],
+            as_dict=True,
+        )
+        self.assertEqual(stored.uploaded_by, uploaded_by)
+        self.assertEqual(str(stored.upload_date), frappe.utils.today())
+        self.assertFalse(stored.file_hash)
+        self.assertEqual(stored.source_folder_id or 0, 0)
+
+    def test_a_server_flow_can_set_the_metadata_it_owns(self):
+        """The MijnRood import and the portal upload set ``flags.server_metadata``; without it the same
+        insert (here as Administrator) has the values cleared."""
+        for flagged in (False, True):
+            with self.subTest(flagged=flagged):
+                doc = frappe.get_doc(
+                    {
+                        "doctype": "Organization Document",
+                        "organization_type": "Movement",
+                        "movement": self.movement.name,
+                        "document_name": f"Flow {flagged}",
+                        "document_type": "Policy",
+                        "document_file": "https://example.org/flow.pdf",
+                        "file_hash": "d" * 64,
+                        "source_folder_id": 5,
+                    }
+                )
+                doc.flags.server_metadata = flagged
+                doc.insert()
+                stored = frappe.db.get_value(
+                    "Organization Document", doc.name, ["file_hash", "source_folder_id"], as_dict=True
+                )
+                self.assertEqual(bool(stored.file_hash), flagged)
+                self.assertEqual(stored.source_folder_id, 5 if flagged else 0)
+
+    def test_the_endpoint_stores_the_content_hash(self):
+        payload = self._upload(self.active, "Movement", self.movement.name, "Hashed upload")
+        stored = frappe.db.get_value("Organization Document", payload["document_name"], "file_hash")
+        self.assertEqual(stored, hashlib.sha256(b"upload rule probe\n").hexdigest())
+
+    # -- document_file: only a file the caller uploaded or may already read -----------------------
+
+    def test_a_file_the_caller_cannot_read_cannot_be_attached(self):
+        """Measured on this Frappe: Frappe's own attach step already refuses to link such a file to the new
+        document (Error Log "Error Attaching File"), so the creator gains no read access. The record used to
+        be saved anyway, pointing at a file nobody on it can open; it is refused now."""
+        victim_url = _setup_private_file(self, self.active["email"])
+        files_before = frappe.db.count("File", {"file_url": victim_url})
+        with self.assertRaises(frappe.ValidationError) as caught:
+            self._direct_insert(
+                self.elsewhere, "Movement", self.other_movement.name, "Someone else's file", victim_url
+            )
+        self.assertIn("file you uploaded or may read", str(caught.exception))
+        self.assertEqual(frappe.db.count("File", {"file_url": victim_url}), files_before)
+        self.assertFalse(frappe.db.exists("Organization Document", {"movement": self.other_movement.name}))
+
+    def test_a_file_the_caller_uploaded_or_may_already_read_can_be_attached(self):
+        seeded = self._seed_doc(self.active, self.movement)
+        own = self._direct_insert(self.elsewhere, "Movement", self.other_movement.name, "Own file")
+        self.assertTrue(own.document_file)
+        # A file already attached to an Organization Document every member may read.
+        readable_url = frappe.db.get_value("Organization Document", seeded.name, "document_file")
+        again = self._direct_insert(
+            self.elsewhere, "Movement", self.other_movement.name, "Readable file", readable_url
+        )
+        self.assertEqual(again.document_file, readable_url)
+
+    def test_http_links_pass_and_a_stored_file_without_a_file_row_does_not(self):
+        link = self._direct_insert(
+            self.active, "Movement", self.movement.name, "Link", "https://example.org/policy.pdf"
+        )
+        self.assertEqual(link.document_file, "https://example.org/policy.pdf")
+        with self.assertRaises(frappe.ValidationError):
+            self._direct_insert(
+                self.active, "Movement", self.movement.name, "No row", "/private/files/no-such-file.pdf"
+            )
+
+    # -- a failed insert leaves no file behind ----------------------------------------------------
+
+    def test_a_failed_insert_after_the_file_was_stored_leaves_no_file(self):
+        """A 200-character title passes the endpoint's own limit (255) and fails the Data column
+        length (140) when the record is inserted, after the file has been stored."""
+        file_name = f"leak-{frappe.generate_hash(length=8)}.txt"
+        with self.as_user(self.active["email"]):
+            result = document_portal.upload_document(
+                organization_type="Movement",
+                organization_name=self.movement.name,
+                document_name="x" * 200,
+                document_type="Policy",
+                file_name=file_name,
+                file_content=base64.b64encode(f"leak probe {file_name}".encode()).decode(),
+                content_type="text/plain",
+            )
+        payload = result.get("data") if isinstance(result.get("data"), dict) else result
+        self.assertFalse(payload["success"], msg=payload)
+        self.assertEqual(payload["error"], "server_error")
+        frappe.db.after_commit.run()  # Frappe removes a deleted File's bytes after the request commits
+        self.assertFalse(os.path.exists(frappe.get_site_path("private", "files", file_name)))
+        self.assertEqual(frappe.db.count("File", {"file_name": ["like", f"{file_name[:-4]}%"]}), 0)
+        self.assertFalse(frappe.db.exists("Organization Document", {"movement": self.movement.name}))
+
     # -- viewing: same active-only predicate ----------------------------------------------------
 
     def test_viewing_a_movement_needs_an_active_row(self):
@@ -289,21 +534,22 @@ class TestChapterBoardIdentityUploadRule(EnhancedTestCase):
             frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
         super().tearDown()
 
-    def _setup_seats_everywhere(self, volunteer_name):
+    def _seat_volunteer_in_team_and_movement(self, volunteer_name):
         self.create_test_team_member(self.team.name, volunteer_name)
         self.movement.reload()
         self.movement.append("members", {"volunteer": volunteer_name, "status": "Active"})
-        self.movement.save(ignore_permissions=True)
+        self.movement.save()
 
     def _user_linked_only_through_volunteer(self):
         """User U: Volunteer.user = U on the seat holder's Volunteer; U has NO Member."""
         email = f"upr-volonly-{frappe.generate_hash(length=6)}@example.com"
         self.create_test_user(email, roles=UPLOADER_ROLES)
         frappe.db.set_value("Volunteer", self.board.volunteer, "user", email)
-        self._setup_seats_everywhere(self.board.volunteer)
+        self._seat_volunteer_in_team_and_movement(self.board.volunteer)
         return email
 
     def _direct(self, email, org_type, org_name):
+        document_file = _setup_private_file(self, email)
         with self.as_user(email):
             frappe.get_doc(
                 {
@@ -311,7 +557,7 @@ class TestChapterBoardIdentityUploadRule(EnhancedTestCase):
                     "organization_type": org_type,
                     "document_name": f"Doc {frappe.generate_hash(length=5)}",
                     "document_type": "Policy",
-                    "document_file": f"/private/files/upr-{frappe.generate_hash(length=8)}.txt",
+                    "document_file": document_file,
                     org_type.lower(): org_name,
                 }
             ).insert()
