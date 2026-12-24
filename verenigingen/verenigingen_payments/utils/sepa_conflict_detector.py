@@ -227,7 +227,8 @@ class SEPAConflictDetector:
                     if recent_assignment.sepa_file_generated or recent_assignment.sepa_message_id:
                         action = keep_batch_advice([recent_assignment.batch_name])
                     else:
-                        action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
+                        holder = recent_assignment.batch_name
+                        action = f"Remove invoice from batch {holder} or cancel that batch"
                 elif recent_assignment.batch_status in ["Submitted", "Processing"]:
                     severity = ConflictSeverity.CRITICAL
                     action = "Cannot include invoice - already being processed"
