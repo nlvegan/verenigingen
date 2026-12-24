@@ -3,14 +3,13 @@ Real tests for the Mollie bulk transaction importer's pure / DB-backed helpers.
 
 Instantiates the real BulkTransactionImporter (which builds the real Mollie API
 clients from configured settings - no mocking) and exercises the helpers that do
-NOT require live Mollie HTTP calls: strategy mapping, custom-field validation
-and duplicate detection. These are the branches that the existing end-to-end
+NOT require live Mollie HTTP calls: strategy mapping and custom-field
+validation. These are the branches that the existing end-to-end
 consumer test does not reach.
 
 Covers verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py:
     - _map_strategy_for_doctype
     - _validate_mollie_custom_fields
-    - _check_existing_payment_transaction
     - estimate_import_size structure
 """
 
@@ -25,7 +24,7 @@ from verenigingen.verenigingen_payments.clients.bulk_transaction_importer import
 
 
 class TestBulkImporterStrategyMapping(EnhancedTestCase):
-    """_map_strategy_for_doctype maps frontend strategies to DocType values."""
+    """_map_strategy_for_doctype maps importer strategies to DocType values."""
 
     @classmethod
     def setUpClass(cls):
@@ -33,13 +32,8 @@ class TestBulkImporterStrategyMapping(EnhancedTestCase):
         cls.imp = BulkTransactionImporter()
 
     def test_known_strategies(self):
-        self.assertEqual(self.imp._map_strategy_for_doctype("balances"), "balances_only")
         self.assertEqual(self.imp._map_strategy_for_doctype("settlements"), "balances_only")
         self.assertEqual(self.imp._map_strategy_for_doctype("hybrid"), "hybrid")
-
-    def test_unknown_strategy_defaults_to_hybrid(self):
-        self.assertEqual(self.imp._map_strategy_for_doctype("nonsense"), "hybrid")
-        self.assertEqual(self.imp._map_strategy_for_doctype(""), "hybrid")
 
 
 class TestBulkImporterCustomFieldValidation(EnhancedTestCase):
@@ -59,82 +53,6 @@ class TestBulkImporterCustomFieldValidation(EnhancedTestCase):
         meta_fields = {f.fieldname for f in frappe.get_meta("Bank Transaction").fields}
         for required in ("custom_mollie_payment_id", "custom_mollie_settlement_id"):
             self.assertIn(required, meta_fields)
-
-
-class TestBulkImporterDuplicateDetection(EnhancedTestCase):
-    """_check_existing_payment_transaction."""
-
-    def setUp(self):
-        super().setUp()
-        self.imp = BulkTransactionImporter()
-
-    def test_check_existing_without_id_is_false(self):
-        self.assertFalse(self.imp._check_existing_payment_transaction({}))
-        self.assertFalse(self.imp._check_existing_payment_transaction({"id": None}))
-
-    def test_check_existing_unknown_payment_is_false(self):
-        self.assertFalse(self.imp._check_existing_payment_transaction({"id": "tr_unknown_never_imported"}))
-
-    def _seed_bank_transaction_with_mollie_id(self, payment_id, submit):
-        """Create a real Bank Transaction tagged with a Mollie payment id.
-
-        _check_existing_payment_transaction only counts SUBMITTED (docstatus=1) rows.
-        Bank Transactions the importer's dedup queries hit live across the
-        per-test rollback only if committed, but frappe.db.exists reads
-        uncommitted rows within the same transaction, so a plain insert/submit
-        is sufficient here.
-        """
-        from verenigingen.verenigingen_payments.utils.bank_utils import get_or_create_unknown_bank
-
-        # The harness-owned company, not a pick-first scan: the dedup lookups below are scoped
-        # to an account (#2694), so which company the row lands on has to be one we name.
-        company = self._get_test_company()
-        bank = get_or_create_unknown_bank()
-        ba = frappe.new_doc("Bank Account")
-        ba.account_name = f"Bulk Dedup Account {self.uid}"
-        ba.bank = bank
-        ba.company = company
-        ba.bank_account_no = f"NL00BULK{self.uid}"
-        ba.insert()
-        self.created_records.append(("Bank Account", ba.name))
-
-        bt = frappe.new_doc("Bank Transaction")
-        bt.date = frappe.utils.today()
-        bt.bank_account = ba.name
-        bt.company = company
-        bt.currency = "EUR"
-        bt.deposit = 42.0
-        bt.custom_mollie_payment_id = payment_id
-        bt.insert()
-        if submit:
-            bt.submit()
-        self.created_records.append(("Bank Transaction", bt.name))
-        return bt
-
-    def test_check_existing_finds_submitted_payment(self):
-        """A submitted Bank Transaction carrying the Mollie payment id is detected
-        as already-imported (the docstatus=1 duplicate path)."""
-        payment_id = f"tr_seeded_{self.uid}"
-        bt = self._seed_bank_transaction_with_mollie_id(payment_id, submit=True)
-        # Scope explicitly: unscoped, the importer resolves its OWN target (user/Global Defaults
-        # company, its default or first Bank Account) and misses a row seeded elsewhere.
-        self.assertTrue(
-            self.imp._check_existing_payment_transaction(
-                {"id": payment_id}, bank_account=bt.bank_account, company=bt.company
-            )
-        )
-
-    def test_check_existing_ignores_unsubmitted_payment(self):
-        """A draft (docstatus=0) Bank Transaction must NOT count as already-imported
-        for _check_existing_payment_transaction (which filters docstatus=1)."""
-        payment_id = f"tr_draft_{self.uid}"
-        bt = self._seed_bank_transaction_with_mollie_id(payment_id, submit=False)
-        # Same scope as the positive test, so the draft is the ONLY reason this is False.
-        self.assertFalse(
-            self.imp._check_existing_payment_transaction(
-                {"id": payment_id}, bank_account=bt.bank_account, company=bt.company
-            )
-        )
 
 
 class _StubSettlementsClient:

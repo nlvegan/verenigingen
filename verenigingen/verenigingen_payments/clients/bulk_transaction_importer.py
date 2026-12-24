@@ -348,39 +348,6 @@ class BulkTransactionImporter(MollieBaseClient):
             )
             return None
 
-    def _check_existing_payment_transaction(
-        self, payment: Dict, bank_account: Optional[str] = None, company: Optional[str] = None
-    ) -> bool:
-        """
-        Check if a payment has already been imported to avoid duplicates
-
-        Args:
-            payment: Payment data from Mollie
-            bank_account: Bank account the payment would be imported to (#2694); a row
-                on another account, or a cancelled one, is not an import. Defaults to
-                the writer's account (company default, else first).
-            company: See ``bank_account``.
-
-        Returns:
-            True if payment already exists, False otherwise
-        """
-        try:
-            payment_id = payment.get("id")
-            if not payment_id:
-                return False
-
-            scope = self._duplicate_scope(bank_account, company)
-            return bool(
-                frappe.db.exists(
-                    "Bank Transaction",
-                    {**self._live_row_filters("custom_mollie_payment_id", payment_id, scope), "docstatus": 1},
-                )
-            )
-
-        except Exception as e:
-            frappe.logger().warning(f"Error checking for existing payment: {str(e)}")
-            return False
-
     def _validate_mollie_custom_fields(self):
         """
         Validate that required Mollie custom fields exist on Bank Transaction DocType
@@ -427,9 +394,8 @@ class BulkTransactionImporter(MollieBaseClient):
     def _resolve_import_target(company: Optional[str], bank_account: Optional[str]):
         """The (company, bank account) an import lands on.
 
-        The ONE rule, shared by the writer and the duplicate check so they cannot drift
-        (#2694): the caller's values, else the company's ``is_default`` Bank Account, else
-        its first one. ``bank_account`` is None when the company has none.
+        The caller's values, else the company's ``is_default`` Bank Account, else its first
+        one. ``bank_account`` is None when the company has none.
         """
         if not company:
             company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value(
@@ -441,38 +407,21 @@ class BulkTransactionImporter(MollieBaseClient):
                 bank_account = frappe.db.get_value("Bank Account", {"company": company}, "name")
         return company, bank_account
 
-    def _duplicate_scope(self, bank_account: Optional[str], company: Optional[str]) -> Dict:
-        """Where a Mollie import would land (see ``_resolve_import_target``); ``{}``
-        (unscoped, as before #2694) when the company has no Bank Account."""
-        company, bank_account = self._resolve_import_target(company, bank_account)
-        return {"bank_account": bank_account, "company": company} if bank_account else {}
-
-    @staticmethod
-    def _live_row_filters(id_field: str, mollie_id: str, scope: Dict) -> Dict:
-        """Filters for a non-cancelled Bank Transaction carrying a Mollie id on ``scope``.
-
-        Same scope as #2620's ``find_mollie_bank_transaction``, but keyed on the Mollie id
-        FIELD: that helper keys on reference_number, and a row that merely shares the
-        reference is not this import.
-        """
-        return {id_field: mollie_id, "docstatus": ["!=", 2], **{k: v for k, v in scope.items() if v}}
-
     def _map_strategy_for_doctype(self, strategy: str) -> str:
         """
-        Map frontend strategy values to DocType-compatible values
+        Map an importer strategy to the DocType field option
 
         Args:
-            strategy: Strategy from frontend ("balances", "settlements", "hybrid")
+            strategy: A strategy ``_resolve_strategy`` accepted ("settlements", "hybrid")
 
         Returns:
             DocType-compatible strategy value
         """
         strategy_mapping = {
-            "balances": "balances_only",
             "settlements": "balances_only",
             "hybrid": "hybrid",
         }
-        return strategy_mapping.get(strategy, "hybrid")
+        return strategy_mapping[strategy]
 
     def _save_import_record(self, results: Dict):
         """

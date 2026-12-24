@@ -16,6 +16,7 @@ and the Bank Transaction creator run for real.
 """
 
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 import frappe
 
@@ -23,6 +24,7 @@ from verenigingen.tests.payment.test_bulk_transaction_importer_sweep import (
     _BulkImporterSweepBase,
     _StubSettlementsClient,
 )
+from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 
 _FROM = datetime(2024, 3, 1, tzinfo=timezone.utc)
 _TO = datetime(2024, 3, 31, tzinfo=timezone.utc)
@@ -51,14 +53,17 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
         self.refund_id = f"re_4009c_{self.uid}"
         self.chargeback_id = f"chb_4009c_{self.uid}"
 
-    def _stub_mollie(self):
-        settlement = {
+    def _settlement_4009c(self, value):
+        return {
             "id": self.settlement_id,
             "reference": f"ref-{self.uid}",
-            # Net of the paid 25.00, after the 10.00 refund and 5.00 chargeback
-            "amount": {"value": "10.00", "currency": "EUR"},
+            "amount": {"value": value, "currency": "EUR"},
             "settledAt": "2024-03-12T00:00:00.000Z",
         }
+
+    def _stub_mollie(self):
+        # Net of the paid 25.00, after the 10.00 refund and 5.00 chargeback
+        settlement = self._settlement_4009c("10.00")
         refunds = [
             {
                 "id": self.refund_id,
@@ -135,3 +140,28 @@ class TestHybridImportsSettlementsAndReversalsOnly(_BulkImporterSweepBase):
 
         self.assertEqual(len(self._rows(custom_mollie_settlement_id=self.settlement_id)), 1)
         self.assertEqual(results["transactions"]["total_imported"], 1)
+
+    def test_negative_settlement_is_a_withdrawal_not_a_deposit(self):
+        self.imp.settlements_client = _StubSettlementsClient([self._settlement_4009c("-12.50")])
+        results = self._run("hybrid")
+
+        self.assertEqual(results["status"], "completed", results["errors"])
+        rows = self._rows(custom_mollie_settlement_id=self.settlement_id)
+        self.assertEqual([(r.deposit, r.withdrawal) for r in rows], [(0.0, 12.5)])
+
+    def test_the_given_company_and_bank_account_reach_the_creator(self):
+        """The booked row cannot show this: ERPNext takes its company from the Bank Account.
+
+        The company does not exist, so no default can stand in for it.
+        """
+        self.expectErrorLog("Bulk Import Record")
+        company = f"No Such Company 4009 {self.uid}"
+        self.imp.settlements_client = _StubSettlementsClient([self._settlement_4009c("10.00")])
+        with patch.object(BankTransactionCreator, "create_from_dict", return_value=None) as create:
+            self.imp.import_transactions(_FROM, _TO, "hybrid", company, self.bank_account)
+
+        create.assert_called_once()
+        self.assertEqual(
+            (create.call_args.kwargs["company"], create.call_args.kwargs["bank_account"]),
+            (company, self.bank_account),
+        )

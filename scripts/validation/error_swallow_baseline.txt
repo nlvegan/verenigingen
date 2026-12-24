@@ -331,7 +331,6 @@ verenigingen/verenigingen/report/overdue_member_payments/overdue_member_payments
 verenigingen/verenigingen/report/overdue_member_payments/overdue_member_payments.py::validate_doctype_fields::1
 verenigingen/verenigingen/report/users_by_team/users_by_team.py::get_data::1
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::validate_member_eligibility_for_billing::1
-verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._check_existing_payment_transaction::1
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._create_bank_transaction_from_settlement::1
 verenigingen/verenigingen_payments/core/security/mollie_security_manager.py::MollieSecurityManager._test_api_connectivity::1
 verenigingen/verenigingen_payments/core/security/mollie_security_manager.py::MollieSecurityManager._validate_webhook_timestamp::1
