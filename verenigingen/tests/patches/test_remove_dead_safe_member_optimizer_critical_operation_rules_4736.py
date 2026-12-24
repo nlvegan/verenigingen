@@ -32,6 +32,13 @@ class TestRemoveDeadSafeMemberOptimizerRules4736(FrappeTestCase):
             frappe.db.delete("Critical Operation Rule", {"name": name})
             _insert_rule(name)
 
+    def test_the_rules_names_are_the_three_deleted_endpoints(self):
+        """The other tests take the names from the patch, so they cannot see a wrong or missing one."""
+        self.assertEqual(
+            sorted(DEAD_RULES),
+            ["clear_optimization_caches", "enable_safe_optimization", "get_optimization_stats"],
+        )
+
     def test_execute_twice_deletes_the_dead_rules_and_keeps_the_control(self):
         for _ in range(2):
             execute()

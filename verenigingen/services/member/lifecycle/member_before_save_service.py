@@ -73,11 +73,10 @@ class MemberBeforeSaveService(StatelessService):
         # 5. Set application status defaults
         operations["status_defaults"] = self._set_application_status_defaults(member_doc)
 
-        # Collect any errors (excluding non-blocking ones)
+        # Collect any errors
         for op_name, op_result in operations.items():
             if isinstance(op_result, dict) and op_result.get("error"):
-                if not op_result.get("non_blocking"):
-                    errors.append(f"{op_name}: {op_result['error']}")
+                errors.append(f"{op_name}: {op_result['error']}")
 
         if errors:
             return OperationResult.fail(

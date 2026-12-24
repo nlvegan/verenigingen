@@ -1,4 +1,4 @@
-"""#4736: SafeMemberOptimizer ran 17-19 queries on every Member save and nothing used the result.
+"""#4736: SafeMemberOptimizer ran about 20 queries on every Member save and nothing used the result.
 
 It is gone. These tests keep its queries out and pin what it looked responsible for, which Frappe
 does itself: filling ``fetch_from`` fields and refusing broken links.
