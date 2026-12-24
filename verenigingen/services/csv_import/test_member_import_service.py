@@ -294,8 +294,8 @@ class TestMemberImportService(FrappeTestCase):
 
         self.assertIsNotNone(member._pending_address_data)
 
-    def test_update_member_fields_stores_termination_data_for_terminated(self):
-        """Test that termination data is stored for terminated members."""
+    def test_update_member_fields_sets_the_status_of_a_terminated_member(self):
+        """The import decides about a termination request (#4827); this service sets only the status."""
         from verenigingen.services.csv_import.member_import_service import get_member_import_service
 
         service = get_member_import_service()
@@ -310,7 +310,6 @@ class TestMemberImportService(FrappeTestCase):
         service.update_member_fields(member, row_data, "TEST-IMPORT-001")
 
         self.assertEqual(member.status, "Quit")
-        self.assertTrue(hasattr(member, "_pending_termination_data"))
 
     # ============================================================
     # Tests for create_or_update_member() - Integration

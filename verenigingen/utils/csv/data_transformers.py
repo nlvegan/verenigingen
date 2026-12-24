@@ -236,7 +236,6 @@ def convert_membership_type(membership_type: str) -> str:
         "geroyeerd": "Expelled",  # Expelled/banned from organization
         "dubbel": "Duplicate",  # Duplicate entry (should be rejected)
         "uitgeschreven": "Quit",  # Unsubscribed/left voluntarily (legacy)
-        "terminated": "Quit",
         "geschorst": "Suspended",  # Suspended (legacy)
     }
 

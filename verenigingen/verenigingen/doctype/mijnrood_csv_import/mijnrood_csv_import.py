@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import csv
+import html
 import io
 import json
 import os
@@ -50,6 +51,7 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
     safe_savepoint_name,
 )
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 try:
     import pandas as pd
@@ -125,7 +127,9 @@ class MijnroodCSVImport(Document):
         """Lazy-initialized SecureCSVParser instance with document encoding."""
         if not hasattr(self, "_MijnroodCSVImport__parser"):
             self.__parser = SecureCSVParser(
-                encoding=getattr(self, "encoding", None), reads_column=CSVDataValidator.reads_column
+                encoding=getattr(self, "encoding", None),
+                reads_column=CSVDataValidator.reads_column,
+                keeps_dash=CSVDataValidator.keeps_dash,
             )
         return self.__parser
 
@@ -318,6 +322,12 @@ class MijnroodCSVImport(Document):
         )
 
         try:
+            refusal = self._reason_to_refuse(row)
+            if refusal:
+                self._report_to_staff(self.REFUSED_ROW, row, refusal)
+                return "skipped", f"{self._staff_name_of(row)}: {refusal}"
+            to_report = self._plan_leaving(row)
+
             # Use MemberImportService for member creation/update
             service = get_member_import_service()
             result, member_name = service.create_or_update_member(
@@ -328,6 +338,10 @@ class MijnroodCSVImport(Document):
 
             # Create related records if member was successfully created/updated
             if result in ("created", "updated") and member_name:
+                if row.get("keep_status") and row["has_left"]:
+                    self._members_awaiting_termination().add(member_name)
+                for problem, text in to_report:
+                    self._report_to_staff(problem, row, text)
                 if row.get("phone_problem"):
                     self._report_to_staff(self.PHONE_PROBLEM, row, row["phone_problem"])
                 related_failures = self._create_related_records_via_services(member_name, row)
@@ -353,6 +367,7 @@ class MijnroodCSVImport(Document):
             # catching it here as a bare Exception would defeat that.
             raise
         except frappe.ValidationError as ve:
+            reraise_if_job_timeout(ve)
             # Enhanced error message with row number and field values for debugging
             row_num = row.get("row_number", "?")
             member_id = row.get("member_id", "N/A")
@@ -388,12 +403,14 @@ class MijnroodCSVImport(Document):
             # Return skip info with lidnummer
             return "skipped", f"Lidnr {member_id}: {first_name} {last_name} - {str(ve)[:100]}"
         except frappe.DuplicateEntryError as de:
+            reraise_if_job_timeout(de)
             member_id = row.get("member_id", "N/A")
             skip_msg = f"Row {row.get('row_number', '?')}: Duplicate entry - {str(de)}"
             error_log.append(skip_msg)
             frappe.log_error(f"Import duplicate error: {str(de)}", "CSV Import Duplicate")
             return "skipped", f"Lidnr {member_id}: Duplicate - {str(de)[:100]}"
         except Exception as e:
+            reraise_if_job_timeout(e)
             member_id = row.get("member_id", "N/A")
             skip_msg = f"Row {row.get('row_number', '?')}: Unexpected error - {str(e)}"
             error_log.append(skip_msg)
@@ -417,6 +434,7 @@ class MijnroodCSVImport(Document):
 
         # Combine all members for bulk operations
         processed_members = (created_members or []) + (updated_members or [])
+        present_members = [m for m in processed_members if m not in self._members_awaiting_termination()]
 
         # Bulk operations flag should already be set from _process_import
         # Verify it's still set for the finalization phase
@@ -433,11 +451,11 @@ class MijnroodCSVImport(Document):
         try:
             # Process bulk operations if enabled
             user_account_summary = ""
-            if self.create_user_accounts and processed_members:
+            if self.create_user_accounts and present_members:
                 frappe.logger().info(
                     f"[CSV IMPORT] Starting user account creation for {len(processed_members)} members"
                 )
-                user_account_summary = self._process_user_account_creation(processed_members)
+                user_account_summary = self._process_user_account_creation(present_members)
                 frappe.logger().info(f"[CSV IMPORT] User account creation result: {user_account_summary}")
             else:
                 frappe.logger().info(
@@ -446,11 +464,11 @@ class MijnroodCSVImport(Document):
                 )
 
             volunteer_summary = ""
-            if self.create_volunteer_records and processed_members:
+            if self.create_volunteer_records and present_members:
                 frappe.logger().info(
                     f"[CSV IMPORT] Starting volunteer creation for {len(processed_members)} members"
                 )
-                volunteer_summary = self._process_bulk_volunteer_creation(processed_members)
+                volunteer_summary = self._process_bulk_volunteer_creation(present_members)
                 frappe.logger().info(f"[CSV IMPORT] Volunteer creation result: {volunteer_summary}")
         except Exception as e:
             frappe.logger().error(
@@ -1249,6 +1267,7 @@ class MijnroodCSVImport(Document):
                 # see it for what it is.
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 failed_operations.append("address")
                 frappe.log_error(
                     f"Address creation failed for {member_name}: {e}",
@@ -1270,39 +1289,44 @@ class MijnroodCSVImport(Document):
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 failed_operations.append("mollie_data")
                 frappe.log_error(
                     f"Mollie sync failed for {member_name}: {e}",
                     "CSV Import - Mollie Error",
                 )
 
-        # Termination record - delegate to existing method for now
-        membership_type = (row_data.get("membership_type") or "").lower().strip()
-        termination_type = self._get_termination_type(membership_type, row_data)
-        if termination_type:
+        # Termination request, if _plan_leaving() found that one is needed
+        leaving = row_data.get("leaving")
+        if leaving:
             try:
-                problem = self._create_termination_record(
-                    member_doc, termination_type, self._get_termination_reason(membership_type)
+                request = self._create_termination_record(member_doc, **leaving)
+                self._report_to_staff(
+                    self.REQUEST_OPEN,
+                    row_data,
+                    self._next_step(request, leaving["status"], member_doc.status),
                 )
-                if problem:
-                    self._report_to_staff(self.TERMINATION_PROBLEM, row_data, problem)
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 failed_operations.append("termination")
-                self._report_to_staff(self.TERMINATION_PROBLEM, row_data, f"not created: {str(e)[:200]}")
+                self._report_to_staff(
+                    self.TERMINATION_PROBLEM, row_data, f"termination request not created: {str(e)[:200]}"
+                )
                 frappe.log_error(
                     f"Termination record failed for {member_name}: {e}",
                     "CSV Import - Termination Error",
                 )
 
         # Volunteer creation - delegate to existing method
-        if self.create_volunteer_records and member_doc.status == "Active":
+        if self.create_volunteer_records and member_doc.status == "Active" and not row_data.get("has_left"):
             try:
                 self._create_volunteer_for_member(member_doc)
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 failed_operations.append("volunteer")
                 frappe.log_error(
                     f"Volunteer creation failed for {member_name}: {e}",
@@ -1319,6 +1343,7 @@ class MijnroodCSVImport(Document):
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     failed_operations.append("chapter")
                     frappe.log_error(
                         f"Chapter assignment failed for {member_name}: {e}",
@@ -1326,7 +1351,7 @@ class MijnroodCSVImport(Document):
                     )
 
         # Membership creation via service
-        if self._should_create_membership(member_doc, row_data):
+        if not row_data.get("has_left") and self._should_create_membership(member_doc, row_data):
             # Proactively flag a below-minimum dues rate for the validation-warning
             # summary, with the row's actual dues_rate and the type minimum.
             # The creation itself fails and rolls back below (#2133).
@@ -1342,6 +1367,7 @@ class MijnroodCSVImport(Document):
                 # back to where that fix removed it from.
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 failed_operations.append("membership")
                 frappe.log_error(
                     f"Membership creation failed for {member_name}: {e}",
@@ -1374,69 +1400,182 @@ class MijnroodCSVImport(Document):
         )
         return not existing
 
-    def _get_termination_type(self, membership_type: str, row_data: Dict) -> Optional[str]:
-        """Termination type by the status table of the MijnRood sync, or None if the member has not left."""
-        from verenigingen.mijnrood_sync.field_mapping import (
-            get_status_id_for_membership_type,
-            get_terminated_status_ids,
-            get_termination_type_map,
-        )
-        from verenigingen.services.csv_import.member_import_service import MemberImportService
+    def _members_awaiting_termination(self) -> set:
+        """Members who have left by the file but keep their status here for now: no account, no volunteer."""
+        if not hasattr(self, "_awaiting_termination"):
+            self._awaiting_termination = set()
+        return self._awaiting_termination
 
-        if not membership_type:
+    @staticmethod
+    def _reason_to_refuse(row_data: Dict) -> Optional[str]:
+        """Why this row may not be imported, or None."""
+        from verenigingen.services.csv_import.member_import_service import get_member_import_service
+
+        text = row_data.get("status_text")
+        if text and not get_member_import_service().read_status_text(text):
+            return f"Lidmaatschapstype '{text[:100]}' is not known"
+
+        # As in the sync: the member number decides who somebody is, and an e-mail address can be shared
+        number, email = row_data.get("member_id"), row_data.get("email")
+        if not (number and email):
             return None
+        stored = frappe.db.get_value("Member", {"member_id": number}, "email")
+        if stored and stored.strip().lower() == email:
+            return None
+        other = frappe.db.get_value(
+            "Member", {"email": email, "member_id": ["not in", ["", number]]}, "member_id"
+        )
+        return f"the e-mail address is that of Lidnr {other}" if other else None
 
-        status_id = get_status_id_for_membership_type(membership_type)
-        if status_id is not None:
-            left = status_id in get_terminated_status_ids()
-        else:
-            left = membership_type in MemberImportService.TERMINATED_TYPES
+    # Statuses here that the file may not replace by a milder one. 'Lid' after Quit is somebody who joined again.
+    KEPT_STATUSES = {
+        "Quit": ("Suspended",),
+        "Suspended": ("Active",),
+        "Banned": ("Active", "Suspended", "Quit"),
+        "Deceased": ("Active", "Suspended", "Quit", "Banned"),
+    }
 
-        text = row_data["membership_type"]
-        if membership_type not in MemberImportService.STATUS_MAP and (
-            left or (status_id is None and not frappe.db.exists("Membership Type", text))
+    def _plan_leaving(self, row_data: Dict) -> List[Tuple[str, str]]:
+        """Decide what the status text of a row does with a known member; call it before the member is saved.
+
+        Returns what to tell staff, and sets in the row: `keep_status` if the member keeps its status, `has_left`,
+        and `leaving` with the termination request to make.
+        """
+        from verenigingen.services.csv_import.member_import_service import get_member_import_service
+
+        text = row_data.get("status_text")
+        lookup = get_member_lookup_service()
+        member = text and lookup.find_member(row_data, strategies=lookup.MIJNROOD_STRATEGIES)
+        if not member:
+            return []
+
+        meaning = get_member_import_service().read_status_text(text)
+        row_data["has_left"] = bool(meaning.termination_type)
+        still_open = self._what_is_open(member.name) if meaning.termination_type else []
+        if meaning.status in self.KEPT_STATUSES.get(member.status, ()):
+            row_data["keep_status"] = True
+            also = f". Still open: {self._names_of(still_open)}" if still_open else ""
+            return [(self.STATUS_KEPT, f"stays {member.status}, the file says '{text}'{also}")]
+        return self._plan_termination(row_data, member, meaning, still_open) if row_data["has_left"] else []
+
+    def _plan_termination(self, row_data: Dict, member: Document, meaning, still_open: List[Dict]) -> List:
+        """The part of _plan_leaving() about termination requests.
+
+        Without anything open there is nothing to terminate, and a request would stay open for good (#4827).
+        An expulsion needs approval. That is refused for a member who is already Banned or Quit, so the member
+        keeps its status until the request is executed. The next import then sets the status of the file.
+        """
+        requests = frappe.get_all(
+            "Membership Termination Request",
+            filters={"member": member.name, "status": ["in", ["Draft", "Pending", "Approved", "Executed"]]},
+            fields=["name", "termination_type", "status", "execution_date", "creation"],
+            order_by="creation desc",
+        )
+        open_request = next((r for r in requests if r.status != "Executed"), None)
+        executed = next((r for r in requests if r.status == "Executed"), None)
+        expelled = (
+            meaning.status == "Banned" or self._termination_kind(meaning.termination_type) == "disciplinary"
+        )
+
+        to_report = [
+            (
+                self.TERMINATION_PROBLEM,
+                f"{request.name} says {request.termination_type}, the file says {meaning.termination_type}",
+            )
+            for request in (open_request, executed if expelled else None)
+            if request
+            and self._termination_kind(request.termination_type)
+            != self._termination_kind(meaning.termination_type)
+        ]
+        if not still_open:
+            return to_report
+
+        names = self._names_of(still_open)
+        by_hand = (self.TERMINATION_PROBLEM, f"{meaning.status}, but still open: {names}")
+        if meaning.status == "Suspended":
+            return [*to_report, by_hand]
+        if not open_request and executed:
+            ended = executed.execution_date or executed.creation
+            if all(item.creation <= ended for item in still_open):
+                return [*to_report, (self.TERMINATION_PROBLEM, f"still open after {executed.name}: {names}")]
+
+        status = open_request.status if open_request else "Pending" if expelled else "Approved"
+        if status != "Approved":
+            if member.status in ("Quit", "Banned", "Deceased"):
+                return [*to_report, by_hand]
+            row_data["keep_status"] = True
+        if open_request:
+            return [
+                *to_report,
+                (self.REQUEST_OPEN, self._next_step(open_request.name, status, member.status)),
+            ]
+        row_data["leaving"] = {
+            "termination_type": meaning.termination_type,
+            "reason": self._get_termination_reason(row_data["status_text"].lower()),
+            "status": status,
+        }
+        return to_report
+
+    @staticmethod
+    def _next_step(request: str, status: str, member_status: str) -> str:
+        """What staff has to do with a termination request."""
+        if status == "Approved":
+            return f"{request} ({status}). Execute it to end what is still open"
+        return (
+            f"{request} ({status}). Fill in what is missing, approve it and execute it. "
+            f"The member stays {member_status} until then"
+        )
+
+    @staticmethod
+    def _what_is_open(member_name: str) -> List[Dict]:
+        """What a termination would end: memberships, dues schedules and SEPA mandates."""
+        still_open = []
+        for doctype, filters in (
+            ("Membership", {"status": ["in", ["Active", "Pending"]], "docstatus": 1}),
+            ("Membership Dues Schedule", {"status": "Active"}),
+            ("SEPA Mandate", {"status": ["in", ["Active", "Suspended"]]}),
         ):
-            self._report_to_staff(
-                self.TYPE_PROBLEM, row_data, f"'{text}' is not known, imported as an active member"
-            )
-        elif left and status_id is None:
-            self._report_to_staff(
-                self.TYPE_PROBLEM,
-                row_data,
-                f"'{text}' is not in the status table of MijnRood Sync Settings, termination type Administrative",
-            )
+            for row in frappe.get_all(
+                doctype, filters={"member": member_name, **filters}, fields=["name", "creation"]
+            ):
+                still_open.append(frappe._dict(row, doctype=doctype))
+        return still_open
 
-        # The sync uses Administrative for a status without a type too
-        return get_termination_type_map().get(status_id, "Administrative") if left else None
+    @staticmethod
+    def _names_of(still_open: List[Dict]) -> str:
+        return ", ".join(f"{item.doctype} {item.name}" for item in still_open)
 
     def _get_termination_reason(self, membership_type: str) -> str:
         """Get human-readable termination reason from membership type."""
         reason_mapping = {
             "uitgeschreven": "Voluntarily left membership",
             "opgezegd": "Membership cancelled/terminated voluntarily",
-            "quit": "Membership cancelled/terminated voluntarily",
             "terminated": "Membership terminated",
             "geroyeerd": "Expelled from organization for cause",
             "expelled": "Expelled from organization",
             "geschorst": "Membership suspended",
-            "suspended": "Membership suspended",
             "overleden": "Member deceased",
             "deceased": "Member deceased",
         }
         return reason_mapping.get(membership_type, f"Terminated ({membership_type})")
 
-    # What the import could not do for a member that it did import. {0} is the number of members.
-    TERMINATION_PROBLEM = "{0} member(s) without the right termination request"
-    TYPE_PROBLEM = "{0} Lidmaatschapstype to check"
+    # What staff has to look at after the import. {0} is the number of rows.
+    REFUSED_ROW = "{0} row(s) not imported"
+    STATUS_KEPT = "{0} member(s) whose status was not changed"
+    REQUEST_OPEN = "{0} termination request(s) to finish"
+    TERMINATION_PROBLEM = "{0} termination(s) to check"
     PHONE_PROBLEM = "{0} phone number(s) to check"
 
     def _report_to_staff(self, problem: str, row_data: Dict, text: str) -> None:
-        """Remember a problem of one member for the result of the import."""
-        number = row_data.get("member_id")
-        member = f"Lidnr {number}" if number else f"Row {row_data.get('row_number', '?')}"
+        """Remember a problem of one row for the result of the import."""
         if not hasattr(self, "_staff_report"):
             self._staff_report = {}
-        self._staff_report.setdefault(problem, []).append((member, text))
+        self._staff_report.setdefault(problem, []).append((self._staff_name_of(row_data), text))
+
+    @staticmethod
+    def _staff_name_of(row_data: Dict) -> str:
+        number = row_data.get("member_id")
+        return f"Lidnr {number}" if number else f"Row {row_data.get('row_number', '?')}"
 
     def _staff_report_texts(self) -> Tuple[str, str]:
         """The reported problems, as text for the import summary and for the error log.
@@ -1550,19 +1689,9 @@ class MijnroodCSVImport(Document):
             self.bulk_operation_tracker = tracker_name
 
     def _create_termination_record(
-        self, member_doc: Document, termination_type: str, reason: str
-    ) -> Optional[str]:
-        """Create an approved termination request for a member who has left, unless there is one.
-
-        The import has already given the member the final status, so that status says nothing about whether
-        there is a request (#4827). Returns what is wrong with the existing request, if anything.
-        """
-        existing = self._find_termination_request(member_doc)
-        if existing:
-            if self._termination_kind(existing.termination_type) == self._termination_kind(termination_type):
-                return None
-            return f"{existing.name} says {existing.termination_type}, the file says {termination_type}"
-
+        self, member_doc: Document, termination_type: str, reason: str, status: str = "Approved"
+    ) -> str:
+        """Create the termination request that _plan_termination() asked for, and return its name."""
         termination_doc = frappe.new_doc("Membership Termination Request")
         termination_doc.member = member_doc.name
         termination_doc.termination_type = termination_type
@@ -1572,9 +1701,10 @@ class MijnroodCSVImport(Document):
         termination_doc.termination_date = today()
         if termination_type in ("Voluntary", "Deceased"):
             termination_doc.member_request_date = today()
-        mark_doc_in_status_flow(termination_doc, "termination_approval")
-        termination_doc.status = "Approved"  # Historical data is pre-approved
-        # As in the sync: the member has left in MijnRood, whatever is still open here
+        if status == "Approved":
+            mark_doc_in_status_flow(termination_doc, "termination_approval")
+        termination_doc.status = status
+        # The file has no documentation or approver, and an ordinary leaver has the final status already
         termination_doc.flags.skip_termination_validation = True
 
         savepoint = safe_savepoint_name("csv_termination", member_doc.name)
@@ -1586,32 +1716,7 @@ class MijnroodCSVImport(Document):
         except Exception:
             rollback_to_savepoint(savepoint)
             raise
-        frappe.logger().info("Created termination record for member %s", member_doc.name)
-        return None
-
-    @staticmethod
-    def _find_termination_request(member_doc: Document) -> Optional[Dict]:
-        """The request that is open, or that ended the present membership of this member."""
-        for request in frappe.get_all(
-            "Membership Termination Request",
-            filters={
-                "member": member_doc.name,
-                "status": ["in", ["Draft", "Pending", "Approved", "Executed"]],
-            },
-            fields=["name", "termination_type", "status", "termination_date", "execution_date"],
-            order_by="creation desc",
-        ):
-            ended = request.termination_date or request.execution_date
-            # Same rule as update_termination_status_display(): the member has joined again since
-            rejoined = (
-                request.status == "Executed"
-                and ended
-                and member_doc.member_since
-                and getdate(ended) <= getdate(member_doc.member_since)
-            )
-            if not rejoined:
-                return request
-        return None
+        return termination_doc.name
 
     @staticmethod
     def _termination_kind(termination_type: str) -> str:
@@ -1702,6 +1807,7 @@ class MijnroodCSVImport(Document):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             error_msg = f"Failed to assign member {member_doc.name} to chapter {chapter_name}: {str(e)}"
             frappe.logger().error(error_msg)
             # Don't fail the entire import for chapter assignment issues
@@ -2096,7 +2202,8 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
                     "Mijnrood CSV Import",
                     import_doc_name,
                     "error_log",
-                    f"{error_log or ''}\n\n{report_details}",
+                    # set_value does not clean the text as a save does, and it can have text from the file
+                    f"{error_log or ''}\n\n{html.escape(report_details, quote=False)}",
                 )
                 frappe.db.commit()
 

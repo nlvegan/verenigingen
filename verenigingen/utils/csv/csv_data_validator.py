@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, today
+from frappe.utils import cstr, getdate, today
 
 from verenigingen.utils.csv.data_transformers import clean_value, read_phone_cell
 from verenigingen.utils.csv.repeated_columns import differing_columns_message
@@ -71,6 +71,11 @@ class CSVDataValidator:
         """Whether the import uses a column with this header; same lookup as map_row_data."""
         target_field = cls.FIELD_MAPPING.get(header.lower().strip())
         return target_field is not None and target_field not in cls.UNUSED_FIELDS
+
+    @classmethod
+    def keeps_dash(cls, header: str) -> bool:
+        """Whether "-" in this column is a text to refuse and not an empty cell: a member status (#4827)."""
+        return cls.FIELD_MAPPING.get(header.lower().strip()) == "membership_type"
 
     def validate_and_map_data(self, csv_data: List[Dict]) -> Tuple[List[Dict], List[str]]:
         """
@@ -137,6 +142,7 @@ class CSVDataValidator:
             Dictionary with mapped field names and cleaned values. When two columns fill one field,
             the first filled one is used; "column_conflicts" lists the ones that differ (#4798).
             "phone_problem" says what was left out of the phone number, without the number itself (#4831).
+            "status_text" is the Lidmaatschapstype as it is in the file (#4827).
         """
         mapped = {"row_number": row_num}
         meanings: Dict[str, Dict[str, str]] = {}
@@ -149,6 +155,8 @@ class CSVDataValidator:
                 cleaned = clean_value(value, target_field)
                 if mapped.get(target_field) in (None, ""):
                     mapped[target_field] = cleaned
+                if target_field == "membership_type" and cstr(value).strip():
+                    mapped["status_text"] = cstr(value).strip()
                 if target_field == "contact_number" and cleaned is not None:
                     incomplete_phone |= not cleaned or read_phone_cell(value)[1]
                 meaning = self._meaning(target_field, value, cleaned)

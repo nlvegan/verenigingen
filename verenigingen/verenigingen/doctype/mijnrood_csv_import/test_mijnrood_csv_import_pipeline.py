@@ -695,36 +695,6 @@ class TestMijnroodRelatedRecords(_BaseMijnroodPipelineTest):
         self.assertEqual(created[0]["status"], "Approved")
         self.assertIn("Membership cancelled/terminated voluntarily", created[0]["termination_reason"])
 
-    def test_create_termination_record_does_not_look_at_the_member_status(self):
-        """The import sets Banned just before this step, so that status proves no request (#4827)."""
-        member = self._make_active_member()
-        member.status = "Banned"
-        member.flags.ignore_permissions = True
-        member.save(ignore_permissions=True)
-        doc = self._make_import_doc(
-            [{"Voornaam": "Skip", "Achternaam": "Term", "E-mailadres": _unique_email()}]
-        )
-        for _attempt in range(2):
-            doc._create_termination_record(
-                member, "Disciplinary Action", "Expelled from organization for cause"
-            )
-        self._track_terminations_for(member.name)
-        self.assertEqual(frappe.db.count("Membership Termination Request", {"member": member.name}), 1)
-
-    def test_related_records_termination_branch_for_opgezegd(self):
-        """_create_related_records_via_services drives the termination branch when
-        the row's membership_type is a terminated type."""
-        member = self._make_active_member()
-        doc = self._make_import_doc(
-            [{"Voornaam": "Combo", "Achternaam": "Member", "E-mailadres": _unique_email()}],
-            create_volunteer_records=0,
-        )
-        failures = doc._create_related_records_via_services(member.name, {"membership_type": "opgezegd"})
-        self._track_terminations_for(member.name)
-        # Termination should succeed (not be in failures) and a request exists.
-        self.assertNotIn("termination", failures)
-        self.assertTrue(frappe.db.exists("Membership Termination Request", {"member": member.name}))
-
 
 class TestMijnroodItemizedReport(_BaseMijnroodPipelineTest):
     """_generate_itemized_member_list() shaping (created/updated/skipped sections)."""
