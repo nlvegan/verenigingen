@@ -126,8 +126,10 @@ class SEPAXMLAdapter:
             emails = frappe.db.get_single_value("Verenigingen Settings", "stuck_schedule_notification_emails")
             if emails:
                 return [e.strip() for e in emails.split(",") if e.strip()]
-        except Exception:
-            pass
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
         return []
 
     def generate_xml_for_batch(

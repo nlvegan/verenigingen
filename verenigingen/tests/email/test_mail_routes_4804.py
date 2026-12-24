@@ -150,6 +150,19 @@ class TestSepaValidationAlertRoute4804(_MailRoutes4804):
             with self.assertRaises(JobTimeoutException):
                 self._alert_4804(self.valid)
 
+    def test_lookup_before_the_send_passes_lock_errors_and_timeouts_on(self):
+        """Read as "nobody configured" or "no account", they would let the submit go on."""
+        lookups = (
+            (frappe.db, "get_single_value", SEPAXMLAdapter()._get_financial_admin_emails),
+            (frappe, "get_all", get_email_service()._has_active_email_account),
+        )
+        for owner, query, lookup in lookups:
+            for error in (frappe.QueryDeadlockError, frappe.QueryTimeoutError, JobTimeoutException):
+                # Mock justified: fails the one query of the lookup.
+                with self.subTest(query, error=error.__name__), patch.object(owner, query, side_effect=error("4804")):
+                    with self.assertRaises(error):
+                        lookup()
+
 
 class TestLockErrorDuringTheAlertOfASubmit4804(_MailRoutes4804):
     """A lock error while the alert is queued must fail the submit: the server has undone the batch's writes."""
