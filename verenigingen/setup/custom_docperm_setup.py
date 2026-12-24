@@ -88,6 +88,10 @@ CORE_GRANTS = (
     # goes to Accounts USER), and ERPNext checks Item read against the session user, so the
     # invoice created at approval failed for that approver.
     ("Item", "Verenigingen Administrator", ("read",)),
+    # The same check bites a chapter board seat: approving an application (or retrying its invoice)
+    # prices the membership Item as the SESSION user, and a seat holds no Item read of its own once
+    # the ERPNext Accounts/Sales/Purchase User roles are not part of its profile. Read only.
+    ("Item", "Verenigingen Chapter Board Member", ("read",)),
     ("Contact", "Sales User", ("read", "write", "create", "report", "export", "share", "print", "email")),
     ("Contact", "Accounts User", ("read", "write", "create", "report", "export", "share", "print", "email")),
     ("Contact", "Purchase User", ("read", "write", "create", "report", "export", "share", "print", "email")),
@@ -264,6 +268,10 @@ CORE_GRANTS = (
     ("Payment Entry", "Verenigingen Webhook User", ("read", "write", "create", "submit")),
 )
 
+# Grants above whose row must NOT carry `export`: Custom DocPerm turns `export` on in every row it
+# creates, and these roles may read the rows, not take them out of the system.
+NO_EXPORT_GRANTS = (("Item", "Verenigingen Chapter Board Member"),)
+
 _ROW_META = ("name", "doctype", "creation", "modified", "modified_by", "owner", "docstatus")
 
 
@@ -390,7 +398,20 @@ def _apply_core_grants():
             update_custom_docperm(rows[0].name, missing)
         frappe.clear_cache(doctype=doctype)
         _record_core_grant(ledger, doctype, role, ptypes)
+    _lower_export_where_not_granted()
     frappe.db.set_global(CORE_LEDGER_KEY, frappe.as_json(ledger, indent=None))
+
+
+def _lower_export_where_not_granted():
+    for doctype, role in NO_EXPORT_GRANTS:
+        for row in frappe.get_all(
+            "Custom DocPerm",
+            filters={"parent": doctype, "role": role, "permlevel": 0},
+            fields=["name", "export"],
+        ):
+            if cint(row.export):
+                update_custom_docperm(row.name, {"export": 0})
+        frappe.clear_cache(doctype=doctype)
 
 
 def _load_core_ledger():
