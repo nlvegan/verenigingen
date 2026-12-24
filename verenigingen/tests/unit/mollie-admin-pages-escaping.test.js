@@ -84,12 +84,22 @@ function load(template, exportNames, frappeOverrides = {}) {
 		return el;
 	};
 	const src = `${scriptOf(template)}\nreturn { ${exportNames.join(', ')} };`;
-	const fns = vm.compileFunction(src, ['frappe', '__', 'document', 'FileReader', 'verenigingen'])(
+	const fns = vm.compileFunction(src, [
+		'frappe',
+		'__',
+		'document',
+		'FileReader',
+		'verenigingen',
+		'setTimeout',
+		'setInterval'
+	])(
 		frappe,
 		(str, args) => str.replace(/\{(\d+)\}/g, (m, i) => (args ? args[i] : m)),
 		document,
 		FileReader,
-		global.verenigingen
+		global.verenigingen,
+		setTimeout,
+		setInterval
 	);
 	return { fns, msgprints };
 }
@@ -228,6 +238,98 @@ describe('mollie_dashboard.html: a part that could not be fetched (#4797)', () =
 		expect(text('current-balance')).toBe('€0.00');
 		expect(text('next-payout-status')).toBe('No balance');
 		expect(text('settlements-table')).toBe('No recent settlements');
+	});
+});
+
+describe('mollie_dashboard.html: an outage and the next load (#4824)', () => {
+	const PAUSE = 30000;
+	const DATA = {
+		balances: { available: 1, pending: 2 },
+		recent_settlements: [],
+		settlement_metrics: {},
+		errors: {}
+	};
+	const display = (id) => document.getElementById(id).style.display;
+	const text = (id) => document.getElementById(id).textContent;
+
+	beforeEach(() => jest.useFakeTimers());
+	afterEach(() => jest.useRealTimers());
+
+	// The order of frappe's website.js: `always` first; then `callback` for a 200 and `error` for a
+	// 417 only. A 500, a 502 or a lost connection calls neither of the two.
+	function answer(options, status, body) {
+		if (options.always) options.always(body);
+		if (status === 200 && options.callback) options.callback(body);
+		if (status === 417 && options.error) options.error(body);
+	}
+
+	function open() {
+		const calls = [];
+		load(DASHBOARD, ['loadDashboard'], { ready: (start) => start(), call: (options) => calls.push(options) });
+		expect(calls).toHaveLength(1);
+		return calls;
+	}
+
+	test('no second load is started while the first has not ended', () => {
+		const calls = open();
+		jest.advanceTimersByTime(20 * 60 * 1000);
+		expect(calls).toHaveLength(1);
+	});
+
+	const ENDINGS = {
+		'an answer': [200, { message: { success: true, data: DATA } }],
+		'an answer that cannot be shown': [200, { message: { success: true, data: { errors: {} } } }],
+		'a refusal by the endpoint': [200, { message: { success: false, error: 'not configured' } }],
+		'an empty answer': [200, {}],
+		'an exception': [417, { exc_type: 'ValidationError' }],
+		'no permission': [403, {}],
+		'a server error': [500, { exc_type: 'QueryDeadlockError' }],
+		'a request that the web server cut off': [502, {}],
+		'a lost connection': [0, { readyState: 0, status: 0 }]
+	};
+
+	test.each(Object.entries(ENDINGS))('after %s one next load follows, 30 seconds later', (name, [status, body]) => {
+		const calls = open();
+		jest.advanceTimersByTime(5 * 60 * 1000);
+		try {
+			answer(calls[0], status, body);
+		} catch (e) {
+			expect(name).toBe('an answer that cannot be shown');
+		}
+		jest.advanceTimersByTime(PAUSE - 1);
+		expect(calls).toHaveLength(1);
+		jest.advanceTimersByTime(1);
+		expect(calls).toHaveLength(2);
+		jest.advanceTimersByTime(20 * PAUSE);
+		expect(calls).toHaveLength(2);
+	});
+
+	test.each([417, 403, 500, 502, 0])('a load that ended with status %i is shown as an error', (status) => {
+		const calls = open();
+		answer(calls[0], status, {});
+		expect([display('dashboard-error'), display('dashboard-content')]).toEqual(['block', 'none']);
+		expect(display('dashboard-loading')).toBe('none');
+		expect(text('error-message')).toMatch(/^Failed to load dashboard/);
+		expect(text('error-message')).not.toContain('undefined');
+
+		jest.advanceTimersByTime(PAUSE);
+		answer(calls[1], 200, { message: { success: true, data: DATA } });
+		expect([display('dashboard-error'), display('dashboard-content')]).toEqual(['none', 'block']);
+	});
+
+	test('the reason of a refusal by the endpoint is shown', () => {
+		answer(open()[0], 200, { message: { success: false, error: 'not configured' } });
+		expect(text('error-message')).toBe('not configured');
+	});
+
+	test('an outage is called an outage, another failure is not', () => {
+		const { fns } = load(DASHBOARD, ['displayDashboard']);
+		const heading = () => document.querySelector('#dashboard-incomplete strong').textContent;
+		fns.displayDashboard({ ...DATA, errors: { balances: 'timed out' }, mollie_unreachable: true });
+		expect(heading()).toBe('Mollie could not be reached.');
+		expect(display('dashboard-incomplete')).toBe('block');
+		fns.displayDashboard({ ...DATA, errors: { balances: '500' }, mollie_unreachable: false });
+		expect(heading()).toBe('Not everything could be fetched from Mollie.');
 	});
 });
 

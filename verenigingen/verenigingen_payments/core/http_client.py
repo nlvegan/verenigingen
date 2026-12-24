@@ -88,6 +88,17 @@ class ResilientHTTPClient:
             "rate_limit_throttles": 0,
         }
 
+    def limit_waiting(self, timeout):
+        """From now on: this time limit and no retries (#4824).
+
+        For a page that somebody waits for. ``timeout`` is what ``requests`` takes: seconds, or
+        (seconds to connect, seconds to answer).
+        """
+        self.timeout = timeout
+        self.max_retries = 0
+        self.retry_policy = SmartRetryPolicy(retry_budget=0)
+        self._configure_session()
+
     def _configure_session(self):
         """Configure session with optimized settings"""
 

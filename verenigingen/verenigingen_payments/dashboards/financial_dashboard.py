@@ -21,6 +21,7 @@ from ..clients.invoices_client import InvoicesClient
 from ..clients.payments_client import PaymentsClient
 from ..clients.settlements_client import SettlementsClient
 from ..core.models.settlement import Settlement
+from ..core.mollie_base_client import MollieOutage
 from ..core.resilience.job_timeout import reraise_if_job_timeout
 from ..services.mollie_configuration_service import get_mollie_config
 from ..utils.financial_calculation_utils import (
@@ -39,6 +40,9 @@ from ..utils.timezone_utils import (
     safe_datetime_to_isoformat,
 )
 from ..workflows.reconciliation_engine import ReconciliationEngine
+
+# Seconds to connect and to answer, for the page. The Mollie SDK uses the same limits.
+PAGE_TIMEOUT = (2, 10)
 
 
 def _reraise_if_not_a_fetch_failure(exc: Exception) -> None:
@@ -70,8 +74,15 @@ class FinancialDashboard:
     - Reconciliation status
     """
 
-    def __init__(self):
-        """Initialize dashboard"""
+    def __init__(self, timeout=None):
+        """
+        Initialize dashboard
+
+        Args:
+            timeout: For a page that somebody waits for: the time limit of each request, without retries.
+                Nothing more is asked after the first part that cannot be reached; ``outage.error`` then
+                holds the reason (#4824). By default the clients wait and retry as everywhere else.
+        """
         # Initialize API clients (no settings_name needed for singleton)
         self.balances_client = BalancesClient()
         try:
@@ -84,6 +95,18 @@ class FinancialDashboard:
         self.invoices_client = InvoicesClient()
         self.chargebacks_client = ChargebacksClient()
         self.reconciliation_engine = ReconciliationEngine()
+
+        self.outage = MollieOutage()
+        if timeout:
+            for client in (
+                self.balances_client,
+                self.payments_client,
+                self.settlements_client,
+                self.invoices_client,
+                self.chargebacks_client,
+            ):
+                if client:
+                    client.limit_waiting(timeout, self.outage)
 
         # Cache for settlements data to prevent redundant API calls
         self._settlements_cache = None
@@ -912,7 +935,7 @@ def get_dashboard_data():
                 "error": "Organization Access Token is not configured. Please configure it in Mollie Settings.",
             }
 
-        dashboard = FinancialDashboard()
+        dashboard = FinancialDashboard(timeout=PAGE_TIMEOUT)
         summary = dashboard.get_dashboard_summary()
 
         # Debug: Log what we got
@@ -952,6 +975,7 @@ def get_dashboard_data():
                     "total": summary["reconciliation_status"]["total_payments"],
                 },
                 "errors": {part: reason for part, reason in errors.items() if reason is not None},
+                "mollie_unreachable": dashboard.outage.error is not None,
             },
         }
     except Exception as e:

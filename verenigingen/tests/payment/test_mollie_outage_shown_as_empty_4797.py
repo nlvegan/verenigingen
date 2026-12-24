@@ -59,6 +59,8 @@ FAILURES_4797 = {
     "500": _status_4776(500),
     "200 that is not JSON": lambda request: (200, "<html>maintenance</html>"),
 }
+# Mollie did answer. After one that cannot be reached the page asks nothing more (#4824).
+ANSWERED_4797 = {name: answer for name, answer in FAILURES_4797.items() if name != "connection"}
 
 
 class TestSettlementLookupOutage4797(_MollieFetchFailureMixin4776, VereningingenTestCase):
@@ -153,8 +155,8 @@ class TestSettlementLookupOutage4797(_MollieFetchFailureMixin4776, Vereningingen
                 looked_up.assert_called_once()
 
 
-class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, VereningingenTestCase):
-    LISTS = ("balances", "settlements", "payments", "chargebacks", "invoices")
+class _DashboardAnswersMixin4797:
+    """An account where every part of the dashboard has something to show. Goes with the 4776 mixin."""
 
     def setUp(self):
         super().setUp()
@@ -206,6 +208,12 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
         self.assertTrue(result["success"], result)
         return result["data"]
 
+
+class TestFinancialDashboardOutage4797(
+    _DashboardAnswersMixin4797, _MollieFetchFailureMixin4776, VereningingenTestCase
+):
+    LISTS = ("balances", "settlements", "payments", "chargebacks", "invoices")
+
     def test_control_everything_answers(self):
         data = self._dashboard_4797()
         self.assertEqual(data["errors"], {})
@@ -229,7 +237,7 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
             "settlements": {"recent_settlements"},
         }
         complete = self._dashboard_4797()
-        for failure, answer in FAILURES_4797.items():
+        for failure, answer in ANSWERED_4797.items():
             for resource, affected in parts.items():
                 with self.subTest(failure=failure, resource=resource):
                     data = self._dashboard_4797(**{resource: answer})
@@ -244,7 +252,7 @@ class TestFinancialDashboardOutage4797(_MollieFetchFailureMixin4776, Vereninging
                             self.assertEqual(set(data[part].values()), {None}, part)
 
     def test_a_next_payout_that_could_not_be_fetched_is_marked(self):
-        for failure, answer in FAILURES_4797.items():
+        for failure, answer in ANSWERED_4797.items():
             for resource, other in (("next", "open"), ("open", "next")):
                 with self.subTest(failure=failure, resource=resource):
                     data = self._dashboard_4797(**{resource: answer})

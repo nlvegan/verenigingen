@@ -9,11 +9,16 @@ from typing import Any, Dict, List, Optional
 import frappe
 from frappe import _
 from frappe.utils import now_datetime
+from rq.timeouts import BaseTimeoutException
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
+    exception_chain,
+    reraise_if_job_timeout,
+)
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     names_listing_customer_id,
 )
@@ -24,6 +29,13 @@ from ..services.payment_service import PaymentService
 from ..services.subscription_service import SubscriptionService
 from ..utils.amount_helpers import extract_amount_currency, extract_amount_float
 from ..utils.audit import log_mollie_security_event
+
+
+def _reraise_lock_error_or_job_timeout(exc: Exception) -> None:
+    """MollieClient turns every error into a MolliePaymentError, so these are only in its context (#4824)."""
+    for cause in exception_chain(exc):
+        if isinstance(cause, (*NON_RESUMABLE_DB_ERRORS, BaseTimeoutException)):
+            raise cause
 
 
 @frappe.whitelist(methods=["POST"])
@@ -262,15 +274,17 @@ def sync_member_subscriptions(member_id: str) -> Dict[str, Any]:
                 # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
                 raise
             except Exception as e:
+                _reraise_lock_error_or_job_timeout(e)
                 frappe.log_error(
                     f"Error syncing subscription {subscription['id']}: {e}", "Member Subscription Sync"
                 )
                 sync_results.append({"subscription_id": subscription["id"], "error": str(e)})
 
+        synced = [r for r in sync_results if "error" not in r and r["local_updates"]["updated"]]
         return {
-            "status": "success",
+            "status": "success" if len(synced) == len(sync_results) else "error",
             "member_id": member_id,
-            "subscriptions_synced": len(sync_results),
+            "subscriptions_synced": len(synced),
             "subscriptions": sync_results,
             "synced_at": now_datetime(),
         }
@@ -279,6 +293,7 @@ def sync_member_subscriptions(member_id: str) -> Dict[str, Any]:
         # #3002: 1213/1205 are not resumable; keep the type, not MollieIntegrationError
         raise
     except Exception as e:
+        _reraise_lock_error_or_job_timeout(e)
         frappe.log_error(
             f"Error syncing member subscriptions for {member_id}: {e}", "Member Subscription Sync"
         )
@@ -452,6 +467,7 @@ def _update_member_subscription_status(member, subscription_status: Dict[str, An
         # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         return {"updated": False, "error": str(e)}
 
 
@@ -482,6 +498,7 @@ def _handle_subscription_status_change(member, old_status, new_status, subscript
         # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"❌ Error handling subscription status change: {e}")
         # Don't raise - status update is more important than notification
 
@@ -555,4 +572,5 @@ def _notify_subscription_status_change(member, old_status, new_status, subscript
         # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"❌ Error sending subscription status notification: {e}")
