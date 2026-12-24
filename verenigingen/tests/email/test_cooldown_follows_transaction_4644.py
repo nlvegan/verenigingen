@@ -304,11 +304,25 @@ class TestCooldownFollowsTransaction4644(VereningingenTestCase):
         return member.email, plan.name
 
     def _overdue_mails_4644(self, plans):
-        """Overdue mails queued per plan. Not per address: the member's chapter mails a welcome too."""
-        return [
-            frappe.db.count("Email Queue", {"reference_doctype": "Payment Plan", "reference_name": plan})
-            for plan in plans.values()
-        ]
+        """Overdue mails queued per plan.
+
+        By address AND plan: the member's chapter mails a welcome to the same address, and plan names are
+        reused after a cleanup, so an older run's mail can name the same plan.
+        """
+        counts = []
+        for address, plan in plans.items():
+            to_member = frappe.get_all("Email Queue Recipient", filters={"recipient": address}, pluck="parent")
+            counts.append(
+                frappe.db.count(
+                    "Email Queue",
+                    {
+                        "name": ["in", to_member or [""]],
+                        "reference_doctype": "Payment Plan",
+                        "reference_name": plan,
+                    },
+                )
+            )
+        return counts
 
     def _assert_next_overdue_run_mails_both_4644(self, plans):
         """The job has just ended on an error while notifying the second member of ``plans``."""
