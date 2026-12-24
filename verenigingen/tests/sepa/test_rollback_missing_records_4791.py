@@ -71,6 +71,7 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
                 )
             )
         return frappe._dict(
+            batch_name=batch.name,
             result=result,
             raised=raised,
             mails=mails,
@@ -139,7 +140,7 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
             ("store_row", []),
             ("execute_action", []),
         ):
-            for error in LOCK_ERRORS[:1]:
+            for error in LOCK_ERRORS[::2]:  # 1205 leaves the row in the open transaction
                 with self.subTest(frame=frame, code=error["code"]):
                     seen = self._rolled_back_4791(frames={frame}, predicate=_is_commit, **error)
                     self._assert_finished_4791(seen, *missing)
@@ -185,6 +186,15 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
                 (mail,) = seen.mails
                 self.assertIn("Failed", mail["subject"])
                 self.assertIn("may be partly done", mail["message"])
+
+    def test_the_end_of_the_job_leaves_no_half_cancelled_payment(self):
+        seen = self._rolled_back_4791(
+            frames={"_rollback_payment_entries"}, match="INSERT INTO `tabGL Entry`", **JOB_TIMEOUT
+        )
+        self.assertIsInstance(seen.raised, JobTimeoutException)
+        self.assertEqual(seen.operation, ["failed"])
+        entries = frappe.get_all("Payment Entry", {"reference_no": seen.batch_name}, pluck="docstatus")
+        self.assertEqual(entries, [1])
 
     def test_the_end_of_the_job_after_the_steps_keeps_the_result(self):
         for fault, missing, compensation in (
