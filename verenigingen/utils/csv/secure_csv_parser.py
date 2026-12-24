@@ -439,7 +439,7 @@ class SecureCSVParser:
                         if first_row and len(first_row) > 1:
                             csvfile.seek(0)
                             reader = csv.DictReader(csvfile, delimiter=delimiter)
-                            data = [first_row] + list(reader)
+                            data = list(reader)
                             break
                     except (csv.Error, ValueError):
                         continue

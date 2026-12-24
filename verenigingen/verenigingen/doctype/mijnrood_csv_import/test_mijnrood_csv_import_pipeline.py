@@ -296,6 +296,24 @@ class TestMijnroodPipelineBackground(_BaseMijnroodPipelineTest):
         self.assertEqual(doc.import_status, "Completed")
         self.assertIn("Import completed successfully", doc.import_summary or "")
 
+    def test_one_row_with_an_undetected_delimiter_creates_one_member_4772(self):
+        """The first row was read twice, so a person without a member number became two Members."""
+        last_name = f"Eenmaal{frappe.generate_hash(length=6)}"
+        # The row is shorter than the header, so the sniffer cannot detect the delimiter.
+        doc = self._make_import_doc_from_content(
+            f"Voornaam,Achternaam,Plaats\nJan,{last_name}\n",
+            create_volunteer_records=0,
+            create_user_accounts=0,
+        )
+
+        process_import_background(doc.name, test_mode=False)
+        self._track_members_from_import(doc.name)
+
+        doc.reload()
+        self.assertEqual(doc.import_status, "Completed", msg=doc.error_log)
+        self.assertEqual(frappe.db.count("Member", {"last_name": last_name}), 1)
+        self.assertEqual((doc.members_created, doc.members_updated), (1, 0))
+
     def test_background_validation_errors_short_circuit_to_failed(self):
         """When validate/map produces errors, the job sets Failed and creates no
         members (the bad email row is rejected before processing)."""
