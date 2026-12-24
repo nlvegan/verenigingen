@@ -486,6 +486,19 @@ fileInput.addEventListener('change', (e) => {
     }
 });
 
+// Goes up when a file is selected or validated, so that a late answer for an earlier file is dropped.
+let validationRun = 0;
+
+// The rows of an earlier file may not stay usable (#4771).
+function clearValidationResults() {
+    validationResults = [];
+    document.getElementById('validation_table_body').innerHTML = '';
+    document.getElementById('validation_summary').innerHTML = '';
+    document.getElementById('validation_results_card').classList.add('hidden');
+    document.getElementById('select_all').checked = false;
+    document.getElementById('create_payments_btn').disabled = true;
+}
+
 function handleFile(file) {
     if (!file.name.endsWith('.csv')) {
         frappe.msgprint({
@@ -496,12 +509,19 @@ function handleFile(file) {
         return;
     }
 
+    const run = ++validationRun;
+    csvContent = null;
+    clearValidationResults();
+    validateBtn.disabled = true;
+    document.getElementById('validate_spinner').classList.add('hidden');
+    dropText.classList.add('hidden');
+    fileName.classList.remove('hidden');
+    fileName.textContent = `${file.name}`;
+
     const reader = new FileReader();
     reader.onload = (e) => {
+        if (run !== validationRun) return;
         csvContent = e.target.result;
-        dropText.classList.add('hidden');
-        fileName.classList.remove('hidden');
-        fileName.textContent = `${file.name}`;
         validateBtn.disabled = false;
     };
     reader.readAsText(file);
@@ -518,6 +538,8 @@ validateBtn.addEventListener('click', async () => {
     const paymentInterval = document.getElementById('payment_interval').value;
     const paymentTimes = parseInt(document.getElementById('payment_times').value) || 1;
 
+    const run = ++validationRun;
+    clearValidationResults();
     validateBtn.disabled = true;
     document.getElementById('validate_spinner').classList.remove('hidden');
 
@@ -535,6 +557,7 @@ validateBtn.addEventListener('click', async () => {
             }
         });
 
+        if (run !== validationRun) return;
         console.log('Validation response:', response.message);
 
         if (response.message.status === 'error') {
@@ -550,14 +573,18 @@ validateBtn.addEventListener('click', async () => {
         displayValidationResults(response.message);
 
     } catch (error) {
+        if (run !== validationRun) return;
+        clearValidationResults();
         frappe.msgprint({
             title: 'Error',
             message: esc(error.message || 'Failed to validate CSV'),
             indicator: 'red'
         });
     } finally {
-        validateBtn.disabled = false;
-        document.getElementById('validate_spinner').classList.add('hidden');
+        if (run === validationRun) {
+            validateBtn.disabled = false;
+            document.getElementById('validate_spinner').classList.add('hidden');
+        }
     }
 });
 
@@ -717,7 +744,7 @@ async function executePayments(payments) {
             indicator: 'red'
         });
     } finally {
-        btn.disabled = false;
+        updateCreateButton();
         document.getElementById('create_spinner').classList.add('hidden');
     }
 }
