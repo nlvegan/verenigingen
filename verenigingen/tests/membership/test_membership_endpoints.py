@@ -18,6 +18,7 @@ direct- and customer-invoice lookup paths.
 """
 
 import json
+from unittest import mock
 
 import frappe
 from frappe.utils import add_days, getdate, today
@@ -242,7 +243,8 @@ class TestMembershipEndpoints(VereningingenTestCase):
             past,
             update_modified=False,
         )
-        result = mship.process_membership_statuses()
+        with mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
+            result = mship.process_membership_statuses()
         self.assertTrue(result)
         self.assertEqual(
             frappe.db.get_value("Membership", self.membership.name, "status"), "Expired"
