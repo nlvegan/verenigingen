@@ -296,7 +296,6 @@ _is_deadlock_error::2
 _is_movement_member::2
 _is_retryable_error::2
 _is_team_member::3  # clone family, 1 near-identical pair(s)
-_isolate_mollie_client::2  # clone family, 1 near-identical pair(s)
 _leaf_account::2  # clone family, 1 near-identical pair(s)
 _link_bank_transaction_to_payment::2
 _link_member_to_user::3  # clone family, 1 near-identical pair(s)

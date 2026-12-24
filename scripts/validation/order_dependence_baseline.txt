@@ -392,6 +392,7 @@ COMMIT_EXEMPT tests/payment/test_history_lock_before_read_4597.py::2  # order-de
 COMMIT_EXEMPT tests/payment/test_mollie_bank_account_field_restored_4307.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_gap_donation_financial_chain.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_integration_invariants.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_mollie_key_in_running_process_4841.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mt940_import_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mt940_import_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_payment_api_mutations.py::1  # order-dep-exempt

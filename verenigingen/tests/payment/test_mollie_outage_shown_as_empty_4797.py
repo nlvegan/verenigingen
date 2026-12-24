@@ -64,10 +64,9 @@ FAILURES_4797 = {
 class TestSettlementLookupOutage4797(_MollieFetchFailureMixin4776, VereningingenTestCase):
     def setUp(self):
         super().setUp()
-        # The lookup keeps one cache per process; each test gets its own.
-        own_cache = patch.object(settlement_cache, "_settlement_cache", None)
-        own_cache.start()
-        self.addCleanup(own_cache.stop)
+        # The lookup keeps one cache per run; each test gets its own.
+        settlement_cache.clear_settlement_cache()
+        self.addCleanup(settlement_cache.clear_settlement_cache)
         self.cache = settlement_cache.get_settlement_cache()
         self.settlement_id = f"stl_4797_{frappe.generate_hash(length=6)}"
         self.settlement = {

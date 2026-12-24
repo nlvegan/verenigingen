@@ -55,8 +55,9 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
         # The code under test commits, so the settings are restored with a commit as well.
         self.accounts = self.enterContext(provisioned_mollie_settings())
         setup_mollie_backend_api(self)
-        # The lookup keeps one cache per process; each test gets its own.
-        self.enterContext(patch.object(settlement_cache, "_settlement_cache", None))
+        # The lookup keeps one cache per run; each test gets its own.
+        settlement_cache.clear_settlement_cache()
+        self.addCleanup(settlement_cache.clear_settlement_cache)
         # Mock justified: answers from memory come faster than the ten calls per second the client allows.
         self.enterContext(patch.object(AdaptiveRateLimiter, "acquire", return_value=True))
         # A full audit buffer is written to the database; these tests leave no rows there.
@@ -120,7 +121,7 @@ class TestSettlementLinkStep4822(_MollieFetchFailureMixin4776, EnhancedTestCase)
             }
         )
         frappe.db.commit()
-        settlement_cache._settlement_cache = None  # setUp restores it
+        settlement_cache.clear_settlement_cache()
         return settlement_id, entries
 
     def _payment_entry_4822(self, payment_id, submit):
