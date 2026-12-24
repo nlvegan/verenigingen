@@ -1092,7 +1092,8 @@ def _split_amount_reason(header, fields):
         if len(fields) < len(header) and not later and not re.search(r"[.,]\d{2}$", amount):
             return length_differs
 
-    if re.fullmatch(r"[+-]?\d+", amount) and re.match(r"\W*(\d{1,3}(\D|$)|\d{4,6}$|\d+[.,]\d)", "".join(later[:1])):
+    decimals = r"\W*(\d{1,3}(\D|$)|\d{4,6}$|\d+[.,]\d)"
+    if re.fullmatch(r"[+-]?\d+", amount) and re.match(decimals, "".join(later[:1])):
         return _("the amount may be split by a comma: '{0},{1}'").format(amount, later[0])
     return None
 
