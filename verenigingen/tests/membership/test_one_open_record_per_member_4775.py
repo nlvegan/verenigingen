@@ -273,6 +273,23 @@ class TestOneOpenDisciplinaryRequest4775(_OneOpenRecordCase4775):
         request.save()
         self.assertEqual(self._open_requests_4775(), [])
 
+    def test_a_new_closed_request_for_a_member_who_left_is_refused(self):
+        """Only closing an existing request passes, not creating one that is closed already."""
+        frappe.db.set_value("Member", self.member, "status", "Banned")
+        for status in ("Rejected", "Cancelled"):
+            with self.subTest(status=status), self.assertRaisesRegex(
+                frappe.ValidationError, "Cannot terminate member with status: Banned"
+            ):
+                self._insert_request_4775(status=status)
+
+    def test_closing_a_request_cannot_move_it_to_a_member_who_left(self):
+        request = self._insert_request_4775()
+        left = self._new_member_4775("Left")
+        frappe.db.set_value("Member", left, "status", "Banned")
+        request.status, request.member = "Cancelled", left
+        with self.assertRaisesRegex(frappe.ValidationError, "Cannot terminate member with status: Banned"):
+            request.save()
+
 
 class TestSyncNextToAnOpenRequest4775(_OneOpenRecordCase4775):
     """MijnRood decides: a member who was expelled there also leaves here, whatever request is open."""
@@ -379,3 +396,29 @@ class TestSyncNextToAnOpenRequest4775(_OneOpenRecordCase4775):
         self.assertIn(leftover, result["message"])
         self._assert_left(member, event)
         self.assertIn(leftover, self._warning(event))
+
+    def test_the_warning_says_what_is_possible_for_the_status(self):
+        """The Reject button exists only for Pending; the other two are closed with the status field."""
+        reject, cancel = "Reject (an approver): {0}", "set the status to Cancelled (an administrator): {0}"
+        for status, expected, other in (
+            ("Draft", cancel, "Reject"),
+            ("Pending", reject, "Cancelled"),
+            ("Approved", cancel, "Reject"),
+        ):
+            with self.subTest(status=status):
+                member = self._active_member_4775(status)
+                still_open = self._open_request_4775(member)
+                # PROBE SHORTCUT: the state only, not the road to it.
+                frappe.db.set_value(REQUEST, still_open, "status", status)
+                event = self._expelled_event_4775(member)
+                self.assertTrue(get_event_application_service().apply_event(event)["success"])
+                self.assertIn(expected.format(still_open), self._warning(event))
+                self.assertNotIn(other, self._warning(event))
+
+                request = frappe.get_doc(REQUEST, still_open)  # and what it says works
+                if status == "Pending":
+                    request.approve_request("rejected", "Already left")
+                else:
+                    request.status = "Cancelled"
+                    request.save()
+                self.assertIn(frappe.db.get_value(REQUEST, still_open, "status"), ("Rejected", "Cancelled"))

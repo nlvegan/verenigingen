@@ -332,8 +332,10 @@ class MembershipTerminationRequest(Document):
         if self.status == "Executed":
             return
 
-        # Closing a request terminates nobody: it must stay possible after the member has left (#4775)
-        if self.status in ("Rejected", "Cancelled") and not self.is_new():
+        # Closing a request terminates nobody: it must stay possible after the member has left (#4775).
+        # Not for a new request, nor for a save that also moves it to another member.
+        before = self.get_doc_before_save()
+        if self.status in ("Rejected", "Cancelled") and before and before.member == self.member:
             return
 
         # Skip validation during error recovery

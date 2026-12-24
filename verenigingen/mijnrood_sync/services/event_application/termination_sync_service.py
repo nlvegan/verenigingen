@@ -187,9 +187,17 @@ class MijnRoodTerminationSyncService:
         }
         still_open = self._open_disciplinary_requests(member_name)
         if still_open:
-            result["warning"] = _(
-                "The member has left, but has another open disciplinary request: {0}. Please reject or cancel it."
-            ).format(", ".join(still_open))
+            # The form has a Reject button only for Pending; Draft and Approved close with the status field.
+            pending = [r.name for r in still_open if r.status == "Pending"]
+            others = [r.name for r in still_open if r.status != "Pending"]
+            parts = [_("The member has left, but a disciplinary request is still open.")]
+            if pending:
+                parts.append(_("Reject (an approver): {0}.").format(", ".join(pending)))
+            if others:
+                parts.append(
+                    _("Open and set the status to Cancelled (an administrator): {0}.").format(", ".join(others))
+                )
+            result["warning"] = " ".join(parts)
             result["message"] += ". " + result["warning"]
         return result
 
@@ -203,7 +211,7 @@ class MijnRoodTerminationSyncService:
                 "termination_type": ["in", DISCIPLINARY_TYPES],
                 "status": ["in", OPEN_STATUSES],
             },
-            pluck="name",
+            fields=["name", "status"],
         )
 
 
