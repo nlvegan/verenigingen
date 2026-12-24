@@ -76,6 +76,7 @@ from verenigingen.api.sepa_duplicate_prevention import (
     release_processing_lock,
     validate_batch_mandates,
 )
+from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
 from verenigingen.utils.error_handling import handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -1109,16 +1110,7 @@ def _refuse_repeated_return_columns(header):
     # last columns falls back to them.
     read = ("Member_ID", "Reference", "Amount", "Return_Reason", "Reason")
     read += ("Return_Code", "Transaction_Date", "Mandate_Reference")
-    names = [name.strip(" \t\u00a0\ufeff\"'").casefold() for name in header]
-    for column in read:
-        positions = [str(i) for i, name in enumerate(names, start=1) if name == column.casefold()]
-        if column in header and len(positions) > 1:
-            raise ValueError(
-                _(
-                    "The '{0}' column occurs more than once (columns {1}), so it is not certain which "
-                    "value is right. No return was processed. Remove the extra column and upload the file again."
-                ).format(column, ", ".join(positions))
-            )
+    refuse_repeated_columns(header, read, _("No return was processed."))
 
 
 def parse_sepa_return_csv(csv_content):

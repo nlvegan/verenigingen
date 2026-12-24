@@ -2,7 +2,6 @@
 # For license information, please see license.txt
 
 import json
-import traceback
 from typing import Dict, List, Tuple
 
 import frappe
@@ -394,5 +393,6 @@ def process_import_background(import_doc_name: str, test_mode=False):
                 batch_commit=True,
             )
 
-    except Exception:
-        mark_import_failed(doc, traceback.format_exc())
+    except Exception as e:
+        # Not the traceback: the sanitizer keeps only its first line, which holds no reason (#4771).
+        mark_import_failed(doc, str(e))

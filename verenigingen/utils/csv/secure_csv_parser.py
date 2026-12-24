@@ -11,10 +11,12 @@ import csv
 import io
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import frappe
 from frappe import _
+
+from verenigingen.utils.csv.repeated_columns import RepeatedColumnError, refuse_repeated_columns
 
 try:
     import pandas as pd
@@ -43,16 +45,28 @@ class SecureCSVParser:
         "Tab": "\t",
     }
 
-    def __init__(self, encoding: Optional[str] = None, delimiter: Optional[str] = None):
+    def __init__(
+        self,
+        encoding: Optional[str] = None,
+        delimiter: Optional[str] = None,
+        reads_column: Optional[Callable[[str], bool]] = None,
+        accept_equal_repeats: bool = False,
+    ):
         """
         Initialize parser with optional encoding and delimiter overrides.
 
         Args:
             encoding: Force specific encoding (default: auto-detect)
             delimiter: Force specific delimiter name e.g. "Semicolon" (default: auto-detect)
+            reads_column: Tells whether the importer reads a column with this header. A file in which
+                such a column occurs twice is refused (#4771). Without it every named column counts,
+                because the parser cannot know which ones are used.
+            accept_equal_repeats: Accept a repeated column when both hold the same value on every row
         """
         self.encoding = encoding
         self.delimiter = self.DELIMITER_MAP.get(delimiter) if delimiter else None
+        self.reads_column = reads_column
+        self.accept_equal_repeats = accept_equal_repeats
 
     def read_csv_file(self, file_url: str) -> List[Dict]:
         """
@@ -79,6 +93,8 @@ class SecureCSVParser:
             frappe.throw(
                 _("File encoding error. Please check the encoding setting or try a different encoding.")
             )
+        except RepeatedColumnError as e:
+            frappe.throw(str(e))
         except Exception as e:
             frappe.log_error(message=f"CSV file reading error: {str(e)}", title="CSV Import Error")
             frappe.throw(_("Error reading CSV file: {0}").format(str(e)))
@@ -303,18 +319,19 @@ class SecureCSVParser:
                 # empty-value guards behave identically to the CSV path;
                 # without it NaN stringifies to the literal "nan" and
                 # pollutes every unmapped field and child row.
-                df = pd.read_excel(
-                    file_path,
-                    engine="openpyxl" if file_path.lower().endswith(".xlsx") else None,
-                    dtype=str,
-                ).fillna("")
+                header, df = self._read_excel(
+                    file_path, "openpyxl" if file_path.lower().endswith(".xlsx") else None
+                )
                 # Convert to list of dictionaries and remove empty rows
                 records = df.to_dict("records")
+                self._refuse_repeated_columns(header, df.values.tolist())
                 return [
                     record
                     for record in records
                     if any(str(v).strip() for v in record.values() if v is not None)
                 ]
+            except RepeatedColumnError:
+                raise
             except Exception as e:
                 frappe.throw(
                     _("Error reading Excel file: {0}. Please try converting to CSV format.").format(str(e))
@@ -339,6 +356,8 @@ class SecureCSVParser:
 
             frappe.throw(_("Could not read file with any supported encoding. Please check file format."))
 
+        except RepeatedColumnError:
+            raise
         except Exception as e:
             frappe.throw(_("Error reading CSV file: {0}").format(str(e)))
 
@@ -370,13 +389,14 @@ class SecureCSVParser:
                 # path-based reader above for why dtype=str + fillna("")
                 # are required (avoid "1965.0" float coercion and the
                 # literal "nan" leaking from empty cells).
-                df = pd.read_excel(
-                    io.BytesIO(file_content),
-                    engine="openpyxl" if filename.lower().endswith(".xlsx") else None,
-                    dtype=str,
-                ).fillna("")
+                header, df = self._read_excel(
+                    io.BytesIO(file_content), "openpyxl" if filename.lower().endswith(".xlsx") else None
+                )
+                self._refuse_repeated_columns(header, df.values.tolist())
                 # Convert to list of dictionaries
                 return df.to_dict("records")
+            except RepeatedColumnError:
+                raise
             except Exception as e:
                 frappe.throw(
                     _("Error reading Excel file: {0}. Please try converting to CSV format.").format(str(e))
@@ -392,6 +412,22 @@ class SecureCSVParser:
             frappe.throw(
                 _("File encoding error. Please check the encoding setting or try a different encoding.")
             )
+
+    def _read_excel(self, source, engine: Optional[str]) -> Tuple[List[str], "pd.DataFrame"]:
+        """Return the header as it is in the file, plus the data. Pandas renames a repeated column."""
+        with pd.ExcelFile(source, engine=engine) as book:
+            df = pd.read_excel(book, dtype=str).fillna("")
+            header = pd.read_excel(book, header=None, nrows=1, dtype=str).fillna("").values.tolist()
+        return (header[0] if header else []), df
+
+    def _refuse_repeated_columns(self, header: Sequence[str], rows: List[Sequence[str]]) -> None:
+        """Refuse the file when a column that the importer reads occurs twice (#4771)."""
+        # Importers strip a header before they look it up. A column without a name is never read.
+        names = [str(name).strip() for name in header]
+        read = [name for name in names if name and (self.reads_column is None or self.reads_column(name))]
+        refuse_repeated_columns(
+            names, read, _("Nothing was imported."), rows if self.accept_equal_repeats else None
+        )
 
     def parse_csv_content(self, csvfile) -> List[Dict]:
         """
@@ -450,6 +486,11 @@ class SecureCSVParser:
                             "Could not determine CSV delimiter. Please ensure your file uses comma (,), semicolon (;), or tab delimiters."
                         )
                     )
+
+        # DictReader keeps only the last of two equal columns, so look at the raw rows.
+        csvfile.seek(0)
+        header, *raw_rows = csv.reader(csvfile, dialect=reader.reader.dialect) if data else [[]]
+        self._refuse_repeated_columns(header, raw_rows)
 
         # Filter out completely empty rows and clean data
         filtered_data = []

@@ -463,6 +463,38 @@ class TestValidateCsvMembers(_BulkPageTest):
         self.assertIn("voor lidnummer", row["description"])
         self.assertIn(str(member.member_id), row["description"])
 
+    def test_a_repeated_column_that_is_read_refuses_the_file_4771(self):
+        """The last one won: "25.00,250.00" became a valid row of 250.00, or another member was charged."""
+        self.expectErrorLog("Bulk payment validation error")
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_REP0001", status="Active")
+        first, second = _future_date(30), _future_date(60)
+        for header, row, column, positions in (
+            ("customer_id,amount,amount", f"{cid},25.00,250.00", "amount", "2, 3"),
+            ("customer_id,amount,Amount ", f"{cid},25.00,250.00", "amount", "2, 3"),
+            ("customer_id,amount,customer_id", f"cst_other,25.00,{cid}", "customer_id", "1, 3"),
+            ("customer_id,charge_date,charge_date", f"{cid},{first},{second}", "charge_date", "2, 3"),
+            ("customer_id,description,description", f"{cid},a,b", "description", "2, 3"),
+        ):
+            with self.subTest(header=header), _patch_sdk(FakeSDKClient(mandates=[_Mandate("mdt_REP0001")])):
+                res = page.validate_csv_members(
+                    f"{header}\n{row}\n", global_charge_date=first, global_amount="25.00"
+                )
+                self.assertEqual(res["status"], "error", msg=res)
+                self.assertIn(f"'{column}' column occurs more than once (columns {positions})", res["error"])
+                # create_bulk_payments gets the rows of this answer, so there is nothing to create.
+                self.assertNotIn("results", res)
+
+    def test_a_repeated_column_that_is_not_read_is_accepted_4771(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_REP0002", status="Active")
+        with _patch_sdk(FakeSDKClient(mandates=[_Mandate("mdt_REP0002")])):
+            res = page.validate_csv_members(
+                f"customer_id,amount,note,note,,\n{cid},25.00,a,b,,\n", global_charge_date=_future_date(30)
+            )
+        self.assertEqual(res["status"], "success", msg=res)
+        self.assertEqual([(r["status"], r["amount"]) for r in res["results"]], [("valid", 25.0)])
+
     # -- input guards ---------------------------------------------------------
     def test_invalid_interval_rejected(self):
         with _patch_sdk(FakeSDKClient()):
