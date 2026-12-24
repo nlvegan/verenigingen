@@ -25,6 +25,10 @@ from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+    DISCIPLINARY_TYPES,
+    OPEN_STATUSES,
+)
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.termination_sync")
 
@@ -175,12 +179,32 @@ class MijnRoodTerminationSyncService:
                 ),
             }
 
-        return {
+        result = {
             "success": True,
             "message": _("Termination request {0} executed for member {1} (type: {2})").format(
                 termination_doc.name, member_name, termination_type
             ),
         }
+        still_open = self._open_disciplinary_requests(member_name)
+        if still_open:
+            result["warning"] = _(
+                "The member has left, but has another open disciplinary request: {0}. Please reject or cancel it."
+            ).format(", ".join(still_open))
+            result["message"] += ". " + result["warning"]
+        return result
+
+    @staticmethod
+    def _open_disciplinary_requests(member_name: str) -> list:
+        """Requests this termination does not close (#4775), its own leftover of a failed run included."""
+        return frappe.get_all(
+            "Membership Termination Request",
+            filters={
+                "member": member_name,
+                "termination_type": ["in", DISCIPLINARY_TYPES],
+                "status": ["in", OPEN_STATUSES],
+            },
+            pluck="name",
+        )
 
 
 _service_instance: Optional[MijnRoodTerminationSyncService] = None

@@ -5,6 +5,7 @@ termination request: the Member form inserts directly, and an existing request c
 The races of the same two checks are in `test_member_check_then_insert_4630`.
 """
 
+import json
 from unittest import mock
 
 import frappe
@@ -13,8 +14,12 @@ from frappe.desk.form.save import savedocs
 from frappe.utils import add_years, today
 
 from verenigingen.mijnrood_sync.services.event_application import termination_sync_service
+from verenigingen.mijnrood_sync.services.event_application.dispatcher import (
+    _batch_event_worker,
+    get_event_application_service,
+)
+from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
     initiate_disciplinary_termination,
 )
@@ -240,28 +245,137 @@ class TestOneOpenDisciplinaryRequest4775(_OneOpenRecordCase4775):
         """The recovery of a failed execution saves Executed -> Approved; refusing that would leave a
         request that was never carried out as Executed."""
         _first, second = self._create_duplicates_4775()
-        self._set_stored(second, status="Executed")
         request = frappe.get_doc(REQUEST, second)
-        mark_doc_in_status_flow(request, "termination_approval")
-        request.status = "Approved"
+        request.add_audit_entry("Termination Executed", "of the attempt that failed")
         request.save()
+        self._set_stored(second, status="Executed")
+        TerminationExecutionService()._record_failure_for_retry(request, "injected 4775", set())
         self.assertEqual(frappe.db.get_value(REQUEST, second, "status"), "Approved")
 
-    def _apply_sync_termination(self):
-        change = {"field": "current_membership_status_id", "old": 1, "new": 4}
-        event = frappe._dict(name="EVT-4775", linked_member=self.member)
+    def test_a_client_cannot_send_the_flag_that_skips_the_check(self):
+        first = self._insert_request_4775().name
+        flags = {"skip_termination_validation": True}
+        self._assert_refused_for(first, lambda: self._insert_request_4775(flags=flags))
+        new = self._request_values(flags=flags, __islocal=1, name="new-request-4775")
+        self._assert_refused_for(first, lambda: savedocs(frappe.as_json(new), "Save"))
+
+    def test_an_open_request_can_be_closed_after_the_member_has_left(self):
+        rejected, cancelled = self._create_duplicates_4775()
+        # PROBE SHORTCUT: what an execution of another request leaves behind.
+        frappe.db.set_value("Member", self.member, "status", "Quit")
+        request = frappe.get_doc(REQUEST, rejected)
+        with self.assertRaises(frappe.ValidationError):  # control: it cannot be carried on
+            request.submit_for_approval()
+        request.reload()
+        request.approve_request("rejected", "Already left")
+        request = frappe.get_doc(REQUEST, cancelled)
+        request.status = "Cancelled"
+        request.save()
+        self.assertEqual(self._open_requests_4775(), [])
+
+
+class TestSyncNextToAnOpenRequest4775(_OneOpenRecordCase4775):
+    """MijnRood decides: a member who was expelled there also leaves here, whatever request is open."""
+
+    def setUp(self):
+        super().setUp()
+        self.membership_type = self.create_test_membership_type().name
         # Mock justified: External service configuration (the MijnRood status mapping), not logic.
-        with mock.patch.multiple(
+        mapping = mock.patch.multiple(
             termination_sync_service,
             get_active_status_ids=lambda: {1},
             get_terminated_status_ids=lambda: {4},
             get_termination_type_map=lambda: {4: "Disciplinary Action"},
-        ):
-            service = termination_sync_service.get_termination_sync_service()
-            return service._check_and_handle_termination(event, {}, {"id": 4775}, [change])
+        )
+        mapping.start()
+        self.addCleanup(mapping.stop)
 
-    def test_the_mijnrood_sync_is_refused_next_to_an_open_request_and_works_without(self):
-        first = self._insert_request_4775().name
-        self._assert_refused_for(first, self._apply_sync_termination)
-        self._set_stored(first, status="Rejected")
-        self.assertTrue(self._apply_sync_termination()["success"])
+    def _active_member_4775(self, last_name):
+        member = self._new_member_4775(last_name)
+        frappe.get_doc(
+            {
+                "doctype": "Membership",
+                "member": member,
+                "membership_type": self.membership_type,
+                "start_date": today(),
+            }
+        ).insert().submit()
+        self.assertEqual(self._live_dues(member), 1, "precondition")
+        return member
+
+    def _live_dues(self, member):
+        return frappe.db.count("Membership Dues Schedule", {"member": member, "status": "Active"})
+
+    def _open_request_4775(self, member):
+        return (
+            frappe.get_doc(
+                {
+                    "doctype": REQUEST,
+                    "member": member,
+                    "termination_type": "Expulsion",
+                    "termination_reason": "Reason 4775",
+                    "disciplinary_documentation": "Statement",
+                }
+            )
+            .insert()
+            .name
+        )
+
+    def _expelled_event_4775(self, member):
+        change = {"field": "current_membership_status_id", "old": 1, "new": 4}
+        return (
+            frappe.get_doc(
+                {
+                    "doctype": "MijnRood Sync Event",
+                    "event_type": "Changed",
+                    "status": "Approved",
+                    "mijnrood_table": "admin_member",
+                    "mijnrood_row_id": 4775,
+                    "linked_member": member,
+                    "old_data": "{}",
+                    "new_data": json.dumps({"id": 4775}),
+                    "changed_fields": json.dumps([change]),
+                }
+            )
+            .insert()
+            .name
+        )
+
+    def _assert_left(self, member, event):
+        self.assertEqual(frappe.db.get_value("MijnRood Sync Event", event, "status"), "Applied")
+        self.assertEqual(frappe.db.get_value("Member", member, "status"), "Quit")
+        self.assertEqual(frappe.get_all("Membership", {"member": member}, pluck="status"), ["Cancelled"])
+        self.assertEqual(self._live_dues(member), 0)
+
+    def _warning(self, event):
+        return frappe.db.get_value("MijnRood Sync Event", event, "error_message") or ""
+
+    def test_a_batch_applies_every_event_and_names_the_request_that_stays_open(self):
+        members = [self._active_member_4775(name) for name in ("First", "Blocked", "Last")]
+        still_open = self._open_request_4775(members[1])
+        events = [self._expelled_event_4775(member) for member in members]
+        _batch_event_worker(events, "b4775")
+        for member, event in zip(members, events, strict=True):
+            with self.subTest(member=member):
+                self._assert_left(member, event)
+        self.assertIn(still_open, self._warning(events[1]))
+        self.assertEqual([self._warning(events[0]), self._warning(events[2])], ["", ""])
+        self.assertEqual(frappe.db.get_value(REQUEST, still_open, "status"), "Draft")
+
+    def test_the_leftover_of_a_failed_run_does_not_block_the_same_event(self):
+        member = self._active_member_4775("Retry")
+        event = self._expelled_event_4775(member)
+        self.expectErrorLog("MijnRood Termination Execution Failed")
+        # Mock justified: fault injection; everything around the failing step is real.
+        with mock.patch.object(
+            TerminationExecutionService, "execute_system_updates", side_effect=ValueError("injected 4775")
+        ):
+            self.assertFalse(get_event_application_service().apply_event(event)["success"])
+        leftover = frappe.db.get_value(REQUEST, {"member": member, "status": "Approved"})
+        self.assertTrue(leftover, "precondition: the failed run left its request")
+
+        result = get_event_application_service().apply_event(event)
+        self.assertTrue(result["success"], result)
+        self.assertIn(leftover, result["message"])
+        self._assert_left(member, event)
+        self.assertIn(leftover, self._warning(event))

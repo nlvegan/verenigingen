@@ -268,7 +268,8 @@ class MembershipTerminationRequest(Document):
                 frappe.throw(_("Termination date cannot be before member request date"))
 
     def _is_open_disciplinary(self) -> bool:
-        # No status yet: set_defaults() makes it Draft.
+        # before_insert() can see no status: Frappe fills in the default "Draft" before it, but not during a
+        # data import, where only our own set_defaults() in validate() does.
         return self.termination_type in DISCIPLINARY_TYPES and (self.status or "Draft") in OPEN_STATUSES
 
     def _becomes_open_disciplinary(self) -> bool:
@@ -281,15 +282,14 @@ class MembershipTerminationRequest(Document):
         before = self.get_doc_before_save()
         if not before or before.member != self.member:
             return True
-        if before.status == "Executed" and self.status == "Approved":
-            # The recovery of a failed execution puts back what this request was before the attempt.
-            return False
         return not before._is_open_disciplinary()
 
     def validate_one_open_disciplinary_request(self):
         """A member has at most one open disciplinary request, whatever route creates it (#4775).
 
-        Deliberately not skipped by `skip_termination_validation`: the MijnRood sync sets that flag.
+        Two writers skip it with `skip_termination_validation`, which a client cannot send: the MijnRood
+        sync, because a member who was expelled there has left whatever is open here, and the recovery of a
+        failed execution, which puts back what the request was.
         Every lock here is taken without waiting, or is already held:
         - Member: before_insert() has it. A save of an existing request holds its own row (Frappe locks it
           first), while an execution of that request has the Member and waits for the row.
@@ -298,7 +298,7 @@ class MembershipTerminationRequest(Document):
         Waiting would deadlock. Instead this raises QueryTimeoutError at once: the user is asked to try
         again. Not `skip_locked`: that would miss the very request that is being approved.
         """
-        if not self._becomes_open_disciplinary():
+        if self.flags.skip_termination_validation or not self._becomes_open_disciplinary():
             return
 
         frappe.db.get_value("Member", self.member, "name", for_update=True, wait=False)
@@ -330,6 +330,10 @@ class MembershipTerminationRequest(Document):
         """Additional validation logic for termination requests (moved from hooks.py)"""
         # Skip validation if we're executing - member status was just changed by this process
         if self.status == "Executed":
+            return
+
+        # Closing a request terminates nobody: it must stay possible after the member has left (#4775)
+        if self.status in ("Rejected", "Cancelled") and not self.is_new():
             return
 
         # Skip validation during error recovery
