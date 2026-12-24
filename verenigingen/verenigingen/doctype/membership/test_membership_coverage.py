@@ -12,6 +12,7 @@ Real-DB integration tests only -- no business-logic mocking.
 """
 
 import unittest
+from unittest import mock
 
 import frappe
 from frappe.utils import add_days, add_months, add_to_date, getdate, today
@@ -468,7 +469,10 @@ class TestMembershipCoverage(EnhancedTestCase):
         # for unrelated pre-existing memberships whose membership type was rolled back
         # by other tests. Those are out of this test's scope; ignore that title and
         # rely on the status assertion below to prove OUR membership processed.
-        with self.assertNoErrorLog(ignore=["Membership Status Update Error"]):
+        # The commit is suppressed so the job cannot expire those rows for good.
+        with mock.patch.object(frappe.db, "commit"), self.assertNoErrorLog(
+            ignore=["Membership Status Update Error"]
+        ):
             self.assertTrue(process_membership_statuses())
         m.reload()
         self.assertEqual(m.status, "Expired")

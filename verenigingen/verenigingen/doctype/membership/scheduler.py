@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import add_days, today
+from frappe.utils import add_days, getdate, today
 from frappe.utils.background_jobs import enqueue
 
 from verenigingen.utils.constants import Roles
@@ -114,6 +114,13 @@ def process_expired_memberships():
 
 
 def _process_expired_memberships_impl():
+    """Expire a batch, committing per membership and rolling back on a lock error: call it with no
+    uncommitted work of your own.
+
+    A lock error costs only its own membership and is raised after the loop, so the run still ends as
+    Failed. All-or-nothing would let one membership that is locked on every run block all others (#4783).
+    Repeated lock waits (50 s each) are bounded by the job timeout, which keeps what was committed.
+    """
     from verenigingen.verenigingen.doctype.membership.membership import (
         cancel_dues_schedule_if_end_of_period_cancelled,
     )
@@ -128,11 +135,15 @@ def _process_expired_memberships_impl():
     )
 
     count = 0
+    first_lock_error = None
     for membership in memberships:
         try:
-            # No commit per membership: the scheduler commits after the job, or rolls the whole run back.
             with atomic_status_transition("expire_membership"):
                 doc = frappe.get_doc("Membership", membership.name)
+                # The commits below end the snapshot the list was read in: it may have changed since.
+                still_due = getdate(doc.renewal_date) < getdate(today())
+                if doc.docstatus != 1 or doc.status != "Active" or not still_due:
+                    continue
                 cancel_dues_schedule_if_end_of_period_cancelled(doc)
                 doc.status = "Expired"
                 # `status` is not allow_on_submit, so changing it on a submitted
@@ -148,12 +159,14 @@ def _process_expired_memberships_impl():
 
                 # Update member status
                 doc.update_member_status()
+            frappe.db.commit()
             count += 1
-        except NON_RESUMABLE_DB_ERRORS:
-            # 1213 rolled back the memberships expired so far as well (#4783): the run has failed.
-            raise
         except Exception as e:
             reraise_if_job_timeout(e)  # RQ raises it once: it must end the job
+            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                # 1213 has undone the transaction, 1205 only a statement: drop this membership's half.
+                frappe.db.rollback()
+                first_lock_error = first_lock_error or e
             # frappe.logger() writes nowhere a person reads; a membership stuck Active must be visible.
             frappe.log_error(
                 title=f"Membership expiry failed: {membership.name}",
@@ -167,6 +180,8 @@ def _process_expired_memberships_impl():
                 f"Batch limit ({batch_size}) reached — more expired memberships may remain for next run"
             )
 
+    if first_lock_error:
+        raise first_lock_error
     return count
 
 

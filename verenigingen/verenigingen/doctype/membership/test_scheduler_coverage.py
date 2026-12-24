@@ -8,6 +8,7 @@ query/notification path. Real-DB integration tests only.
 """
 
 import unittest
+from unittest import mock
 
 import frappe
 from frappe.utils import add_days, today
@@ -78,7 +79,10 @@ class TestSchedulerCoverage(EnhancedTestCase):
         frappe.db.set_value("Membership", m.name, "renewal_date", add_days(today(), -2))
         frappe.db.commit()
 
-        with self.assertNoErrorLog(ignore=["Payment History Bulk Update"]):
+        # The commit is suppressed so the job cannot expire other rows on the site for good.
+        with mock.patch.object(frappe.db, "commit"), self.assertNoErrorLog(
+            ignore=["Payment History Bulk Update"]
+        ):
             count = _process_expired_memberships_impl()
         self.assertGreaterEqual(count, 1)
         m.reload()
@@ -89,7 +93,9 @@ class TestSchedulerCoverage(EnhancedTestCase):
         m = self._active_membership()
         frappe.db.set_value("Membership", m.name, "renewal_date", add_days(today(), -3))
         frappe.db.commit()
-        with self.assertNoErrorLog(ignore=["Payment History Bulk Update"]):
+        with mock.patch.object(frappe.db, "commit"), self.assertNoErrorLog(
+            ignore=["Payment History Bulk Update"]
+        ):
             count = process_expired_memberships()
         self.assertGreaterEqual(count, 1)
         m.reload()
@@ -98,7 +104,8 @@ class TestSchedulerCoverage(EnhancedTestCase):
     def test_process_expired_skips_future_renewal(self):
         """An active membership with a future renewal date is left Active by the processor."""
         m = self._active_membership()  # renewal_date is one year out
-        _process_expired_memberships_impl()
+        with mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
+            _process_expired_memberships_impl()
         m.reload()
         self.assertEqual(m.status, "Active")
 

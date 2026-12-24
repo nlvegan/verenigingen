@@ -1000,6 +1000,9 @@ def process_membership_statuses():
     - Expire memberships past renewal date
     - Mark memberships as inactive if payment is overdue
     - Auto-renew memberships if configured
+
+    Commits per membership and rolls back on a lock error, which is raised after the loop, as
+    scheduler._process_expired_memberships_impl does (#4783).
     """
     # using getdate, today from top-level import
 
@@ -1011,28 +1014,34 @@ def process_membership_statuses():
     )
 
     today_date = getdate(today())
+    first_lock_error = None
 
     for membership_info in memberships:
         try:
             with atomic_status_transition("membership_status"):
                 _process_membership_status(membership_info.name, today_date)
+            frappe.db.commit()
 
-        except NON_RESUMABLE_DB_ERRORS:
-            # 1213 rolled back the memberships processed so far as well (#4783).
-            raise
         except Exception as e:
             reraise_if_job_timeout(e)
+            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                frappe.db.rollback()
+                first_lock_error = first_lock_error or e
             frappe.log_error(
                 f"Error processing membership status for {membership_info.name}: {str(e)}",
                 "Membership Status Update Error",
             )
 
+    if first_lock_error:
+        raise first_lock_error
     return True
 
 
 def _process_membership_status(membership_name, today_date):
     """Expire one membership past its renewal date, or finish its End-of-Period cancellation."""
     membership = frappe.get_doc("Membership", membership_name)
+    if membership.docstatus != 1 or membership.status in ("Cancelled", "Expired"):
+        return  # changed since the caller's list was read
 
     # Check expiry - if past renewal date
     # Note: Auto-renewal is handled by the billing system, not individual memberships

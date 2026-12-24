@@ -12,14 +12,16 @@ with Customer records) and run as Administrator.
 Isolation note: like the sibling member scheduler, the public
 ``process_expired_memberships`` / ``send_renewal_reminders`` entry points
 acquire a session advisory lock and then call the ``*_impl`` helpers. The
-helpers ``doc.save()`` but do NOT ``frappe.db.commit()``, so their writes roll
-back with the test transaction. We therefore drive the ``*_impl`` helpers (and
+expiry helper commits per membership (#4783); its tests suppress that commit, so
+its writes roll back with the test transaction. We therefore drive the ``*_impl`` helpers (and
 the public wrappers, which under a fresh session acquire the lock) with a
 SINGLE controlled record and assert the return shape / status transition. We do
 NOT exercise the whitelisted enqueue wrappers that would inline-process and
 commit every membership in the site (see the skipped notes in the final
 report).
 """
+
+from unittest import mock
 
 import frappe
 from frappe.utils import add_days, today
@@ -72,8 +74,7 @@ class TestMembershipScheduler(VereningingenTestCase):
     # ------------------------------------------------------------------ process_expired (impl)
 
     def test_process_expired_memberships_impl_expires_past_renewal(self):
-        # Force this membership past its renewal date, then run the impl. The impl
-        # saves (no global commit) so the change rolls back with the test.
+        # Force this membership past its renewal date, then run the impl.
         frappe.db.set_value(
             "Membership",
             self.membership.name,
@@ -81,7 +82,8 @@ class TestMembershipScheduler(VereningingenTestCase):
             add_days(today(), -5),
             update_modified=False,
         )
-        count = scheduler._process_expired_memberships_impl()
+        with mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
+            count = scheduler._process_expired_memberships_impl()
         self.assertGreaterEqual(count, 1)
         self.assertEqual(
             frappe.db.get_value("Membership", self.membership.name, "status"), "Expired"
@@ -96,7 +98,8 @@ class TestMembershipScheduler(VereningingenTestCase):
             add_days(today(), 30),
             update_modified=False,
         )
-        scheduler._process_expired_memberships_impl()
+        with mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
+            scheduler._process_expired_memberships_impl()
         self.assertEqual(
             frappe.db.get_value("Membership", self.membership.name, "status"), "Active"
         )
@@ -112,7 +115,8 @@ class TestMembershipScheduler(VereningingenTestCase):
             add_days(today(), -3),
             update_modified=False,
         )
-        count = scheduler.process_expired_memberships()
+        with mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
+            count = scheduler.process_expired_memberships()
         self.assertIsInstance(count, int)
         self.assertGreaterEqual(count, 1)
         self.assertEqual(

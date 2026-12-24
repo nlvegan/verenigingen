@@ -207,7 +207,8 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         # PROBE SHORTCUT: renewal date already past.
         frappe.db.set_value("Membership", membership.name, "renewal_date", add_days(today(), -3))
 
-        scheduler._process_expired_memberships_impl()
+        with mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
+            scheduler._process_expired_memberships_impl()
 
         self.assertEqual(frappe.db.get_value("Membership", membership.name, "status"), "Expired")
         self.assertEqual(self._only_schedule().status, "Cancelled")
@@ -455,7 +456,7 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         # Mock justified: fault injection. A schedule that cannot be cancelled cannot be built on demand.
         with mock.patch.object(
             membership_module, "cancel_dues_schedule_if_end_of_period_cancelled", fail_for_one
-        ):
+        ), mock.patch.object(frappe.db, "commit"):  # the job commits site-wide
             scheduler._process_expired_memberships_impl()
 
         self.assertEqual(frappe.db.get_value("Membership", working.name, "status"), "Expired")
