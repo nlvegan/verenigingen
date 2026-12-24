@@ -85,6 +85,15 @@ A HARD GATE, not a ratchet: the census on this branch is zero after fixing #667'
 four sites, so there is nothing to grandfather in. A new hit is a fresh instance
 of the same class of bug.
 
+## The definition itself (#4655)
+
+It also refuses a Dynamic Link whose `options` names anything but a Link to DocType
+or a Select, the rule of Frappe's `check_dynamic_link_options`
+(`frappe/core/doctype/doctype/doctype.py`). Migrate does not apply that rule, so such
+a definition ships unnoticed and the DocType then cannot be saved in the form builder.
+Scope: the DocType JSON files, not Custom Fields (their target DocType can be in
+another app, which this bench-free check cannot read).
+
 Usage:
     python scripts/validation/dynamic_link_append_validator.py             # whole tree
     python scripts/validation/dynamic_link_append_validator.py <files...>  # pre-commit
@@ -197,6 +206,37 @@ def build_schema_maps(root: Path) -> tuple[dict[str, set[str]], dict[str, list[t
                 dynlink_fields.setdefault(doctype_name, []).append((fieldname, fl["options"]))
 
     return table_fields, dynlink_fields
+
+
+def find_bad_dynamic_link_definitions(paths: list[Path]) -> list[tuple[str, str, str, str, str]]:
+    """[(json path, doctype, dynlink field, companion field, what the companion is), ...]
+    for each Dynamic Link in the DocType JSONs under `paths` (directories or files) that
+    Frappe's own `check_dynamic_link_options` refuses."""
+    findings = []
+    for path in paths:
+        for json_path in sorted(_iter_json(path)) if path.is_dir() else [path]:
+            data = load_doctype_json(json_path)
+            if not data:
+                continue
+            by_name = {fl.get("fieldname"): fl for fl in data.get("fields", [])}
+            for fl in by_name.values():
+                if fl.get("fieldtype") != "Dynamic Link":
+                    continue
+                companion = by_name.get(fl.get("options"))
+                if companion is None:
+                    problem = "not a field"
+                elif companion.get("fieldtype") == "Select":
+                    continue
+                elif companion.get("fieldtype") != "Link":
+                    problem = f"a {companion.get('fieldtype')} field"
+                elif companion.get("options") != "DocType":
+                    problem = f"a Link to {companion.get('options')!r}"
+                else:
+                    continue
+                findings.append(
+                    (_rel(json_path), data.get("name"), fl.get("fieldname"), fl.get("options"), problem)
+                )
+    return findings
 
 
 def _dict_literal_pairs(node: ast.Dict) -> dict[str, ast.expr] | None:
@@ -322,10 +362,18 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     paths = [f for f in args.files if f.endswith(".py")] if args.files else [str(SCAN_ROOT)]
-    if args.files and not paths:
-        return 0
+    json_paths = [Path(f) for f in args.files if f.endswith(".json")] if args.files else [SCAN_ROOT]
 
-    findings = census(paths)
+    bad_definitions = find_bad_dynamic_link_definitions(json_paths)
+    if bad_definitions:
+        print(
+            "Dynamic Link Definition Guard: a Dynamic Link's options must name a Link to "
+            "DocType or a Select field; Frappe refuses to save the DocType otherwise (#4655)."
+        )
+        for rel, doctype, dynlink_field, companion_field, problem in bad_definitions:
+            print(f"  {rel}: {doctype}.{dynlink_field}: '{companion_field}' is {problem}")
+
+    findings = census(paths) if paths else []
     if findings:
         print(
             "Dynamic Link Append Guard: a literal .append() dict sets a Dynamic Link "
@@ -342,8 +390,7 @@ def main(argv=None) -> int:
                 f"  {rel}:{lineno}: {child_doctype} row sets '{dynlink_field}' "
                 f"without '{companion_field}'"
             )
-        return 1
-    return 0
+    return 1 if findings or bad_definitions else 0
 
 
 if __name__ == "__main__":
