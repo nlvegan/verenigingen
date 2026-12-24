@@ -15,10 +15,14 @@ import os
 import tempfile
 
 import frappe
+from frappe.utils import add_years, today
 
 from verenigingen.tests.utils.force_delete import force_delete
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.membership.test_member_check_then_insert_4630 import (
+    membership_row_held_during_insert,
+)
 from verenigingen.tests.support.procurios_import_stubs import (
     _submit_import_doc_without_worker_2491,
 )
@@ -399,6 +403,33 @@ class TestMembershipImportFlow(EnhancedTestCase):
 
         # Skipped summary reflects exactly the one no_member skip.
         self.assertIn("no_member: 1", doc.skipped_summary)
+
+    def _expired_membership_4775(self, member):
+        old = frappe.get_doc(
+            {
+                "doctype": "Membership",
+                "member": member,
+                "membership_type": self.monthly_type.name,
+                "start_date": add_years(today(), -5),
+            }
+        )
+        old.flags.skip_dues_schedule_creation = True
+        old.insert().submit()
+        return old.name  # _run_import() commits it before the import starts
+
+    def test_a_row_held_for_a_second_does_not_stop_the_import(self):
+        """#4775: a lock error abandons the whole import, with the members before it done and the rest not."""
+        ids = ("947751", "947752", "947753")
+        members = [self.create_test_member(procurios_id=procurios_id).name for procurios_id in ids]
+        old = self._expired_membership_4775(members[1])
+        with membership_row_held_during_insert(self, old):
+            doc = self._run_import(
+                [f"{i},Test {i},Maandlid,1 Maand,2022-11-27,,,2.5,{i}" for i in ids],
+                {"Maandlid": self.monthly_type.name},
+            )
+        self.assertEqual(doc.memberships_created, 3, doc.error_log)
+        for member in members:
+            self.assertEqual(frappe.db.count("Membership", {"member": member, "status": "Active"}), 1)
 
     def test_already_active_membership_skips_and_logs(self):
         member = self.create_test_member(procurios_id="900005")
