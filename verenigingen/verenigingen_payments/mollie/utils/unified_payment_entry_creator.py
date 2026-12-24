@@ -392,27 +392,3 @@ def _discard_unposted_payment_entry(payment_entry_name: str, error_message: str)
             f"docstatus={docstatus} and still claims its reference. Redeliveries will report it as "
             f"already booked. Cancel or delete it by hand.",
         )
-
-
-def create_refund_payment_entry(
-    donation_doc,
-    mollie_payment_id: str,
-    refund_id: str,
-    refund_amount: float,
-    refund_date: Optional[str] = None,
-) -> Optional[Any]:
-    """
-    Create a refund Payment Entry using unified logic.
-
-    This is a convenience wrapper around create_unified_payment_entry
-    specifically for refunds.
-    """
-    return create_unified_payment_entry(
-        donation_doc=donation_doc,
-        mollie_payment_id=mollie_payment_id,
-        amount=refund_amount,
-        payment_type="Pay",
-        reference_suffix=f"_refund_{refund_id}",
-        refund_date=refund_date,
-        description=f"Refund {refund_id} of €{refund_amount:.2f}",
-    )

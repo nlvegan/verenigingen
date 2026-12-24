@@ -8,16 +8,11 @@ payment's row. Every test here stores a REAL submitted Payment Entry under one i
 the real lookup about a variant that differs only in case or trailing space.
 
 Probe shortcut, declared: none. Rows are inserted and submitted through the doctype.
-The refund-handler test stubs only ``_create_refund_entry`` (the booking sink) to observe
-whether the handler reached it.
 
 Run:
     PYTHONPATH=<worktree> bench --site test_site_13 run-tests --app verenigingen \\
         --module verenigingen.tests.payment.test_exact_mollie_id_lookups_4084
 """
-
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import frappe
 
@@ -26,7 +21,6 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
     COMPANY,
     _RefundFixtureMixin,
 )
-from verenigingen.verenigingen_payments.mollie.services.handlers.refund_handler import RefundHandler
 from verenigingen.verenigingen_payments.mollie.services.shared.payment_entry_factory import (
     PaymentEntryFactory,
 )
@@ -190,24 +184,3 @@ class TestPaymentEntryFactoryExactLookup(_ExactIdFixture):
         self.assertTrue(factory._payment_entry_exists(self.payment_id))  # control
         for variant in _variants(self.payment_id):
             self.assertFalse(factory._payment_entry_exists(variant), repr(variant))
-
-
-class TestRefundHandlerExactLookup(_ExactIdFixture):
-    def _process(self, refund_id):
-        handler = RefundHandler(mollie_client=SimpleNamespace())
-        refund = SimpleNamespace(id=refund_id, status="refunded")
-        sink = "verenigingen.verenigingen_payments.mollie.services.handlers.refund_handler.RefundHandler._create_refund_entry"
-        with patch(sink, return_value={"booked": refund_id}) as booked:
-            result = handler._process_single_refund("tr_unrelated", refund)
-        return result, booked
-
-    def test_a_refund_id_variant_is_not_skipped_as_already_processed(self):
-        self._book_pe(self.refund_id, "Pay")
-        result, booked = self._process(self.refund_id)  # control: the exact id IS skipped
-        self.assertIsNone(result)
-        booked.assert_not_called()
-
-        for variant in _variants(self.refund_id):
-            result, booked = self._process(variant)
-            self.assertEqual(result, {"booked": variant}, repr(variant))
-            booked.assert_called_once()

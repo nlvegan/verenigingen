@@ -54,6 +54,7 @@ from verenigingen.utils.security.api_security_framework import (
     critical_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 
 
@@ -212,6 +213,9 @@ def get_member_invoice_info(member_name: str) -> OperationResult[Dict[str, Any]]
     Returns:
         OperationResult[Dict[str, Any]]: Member invoice information
     """
+    # #965: the tier is not an ownership check. Runs before the existence check, so an unknown id and
+    # a foreign one are refused alike (and Administrator, who passes, still gets "not found").
+    require_record_permission("Member", member_name)
     try:
         if not frappe.db.exists("Member", member_name):
             return OperationResult.fail(

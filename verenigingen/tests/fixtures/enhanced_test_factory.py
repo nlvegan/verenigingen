@@ -2675,7 +2675,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # CURRENT-YEAR FISCAL YEAR: ensure the FY covering today() applies to ALL
         # companies, once per test session. erpnext's global test setup
         # (make_test_records("Company") in before_test_setup, which runs AFTER our
-        # before_tests hook) restricts the current FY to _Test Company, so any test
+        # before_tests hook) restricts the current FY to _Test Company (inherited claim, unverified), so any test
         # posting a dated document against another company (e.g. _Test Company 2)
         # fails with "Date <today> is not in any active Fiscal Year". That global
         # setup runs once, so one committed clear here (after it) sticks for the
@@ -4794,9 +4794,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Use the actual test company to avoid company mismatch errors
             test_company = self._get_test_company()
 
-            from verenigingen.e_boekhouden.utils.consolidated.date_utils import (
-                ensure_fiscal_year_exists,
-            )
+            from verenigingen.tests.setup import ensure_unrestricted_fiscal_year
 
             # Ensure an UNRESTRICTED Fiscal Year covers the current and next year so
             # dated documents for ANY company submit. Delegate to the single
@@ -4814,13 +4812,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             for year_offset in [0, 1]:
                 target = date(current_date.year + year_offset, 6, 15)
                 # Unguarded. The un-restriction and its commit run only after
-                # `ensure_fiscal_year_exists` returns, so a swallow here could
+                # `ensure_unrestricted_fiscal_year` returns, so a swallow here could
                 # leave a company-RESTRICTED FY behind -- worse than none, and
                 # the cause of the order-dependent "Posting Date ... not in any
                 # active Fiscal Year" cascade described above (#309).
-                fy_name = ensure_fiscal_year_exists(target, test_company)
-                if frappe.db.exists("Fiscal Year Company", {"parent": fy_name}):
-                    frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+                ensure_unrestricted_fiscal_year(target, test_company)
                 frappe.db.commit()
 
             # Don't set default fiscal year on company - ERPNext handles this automatically

@@ -6,7 +6,7 @@ other's work:
 
   * the payment-webhook sweep -- ``_process_pending_refunds`` -> Bank Transaction
     + **Journal Entry**, keyed ``{payment_id}_refund_{refund_id}``
-  * the refund webhook -- ``handle_refund_webhook`` -> ``create_refund_payment_entry``
+  * the refund webhook -- ``handle_refund_webhook`` -> a refund Payment Entry
     -> **Payment Entry**, keyed with the *same* string
 
 ``create_unified_payment_entry`` checks only ``Payment Entry`` for that key, so a
@@ -18,8 +18,9 @@ This is NOT gated by the ``payment_entry_exists`` precondition that blocks
 
 **``handle_refund_webhook`` no longer books anything itself** -- it parses and
 delegates to ``process_reversal_webhook``, so the artefact now follows the forward
-booking rather than the route. The direct calls to ``create_refund_payment_entry``
-below therefore no longer stand in for that endpoint; they exercise the guard
+booking rather than the route. The direct calls to ``book_refund_pe_4469`` (a thin driver for
+``create_unified_payment_entry``'s "Pay" branch; the old ``create_refund_payment_entry``
+wrapper and ``RefundHandler`` were deleted, #4469) below therefore no longer stand in for that endpoint; they exercise the guard
 *inside* ``create_unified_payment_entry``, which is still reachable from the older
 donation flow and is what stops the second booking at the last line of defence.
 
@@ -48,6 +49,7 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
     COMPANY,
     _RefundFixtureMixin,
 )
+from verenigingen.tests.support.mollie_refund_entry import book_refund_pe_4469
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
@@ -62,7 +64,6 @@ from verenigingen.verenigingen_payments.mollie.utils.reversal_idempotency import
     find_booked_payment,
 )
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
-    create_refund_payment_entry,
     create_unified_payment_entry,
 )
 from verenigingen.verenigingen_payments.services import (
@@ -187,7 +188,7 @@ class TestMollieReversalBooksOnce(_RefundFixtureMixin, EnhancedTestCase):
         self.assertEqual(len(pes), 0, "sweep route should not create a Payment Entry")
 
         # --- route 2: the Payment-Entry booker, the last line of defence
-        create_refund_payment_entry(
+        book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=self.refund_id,
@@ -221,7 +222,7 @@ class TestMollieReversalBooksOnce(_RefundFixtureMixin, EnhancedTestCase):
         jes, pes = self._artefacts_for(key)
         self.assertEqual((len(jes), len(pes)), (0, 0), "nothing should be booked yet")
 
-        pe = create_refund_payment_entry(
+        pe = book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=self.refund_id,
@@ -250,7 +251,7 @@ class TestMollieReversalBooksOnce(_RefundFixtureMixin, EnhancedTestCase):
         key = f"{self.payment_id}_refund_{self.refund_id}"
 
         # --- route 2 first: the refund webhook books a Payment Entry
-        pe = create_refund_payment_entry(
+        pe = book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=self.refund_id,
@@ -1028,10 +1029,10 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
         self.assertEqual(getdate(posted), getdate("2026-03-04"))
 
     def test_the_payment_entry_creator_converts_a_raw_utc_refund_date_2162(self):
-        """``create_refund_payment_entry`` called directly with Mollie's raw timestamp."""
+        """The "Pay" creator called directly with Mollie's raw timestamp."""
         refund_id = f"re_pe_{frappe.generate_hash(length=8)}"
         with system_timezone("Europe/Amsterdam"):
-            pe = create_refund_payment_entry(
+            pe = book_refund_pe_4469(
                 donation_doc=self.donation,
                 mollie_payment_id=self.payment_id,
                 refund_id=refund_id,
@@ -1041,55 +1042,11 @@ class TestReversalMirrorsTheForwardArtefact(_RefundFixtureMixin, EnhancedTestCas
         self.assertIsNotNone(pe, "refund Payment Entry not booked - fixture problem")
         self.assertEqual(getdate(pe.posting_date), getdate("2026-03-04"))
 
-    def _handle_refund(self, created_at, zone="Europe/Amsterdam"):
-        """Run RefundHandler._create_refund_entry on a Mollie-shaped refund (``created_at`` is a
-        STRING in the real SDK) and return (result, refund_id)."""
-        from types import SimpleNamespace
-
-        from verenigingen.verenigingen_payments.mollie.services.handlers.refund_handler import (
-            RefundHandler,
-        )
-
-        refund = SimpleNamespace(
-            id=f"re_h_{frappe.generate_hash(length=8)}",
-            amount={"value": "100.00", "currency": "EUR"},
-            created_at=created_at,
-        )
-        with system_timezone(zone):
-            return RefundHandler(mollie_client=object())._create_refund_entry(self.payment_id, refund), refund.id
-
-    def test_the_refund_handler_books_a_string_created_at_on_the_local_day_2162(self):
-        """19:00 UTC on 3 March is the 3rd in Amsterdam and the 4th in Kolkata (pin-sensitive).
-
-        The old ``refund.created_at.date()`` raised AttributeError on the SDK's string.
-        """
-        result, refund_id = self._handle_refund("2026-03-03T19:00:00+00:00")
-        self.assertEqual(result.get("status"), "processed", result)
-        key = f"{self.payment_id}_refund_{refund_id}"
-        posted = frappe.db.get_value("Payment Entry", {"reference_no": key, "docstatus": 1}, "posting_date")
-        self.assertEqual(getdate(posted), getdate("2026-03-03"))
-
-    def test_the_refund_handler_survives_an_unreadable_created_at_2162(self):
-        """Garbage must not crash the handler; the refund books on today IN THE SITE'S ZONE.
-
-        "Today" is read under the same zone the handler ran in: a bare getdate() out here uses the test
-        site's own zone, which is a different calendar day for part of every day (Kolkata vs Amsterdam:
-        18:30-23:00 UTC; red in the merge queue at 22:27 UTC on 2026-11-07).
-        """
-        zone = "Europe/Amsterdam"
-        result, refund_id = self._handle_refund("garbage", zone=zone)
-        self.assertEqual(result.get("status"), "processed", result)
-        key = f"{self.payment_id}_refund_{refund_id}"
-        posted = frappe.db.get_value("Payment Entry", {"reference_no": key, "docstatus": 1}, "posting_date")
-        with system_timezone(zone):
-            today_in_zone = getdate()
-        self.assertEqual(getdate(posted), today_in_zone)
-
     def test_a_pin_sensitive_utc_refund_books_on_the_local_day_2162(self):
         """19:00 UTC on 3 March: the 3rd in Amsterdam, the 4th in Kolkata, so a dropped pin goes red."""
         refund_id = f"re_pin_{frappe.generate_hash(length=8)}"
         with system_timezone("Europe/Amsterdam"):
-            pe = create_refund_payment_entry(
+            pe = book_refund_pe_4469(
                 donation_doc=self.donation,
                 mollie_payment_id=self.payment_id,
                 refund_id=refund_id,

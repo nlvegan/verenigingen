@@ -45,9 +45,29 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
+
+
+def require_donation_report_access(chapter: Optional[str] = None) -> None:
+    """Refuse unless the caller may read donations (#965).
+
+    The security tier is not a grant on Donation, which is staff/admin only (#1567). Two ways in:
+    whoever ``has_donation_permission`` admits (``Roles.ADMIN_ROLES``, or a DocPerm holder such as the
+    webhook user), and, for the one chapter-scoped report only, a board seat ON THAT chapter (ruling
+    2026-12-22: a board sees donations earmarked for its OWN chapter). A chapter the caller has no seat
+    on and one that does not exist are refused alike. Lives in the service methods, so the Donation
+    controller's whitelisted twins of these reports are covered by the same check.
+    """
+    from verenigingen.permissions import can_view_chapter_roster
+
+    if set(frappe.get_roles()) & Roles.ADMIN_ROLES or frappe.has_permission("Donation", "read"):
+        return
+    if chapter and can_view_chapter_roster(chapter):
+        return
+    frappe.throw(_("You do not have permission to read donations"), frappe.PermissionError)
 
 
 class DonationReportingService(StatelessService):
@@ -74,6 +94,7 @@ class DonationReportingService(StatelessService):
         Returns:
             List of donation report data dictionaries
         """
+        require_donation_report_access()
         # Query donations that have ANBI agreement numbers (indicating ANBI eligibility)
         donations = frappe.get_all(
             "Donation",
@@ -120,6 +141,7 @@ class DonationReportingService(StatelessService):
         Returns:
             Dictionary with donations list and summary totals
         """
+        require_donation_report_access(chapter)
         if not DocumentExistenceValidator.check_document_exists("Chapter", chapter):
             frappe.throw(_("Chapter {0} does not exist").format(chapter))
 
@@ -170,6 +192,7 @@ class DonationReportingService(StatelessService):
         Returns:
             Dictionary with donations list and summary totals
         """
+        require_donation_report_access()
         filters = {
             "campaign": campaign,
             "donation_purpose_type": "Campaign",
@@ -216,6 +239,7 @@ class DonationReportingService(StatelessService):
         Returns:
             Dictionary with summary data by purpose type
         """
+        require_donation_report_access()
         filters = {"docstatus": ["<", 2]}
 
         if from_date and to_date:
@@ -284,6 +308,7 @@ class DonationReportingService(StatelessService):
         Returns:
             Dictionary with accounting summary and GL entries
         """
+        require_donation_report_access()
         filters = {"paid": 1, "docstatus": ["<", 2]}
 
         if from_date and to_date:
@@ -355,6 +380,7 @@ class DonationReportingService(StatelessService):
         Returns:
             Dictionary with detailed donation allocation report
         """
+        require_donation_report_access()
         # NOTE: this method used to build an ORM ``filters`` dict here and then
         # never use it — the query below is raw SQL. Mutation testing for #350
         # found it: both mutants of its docstatus predicate survived, because
@@ -470,7 +496,7 @@ def validate_report_dates(*dates) -> None:
 def _report_operation_result(
     operation: str, params: Dict[str, Any], call, ok_message, failure_message: str
 ) -> OperationResult:
-    """Run one service report and wrap it in an OperationResult (never raises)."""
+    """Run one service report and wrap it in an OperationResult (never raises, except to refuse: a PermissionError propagates)."""
     context = {"operation": operation, "params": params}
     try:
         validate_report_dates(params.get("from_date"), params.get("to_date"))
@@ -485,6 +511,9 @@ def _report_operation_result(
     try:
         data = call(service)
         return OperationResult.ok(data, message=ok_message(data))
+    except frappe.PermissionError:
+        # The service methods hold the donation gate: a refusal is a refusal (403), not a failed result.
+        raise
     except Exception as e:
         service.logger.error(f"Error in donation report {operation}: {str(e)}")
         return OperationResult.fail(failure_message, errors=[str(e)], context=context)

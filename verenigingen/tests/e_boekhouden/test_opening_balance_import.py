@@ -38,6 +38,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _import_opening_balances_from_data,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.setup import unrestrict_current_fiscal_years
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
@@ -77,15 +78,7 @@ class _OpeningBalanceBase(EnhancedTestCase):
         # excludes our company. Other test sessions restrict the current-year FYs
         # to their own companies, locking ours out. Clear those restrictions on
         # every FY covering today() so submitted Opening-Entry JEs validate.
-        for fy in frappe.db.sql(
-            """SELECT name FROM `tabFiscal Year`
-               WHERE %s BETWEEN year_start_date AND year_end_date
-               AND disabled = 0""",
-            (today(),),
-            pluck=True,
-        ):
-            if frappe.db.exists("Fiscal Year Company", {"parent": fy}):
-                frappe.db.delete("Fiscal Year Company", {"parent": fy})
+        unrestrict_current_fiscal_years()
         frappe.db.commit()
 
     @classmethod
