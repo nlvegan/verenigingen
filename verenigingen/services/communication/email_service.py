@@ -11,6 +11,7 @@ import sys
 import time
 import warnings
 from collections import OrderedDict
+from email.utils import getaddresses
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import frappe
@@ -24,10 +25,11 @@ from frappe.utils import (
     extract_email_id,
     get_datetime,
     get_formatted_email,
+    split_emails,
+    validate_email_address,
 )
 
 from verenigingen.services.infrastructure.base_service import StatelessService
-from verenigingen.utils.email_addresses import is_email_address, split_email_addresses
 from verenigingen.utils.email_utils import get_association_name
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
@@ -816,9 +818,15 @@ class EmailService(StatelessService):
         for entry in [addresses] if isinstance(addresses, str) else addresses or []:
             parts = [entry]
             if isinstance(entry, str) and re.search(r"[,\r\n]", entry):
-                parts = split_email_addresses(entry) or [entry]
+                lines = re.split(r"[\r\n]+", entry)  # split_emails takes a newline for a space
+                parts = [part for line in lines for part in split_emails(line)] or [entry]
             for address in parts:
-                if not address or address in frappe.STANDARD_USERS or is_email_address(address):
+                if (
+                    not address
+                    or address in frappe.STANDARD_USERS
+                    # The validator skips an invalid part, so the entry must hold nothing but the one address.
+                    or (validate_email_address(address) and len(getaddresses([address])) == 1)
+                ):
                     usable.append(address)
                 elif address not in invalid:
                     invalid.append(address)

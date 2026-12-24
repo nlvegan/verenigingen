@@ -7,12 +7,11 @@ Settings or site configuration.
 """
 
 import re
-from email.utils import getaddresses
 from typing import Dict, List
 
 import frappe
 from frappe import _
-from frappe.utils import cstr, escape_html, split_emails, validate_email_address
+from frappe.utils import EMAIL_MATCH_PATTERN, cstr, escape_html
 
 # Test Email Addresses (safe for testing environments)
 TEST_EMAILS = {
@@ -54,42 +53,36 @@ SECURITY_TEST_EMAILS = {
 
 
 def split_email_addresses(value: str) -> List[str]:
-    """The addresses in a text field: separated by commas or new lines, empty parts left out.
+    """The entries of a settings field with addresses, separated by commas or new lines.
 
-    A comma between quotes belongs to a name, so a quote that is never closed can make a line one entry.
+    No rule for quotes: a stray one would turn the whole list into one invalid entry.
     """
-    lines = re.split(r"[\r\n]+", cstr(value))  # split_emails takes a newline for a space
-    return [address for line in lines for address in split_emails(line)]
-
-
-def is_email_address(address: str) -> bool:
-    """One valid address and nothing else, as EmailService judges it before a mail is sent."""
-    # Frappe's validator skips an invalid part, so there must be one part only.
-    return bool(validate_email_address(address)) and len(getaddresses([address])) == 1
+    return [entry.strip() for entry in re.split(r"[,\r\n]", cstr(value)) if entry.strip()]
 
 
 def check_email_addresses(doc, fieldname: str, where: str = "", allowed=()) -> None:
     """Refuse a new or changed ``fieldname`` of ``doc`` that holds an invalid address (#4805).
 
     A value that was already stored only gives a warning, or the record could not be saved for any other
-    reason. So does an install or migrate, which must not stop on it.
+    reason. An install or migrate must not stop on it either.
 
     ``allowed``: entries this field may hold although they are no address.
-    ``Name <a@b.nl>`` is refused too: Frappe takes ``<a@b.nl>`` for HTML and removes it on save.
+    The whole entry must match: Frappe's own check accepts ``mailto:a@b.nl`` and ``a@b.nl.``, and it accepts
+    ``Name <a@b.nl>``, from which it then removes ``<a@b.nl>`` as HTML on save.
     """
     entries = [entry for entry in split_email_addresses(doc.get(fieldname)) if entry not in allowed]
-    invalid = [entry for entry in entries if "<" in entry or not is_email_address(entry)]
+    invalid = [entry for entry in entries if not EMAIL_MATCH_PATTERN.fullmatch(entry)]
     if not invalid:
         return
     field = _(doc.meta.get_label(fieldname)) + where
     message = _("Invalid email address in {0}: {1}").format(
-        frappe.bold(escape_html(field)), escape_html("; ".join(invalid))
+        frappe.bold(escape_html(field)), escape_html(", ".join(invalid))
     )
     unattended = frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_patch
     if doc.has_value_changed(fieldname) and not unattended:
         hint = _("Write only the address, without a name, and put a comma between addresses.")
         frappe.throw(f"{message}<br>{hint}")
-    hint = _("Mail to it will not arrive. Please correct it.")
+    hint = _("Mail to it may not arrive. Please correct it.")
     frappe.msgprint(f"{message}<br>{hint}", indicator="orange")
 
 

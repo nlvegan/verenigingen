@@ -49,8 +49,6 @@ class _SettingsAddresses4805(VereningingenTestCase):
         own_notification_keys(self, KEY)
         for field, value in (("creation_user", "Administrator"), ("parental_consent_below_age", 16)):
             frappe.db.set_single_value(SETTINGS, field, value)
-        if not frappe.db.get_single_value(SETTINGS, "company"):
-            frappe.db.set_single_value(SETTINGS, "company", frappe.get_all("Company", pluck="name", limit=1)[0])
 
     def _row_4805(self, config):
         return next(row for row in config.notification_types if row.notification_key == KEY)
@@ -104,6 +102,7 @@ class TestSettingsRefuseInvalidAddress4805(_SettingsAddresses4805):
             f"{GOOD}, {OTHER}",
             f"{GOOD}\n{OTHER}",
             f"{GOOD}\r\n{OTHER}\r\n",
+            "jan+bestuur@sub.settings-4805.test, o'neil_x@xn--bcher-kva.test",
             f" {GOOD.upper()} ,, {GOOD},\n\n, {GOOD},",
         ):
             with self.subTest(typed=typed):
@@ -119,21 +118,37 @@ class TestSettingsRefuseInvalidAddress4805(_SettingsAddresses4805):
 
     def test_what_the_sender_or_the_save_would_lose_is_refused(self):
         """Frappe removes ``<...>`` from these fields on save: ``Name <a@b>`` was stored as ``Name``."""
-        for part in (
+        for typed, part in (
+            (f'{GOOD}, "{OTHER}', f'"{OTHER}'),
+            (f'"Jansen, P." <{GOOD}>', f'"Jansen, P." <{GOOD}>'),
+            *((part, part) for part in self._bad_parts_4805()),
+        ):
+            with self.subTest(typed=typed):
+                doc = frappe.get_single(CONFIG)
+                doc.system_alert_emails = f"{OTHER}\n{typed}"
+                with self.assertRaises(frappe.ValidationError) as refused:
+                    doc.save()
+                self.assertIn(f": {frappe.utils.escape_html(part)}<br>", str(refused.exception))
+
+    def _bad_parts_4805(self):
+        return (
             f"{GOOD}; {OTHER}",
             f"{GOOD} {OTHER}",
             f"Board <{GOOD}>",
             f"<{GOOD}>",
-            f'{GOOD}, "{OTHER}',
+            f"{GOOD}.",
+            f"mailto:{GOOD}",
+            f"{GOOD}\\",
+            f"{GOOD} (Jan)",
             "Administrator",
             "board@settings-4805",
-        ):
-            with self.subTest(part=part):
-                doc = frappe.get_single(CONFIG)
-                doc.system_alert_emails = f"{OTHER}\n{part}"
-                with self.assertRaises(frappe.ValidationError) as refused:
-                    doc.save()
-                self.assertIn(frappe.utils.escape_html(part), str(refused.exception))
+        )
+
+    def test_every_invalid_address_is_named(self):
+        doc = frappe.get_single(CONFIG)
+        doc.system_alert_emails = f"{TYPO}-1, {GOOD}, {TYPO}-2"
+        with self.assertRaisesRegex(frappe.ValidationError, f": {TYPO}-1, {TYPO}-2<br>"):
+            doc.save()
 
     def test_install_and_migrate_warn_instead_of_stopping(self):
         for flag in ("in_install", "in_migrate", "in_patch"):
@@ -155,6 +170,15 @@ class TestFixedRecipientsRefuseInvalidAddress4805(_SettingsAddresses4805):
             doc.save()
         for text in (TYPO, "Fixed Recipients", row.label):
             self.assertIn(text, str(refused.exception))
+
+    def test_html_in_the_name_of_a_notification_is_escaped(self):
+        doc = frappe.get_single(CONFIG)
+        row = self._row_4805(doc)
+        row.label, row.fixed_recipients = "<img src=x>4805", TYPO
+        with self.assertRaises(frappe.ValidationError) as refused:
+            doc.save()
+        self.assertIn("&lt;img src=x&gt;4805", str(refused.exception))
+        self.assertNotIn("<img", str(refused.exception))
 
     def test_a_typo_in_a_new_row_is_refused(self):
         doc = frappe.get_single(CONFIG)
@@ -195,7 +219,12 @@ class TestFixedRecipientsRefuseInvalidAddress4805(_SettingsAddresses4805):
 
 class TestEveryReaderTakesOneAddressPerLine4805(_SettingsAddresses4805):
     def test_readers(self):
-        typed, expected = f"{GOOD}\n {OTHER} \r\n\n", [GOOD, OTHER]
+        self._check_readers_4805(f"{GOOD}\n {OTHER} \r\n\n", [GOOD, OTHER])
+
+    def test_a_stored_stray_quote_does_not_lose_the_others(self):
+        self._check_readers_4805(f'{GOOD}, {OTHER}, "c', [GOOD, OTHER, '"c'])
+
+    def _check_readers_4805(self, typed, expected):
         for doctype, field, _label, _other in FIELDS:
             frappe.db.set_single_value(doctype, field, typed)
         self._store_row_4805(recipient_policy="Fixed", fixed_recipients=typed)
@@ -214,7 +243,9 @@ class TestEveryReaderTakesOneAddressPerLine4805(_SettingsAddresses4805):
         }
         for name, read in readers.items():
             with self.subTest(reader=name):
-                self.assertEqual(read(), expected)
+                recipients = read()
+                self.assertEqual(recipients, expected)
+                self.assertEqual(EmailService._split_invalid_addresses(recipients)[0], [GOOD, OTHER])
 
     def test_summary_of_manually_created_dues_schedules(self):
         """Reads the settings itself when nobody else is configured."""
@@ -235,7 +266,3 @@ class TestEveryReaderTakesOneAddressPerLine4805(_SettingsAddresses4805):
                 (call,) = templated.call_args_list + simple.call_args_list
                 self.assertEqual(call.kwargs["recipients"], [GOOD, OTHER])
                 frappe.db.set_single_value(doctype, field, "")
-
-    def test_a_comma_between_quotes_belongs_to_the_name(self):
-        parse = get_email_configuration_service()._parse_email_list
-        self.assertEqual(parse(f'"Jansen, P." <{GOOD}>, {OTHER}'), [f'"Jansen, P." <{GOOD}>', OTHER])
