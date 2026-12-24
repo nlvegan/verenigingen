@@ -182,12 +182,18 @@ class TestLinkPaymentEntries(EnhancedTestCase):
         proc.settlements_client = _FakeSettlementsClient(payments)
         return proc
 
+    def _booking_4822(self, settlement_id):
+        """The step refuses to go on when the Bank Transaction is gone (#4822)."""
+        booking = {"doctype": "Bank Transaction", "date": frappe.utils.today(), "deposit": 25.0, "currency": "EUR"}
+        return frappe.get_doc({**booking, "reference_number": settlement_id}).insert().name
+
     def test_no_matching_payment_entries_links_zero(self):
         token = frappe.generate_hash()[:10]
         payments = [{"id": f"tr_nomatch_{token}"}]
         proc = self._processor(payments)
-        linked = proc._link_payment_entries("ACC-BT-FAKE", f"stl_{token}", {})
-        self.assertEqual(linked, 0)
+        settlement_id = f"stl_{token}"
+        linked = proc._link_payment_entries(self._booking_4822(settlement_id), settlement_id, {})
+        self.assertEqual(linked, {"linked_payment_entries": 0, "unlinked_payments": 0, "link_errors": []})
 
     def test_matching_pe_gets_remark_and_is_idempotent(self):
         token = frappe.generate_hash()[:10]
@@ -197,12 +203,12 @@ class TestLinkPaymentEntries(EnhancedTestCase):
             self.skipTest("Could not build a submitted Payment Entry on this site")
 
         settlement_id = f"stl_{token}"
-        bt_name = f"ACC-BT-{token}"
+        bt_name = self._booking_4822(settlement_id)
         payments = [{"id": payment_id}]
         proc = self._processor(payments)
 
         linked = proc._link_payment_entries(bt_name, settlement_id, {})
-        self.assertEqual(linked, 1)
+        self.assertEqual(linked, {"linked_payment_entries": 1, "unlinked_payments": 0, "link_errors": []})
 
         remark = frappe.db.get_value("Payment Entry", pe_name, "remarks") or ""
         self.assertIn(settlement_id, remark)
@@ -210,4 +216,4 @@ class TestLinkPaymentEntries(EnhancedTestCase):
 
         # Second run must be idempotent: note already present -> 0 newly linked
         linked_again = proc._link_payment_entries(bt_name, settlement_id, {})
-        self.assertEqual(linked_again, 0)
+        self.assertEqual(linked_again["linked_payment_entries"], 0)

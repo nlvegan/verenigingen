@@ -42,7 +42,9 @@ def process_settlement_deposit(
             "settlement_id": str,
             "settlement_reference": str (bank reference),
             "amount": float,
-            "linked_payment_entries": int (count of linked PEs),
+            "linked_payment_entries": int (Payment Entries that got the settlement note in this call),
+            "unlinked_payments": int (payments whose note could not be added; call again to retry),
+            "link_errors": List[str] (why),
             "reconciliation_details": dict with counts,
             "message": str (if already processed or error),
             "error": str (if error occurred)
@@ -105,8 +107,12 @@ def batch_process_recent_settlements(days: int = 7) -> Dict:
             "processed": int,
             "already_processed": int,
             "errors": int,
+            "unlinked_payments": int (payments whose note could not be added, over all settlements),
             "results": List[Dict] with individual settlement results
         }
+
+    Raises:
+        A lock error or job timeout. The settlements before it stay booked; run again for the rest.
 
     Example:
         # Process settlements from last 7 days

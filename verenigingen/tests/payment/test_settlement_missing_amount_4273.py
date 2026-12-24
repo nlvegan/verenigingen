@@ -43,7 +43,7 @@ class TestSettlementMissingAmountIsRefused4273(EnhancedTestCase):
         )
         proc._validate_configuration = lambda: {"status": "valid", "bank_account": "M", "company": "C"}
         proc._check_existing_bank_transaction = lambda sid: {"exists": False, "name": None}
-        proc._link_payment_entries = lambda *a, **k: 0
+        proc._link_payment_entries = lambda *a, **k: {"linked_payment_entries": 0}
         return proc
 
     def _error_rows_4273(self, settlement_id):
