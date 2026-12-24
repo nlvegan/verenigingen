@@ -38,7 +38,7 @@ class MembershipGoal(Document):
         """Calculate current value, achievement percentage and status.
 
         A final status stays until a scoring field changes. A closed churn or retention goal keeps its
-        figures too; an Achieved growth goal still shows fresh ones.
+        figures too; a growth goal still shows fresh ones.
         """
         final = self._stored_final_version()
         if final and self.goal_type in FINAL_ONLY_AFTER_END_DATE:
@@ -335,11 +335,11 @@ class MembershipGoal(Document):
             self.status = "Active"
 
     def has_final_status(self) -> bool:
-        """Whether the status is final: a growth goal once Achieved, a churn or retention goal once closed
-        after its end date (recalculating those later would keep changing them: they count today's members).
+        """Whether the status is final: any goal once closed after its end date, a growth goal also once
+        Achieved (recalculating later would keep changing the result: it counts today's members).
         """
-        if self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
-            return self.status == "Achieved"
+        if self.status == "Achieved" and self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
+            return True
         return (
             self.status in ("Achieved", "Missed")
             and bool(self.last_updated)

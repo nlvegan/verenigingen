@@ -758,6 +758,9 @@ class TestGoalScoring4734(EnhancedTestCase):
                 self.assertEqual(self._edit_4734(goal, drifted, description="new text"), closed)
                 # Status and figures are computed: sending them does not change a closed goal either.
                 self.assertEqual(self._edit_4734(goal, drifted, status="Active", current_value=1), closed)
+                measured = frappe.db.get_value("Membership Goal", goal.name, "last_updated")
+                self._edit_4734(goal, drifted, last_updated=add_days(now(), 5))
+                self.assertEqual(frappe.db.get_value("Membership Goal", goal.name, "last_updated"), measured)
 
     def test_changing_a_scoring_field_of_a_closed_rate_goal_rescores_it(self):
         chapter = self.factory.create_chapter(chapter_name=f"MG4734-{self.uid}").name
@@ -797,10 +800,11 @@ class TestGoalScoring4734(EnhancedTestCase):
                     reopened = self._edit_4734(goal, 20, target_value=100)
                     self.assertEqual(reopened[0], "In Progress" if end > 0 else "Missed")
 
-    def test_only_an_achieved_growth_goal_is_final(self):
+    def test_a_growth_goal_is_final_once_achieved_or_ended(self):
         missed = self._inserted_4734("New Member Acquisition", 10, 90, end=-1)
         self.assertEqual(missed.status, "Missed")
-        self.assertEqual(self._edit_4734(missed, 95, description="new text")[0], "Achieved")
+        self.assertEqual(self._edit_4734(missed, 95, description="new text")[0], "Missed")
+        self.assertEqual(self._edit_4734(missed, 95, target_value=80)[0], "Achieved")
 
         running = self._inserted_4734("New Member Acquisition", 10, 90, end=3)
         self.assertEqual(self._edit_4734(running, 10, status="Achieved")[0], "In Progress")
