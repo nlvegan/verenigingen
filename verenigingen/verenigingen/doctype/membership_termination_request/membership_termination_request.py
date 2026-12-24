@@ -671,8 +671,9 @@ def initiate_disciplinary_termination(
             frappe.throw(_("Termination type {0} is not a disciplinary type").format(termination_type))
 
         # Check if member exists and is active. FOR UPDATE serialises this check-then-insert per member
-        # (#4630). Lock order: Member, naming counter, request rows. TerminationExecutionService.execute
-        # and the MijnRood sync also take the Member before any request row.
+        # (#4630). Lock order: Member, naming counter, request rows, also in
+        # TerminationExecutionService.execute and the MijnRood sync. Not on the request form: Frappe's
+        # run_doc_method locks the request row before our code runs, hence `wait=False` below.
         member_doc = frappe.get_doc("Member", member, for_update=True)
         if member_doc.membership_status in ["Quit", "Suspended"]:
             frappe.throw(_("Member is already terminated or suspended"))
@@ -708,6 +709,10 @@ def initiate_disciplinary_termination(
         # A locking read: under REPEATABLE READ a plain one misses what another session committed while
         # this one waited for the Member lock (#4630). `member` is indexed; without that index this would
         # lock the whole table.
+        # `wait=False`: a form button (Approve, Execute) holds the request row while it waits for the Member
+        # or the naming counter, which this transaction holds. Waiting here would deadlock, with the button
+        # as the victim. Instead this raises QueryTimeoutError at once: the user is asked to try again. Not
+        # `skip_locked`: that would miss the very request that is being approved.
         existing_request = frappe.db.get_value(
             "Membership Termination Request",
             {
@@ -718,6 +723,7 @@ def initiate_disciplinary_termination(
             "name",
             order_by=None,
             for_update=True,
+            wait=False,
         )
 
         if existing_request:

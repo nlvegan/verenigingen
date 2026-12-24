@@ -15,7 +15,7 @@ const SRC = fs.readFileSync(
 );
 
 function submitDisciplinaryDialog() {
-	const state = { enabled: true, label: null, hidden: false, call: null };
+	const state = { enabled: true, label: null, hidden: false, call: null, route: null };
 	class Dialog {
 		constructor(opts) {
 			this.opts = opts;
@@ -47,7 +47,9 @@ function submitDisciplinaryDialog() {
 				state.call = opts;
 			},
 			msgprint: () => {},
-			set_route: () => {}
+			set_route: (...route) => {
+				state.route = route;
+			}
 		},
 		__: (t) => t,
 		$: () => ({ on: () => {} }),
@@ -82,11 +84,12 @@ describe('Disciplinary termination dialog after the server call (#4630)', () => 
 		expect(state.hidden).toBe(false);
 	});
 
-	test('a created request closes the dialog', () => {
+	test('a created request closes the dialog and opens the request', () => {
 		const state = submitDisciplinaryDialog();
+		expect(state.hidden).toBe(false);
 		const response = { message: { success: true, request_id: 'TERM-REQ-1' } };
 		state.call.callback(response);
-		state.call.always(response);
 		expect(state.hidden).toBe(true);
+		expect(state.route).toEqual(['Form', 'Membership Termination Request', 'TERM-REQ-1']);
 	});
 });
