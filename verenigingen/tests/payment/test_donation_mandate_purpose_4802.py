@@ -24,10 +24,12 @@ from verenigingen.services.payment.sepa_mandate_consent import hash_consent_text
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.portal_self_service_mixin import PortalSelfServiceTestMixin
 from verenigingen.utils.validation.iban_validator import generate_test_iban, normalize_iban
+from verenigingen.verenigingen.doctype.member.mixins.sepa_mixin import check_sepa_mandate_discrepancies
 from verenigingen.verenigingen_payments.hooks import PaymentHook
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
 
-DUES_IBAN = generate_test_iban("TEST", "0000000001")
+DUES_IBAN = generate_test_iban("RABO", "0123456789")
+OLD_DUES_IBAN = generate_test_iban("INGB", "0987654321")
 GIFT_IBAN = generate_test_iban("TEST", "0000000002")
 NEW_IBAN = generate_test_iban("TEST", "0000000003")
 MARKS = ["used_for_memberships", "used_for_donations", "used_for_other"]
@@ -159,11 +161,18 @@ class TestDonationMandatePurpose4802(PortalSelfServiceTestMixin, EnhancedTestCas
         self.assertEqual(self._collected_under("used_for_donations"), donation.name)
 
     def test_replacing_a_mandate_that_is_for_both_keeps_both(self):
-        """Staff can tick both purposes on one mandate; its replacement must not end the dues (#584)."""
+        """A replacement must not end the dues silently (#584), so it keeps both marks.
+
+        Most of these mandates were not chosen by anyone: before #4802 the donation form stored one for a
+        member without a membership mandate. Staff can also tick both purposes. The dues move to the IBAN of
+        the donation; that is the existing behaviour, pinned here and not judged.
+        """
         self._linked_donor_4802()
         both = self._mandate_4802(memberships=1, donations=1)
         new = self._donate_4802(self.user.name, self.user.name)
         self.assertEqual((new.used_for_memberships, new.used_for_donations), (1, 1))
+        self.assertEqual(normalize_iban(new.iban), NEW_IBAN)
+        self.assertEqual(self._collected_under("used_for_memberships"), new.name)
         self.assertEqual(self._status_4802(both.name), "Cancelled")
 
     def test_a_second_donation_mandate_is_refused_naming_donations(self):
@@ -174,4 +183,66 @@ class TestDonationMandatePurpose4802(PortalSelfServiceTestMixin, EnhancedTestCas
         self.assertIn(
             f"already has an active SEPA mandate for donations: {existing.mandate_id} (IBAN {existing.iban})",
             str(refused.exception),
+        )
+
+    # ---- the daily discrepancy job compares mandates with Member.iban ----
+
+    def _pays_dues_by_sepa_4802(self, iban, account_name=None):
+        member = frappe.get_doc("Member", self.member.name)
+        member.payment_method = "SEPA Direct Debit"
+        member.iban = iban
+        member.bank_account_name = account_name or self.holder
+        member.save()
+
+    def _run_daily_job_4802(self):
+        """The scheduled function itself; returns what it reported about this member, per list."""
+        results = check_sepa_mandate_discrepancies()
+        self.assertNotIn("error", results)
+        return {
+            key: [row for row in rows if row.get("member") == self.member.name]
+            for key, rows in results.items()
+            if isinstance(rows, list)
+        }
+
+    def test_the_daily_job_leaves_a_donation_from_another_account_alone(self):
+        self._linked_donor_4802()
+        self._pays_dues_by_sepa_4802(DUES_IBAN)
+        membership = self._mandate_4802(memberships=1, donations=0, iban=DUES_IBAN)
+        donation = self._donate_4802(self.user.name, self.user.name)
+        reported = self._run_daily_job_4802()
+        self.assertEqual(self._status_4802(donation.name), "Active")
+        self.assertEqual(self._status_4802(membership.name), "Active")
+        self.assertEqual({key: rows for key, rows in reported.items() if rows}, {})
+
+    def test_the_daily_job_still_cancels_a_membership_mandate_on_an_old_iban(self):
+        self._pays_dues_by_sepa_4802(DUES_IBAN)
+        membership = self._mandate_4802(memberships=1, donations=0, iban=OLD_DUES_IBAN)
+        donation = self._mandate_4802(memberships=0, donations=1)
+        reported = self._run_daily_job_4802()
+        self.assertEqual(self._status_4802(membership.name), "Cancelled")
+        self.assertEqual(self._status_4802(donation.name), "Active")
+        self.assertEqual([row["mandate_id"] for row in reported["auto_fixed"]], [membership.mandate_id])
+
+    def test_the_daily_job_still_cancels_a_mandate_for_both_on_an_old_iban(self):
+        self._pays_dues_by_sepa_4802(DUES_IBAN)
+        both = self._mandate_4802(memberships=1, donations=1, iban=OLD_DUES_IBAN)
+        self._run_daily_job_4802()
+        self.assertEqual(self._status_4802(both.name), "Cancelled")
+
+    def test_the_daily_job_still_reports_a_missing_membership_mandate(self):
+        self._pays_dues_by_sepa_4802(DUES_IBAN)
+        donation = self._mandate_4802(memberships=0, donations=1)
+        reported = self._run_daily_job_4802()
+        self.assertEqual(len(reported["missing_mandates"]), 1)
+        self.assertEqual(self._status_4802(donation.name), "Active")
+
+    def test_the_daily_job_still_checks_the_account_holder_of_a_donation_mandate(self):
+        """A difference in punctuation only is corrected, as before; only the IBAN part is skipped."""
+        self.holder = "OBrien"
+        self._pays_dues_by_sepa_4802(DUES_IBAN, account_name="O'Brien")
+        donation = self._mandate_4802(memberships=0, donations=1)
+        self._run_daily_job_4802()
+        self.assertEqual(
+            frappe.db.get_value("SEPA Mandate", donation.name, ["status", "account_holder_name"]),
+            ("Active", "O'Brien"),
         )
