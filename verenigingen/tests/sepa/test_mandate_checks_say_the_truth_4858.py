@@ -368,9 +368,9 @@ class TestWhoNeedsAMandate4858(_MandateChecks4858):
     def _submitted_invoice_row(self, member, schedule, outstanding, docstatus=1):
         """Only the fields the check reads."""
         invoice = frappe.new_doc("Sales Invoice")
+        invoice.name = f"TEST-4858-{frappe.generate_hash(length=8)}"
         invoice.update(
             {
-                "name": f"TEST-4858-{frappe.generate_hash(length=8)}",
                 "member": member.name,
                 "membership_dues_schedule_display": schedule,
                 "docstatus": docstatus,
