@@ -72,6 +72,7 @@ def sweep_recurring_donation_charges() -> Dict[str, Any]:
         "subscriptions_checked": 0,
         "charges_booked": 0,
         "charges_already_booked": 0,
+        "charges_completed": 0,
         "charges_booking_cancelled": 0,
         "charges_too_recent": 0,
         "cancelled_payment_ids": [],
@@ -157,9 +158,14 @@ def _sweep_one_payment(payment: Any, donation_processor: DonationProcessor, summ
     # idempotency, so a booked charge is never sent through again. A draft
     # stranded before its submit is finished by the resolve call itself (#2535);
     # one that still cannot submit stays a draft and writes an Error Log row.
-    if resolve_journal_entry_by_reference(payment_id, mollie_amount_or_none(payment)):
+    in_ledger = bool(resolve_journal_entry_by_reference(payment_id, mollie_amount_or_none(payment)))
+    if in_ledger and _donation_has_payment_row(payment_id):
         summary["charges_already_booked"] += 1
         return
+
+    # In the ledger without a payment row: the entry is committed before the
+    # steps on the Donation run, and one of them failed (#4699). The pipeline
+    # reuses the entry and the bank line, so it is sent through to finish.
 
     # Only cancelled Journal Entries exist. Donation.journal_entry (written
     # solely by DonationJournalEntryCreator._update_donation_journal_entry, and
@@ -168,8 +174,10 @@ def _sweep_one_payment(payment: Any, donation_processor: DonationProcessor, summ
     # the creator discarded after a failed submit never set it. No ruling covers
     # a staff-cancelled donation booking, so that one is left for staff rather
     # than re-booked (cf. #2406 for forward Payment Entries).
-    if frappe.db.exists("Journal Entry", {"cheque_no": payment_id}) and frappe.db.get_value(
-        "Donation", {"payment_id": payment_id}, "journal_entry"
+    if (
+        not in_ledger
+        and frappe.db.exists("Journal Entry", {"cheque_no": payment_id})
+        and frappe.db.get_value("Donation", {"payment_id": payment_id}, "journal_entry")
     ):
         summary["charges_booking_cancelled"] += 1
         summary["cancelled_payment_ids"].append(payment_id)
@@ -187,7 +195,7 @@ def _sweep_one_payment(payment: Any, donation_processor: DonationProcessor, summ
         return
 
     if result.get("status") == "success":
-        summary["charges_booked"] += 1
+        summary["charges_completed" if in_ledger else "charges_booked"] += 1
     else:
         summary["errors"].append(
             {
@@ -196,6 +204,14 @@ def _sweep_one_payment(payment: Any, donation_processor: DonationProcessor, summ
                 "message": result.get("message"),
             }
         )
+
+
+def _donation_has_payment_row(payment_id: str) -> bool:
+    """Did the booking get as far as the Donation? True when there is no Donation to complete."""
+    donation = frappe.db.get_value("Donation", {"payment_id": payment_id}, "name")
+    return not donation or bool(
+        frappe.db.exists("Donation Payment", {"parent": donation, "mollie_payment_id": payment_id})
+    )
 
 
 def _is_within_webhook_retry_window(payment: Any) -> bool:

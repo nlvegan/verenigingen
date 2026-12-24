@@ -147,11 +147,28 @@ class TestAuditWriterCallersDoNotSwallowAgain4699(AuditWriterLockCase):
         self._assert_lock_errors_propagate(create, SEPA)
 
     def test_mandate_creation_survives_an_ordinary_audit_failure(self):
+        """The writer itself is replaced by one that raises: the real one swallows an ordinary error first, so
+        the hook's own handler would never see it."""
         member = self.create_test_member()
-        mandate, _text = self._assert_ordinary_error_swallowed(
-            lambda: self.create_test_sepa_mandate(member=member.name), SEPA
-        )
+        with mock.patch.object(frappe, "log_error") as log_error, mock.patch.object(
+            SEPAAuditLog, "log_mandate_creation", side_effect=ValueError("probe 4699")
+        ) as writer:
+            mandate = self.create_test_sepa_mandate(member=member.name)
+        writer.assert_called_once()
+        self.assertIn("probe 4699", str(log_error.call_args_list))
         self.assertTrue(frappe.db.exists("SEPA Mandate", mandate.name))
+
+    def test_mandate_status_change_survives_an_ordinary_audit_failure(self):
+        mandate = self.create_test_sepa_mandate(member=self.create_test_member().name)
+        doc = frappe.get_doc("SEPA Mandate", mandate.name)
+        doc.status = "Cancelled"
+        with mock.patch.object(frappe, "log_error") as log_error, mock.patch.object(
+            SEPAAuditLog, "log_sepa_event", side_effect=ValueError("probe 4699")
+        ) as writer:
+            doc.save()
+        writer.assert_called_once()
+        self.assertIn("probe 4699", str(log_error.call_args_list))
+        self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Cancelled")
 
     def test_mandate_status_change(self):
         mandate = self.create_test_sepa_mandate(member=self.create_test_member().name)
@@ -177,8 +194,23 @@ class TestAuditWriterCallersDoNotSwallowAgain4699(AuditWriterLockCase):
         self._assert_lock_errors_propagate(self._create_financial_entries, MOLLIE)
 
     def test_donation_financial_entries_still_report_failure_on_an_ordinary_error(self):
-        result, _text = self._assert_ordinary_error_swallowed(self._create_financial_entries, MOLLIE)
-        self.assertIsNone(result)
+        """A plain error raised by the writer itself (the real one swallows it) stops at ``_log_webhook_event``.
+        Raised by that method, it reaches the handler of ``_create_donation_financial_entries``, which reports
+        it with a second audit row."""
+        with mock.patch.object(
+            MollieAuditLogger, "_create_audit_log", side_effect=ValueError("probe 4699")
+        ) as writer:
+            self.assertIsNone(self._create_financial_entries())
+        writer.assert_called_once()
+
+        with mock.patch.object(frappe, "log_error") as log_error, mock.patch.object(
+            webhook_mod.UnifiedWebhookWrapperService,
+            "_log_webhook_event",
+            side_effect=[ValueError("probe 4699"), None],
+        ) as log_event:
+            self.assertIsNone(self._create_financial_entries())
+        self.assertEqual(log_event.call_count, 2)
+        self.assertIn("probe 4699", str(log_error.call_args_list))
 
     def test_recurring_charge_audit(self):
         self._assert_lock_errors_propagate(

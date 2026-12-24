@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import flt
 from mollie.api.error import RequestError
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_write_statement
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
@@ -1429,6 +1430,54 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         self.assertEqual(summary["charges_booked"], 1, summary)
         self.assertEqual(summary["charges_booking_cancelled"], 0, summary)
         self.assertEqual(len(self._live_journal_entries(payment_id)), 1)
+
+    # --- #4699: booked in the ledger, but the steps on the Donation never ran -------------
+
+    def _payment_rows_4699(self, payment_id):
+        return frappe.get_all(
+            "Donation Payment", filters={"mollie_payment_id": payment_id}, fields=["parent", "journal_entry"]
+        )
+
+    def _sweep_after_a_lock_error_on_the_audit_row(self, code):
+        """The entry is committed before the ``financial_entries_created`` audit row is written, so a lock
+        error on that row leaves the charge booked and the donation without its payment row."""
+        origin = self._setup_origin()
+        payment_id = f"tr_audit_{code}_{self.tag}"
+        payment = self._charge(payment_id, origin.name)
+        self.expectErrorLog("Recurring Donation Charge Sweep Problems")
+        with driver_fault(
+            code,
+            predicate=lambda text, args: is_write_statement(text) and "`tabMollie Audit Log`" in text,
+            match="financial_entries_created",
+            rollback_sql="ROLLBACK",
+        ) as fired:
+            first = self._run_recurring_sweep(payment)
+        self.assertTrue(fired, "the audit INSERT was never reached")
+        self.assertEqual(len(first["errors"]), 1, first)
+        booked = self._live_journal_entries(payment_id)
+        self.assertEqual(len(booked), 1, "precondition: the entry survives the lock error")
+        self.assertEqual(self._payment_rows_4699(payment_id), [], "precondition: the later steps did not run")
+
+        second = self._run_recurring_sweep(payment)
+        self.assertEqual(second["errors"], [], second)
+        self.assertEqual((second["charges_completed"], second["charges_booked"]), (1, 0), second)
+        self.assertEqual(self._live_journal_entries(payment_id), booked, "the charge was booked twice")
+        self.assertEqual(frappe.db.count("Bank Transaction", {"reference_number": payment_id}), 1)
+        charge = frappe.db.get_value(
+            "Donation", {"payment_id": payment_id}, ["name", "paid", "journal_entry"], as_dict=True
+        )
+        self.assertEqual((charge.paid, charge.journal_entry), (1, booked[0]))
+        rows = self._payment_rows_4699(payment_id)
+        self.assertEqual([(r.parent, r.journal_entry) for r in rows], [(charge.name, booked[0])])
+
+        third = self._run_recurring_sweep(payment)
+        self.assertEqual((third["charges_already_booked"], third["charges_completed"]), (1, 0), third)
+
+    def test_4699_a_lock_timeout_on_the_audit_row_is_completed_by_the_next_sweep(self):
+        self._sweep_after_a_lock_error_on_the_audit_row(1205)
+
+    def test_4699_a_deadlock_on_the_audit_row_is_completed_by_the_next_sweep(self):
+        self._sweep_after_a_lock_error_on_the_audit_row(1213)
 
     # --- #2535: a draft Journal Entry must not claim the payment id forever ----------------
     # Probe shortcut, stated: the draft is produced by making ERPNext's own

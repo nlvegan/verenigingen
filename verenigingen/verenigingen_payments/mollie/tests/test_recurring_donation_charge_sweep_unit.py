@@ -143,6 +143,22 @@ class _SweepTestBase(EnhancedTestCase):
         self.track_test_record("Journal Entry", je.name)
         return je.name
 
+    def _book_completely(self, donation):
+        """The entry AND the donation's payment row, as a finished booking leaves them: an entry alone is a
+        booking whose steps on the Donation never ran, which the sweep completes (#4699)."""
+        donation.append(
+            "payments",
+            {
+                "mollie_payment_id": donation.payment_id,
+                "journal_entry": self._book_live_journal_entry(donation.payment_id),
+                "amount": donation.amount,
+                "payment_date": frappe.utils.today(),
+                "payment_method": "iDEAL",
+                "payment_status": "Paid",
+            },
+        )
+        donation.update_child_table("payments")
+
     def _origin(self, tag, **kwargs):
         defaults = dict(
             mollie_subscription_id=f"sub_{tag}",
@@ -221,12 +237,11 @@ class TestSweepOnePayment(_SweepTestBase):
         mocked_processor.return_value.process_donation_payment.assert_not_called()
 
     def test_already_booked_charge_is_skipped_without_reprocessing(self):
-        # Booked = a live Journal Entry, not a Donation row (#945). Here the
-        # origin's own first payment has both, so listing it back must not
-        # re-trigger booking.
+        # Booked = a live Journal Entry plus the donation's payment row, not a
+        # Donation row (#945, #4699). Here the origin's own first payment has
+        # all three, so listing it back must not re-trigger booking.
         tag = frappe.generate_hash(length=8)
-        self._origin(tag)
-        self._book_live_journal_entry(f"tr_first_{tag}")
+        self._book_completely(self._origin(tag))
         client = _FakeMollieClient(subscriptions={f"sub_{tag}": [_payment(f"tr_first_{tag}")]})
 
         with patch(f"{_MODULE}.MollieClient", return_value=client), patch(
@@ -257,8 +272,7 @@ class TestSweepOnePayment(_SweepTestBase):
 
     def test_unbooked_paid_charge_is_booked(self):
         tag = frappe.generate_hash(length=8)
-        self._origin(tag)
-        self._book_live_journal_entry(f"tr_first_{tag}")
+        self._book_completely(self._origin(tag))
         client = _FakeMollieClient(
             subscriptions={f"sub_{tag}": [_payment(f"tr_first_{tag}"), _payment(f"tr_second_{tag}")]}
         )
@@ -274,6 +288,21 @@ class TestSweepOnePayment(_SweepTestBase):
         mocked_processor.return_value.process_donation_payment.assert_called_once()
         called_payment_id = mocked_processor.return_value.process_donation_payment.call_args[0][0]
         self.assertEqual(called_payment_id, f"tr_second_{tag}")
+
+    def test_a_journal_entry_without_a_donation_is_left_alone(self):
+        # #4699: only a Donation can miss its payment row; an entry that belongs to none is not ours to finish.
+        tag = frappe.generate_hash(length=8)
+        self._origin(tag)
+        self._book_live_journal_entry(f"tr_loose_{tag}")
+        client = _FakeMollieClient(subscriptions={f"sub_{tag}": [_payment(f"tr_loose_{tag}")]})
+
+        with patch(f"{_MODULE}.MollieClient", return_value=client), patch(
+            f"{_MODULE}.DonationProcessor"
+        ) as mocked_processor:
+            summary = sweep_recurring_donation_charges()
+
+        self.assertEqual(summary["charges_already_booked"], 1)
+        mocked_processor.return_value.process_donation_payment.assert_not_called()
 
     def test_booking_failure_is_recorded_not_raised(self):
         self.expectErrorLog("Recurring Donation Charge Sweep")
@@ -339,8 +368,7 @@ class TestPagination(_SweepTestBase):
 
     def test_an_unbooked_charge_on_the_second_page_is_still_booked(self):
         tag = frappe.generate_hash(length=8)
-        self._origin(tag)
-        self._book_live_journal_entry(f"tr_first_{tag}")
+        self._book_completely(self._origin(tag))
         # Page 1 carries only the already-booked first payment; the unbooked
         # charge sits on page 2. Reading only page 1 would find nothing to
         # book and this test would see charges_booked == 0.

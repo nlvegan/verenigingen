@@ -1117,7 +1117,7 @@ class SEPAGateway(PaymentGateway):
                 # collection and must not be cancelled by donating (#584).
                 return self._supersede_and_insert_mandate(donation, mandate, linked_member)
 
-            return self._insert_donation_mandate(donation, mandate)
+            return self._supersede_and_insert_mandate(donation, mandate)
 
         except NON_RESUMABLE_DB_ERRORS:
             # A deadlock/lock wait leaves no transaction to carry on in; returning None
@@ -1127,26 +1127,31 @@ class SEPAGateway(PaymentGateway):
             frappe.log_error(f"SEPA mandate creation failed: {str(e)}", "SEPA Gateway Error")
             return None
 
-    def _supersede_and_insert_mandate(self, donation, mandate, member):
+    def _supersede_and_insert_mandate(self, donation, mandate, member=None):
         """Cancel the member's Active donation mandate and insert its replacement, or neither.
+
+        Without a member there is nothing to supersede; the insert still needs the savepoint.
 
         Cancel-first is deliberate (#584); the savepoint is what makes the pair atomic (#3252):
         a failed insert raises before save_as_system_user commits, so rolling back to the
         savepoint restores the cancelled mandate instead of leaving the member with none.
+
+        A lock error is rolled back too (#4699): a 1205 undoes only its own statement, e.g. the
+        mandate's audit row, and the callers of process_payment answer a dict, so the request
+        commits what is left. After a 1213 the savepoint is gone, which rollback_to_savepoint accepts.
         """
         save_point = safe_savepoint_name("sepa_donation_mandate", donation.name)
         frappe.db.savepoint(save_point)
         try:
-            superseded = cancel_active_mandates(
-                member,
-                f"Replaced by a donation mandate for donation {donation.name}",
-                purposes=["used_for_donations"],
-            )
-            carry_forward_purposes(mandate, superseded["purposes"])
-            mandate.used_for_donations = 1
+            if member:
+                superseded = cancel_active_mandates(
+                    member,
+                    f"Replaced by a donation mandate for donation {donation.name}",
+                    purposes=["used_for_donations"],
+                )
+                carry_forward_purposes(mandate, superseded["purposes"])
+                mandate.used_for_donations = 1
             return self._insert_donation_mandate(donation, mandate)
-        except NON_RESUMABLE_DB_ERRORS:
-            raise
         except Exception:
             rollback_to_savepoint(save_point)
             raise
