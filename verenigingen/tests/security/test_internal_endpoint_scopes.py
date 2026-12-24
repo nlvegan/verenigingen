@@ -307,7 +307,7 @@ class TestInternalEndpointScopes(EnhancedTestCase):
         if worker is not None:
             self.assertFalse(worker.called, f"{label}: the operation ran although it was refused")
 
-    # ------------------------------------------------------------------ the thirteen operations
+    # ------------------------------------------------------------------ the twelve operations
 
     def test_every_operation_is_still_dispatchable(self):
         self.assertEqual(len(OPERATIONS), 12)
@@ -429,6 +429,25 @@ class TestInternalEndpointScopes(EnhancedTestCase):
             with self.subTest(persona=label):
                 self.assertFalse(holds_global_operation_scope(user))
 
+    def test_a_profile_held_only_in_the_role_profile_name_column_counts(self):
+        """On v16 the profile can sit in the deprecated column with no User Role Profile row; the security
+        tier reads both sources, so the gate must too. Controls: another profile in the column, and no
+        profile at all, are refused. Probe shortcut: the column is written directly."""
+        from verenigingen.utils.security.staff_operation_gate import holds_global_operation_scope
+
+        def column_only(label, profile):
+            email = f"{label}-scopes-{self.suffix_scopes}@example.org"
+            self.create_test_user(email, roles=["Verenigingen Member"])
+            frappe.db.delete("User Role Profile", {"parent": email, "parenttype": "User"})
+            frappe.db.set_value("User", email, "role_profile_name", profile, update_modified=False)
+            return email
+
+        staff = column_only("colstaff", STAFF_PROFILE)
+        self.assertEqual(get_user_role_profiles(staff), [], "fixture: no table row")
+        self.assertTrue(holds_global_operation_scope(staff))
+        self.assertFalse(holds_global_operation_scope(column_only("coltreas", "Verenigingen Treasurer")))
+        self.assertFalse(holds_global_operation_scope(column_only("colnone", None)))
+
     def test_admitting_the_treasurer_is_one_set_for_the_operations_and_the_reminder(self):
         """The Treasurer is refused today; adding the profile to the one named set changes both places."""
         from verenigingen.utils.security import staff_operation_gate
@@ -440,7 +459,7 @@ class TestInternalEndpointScopes(EnhancedTestCase):
         a, b = self.create_test_chapter(), self.create_test_chapter()
         rows = self._reminder_claims_scopes(a.name, b.name)
         _result, mailed = self._run_reminder_scopes(treasurer, rows)
-        self.assertNotEqual(mailed, {"a", "b", "none"}, "before: the reminder is scoped for the Treasurer")
+        self.assertEqual(mailed, {"none"}, "before: the Treasurer reminder covers chapter-less claims only")
         widened = staff_operation_gate.GLOBAL_OPERATION_PROFILES | {"Verenigingen Treasurer"}
         # Mock justified: Infrastructure - the one named set is widened for this check only
         with patch.object(staff_operation_gate, "GLOBAL_OPERATION_PROFILES", widened):

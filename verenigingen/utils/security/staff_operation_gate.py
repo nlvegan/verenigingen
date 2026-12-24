@@ -30,9 +30,10 @@ def holds_global_operation_scope(user: str | None = None) -> bool:
     user = user or frappe.session.user
     if Roles.ADMIN_PAIR.intersection(frappe.get_roles(user)):
         return True
-    from verenigingen.services.member.account.user_role_profile_calculator import get_user_role_profiles
+    from verenigingen.services.member.account.user_role_profile_calculator import get_users_holding_profiles
 
-    return bool(GLOBAL_OPERATION_PROFILES.intersection(get_user_role_profiles(user)))
+    # Both profile sources, read live: the User Role Profile table and the User.role_profile_name column.
+    return bool(get_users_holding_profiles(sorted(GLOBAL_OPERATION_PROFILES), user=user))
 
 
 def require_staff_for_global_operation() -> None:

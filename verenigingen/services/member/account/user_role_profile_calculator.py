@@ -919,20 +919,25 @@ def get_user_role_profiles(user_name: str) -> list[str]:
     return [single] if single else []
 
 
-def get_users_holding_profiles(profiles: list[str]) -> list[str]:
+def get_users_holding_profiles(profiles: list[str], user: str | None = None) -> list[str]:
     """Names of users holding ANY of ``profiles``, in any position (#2433).
 
     ``User.role_profile_name`` mirrors only a user's FIRST profile, so filtering on it
     skips everyone whose qualifying profile is stacked behind another. Under
     multi-profile support the ``role_profiles`` child table is the source of truth;
     the deprecated column is kept as a union for rows written before it was a mirror.
+    With ``user``, only that user is looked at (a live read of both sources, no cache).
     """
-    holders = set(frappe.get_all("User", filters={"role_profile_name": ["in", profiles]}, pluck="name"))
+    user_filter = {"name": user} if user else {}
+    holders = set(
+        frappe.get_all("User", filters={"role_profile_name": ["in", profiles], **user_filter}, pluck="name")
+    )
     if _has_multi_profile_support():
+        row_filter = {"parent": user} if user else {}
         holders.update(
             frappe.get_all(
                 "User Role Profile",
-                filters={"role_profile": ["in", profiles], "parenttype": "User"},
+                filters={"role_profile": ["in", profiles], "parenttype": "User", **row_filter},
                 pluck="parent",
             )
         )
