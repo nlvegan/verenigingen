@@ -15,6 +15,7 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollb
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTED_ROW_STATUSES,
     ROW_RETURNED_CODE,
     batch_is_submitted,
     row_left_out_of_file,
@@ -304,6 +305,56 @@ class BatchProcessingService:
                 ),
             )
             return RETURN_RECORD_FAILED
+
+    @staticmethod
+    def payment_entries_that_collected(row) -> tuple[list[str], bool]:
+        """The submitted Payment Entries that booked this batch row, and whether that is certain (#4741).
+
+        `row` has invoice, parent, amount and status. Mark-paid stamps the batch in `reference_no`, SEPA
+        reconciliation in `custom_sepa_batch`. The bank matcher stamps neither: it writes the bank's own
+        reference and "SEPA Direct Debit", and it writes the same for a member's own transfer. Such an entry
+        is this row's only when the row is collected, the amount is the row's, and nothing else fits.
+        """
+        entries = frappe.db.sql(
+            """
+            SELECT pe.name, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment,
+                SUM(per.allocated_amount) AS allocated
+            FROM `tabPayment Entry` pe
+            JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
+            WHERE per.reference_doctype = 'Sales Invoice'
+              AND per.reference_name = %s
+              AND pe.docstatus = 1
+              AND pe.payment_type = 'Receive'
+            GROUP BY pe.name, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment
+            """,
+            (row.invoice,),
+            as_dict=True,
+        )
+        named = [e.name for e in entries if row.parent in (e.reference_no, e.custom_sepa_batch)]
+        if named or row.status not in COLLECTED_ROW_STATUSES:
+            return named, True
+
+        unnamed = [
+            e
+            for e in entries
+            if e.mode_of_payment == "SEPA Direct Debit"
+            and not e.custom_sepa_batch
+            and not (e.reference_no and frappe.db.exists("Direct Debit Batch", e.reference_no))
+        ]
+        if not unnamed:
+            return [], True
+        fitting = [e.name for e in unnamed if flt(e.allocated, 2) == flt(row.amount, 2)]
+        in_another_batch = frappe.db.exists(
+            "Direct Debit Batch Invoice",
+            {
+                "invoice": row.invoice,
+                "parent": ["!=", row.parent],
+                "status": ["in", COLLECTED_ROW_STATUSES],
+            },
+        )
+        if len(fitting) == 1 and not in_another_batch:
+            return fitting, True
+        return [e.name for e in unnamed], False
 
     def _successful_row_for_returned_payment(self, invoice_name: str, payment_entry_name: str):
         """The Successful batch row the cancelled Payment Entry collected, else the newest one.

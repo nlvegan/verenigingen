@@ -99,6 +99,9 @@ VALID_SEQUENCE_TYPES = ["FRST", "RCUR", "OOFF", "FNAL"]
 # outstanding amount only, never its total (#4741, maintainer ruling 2026-12-24).
 COLLECTABLE_INVOICE_STATUSES = ("Unpaid", "Overdue", "Partly Paid")
 
+# Batch row statuses that say the money was collected and booked.
+COLLECTED_ROW_STATUSES = ("Successful", "Processed")
+
 # A Direct Debit Batch Invoice row the XML generator left out of the pain.008 file
 # (#2839: undeterminable SeqTp; also an invalid debtor IBAN). It is written as
 # status "Failed" with this result_code, so it is told apart from a row that
