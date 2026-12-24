@@ -44,6 +44,7 @@ from typing import Optional
 import frappe
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.staff_alert_events import begin_event, finish_event
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -218,8 +219,7 @@ def get_notification_recipients(setting_field, default_roles=None):
         custom_emails = getattr(settings, setting_field, None)
 
         if custom_emails:
-            # Parse comma-separated emails and clean them
-            emails = [email.strip() for email in custom_emails.split(",") if email.strip()]
+            emails = split_email_addresses(custom_emails)
             if emails:
                 return emails
 

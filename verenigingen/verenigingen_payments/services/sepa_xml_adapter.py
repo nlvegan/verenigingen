@@ -23,6 +23,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
@@ -125,7 +126,7 @@ class SEPAXMLAdapter:
         try:
             emails = frappe.db.get_single_value("Verenigingen Settings", "stuck_schedule_notification_emails")
             if emails:
-                return [e.strip() for e in emails.split(",") if e.strip()]
+                return split_email_addresses(emails)
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:

@@ -10,6 +10,7 @@ from frappe.utils import add_days, add_months, add_years, getdate, today
 
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -607,21 +608,13 @@ def _send_summary_email(result):
                 hasattr(settings, "stuck_schedule_notification_emails")
                 and settings.stuck_schedule_notification_emails
             ):
-                admins = [
-                    email.strip()
-                    for email in settings.stuck_schedule_notification_emails.split(",")
-                    if email.strip()
-                ]
+                admins = split_email_addresses(settings.stuck_schedule_notification_emails)
             elif (
                 payments_settings
                 and hasattr(payments_settings, "financial_admin_emails")
                 and payments_settings.financial_admin_emails
             ):
-                admins = [
-                    email.strip()
-                    for email in payments_settings.financial_admin_emails.split(",")
-                    if email.strip()
-                ]
+                admins = split_email_addresses(payments_settings.financial_admin_emails)
             elif hasattr(settings, "member_contact_email") and settings.member_contact_email:
                 admins = [settings.member_contact_email]
         except Exception:

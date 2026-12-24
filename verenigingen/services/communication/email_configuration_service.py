@@ -32,6 +32,7 @@ import redis
 from frappe.utils import extract_email_id, get_datetime, now_datetime
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # KEYS[1] cooldown key; ARGV: our timestamp, the value we overwrote ("" if none), its remaining ms.
@@ -592,10 +593,8 @@ class EmailConfigurationService:
         return self._get_users_with_roles([fallback_role])
 
     def _parse_email_list(self, email_string: str) -> List[str]:
-        """Parse comma-separated email list."""
-        if not email_string:
-            return []
-        return [e.strip() for e in email_string.split(",") if e.strip()]
+        """Parse a list of addresses, separated by commas or new lines."""
+        return split_email_addresses(email_string)
 
     def _get_users_with_roles(self, roles: List[str]) -> List[str]:
         """Get email addresses of enabled users with specified roles.
