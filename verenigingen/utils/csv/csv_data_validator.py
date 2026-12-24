@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
-from verenigingen.utils.csv.data_transformers import clean_phone_number, clean_value
+from verenigingen.utils.csv.data_transformers import clean_value, read_phone_cell
 from verenigingen.utils.csv.repeated_columns import differing_columns_message
 from verenigingen.utils.validation.iban_validator import validate_iban as iban_validator_validate
 
@@ -136,9 +136,11 @@ class CSVDataValidator:
         Returns:
             Dictionary with mapped field names and cleaned values. When two columns fill one field,
             the first filled one is used; "column_conflicts" lists the ones that differ (#4798).
+            "phone_problem" says what was left out of the phone number, without the number itself (#4831).
         """
         mapped = {"row_number": row_num}
         meanings: Dict[str, Dict[str, str]] = {}
+        incomplete_phone = False
 
         for csv_field, value in row.items():
             clean_field = csv_field.lower().strip()
@@ -147,9 +149,18 @@ class CSVDataValidator:
                 cleaned = clean_value(value, target_field)
                 if mapped.get(target_field) in (None, ""):
                     mapped[target_field] = cleaned
+                if target_field == "contact_number" and cleaned is not None:
+                    incomplete_phone |= not cleaned or read_phone_cell(value)[1]
                 meaning = self._meaning(target_field, value, cleaned)
                 if meaning:
                     meanings.setdefault(target_field, {})[csv_field] = meaning
+
+        if incomplete_phone:
+            mapped["phone_problem"] = (
+                "only the first valid number was used"
+                if mapped["contact_number"]
+                else "could not be read, not imported"
+            )
 
         for columns in meanings.values():
             if len(set(columns.values())) > 1:
@@ -166,9 +177,9 @@ class CSVDataValidator:
         Member numbers are compared as they are, because a member is looked up by the exact text.
         """
         if target_field == "contact_number":
-            number = re.sub(r"[^\d+]", "", str(value or "").replace("(0)", ""))
-            number = re.sub(r"^00", "+", number)
-            return clean_phone_number(re.sub(r"^\+31", "0", number))
+            number, other_text = read_phone_cell(str(value or ""))
+            # Of a cell with two numbers either can be the one in the other column
+            return "" if other_text else re.sub(r"^\+31(?=[0-9]{9}$)", "0", number)
         if target_field == "tussenvoegsel":
             return " ".join(str(cleaned or "").split()).casefold()
         return str(cleaned or "")

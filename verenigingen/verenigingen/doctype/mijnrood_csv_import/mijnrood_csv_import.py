@@ -328,6 +328,8 @@ class MijnroodCSVImport(Document):
 
             # Create related records if member was successfully created/updated
             if result in ("created", "updated") and member_name:
+                if row.get("phone_problem"):
+                    self._report_to_staff(self.PHONE_PROBLEM, row, row["phone_problem"])
                 related_failures = self._create_related_records_via_services(member_name, row)
                 if related_failures:
                     self._append_to_error_log(
@@ -1426,6 +1428,7 @@ class MijnroodCSVImport(Document):
     # What the import could not do for a member that it did import. {0} is the number of members.
     TERMINATION_PROBLEM = "{0} member(s) without the right termination request"
     TYPE_PROBLEM = "{0} Lidmaatschapstype to check"
+    PHONE_PROBLEM = "{0} phone number(s) to check"
 
     def _report_to_staff(self, problem: str, row_data: Dict, text: str) -> None:
         """Remember a problem of one member for the result of the import."""

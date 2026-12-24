@@ -31,7 +31,7 @@ from frappe.utils import getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.member_lookup_service import get_member_lookup_service
-from verenigingen.utils.csv.data_transformers import clean_phone_number
+from verenigingen.utils.csv.data_transformers import read_phone_cell
 from verenigingen.utils.csv_import_processor import ensure_bulk_import_members_set
 from verenigingen.utils.member_import_provenance import mark_member_imported
 from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
@@ -205,7 +205,7 @@ class MemberImportService(StatelessService):
         if row_data.get("email"):
             member_doc.email = row_data["email"]
         if row_data.get("contact_number"):
-            cleaned_phone = clean_phone_number(row_data["contact_number"])
+            cleaned_phone, _other_text = read_phone_cell(row_data["contact_number"])
             if cleaned_phone:
                 member_doc.contact_number = cleaned_phone
         if row_data.get("member_since"):
