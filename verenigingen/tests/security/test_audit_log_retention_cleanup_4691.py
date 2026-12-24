@@ -231,3 +231,46 @@ class TestAuditLogRetentionCleanup4691(VereningingenTestCase):
         self.assertEqual(self._surviving(api_name), [])
         self.assertEqual(self._surviving(sepa_name, SEPA), sepa_name)
         self.assertFalse(self._new_summary("warning")["complete"])
+
+    def test_the_summary_counts_each_table_separately(self):
+        self._backlog(3, SEPA, "critical")
+        self._backlog(1, severity="critical")
+        expired = {"timestamp": ["<", add_days(today(), -RETENTION_DAYS["critical"])]}
+        sepa_expired = frappe.db.count(SEPA, {**expired, "compliance_status": SEPA_STATUS["critical"]})
+        api_expired = frappe.db.count(API, {**expired, "severity": "critical"})
+        self.assertNotEqual(sepa_expired, api_expired, "equal counts could not tell the tables apart")
+
+        cleanup_old_audit_logs()
+
+        summary = self._new_summary("critical")
+        self.assertEqual(summary["sepa_deleted_count"], sepa_expired)
+        self.assertEqual(summary["api_deleted_count"], api_expired)
+        self.assertTrue(summary["complete"])
+
+    def test_a_batch_that_fails_outside_a_row_is_undone_not_committed_by_the_next_backlog(self):
+        self.expectErrorLog("injected failure 4691")
+        # WARNING, because the INFO batches before it commit these rows.
+        names = self._backlog(2, severity="warning")
+        first_deleted = []
+
+        def savepoint_after_the_first_delete(text, args):
+            if text.lower().startswith("delete from `tabapi audit") and names[0] in f"{text} {args}":
+                first_deleted.append(True)
+            return bool(first_deleted) and text.lower().startswith("savepoint audit_log_cleanup")
+
+        with (
+            driver_fault(
+                1146,
+                predicate=savepoint_after_the_first_delete,
+                error_class=MySQLdb.ProgrammingError,
+                message="injected failure 4691",
+            ) as fired,
+            self.assertErrorLog("injected failure 4691"),
+        ):
+            cleanup_old_audit_logs()
+
+        self.assertTrue(fired, "the fault never fired")
+        self.assertEqual(self._surviving(names), names, "an uncounted delete must not be committed")
+        summary = self._new_summary("warning")
+        self.assertEqual(summary["api_deleted_count"], 0)
+        self.assertFalse(summary["complete"])

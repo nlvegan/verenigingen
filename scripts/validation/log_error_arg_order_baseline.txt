@@ -391,8 +391,6 @@ verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.optimize_member
 verenigingen/utils/secure_xml.py::parse_xml_safely::1
 verenigingen/utils/security/__init__.py::setup_all_security::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._check_alert_conditions::1
-verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._cleanup_api_logs::1
-verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._cleanup_sepa_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._log_to_file::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._search_api_audit_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._search_sepa_audit_logs::1
