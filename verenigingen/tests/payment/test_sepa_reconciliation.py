@@ -1409,11 +1409,17 @@ class TestSepaReturnParsing(ReconBase):
         self.assertIn("'Member_ID' column occurs more than once (columns 1, 3)", str(refused.exception))
 
     def test_parse_csv_names_the_empty_column_in_a_file_with_only_reference_4770(self):
-        rows = recon.parse_sepa_return_csv("Reference,Amount\nMEM-1,42.00\n,42.00\n")
-        self.assertEqual(rows[0]["member_reference"], "MEM-1", msg=rows)
-        self.assertFalse(rows[0].get("member_error"), msg=rows)
-        self.assertIn("'Reference'", rows[1]["member_error"])
-        self.assertEqual(rows[1]["line"], 3)
+        """The blank line in the file counts for the line number, as it does in a text editor."""
+        for text in (
+            "Reference,Amount\nMEM-1,42.00\n\n,42.00\n",
+            "Amount,Reference\n42.00,MEM-1\n\n42.00,\n",
+        ):
+            with self.subTest(text):
+                rows = recon.parse_sepa_return_csv(text)
+                self.assertEqual(rows[0]["member_reference"], "MEM-1", msg=rows)
+                self.assertFalse(rows[0].get("member_error"), msg=rows)
+                self.assertIn("'Reference'", rows[1]["member_error"])
+                self.assertEqual(rows[1]["line"], 4)
 
     def test_a_return_file_without_an_amount_column_says_so_4720(self):
         self.expectErrorLog("SEPA Return File Processing Failed")
