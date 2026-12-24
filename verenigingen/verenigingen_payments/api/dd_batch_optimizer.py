@@ -21,6 +21,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
+from verenigingen.utils.transaction_errors import rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
@@ -85,6 +86,7 @@ def create_optimal_batches(target_date=None, config=None):
     batch_groups = []
     created_batches = []
     undeterminable_invoices = []  # left out of every batch: sequence type undeterminable (#2716)
+    already_batched = []  # groups refused because an invoice is in another open batch (#1222)
 
     try:
         # Step 1: Get all eligible invoices
@@ -106,8 +108,13 @@ def create_optimal_batches(target_date=None, config=None):
 
         # Step 4: Create actual DD batch documents
         for group_index, batch_group in enumerate(batch_groups):
-            batch_doc = create_dd_batch_document(
-                batch_group, target_date, group_index + 1, batch_config, skipped=undeterminable_invoices
+            batch_doc = _create_group_batch_or_skip(
+                batch_group,
+                target_date,
+                group_index + 1,
+                batch_config,
+                undeterminable_invoices,
+                already_batched,
             )
             if batch_doc:  # None when every row's sequence type was undeterminable (#2716)
                 created_batches.append(batch_doc)
@@ -125,6 +132,7 @@ def create_optimal_batches(target_date=None, config=None):
             "total_invoices": len(eligible_invoices),
             "invoices_batched": sum(batch.entry_count for batch in created_batches),
             "undeterminable_skipped": undeterminable_invoices,
+            "already_batched_skipped": already_batched,
             "optimization_report": optimization_report,
         }
 
@@ -165,6 +173,39 @@ def create_optimal_batches(target_date=None, config=None):
             "batch_names": created_names,
             "batches_planned": len(batch_groups),
         }
+
+
+def _create_group_batch_or_skip(
+    batch_group, target_date, batch_number, config, undeterminable, already_batched
+):
+    """`create_dd_batch_document`, except that one group whose invoice is already in another
+    open batch is SKIPPED and recorded in `already_batched`, instead of ending the run (#1222).
+
+    That refusal is what an overlapping run (scheduler, "run now", the optimizer page) causes,
+    after eligibility was read once. Nothing was persisted for the group (the document builder
+    rolled its usage rows back), so the other groups are still safe to build, and the skipped
+    invoices stay eligible for the next run. This is the same choice #627 made one step
+    earlier (collection_rows: "drop the affected invoice instead of the month"). Only this
+    exception class is caught: a refusal for any other reason, and a lock wait or deadlock
+    (1205/1213), keep ending the run as before.
+    """
+    from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
+
+    log_length = len(frappe.local.message_log)
+    try:
+        return create_dd_batch_document(
+            batch_group, target_date, batch_number, config, skipped=undeterminable
+        )
+    except InvoiceInAnotherOpenBatch as refusal:
+        del frappe.local.message_log[log_length:]  # the refusal is reported in the result, not as a popup
+        already_batched.append(
+            {
+                "invoices": [row.get("invoice") for row in batch_group],
+                "held_by": [{"invoice": invoice, "batch": batch} for invoice, batch in refusal.holders],
+                "error": str(refusal),
+            }
+        )
+        return None
 
 
 def _describe_what_was_lost(created, planned):
@@ -808,6 +849,11 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
         create_mandate_usage_record,
     )
 
+    # Usage records are written below, BEFORE the insert that can refuse the batch (an invoice
+    # already in another open batch, #1222). They must not outlive a refused batch.
+    savepoint = "dd_batch_document"
+    frappe.db.savepoint(savepoint)
+
     # Add invoices to batch and create mandate usage records
     for invoice, mandate_name, sequence_info in determined:
         batch_doc.append(
@@ -843,7 +889,11 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
                 )
 
     # Save and validate
-    batch_doc.insert()
+    try:
+        batch_doc.insert()
+    except frappe.ValidationError:
+        rollback_to_savepoint(savepoint)
+        raise
 
     # Add batch reference to mandate usage records
     try:
