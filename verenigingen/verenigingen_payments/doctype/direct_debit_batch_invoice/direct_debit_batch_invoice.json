@@ -123,6 +123,7 @@
       "fieldname": "status",
       "fieldtype": "Select",
       "label": "Status",
+      "no_copy": 1,
       "options": "Pending\nProcessed\nSuccessful\nFailed",
       "read_only": 1
     },
@@ -130,17 +131,19 @@
       "fieldname": "result_code",
       "fieldtype": "Data",
       "label": "Result Code",
+      "no_copy": 1,
       "read_only": 1
     },
     {
       "fieldname": "result_message",
       "fieldtype": "Small Text",
       "label": "Result Message",
+      "no_copy": 1,
       "read_only": 1
     }
   ],
   "istable": 1,
-  "modified": "2023-01-01 00:00:00.000000",
+  "modified": "2026-12-24 14:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen Payments",
   "name": "Direct Debit Batch Invoice",

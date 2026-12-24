@@ -23,6 +23,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
@@ -31,6 +32,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
     ROW_NOT_IN_FILE_CODE,
+    non_locking_batch_sql_condition,
     row_left_out_of_file,
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
@@ -44,6 +46,13 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPAPaymentInfo,
     SEPASequenceType,
     SEPATransaction,
+)
+
+# The monthly job, the daily optimizer and the payment retry skip an invoice that has a row in a
+# batch, also a row that is not in its file. Only the batch form offers it again.
+LEFT_OUT_ADVICE = (
+    "An invoice left out here is not collected automatically while this batch exists: "
+    "add it to a new batch by hand."
 )
 
 
@@ -183,7 +192,7 @@ class SEPAXMLAdapter:
             self._handle_validation_issues(batch_doc.name)
 
         if not transactions:
-            frappe.throw("No valid transactions to include in SEPA XML")
+            self._refuse_empty_file(batch_doc)
 
         # Create payment info
         collection_date = getdate(batch_doc.batch_date)
@@ -326,6 +335,20 @@ class SEPAXMLAdapter:
 
         return payment_infos
 
+    def _refuse_empty_file(self, batch_doc) -> None:
+        """Name the reasons in the error itself: the request rolls back, and the rows lose theirs."""
+        message = "No valid transactions to include in SEPA XML"
+        details = self._validation_summary.skipped_invoice_details
+        if details:
+            shown = "; ".join(f"{d['invoice']}: {d['reason']}" for d in details[:10])
+            more = f"; and {len(details) - 10} more" if len(details) > 10 else ""
+            message += f": {shown}{more}."
+            if not batch_doc.sepa_file_generated:
+                message += " " + _(
+                    "If the batch is submitted, cancel it: its invoices can then be collected in a new batch."
+                )
+        frappe.throw(message)
+
     def _handle_validation_issues(self, batch_name: str) -> None:
         """Handle validation issues based on strict mode setting."""
         summary = self._validation_summary
@@ -432,6 +455,7 @@ class SEPAXMLAdapter:
                     <li>Missing mandate sign dates: {summary.missing_mandate_dates}</li>
                 </ul>
                 {details_html}
+                <p>{LEFT_OUT_ADVICE if summary.skipped_transactions else ""}</p>
                 <p>Please review the batch and mandate data.</p>
                 """,
                 now=True,
@@ -478,11 +502,14 @@ class SEPAXMLAdapter:
 
         for invoice_item in batch_doc.invoices:
             try:
-                self._refuse_more_than_the_remainder(batch_doc, invoice_item)
+                self._refuse_a_second_debit(batch_doc, invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     transactions.append(transaction)
                     self._release_row_left_out_earlier(invoice_item)
+            except NON_RESUMABLE_DB_ERRORS:
+                # A deadlock says nothing about this row; the caller abandons the whole generation.
+                raise
             except Exception as e:
                 error_msg = str(e)
                 if not self._dry_run:
@@ -506,15 +533,20 @@ class SEPAXMLAdapter:
         return transactions
 
     @staticmethod
-    def _refuse_more_than_the_remainder(batch_doc, invoice_item) -> None:
-        """Leave a row out of the FIRST file when its invoice was (partly) paid after the submit (#4741).
+    def _refuse_a_second_debit(batch_doc, invoice_item) -> None:
+        """Leave out a row that would debit what the member already paid, or what another batch asks (#4741).
 
         The file can be made long after the submit (deferred generation), and a submitted row keeps its
-        amount. Staff can then put the invoice in another batch for what is still owed. A rebuilt file
-        is not checked: the first one may already be at the bank.
+        amount. Staff can then put the invoice in another batch for what is still owed, so a rebuilt file
+        may only take the row back when no other batch holds the invoice. The rows of the existing file
+        are repeated unchanged, because it may already be at the bank.
         """
+        if row_left_out_of_file(invoice_item.status, invoice_item.result_code):
+            other = SEPAXMLAdapter._other_batch_holding(invoice_item.invoice, batch_doc.name)
+            if other:
+                frappe.throw(_("another batch ({0}) collects this invoice").format(other))
         invoice = frappe.db.get_value(
-            "Sales Invoice", invoice_item.invoice, ["outstanding_amount", "grand_total"], as_dict=True
+            "Sales Invoice", invoice_item.invoice, "outstanding_amount", as_dict=True
         )
         if invoice and batch_processing_service.row_exceeds_remainder(batch_doc, invoice_item, invoice):
             frappe.throw(
@@ -522,6 +554,28 @@ class SEPAXMLAdapter:
                     f"{flt(invoice_item.amount):.2f}", f"{flt(invoice['outstanding_amount']):.2f}"
                 )
             )
+
+    @staticmethod
+    def _other_batch_holding(invoice_name, batch_name) -> str | None:
+        """A batch, not cancelled or rolled back, that asks (or will ask) the bank for this invoice.
+
+        A past-dated draft counts too, unlike in the batch selectors: staff can still move its date.
+        """
+        rows = frappe.db.sql(
+            f"""
+            SELECT ddb.name
+            FROM `tabDirect Debit Batch Invoice` ddi
+            JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
+            WHERE ddi.invoice = %(invoice)s
+              AND ddb.name != %(batch)s
+              AND ddb.docstatus != 2
+              AND NOT {non_locking_batch_sql_condition("ddb")}
+              AND NOT (IFNULL(ddi.status, '') = 'Failed' AND IFNULL(ddi.result_code, '') = %(left_out)s)
+            LIMIT 1
+            """,
+            {"invoice": invoice_name, "batch": batch_name, "left_out": ROW_NOT_IN_FILE_CODE},
+        )
+        return rows[0][0] if rows else None
 
     def _set_row_state(self, invoice_item, status: str, result_code, result_message) -> None:
         """Write a batch row's status fields. The batch is submitted and these child fields are not
@@ -561,7 +615,7 @@ class SEPAXMLAdapter:
         BatchLoggingUtilities.add_to_document_batch_log(
             batch_doc,
             f"{len(skipped)} invoice(s) left out of the SEPA file: {names} "
-            f"(batch was {original_count} / {original_total:.2f})",
+            f"(batch was {original_count} / {original_total:.2f}). {LEFT_OUT_ADVICE}",
         )
         if isinstance(batch_doc.name, str) and frappe.db.exists(batch_doc.doctype, batch_doc.name):
             frappe.db.set_value(

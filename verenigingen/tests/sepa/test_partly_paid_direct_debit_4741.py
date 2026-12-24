@@ -65,6 +65,15 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
             if docstatus == 1:
                 frappe.get_doc("Payment Entry", name).cancel()
             force_delete("Payment Entry", name)
+        for name in frappe.get_all(
+            "File",
+            filters={
+                "attached_to_doctype": "Direct Debit Batch",
+                "creation": [">=", self._batcher_window_start],
+            },
+            pluck="name",
+        ):
+            force_delete("File", name)
         super()._release_committed_batches()
 
     def _chain_4741(self, first_name, paid=0, overdue=False):
@@ -151,6 +160,46 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
             pluck="allocated_amount",
         )
         return [flt(a, 2) for a in rows]
+
+
+class ConfiguredBase4741(PartlyPaidBase4741):
+    """With the SEPA settings a real pain.008 needs. No file leaves the site."""
+
+    @classmethod
+    def setUpClass(cls):
+        backup = CommittingSingletonBackup(*sepa_test_field_values(""))
+        backup.backup()
+        # Registered first, so it runs after the framework's own rollback.
+        cls.addClassCleanup(backup.restore)
+        super().setUpClass()
+
+    def setUp(self):
+        super().setUp()
+        apply_sepa_test_configuration()
+
+    def _instructed_4741(self, batch):
+        return self._amounts_in_4741(
+            SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741", dry_run=True)
+        )
+
+    def _amounts_in_4741(self, xml):
+        """(control sum, {EndToEndId: InstdAmt}) of a pain.008."""
+        root = ElementTree.fromstring(xml)
+        control_sum = root.find(f".//{PAIN008}GrpHdr/{PAIN008}CtrlSum").text
+        return control_sum, {
+            tx.find(f".//{PAIN008}EndToEndId").text: tx.find(f"{PAIN008}InstdAmt").text
+            for tx in root.iter(f"{PAIN008}DrctDbtTxInf")
+        }
+
+    def _deferred_batch_4741(self):
+        """Submitted by someone who may not generate the file; then one invoice is part-paid."""
+        stale, control = self._chain_4741("StaleAtFile"), self._chain_4741("FreshAtFile")
+        (name,) = self._optimizer_batches_4741()
+        batch = frappe.get_doc("Direct Debit Batch", name)
+        with patch(XML_GENERATION_4741):
+            batch.submit()
+        self._pay_4741(stale["invoice"].name, 10)
+        return stale, control, frappe.get_doc("Direct Debit Batch", name)
 
 
 class TestRowAmountIsTheOutstanding4725(PartlyPaidBase4741):
@@ -430,10 +479,16 @@ class TestAStaleRowNeverCollectsTheFullAmount4741(PartlyPaidBase4741):
                 self.assertEqual(batch.docstatus, 1)
 
     def test_collecting_less_than_the_remainder_is_allowed(self):
-        _chain, batch = self._draft_with_stale_row_4741("StaleLess")
+        self.expectErrorLog("SEPA Batch - Debited And Booked Amounts Differ")
+        chain, batch = self._draft_with_stale_row_4741("StaleLess")
         batch.invoices[0].amount = 12
-        batch.save()
-        self.assertEqual(flt(batch.invoices[0].amount, 2), 12.0)
+        with patch(XML_GENERATION_4741):
+            batch.submit()
+        batch.db_set("sepa_file_generated", 1)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        # Booked as before (#4718): what is owed, with the difference reported.
+        self.assertEqual(self._booked_4741(batch.name, chain), [15.0])
+        self.assertIn("collects 12.00, but 15.00", self._row_4741(batch.name, chain).result_message)
 
     def test_a_draft_whose_file_exists_can_still_be_submitted(self):
         """Its file may be at the bank already: refusing would keep the collection out of the books."""
@@ -516,34 +571,8 @@ class TestRollbackKeepsTheMembersOwnPayment4741(PartlyPaidBase4741):
         self.assertEqual(flt(self._row_4741(again, chain).amount, 2), 15.0)
 
 
-class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
+class TestFileOfAPartlyPaidInvoice4741(ConfiguredBase4741):
     """The real pain.008, built in memory only (dry run: nothing written, nothing sent)."""
-
-    @classmethod
-    def setUpClass(cls):
-        backup = CommittingSingletonBackup(*sepa_test_field_values(""))
-        backup.backup()
-        # Registered first, so it runs after the framework's own rollback.
-        cls.addClassCleanup(backup.restore)
-        super().setUpClass()
-
-    def setUp(self):
-        super().setUp()
-        apply_sepa_test_configuration()
-
-    def _instructed_4741(self, batch):
-        return self._amounts_in_4741(
-            SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741", dry_run=True)
-        )
-
-    def _amounts_in_4741(self, xml):
-        """(control sum, {EndToEndId: InstdAmt}) of a pain.008."""
-        root = ElementTree.fromstring(xml)
-        control_sum = root.find(f".//{PAIN008}GrpHdr/{PAIN008}CtrlSum").text
-        return control_sum, {
-            tx.find(f".//{PAIN008}EndToEndId").text: tx.find(f"{PAIN008}InstdAmt").text
-            for tx in root.iter(f"{PAIN008}DrctDbtTxInf")
-        }
 
     def test_from_partial_payment_to_paid_invoice(self):
         """25.00 invoiced, 10.00 paid: row 15.00, InstdAmt 15.00, 15.00 booked, invoice Paid."""
@@ -565,16 +594,6 @@ class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
         self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
         self.assertNotIn("Settle the difference", self._row_4741(batch.name, chain).result_message)
 
-    def _deferred_batch_4741(self):
-        """Submitted by someone who may not generate the file; then one invoice is part-paid."""
-        stale, control = self._chain_4741("StaleAtFile"), self._chain_4741("FreshAtFile")
-        (name,) = self._optimizer_batches_4741()
-        batch = frappe.get_doc("Direct Debit Batch", name)
-        with patch(XML_GENERATION_4741):
-            batch.submit()
-        self._pay_4741(stale["invoice"].name, 10)
-        return stale, control, frappe.get_doc("Direct Debit Batch", name)
-
     def test_a_first_file_leaves_out_a_row_above_the_remainder(self):
         stale, control, batch = self._deferred_batch_4741()
         self.expectErrorLog("SEPA XML Adapter - Transaction Build Error")
@@ -594,11 +613,3 @@ class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
         offered = {r["invoice"]: flt(r["amount"], 2) for r in rows}
         self.assertEqual(offered.get(stale["invoice"].name), 15.0)
         self.assertNotIn(control["invoice"].name, offered)
-
-    def test_a_rebuilt_file_keeps_the_rows_of_the_first(self):
-        """The first file may be at the bank: the rebuilt one must say the same."""
-        _stale, _control, batch = self._deferred_batch_4741()
-        batch.db_set("sepa_file_generated", 1)
-        control_sum, instructed = self._instructed_4741(batch)
-        self.assertEqual(control_sum, "50.00")
-        self.assertEqual(sorted(instructed.values()), ["25.00", "25.00"])

@@ -227,6 +227,13 @@ class DirectDebitBatch(Document):
             omitted = validation_result.get("omitted_invoice_count", 0)
             if omitted:
                 detail += _(" (and {0} more invalid invoice(s) not shown)").format(omitted)
+            if batch_processing_service.is_stored_as_submitted(self):
+                # trigger_sepa_generation: a submitted batch is not saved and cannot be edited.
+                frappe.throw(
+                    _("This batch contains {0} invalid invoice(s): {1}").format(
+                        validation_result["invalid_invoice_count"], detail
+                    )
+                )
             frappe.throw(
                 _(
                     "This batch contains {0} invalid invoice(s) and cannot be saved. "

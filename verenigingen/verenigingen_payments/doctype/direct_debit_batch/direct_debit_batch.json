@@ -218,6 +218,7 @@
       "fieldname": "sepa_file_generated",
       "fieldtype": "Check",
       "label": "SEPA File Generated",
+      "no_copy": 1,
       "read_only": 1,
       "allow_on_submit": 1
     },
@@ -225,7 +226,8 @@
       "depends_on": "eval:doc.sepa_file_generated==1",
       "fieldname": "sepa_file",
       "fieldtype": "Attach",
-      "label": "SEPA File"
+      "label": "SEPA File",
+      "no_copy": 1
     },
     {
       "fieldname": "column_break_15",
@@ -235,18 +237,21 @@
       "fieldname": "sepa_message_id",
       "fieldtype": "Data",
       "label": "SEPA Message ID",
+      "no_copy": 1,
       "read_only": 1
     },
     {
       "fieldname": "sepa_payment_info_id",
       "fieldtype": "Data",
       "label": "SEPA Payment Info ID",
+      "no_copy": 1,
       "read_only": 1
     },
     {
       "fieldname": "sepa_generation_date",
       "fieldtype": "Datetime",
       "label": "SEPA Generation Date",
+      "no_copy": 1,
       "read_only": 1
     },
     {
@@ -271,7 +276,7 @@
     }
   ],
   "is_submittable": 1,
-  "modified": "2026-12-05 12:00:00.000000",
+  "modified": "2026-12-24 14:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen Payments",
   "name": "Direct Debit Batch",
