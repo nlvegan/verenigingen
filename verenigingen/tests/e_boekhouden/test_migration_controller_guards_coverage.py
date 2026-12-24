@@ -171,32 +171,27 @@ class TestImportSingleMutationCascade(_MigrationGuardBase):
         """
         return make_draft_journal_entry_with_mutation_nr(self.company, mutation_nr)
 
-    def test_overwrite_cascade_deletes_existing_then_reports_api_error(self):
-        """overwrite_existing=True deletes the existing doc (the cascade), THEN --
-        because credentials are absent -- returns the API-configuration error
-        from EBoekhoudenAPI(settings).
+    def test_overwrite_keeps_the_existing_doc_when_the_api_is_not_configured(self):
+        """overwrite_existing=True must NOT delete the existing doc before the mutation is fetched.
 
-        Both side-effects are observable WITHOUT mocking the HTTP boundary:
-        the JE is gone (cascade ran) and the result carries the config error.
+        This test used to assert the opposite (the JE was deleted, THEN the config error was
+        returned). That pinned the defect of audit M1-03: a failed fetch returned success False
+        after the old document was gone, and the request still committed. The replacement is now
+        fetched first, so a missing token leaves the books untouched. Control: the same call
+        still reports the configuration error.
         """
         migration = self._make_migration()
         mutation_nr = f"CASC{frappe.generate_hash()[:6]}"
         je = self._make_draft_journal_entry(mutation_nr)
         self.assertTrue(frappe.db.exists("Journal Entry", je.name))
-
-        # Force the API client constructor (EBoekhoudenAPI -> _init_http_client)
-        # to raise ValueError("API token is required ...") instead of doing a
-        # live request. The cascade runs BEFORE this point.
         self._empty_api_token_value()
 
         result = import_single_mutation(migration.name, mutation_nr, overwrite_existing=True)
 
-        # Cascade side-effect: the existing JE was deleted.
-        self.assertFalse(
+        self.assertTrue(
             frappe.db.exists("Journal Entry", je.name),
-            "overwrite cascade should have deleted the existing Journal Entry",
+            "a failed fetch must not delete the existing Journal Entry",
         )
-        # And the method then surfaced the API-config error (no HTTP happened).
         self.assertFalse(result["success"])
         self.assertIn("API configuration error", result["error"])
 

@@ -369,8 +369,13 @@ class SEPATestDataFactory(EnhancedTestDataFactory):
         return batch
     
     def create_sepa_test_scenario(self, scenario_name: str = "standard",
-                                member_count: int = 10) -> Dict[str, Any]:
-        """Create comprehensive SEPA test scenario with all related data"""
+                                member_count: int = 10,
+                                create_batch: bool = True) -> Dict[str, Any]:
+        """Create comprehensive SEPA test scenario with all related data.
+
+        `create_batch=False` leaves the invoices out of any batch. A test that builds its OWN
+        batch from the scenario's invoices needs it: an invoice is in at most one open batch
+        (#1222), so the factory's Draft batch would make the test's batch refused."""
         scenario_data = {
             "scenario_name": scenario_name,
             "members": [],
@@ -431,7 +436,7 @@ class SEPATestDataFactory(EnhancedTestDataFactory):
             scenario_data["invoices"].append(invoice)
         
         # Create test batch
-        if scenario_data["invoices"]:
+        if create_batch and scenario_data["invoices"]:
             batch = frappe.new_doc("Direct Debit Batch")
             batch.batch_date = today()
             batch.batch_description = f"Test Scenario: {scenario_name}"

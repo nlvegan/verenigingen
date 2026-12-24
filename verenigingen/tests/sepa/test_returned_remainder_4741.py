@@ -125,7 +125,8 @@ class TestReturnOfARemainder4741(SecondDebitBase4741):
         """Each batch has its own entry, and the return does not say which debit came back."""
         chain = self._chain_4741("ReturnSame")
         entries = []
-        for batch in [self._another_batch_4741(chain, 10) for _ in range(2)]:
+        for _ in range(2):  # the second batch asks for the rest, once the first is booked in full
+            batch = self._another_batch_4741(chain, 10)
             entry = self._bank_made_entry_4741(chain, 10)
             frappe.db.set_value("Payment Entry", entry.name, "custom_sepa_batch", batch.name)
             self._mark_collected_4741(batch)

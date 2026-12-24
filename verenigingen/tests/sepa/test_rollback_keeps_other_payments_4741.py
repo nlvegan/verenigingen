@@ -72,7 +72,9 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
     def test_an_entry_that_names_another_batch_stands(self):
         """The invoice was in both files; batch B collected it and is not the one rolled back."""
         chain = self._chain_4741("RollbackTwo", paid=10)
-        batch, other = self._another_batch_4741(chain, 15), self._another_batch_4741(chain, 15)
+        batch = self._another_batch_4741(chain, 15)
+        with self._before_1222_4741():
+            other = self._another_batch_4741(chain, 15)
         self.assertEqual(mark_invoices_as_paid(other.name), 1)
         self.assertIs(self._rollback_4741(batch.name)["success"], True)
         self.assertEqual(self._booked_4741(other.name, chain), [15.0])
@@ -80,7 +82,9 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
 
     def test_an_entry_that_can_belong_to_either_batch_is_left_for_staff(self):
         chain = self._chain_4741("RollbackDoubt", paid=10)
-        batch, other = self._another_batch_4741(chain, 15), self._another_batch_4741(chain, 15)
+        batch = self._another_batch_4741(chain, 15)
+        with self._before_1222_4741():
+            other = self._another_batch_4741(chain, 15)
         entry = self._bank_made_entry_4741(chain, 15)
         for b in (batch, other):
             self._mark_collected_4741(b)
@@ -193,7 +197,9 @@ class TestRollbackLeavesTheOtherBatch4741(SecondDebitBase4741):
     def test_an_entry_that_names_the_batch_only_in_its_own_field(self):
         """As SEPA reconciliation books it. Both batches collected the invoice, so only the name tells."""
         chain = self._chain_4741("RollbackField", paid=10)
-        batch, other = self._another_batch_4741(chain, 15), self._another_batch_4741(chain, 15)
+        batch = self._another_batch_4741(chain, 15)
+        with self._before_1222_4741():
+            other = self._another_batch_4741(chain, 15)
         entry = self._bank_made_entry_4741(chain, 15)
         frappe.db.set_value("Payment Entry", entry.name, "custom_sepa_batch", batch.name)
         for b in (batch, other):

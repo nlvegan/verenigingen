@@ -9,6 +9,7 @@ import threading
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import add_days, today
 
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -18,7 +19,9 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
     process_batch,
 )
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
+from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
 from verenigingen.verenigingen_payments.utils.sepa_conflict_detector import SEPAConflictDetector
+from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 
@@ -42,16 +45,24 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         return self._amounts_in_4741(content)[1].get(build_end_to_end_id(chain["invoice"].name))
 
     def _assert_no_file_4741(self, batch, chain, holder):
-        """A batch of only this invoice: the submit is refused, and staff read which batch has it."""
-        frappe.db.savepoint("refused_4741")
-        with self.assertRaises(frappe.ValidationError) as refused:
-            batch.submit()
-        frappe.db.rollback(save_point="refused_4741")
-        message = str(refused.exception)
+        """A batch of only this invoice: the submit is refused, and staff read which batch has it.
+
+        By the check on save (#1222), and without that one by the check when the file is made."""
+        self.assertIn(holder.name, self._refused_submit_4741(batch, InvoiceInAnotherOpenBatch))
+        with self._before_1222_4741():
+            message = self._refused_submit_4741(batch, frappe.ValidationError)
         self.assertIn(chain["invoice"].name, message)
         self._assert_holder_stays_4741(message, holder)
         # The refused submit leaves a draft, and a draft cannot be cancelled.
         self.assertNotIn("Cancel", message)
+
+    def _refused_submit_4741(self, batch, error):
+        frappe.db.savepoint("refused_4741")
+        with self.assertRaises(error) as refused:
+            batch.submit()
+        frappe.db.rollback(save_point="refused_4741")
+        batch.reload()
+        return str(refused.exception)
 
     def _assert_holder_stays_4741(self, message, holder):
         """The holder may be at the bank. Cancelling it lets a second file ask for the same money."""
@@ -64,7 +75,8 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
 
     def _copy_4741(self, batch):
         copy = self._duplicate_4741(batch.name)
-        copy.insert()
+        with self._before_1222_4741():
+            copy.insert()
         return copy
 
     def test_a_copy_of_a_batch_that_has_its_file(self):
@@ -97,7 +109,8 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         original = self._sent_4741(chain)
         original.cancel()
         first, second = self._copy_4741(original), self._copy_4741(original)
-        first.submit()
+        with self._before_1222_4741():
+            first.submit()
         self.assertEqual(self._file_asks_4741(first, chain), "25.00")
         self._assert_no_file_4741(second, chain, first)
 
@@ -113,9 +126,13 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         for row in copy.invoices:
             if row.invoice == stale["invoice"].name:
                 row.amount = 15
-        copy.insert()
-        frappe.clear_messages()
-        copy.submit()
+        with self.assertRaises(InvoiceInAnotherOpenBatch) as refused:
+            copy.insert()
+        self.assertEqual(refused.exception.holders, [(control["invoice"].name, batch.name)])
+        with self._before_1222_4741():
+            copy.insert()
+            frappe.clear_messages()
+            copy.submit()
         self.assertEqual(self._file_asks_4741(copy, stale), "15.00")
         self.assertIsNone(self._file_asks_4741(copy, control), "the control is asked by two files")
         row = self._row_4741(copy.name, control)
@@ -130,14 +147,16 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
     def test_two_batches_by_hand(self):
         chain = self._chain_4741("ByHand")
         first = self._another_batch_4741(chain, 25, submit=False)
-        second = self._another_batch_4741(chain, 25, submit=False)
-        first.submit()  # a draft without a file does not stop it
+        second = self._second_draft_4741(chain, 25)
+        with self._before_1222_4741():
+            first.submit()  # a draft without a file does not stop the file
         self._assert_no_file_4741(second, chain, first)
 
     def test_a_file_that_is_made_long_after_the_submit(self):
         """Batch A was submitted without a file; batch B has made one in the meantime."""
         stale, control, batch = self._deferred_batch_4741()
-        other = self._sent_4741(control)
+        with self._before_1222_4741():
+            other = self._sent_4741(control)
         self.expectErrorLog("DD SEPA Generation Error")
         with self.assertRaises(frappe.ValidationError) as refused:
             self._generate_4741(batch.name)
@@ -153,12 +172,12 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         chain = self._chain_4741("Halfway")
         first = self._another_batch_4741(chain, 25, submit=False)
         first.db_set("sepa_message_id", "BATCH-4741-HALFWAY")
-        self._assert_no_file_4741(self._another_batch_4741(chain, 25, submit=False), chain, first)
+        self._assert_no_file_4741(self._second_draft_4741(chain, 25), chain, first)
 
     def test_the_rulebook_check_sees_it_too(self):
         chain = self._chain_4741("DryRun")
         first = self._sent_4741(chain)
-        second = self._another_batch_4741(chain, 25, submit=False)
+        second = self._second_draft_4741(chain, 25)
         with self.assertRaises(frappe.ValidationError) as refused:
             self._instructed_4741(second)
         self._assert_holder_stays_4741(str(refused.exception), first)
@@ -217,7 +236,7 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
                 first = self._sent_4741(chain)
                 self.assertEqual(mark_invoices_as_paid(first.name), 1)
                 undo(frappe.get_last_doc("Payment Entry", {"reference_no": first.name}).name)
-                self._assert_no_file_4741(self._another_batch_4741(chain, 25, submit=False), chain, first)
+                self._assert_no_file_4741(self._second_draft_4741(chain, 25), chain, first)
 
     def test_a_debit_that_is_booked_for_less_than_the_bank_was_asked(self):
         """The bank was asked 25.00. A transfer of 10.00 came first, so only 15.00 was booked."""
@@ -229,7 +248,7 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         self.assertEqual(self._booked_4741(first.name, chain), [15.0])
         self._cancel_entry_4741(transfer.name)
         self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 10.0))
-        self._assert_no_file_4741(self._another_batch_4741(chain, 10, submit=False), chain, first)
+        self._assert_no_file_4741(self._second_draft_4741(chain, 10), chain, first)
 
         # The way out in the runbook: the rest of what the bank collected is booked on the batch.
         self._bank_made_entry_4741(chain, 10, custom_sepa_batch=first.name)
@@ -269,25 +288,128 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         """Two files from before this rule: the bank may have the first one already."""
         chain = self._chain_4741("Repeats")
         first = self._sent_4741(chain)
-        self._another_batch_4741(chain, 25)
+        with self._before_1222_4741():
+            self._another_batch_4741(chain, 25)
         self.assertEqual(self._instructed_4741(first)[0], "25.00")
+
+
+class TestTheTwoChecksAgree4741(SecondDebitBase4741):
+    """Which batches stop an invoice when another batch is saved (#1222), and when its file is made."""
+
+    def setUp(self):
+        super().setUp()
+        self.expectErrorLog("SEPA Direct Debit Batch Error")
+        self.expectErrorLog("SEPA Batch - Debited And Booked Amounts Differ")
+
+    def _refused_by_4741(self, chain):
+        """(on save, at the file) for a new batch with this invoice."""
+        name = chain["invoice"].name
+        new = frappe.new_doc("Direct Debit Batch")
+        new.append("invoices", {"invoice": name})
+        try:
+            new.validate_invoices_not_in_another_open_batch()
+            on_save = False
+        except InvoiceInAnotherOpenBatch:
+            on_save = True
+        return on_save, bool(SEPAXMLAdapter._other_files_asking([name], "none"))
+
+    def _assert_refused_by_4741(self, cases, batch_of):
+        for change, expected in cases:
+            with self.subTest(change=change.__name__):
+                chain = self._chain_4741("Agree")
+                change(chain, batch_of(chain))
+                self.assertEqual(self._refused_by_4741(chain), expected)
+
+    def test_a_draft(self):
+        def as_it_is(chain, batch):
+            pass
+
+        def past_dated(chain, batch):
+            """It can no longer be submitted (#1217)."""
+            batch.db_set("batch_date", add_days(today(), -3))
+
+        def generation_stopped_halfway(chain, batch):
+            batch.db_set("sepa_message_id", "BATCH-4741-HALFWAY")
+
+        self._assert_refused_by_4741(
+            [
+                (as_it_is, (True, False)),
+                (past_dated, (False, False)),
+                (generation_stopped_halfway, (True, True)),
+            ],
+            lambda chain: self._another_batch_4741(chain, 25, submit=False),
+        )
+
+    def test_a_batch_with_its_file(self):
+        def as_it_is(chain, batch):
+            pass
+
+        def rebuild_refused(chain, batch):
+            frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", "NL00BANK0000000000")
+            with self.assertRaises(frappe.ValidationError):
+                batch.generate_sepa_xml()
+
+        def booked_in_full(chain, batch):
+            self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+
+        def booked_for_less(chain, batch):
+            self._pay_4741(chain["invoice"].name, 10)
+            self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+
+        def returned(chain, batch):
+            self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+            self.assertEqual(self._return_4741(chain, 25.0)["status"], "processed")
+
+        def left_out(chain, batch):
+            """Shortcut: what the generator writes on a row it leaves out."""
+            values = {"status": "Failed", "result_code": ROW_NOT_IN_FILE_CODE}
+            frappe.db.set_value("Direct Debit Batch Invoice", batch.invoices[0].name, values)
+
+        def cancelled(chain, batch):
+            batch.cancel()
+
+        def rolled_back(chain, batch):
+            self.assertIs(self._rollback_4741(batch.name)["success"], True)
+
+        def with_file(chain):
+            batch = self._another_batch_4741(chain, 25, submit=False)
+            batch.submit()
+            batch.reload()
+            return batch
+
+        asks, free = (True, True), (False, False)
+        self._assert_refused_by_4741(
+            [
+                (as_it_is, asks),
+                (rebuild_refused, asks),
+                (booked_for_less, asks),
+                (booked_in_full, free),
+                (returned, free),
+                (left_out, free),
+                (cancelled, free),
+                (rolled_back, free),
+            ],
+            with_file,
+        )
 
 
 class TestTwoSessions4741(SecondDebitBase4741):
     """Two connections, both past their last check before either has a file.
+
+    They make the file of a draft: a submit would stop earlier, at the check on save (#1222).
 
     COMMIT is raw SQL on purpose, as in test_history_lock_before_read_4597: the sessions must see each
     other's rows, and the committed release of these classes deletes them.
     """
 
     @staticmethod
-    def _submit_in_a_session_4741(site, batch_name, start, outcome):
+    def _generate_in_a_session_4741(site, batch_name, start, outcome):
         frappe.init(site=site)
         frappe.connect()
         try:
             batch = frappe.get_doc("Direct Debit Batch", batch_name)
             start.wait(timeout=60)
-            batch.submit()
+            batch.generate_sepa_xml()
             frappe.db.sql("COMMIT")
             outcome[batch_name] = "file"
         except Exception as e:
@@ -296,7 +418,7 @@ class TestTwoSessions4741(SecondDebitBase4741):
         finally:
             frappe.destroy()
 
-    def _submit_at_once_4741(self, batches):
+    def _generate_at_once_4741(self, batches):
         """Returns each session's outcome, and the batches that passed the check.
 
         Both sessions stand at the check of their row at the same time, unless one waits for a lock. The
@@ -317,7 +439,7 @@ class TestTwoSessions4741(SecondDebitBase4741):
         start, outcome, passed = threading.Barrier(2), {}, []
         threads = [
             threading.Thread(
-                target=self._submit_in_a_session_4741, args=(frappe.local.site, b.name, start, outcome)
+                target=self._generate_in_a_session_4741, args=(frappe.local.site, b.name, start, outcome)
             )
             for b in batches
         ]
@@ -333,8 +455,9 @@ class TestTwoSessions4741(SecondDebitBase4741):
     def test_only_one_of_them_gets_the_invoice(self):
         self.expectErrorLog("SEPA Direct Debit Batch Error")
         chain = self._chain_4741("Sessions")
-        batches = [self._another_batch_4741(chain, 25, submit=False) for _ in range(2)]
-        outcome, passed, _waited = self._submit_at_once_4741(batches)
+        batches = [self._another_batch_4741(chain, 25, submit=False)]
+        batches.append(self._second_draft_4741(chain, 25))
+        outcome, passed, _waited = self._generate_at_once_4741(batches)
 
         self.assertEqual(len(passed), 1, outcome)
         got = [name for name, result in outcome.items() if result == "file"]
@@ -344,13 +467,13 @@ class TestTwoSessions4741(SecondDebitBase4741):
 
         # Trying again says why.
         with self.assertRaises(frappe.ValidationError) as refused:
-            frappe.get_doc("Direct Debit Batch", lost.name).submit()
+            frappe.get_doc("Direct Debit Batch", lost.name).generate_sepa_xml()
         self.assertIn(got[0], str(refused.exception))
 
     def test_batches_without_a_shared_invoice_do_not_wait_for_each_other(self):
         batches = [
             self._another_batch_4741(self._chain_4741(name), 25, submit=False) for name in ("Left", "Right")
         ]
-        outcome, passed, waited = self._submit_at_once_4741(batches)
+        outcome, passed, waited = self._generate_at_once_4741(batches)
         self.assertFalse(waited, "one session waited for a lock of the other")
         self.assertEqual(sorted(passed), sorted(b.name for b in batches), outcome)

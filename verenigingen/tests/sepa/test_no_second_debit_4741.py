@@ -4,6 +4,7 @@ Around the collection of a remainder: a rebuilt file, a second batch, a copied b
 transfer. Amounts: 25.00 invoiced, 10.00 paid by the member, 15.00 left.
 """
 
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
@@ -29,6 +30,7 @@ from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXML
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
     PaymentReconciliationManager,
 )
+from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE, row_left_out_of_file
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_rollback_manager import initiate_sepa_batch_rollback
@@ -57,6 +59,24 @@ class SecondDebitBase4741(ConfiguredBase4741):
         content = frappe.get_doc("File", {"file_url": url}).get_content()
         return self._amounts_in_4741(content.decode() if isinstance(content, bytes) else content)
 
+    @contextmanager
+    def _before_1222_4741(self):
+        """Batches saved or submitted before #1222, when two of them could hold one invoice.
+
+        Shortcut: the existing rows are cancelled meanwhile. The check on save skips such a row, and
+        the check when the file is made does not."""
+        row = "Direct Debit Batch Invoice"
+        invoices = frappe.get_all("Sales Invoice", {"customer": ["in", self._customers_4741]}, pluck="name")
+        hidden = frappe.get_all(
+            row, {"invoice": ["in", invoices], "docstatus": ["!=", 2]}, ["name", "docstatus"]
+        )
+        for r in hidden:
+            frappe.db.set_value(row, r.name, "docstatus", 2, update_modified=False)
+        yield
+        for r in hidden:
+            if frappe.db.get_value(row, r.name, "docstatus") == 2:  # not submitted meanwhile
+                frappe.db.set_value(row, r.name, "docstatus", r.docstatus, update_modified=False)
+
     def _another_batch_4741(self, chain, amount, invoice=None, submit=True):
         """What staff make with the form: a batch of one row. Its file is marked present on submit."""
         batch = frappe.new_doc("Direct Debit Batch")
@@ -83,6 +103,10 @@ class SecondDebitBase4741(ConfiguredBase4741):
                 batch.submit()
             batch.db_set("sepa_file_generated", 1)
         return batch
+
+    def _second_draft_4741(self, chain, amount):
+        with self._before_1222_4741():
+            return self._another_batch_4741(chain, amount, submit=False)
 
     def _duplicate_4741(self, batch_name):
         """The form's Duplicate."""
@@ -419,7 +443,10 @@ class TestACopiedBatchStartsAfresh4741(SecondDebitBase4741):
         self.assertEqual({f: copy.invoices[0].get(f) for f in lived_row if copy.invoices[0].get(f)}, {})
         # What staff duplicate a batch for does come along.
         self.assertEqual((copy.invoices[0].invoice, copy.invoices[0].amount), (chain["invoice"].name, 25))
-        copy.insert()
+        with self.assertRaises(InvoiceInAnotherOpenBatch):
+            copy.insert()
+        with self._before_1222_4741():
+            copy.insert()
         self.assertEqual(
             (copy.status, copy.approval_status, copy.invoices[0].status),
             ("Draft", "Pending Approval", "Pending"),

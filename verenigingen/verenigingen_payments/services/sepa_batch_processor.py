@@ -1010,7 +1010,11 @@ class SEPABatchProcessor:
                 },
             )
 
-            # Add custom fields for tracking
+            # Add custom fields for tracking. is_membership_invoice is the app's dues marker:
+            # the dues receivable account applies to marked invoices only (#4667), and the
+            # invoice matcher and payment history key on it and on the member link as well.
+            invoice.is_membership_invoice = 1
+            invoice.member = schedule.member
             invoice.membership_dues_schedule_display = schedule.name
             invoice.custom_coverage_start_date = coverage_start
             invoice.custom_coverage_end_date = coverage_end
