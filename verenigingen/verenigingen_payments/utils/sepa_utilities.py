@@ -22,6 +22,8 @@ from typing import Optional, Union
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 
 class SEPAUtilities:
     """Utility class for SEPA-related operations"""
@@ -250,6 +252,9 @@ class BatchLoggingUtilities:
                 ignore_permissions=True, ignore_mandatory=True
             )  # Security: SEPA batch audit logging
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Fallback to system logging if batch log fails
             frappe.log_error(f"Failed to add batch log entry: {str(e)}", "Batch Logging Error")

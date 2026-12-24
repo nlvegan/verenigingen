@@ -3122,6 +3122,9 @@ class UnifiedWebhookWrapperService:
                 "partial_success": False,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             import traceback
 
@@ -3444,6 +3447,9 @@ class UnifiedWebhookWrapperService:
                 },
                 severity=severity if event_type.endswith("_error") else "info",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Don't let audit logging failure break webhook processing
             self.logger.warning(f"Failed to create audit log entry: {e}")

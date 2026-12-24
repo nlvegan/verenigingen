@@ -14,6 +14,7 @@ from frappe.utils import now_datetime
 from verenigingen.utils.security.client_ip import get_client_ip, get_client_ip_or_none
 from verenigingen.utils.service_user import require_service_user
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.payment_services.logging_utils import (
     log_signature_validation_failed,
 )
@@ -251,6 +252,9 @@ def log_webhook_security_event(event_type: str, details: dict):
                 "ip_address": get_client_ip_or_none(),
             }
         ).insert(ignore_permissions=True)
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(
             title="Webhook Security Logging", message=f"Failed to log webhook security event: {e}"

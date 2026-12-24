@@ -333,6 +333,9 @@ class BatchProcessingService:
                 # Fallback to Python calculation
                 self._calculate_totals_python_fallback(batch_doc)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Fallback to Python calculation if SQL fails
             frappe.logger().warning(
