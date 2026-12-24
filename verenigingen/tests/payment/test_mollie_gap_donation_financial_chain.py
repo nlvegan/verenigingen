@@ -43,6 +43,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.tests.support.company_sources import pinned_company_sources
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
@@ -410,12 +411,13 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
             "Donation.journal_entry must be persisted (not clobbered by the status save)",
         )
 
-
     # ------------------------------------------------- company lookup (#3901)
-    def _cleanup_commit_company_sources_3901(self):
-        # The webhook commits mid-flow, so a rollback would not undo the pinned values:
-        # the restore done on exit has to be committed too.
-        frappe.db.commit()
+    def _commit_settings_restore_3901(self):
+        # The webhook commits mid-flow, so a rollback would not undo the pinned Settings
+        # company: its restore has to commit. That same commit also persists the Global
+        # default put back by pinned_company_sources, which exits first (cleanups run
+        # after the test body, and this one is registered before the body pins anything).
+        self.enterContext(committing_singleton_backup("Verenigingen Settings"))
 
     def _bank_transactions_3901(self):
         return frappe.get_all("Bank Transaction", filters={"reference_number": self.payment_id}, pluck="name")
@@ -424,14 +426,14 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
         """Red on develop: the Bank Transaction landed on the Global default company, the
         Journal Entry creator read Settings only, returned None, and the delivery answered
         'error' for ever with a bank line and no Journal Entry."""
-        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self._commit_settings_restore_3901()
         with pinned_company_sources(None, COMPANY, None):
             result = self._run_webhook()
         self.assertEqual(result["status"], "success", f"Unexpected result: {result}")
         self.assertEqual(frappe.db.get_value("Journal Entry", result["journal_entry"], "company"), COMPANY)
 
     def test_no_company_anywhere_books_nothing_and_answers_error_3901(self):
-        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self._commit_settings_restore_3901()
         self.expectErrorLog("financial_entry_error", "Mollie")
         with pinned_company_sources(None, None, None):
             result = self._run_webhook()
@@ -445,7 +447,7 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
         the Bank Transaction was created: the shape a raise from it takes in the webhook.
         The wrapper answers 'error' (Mollie re-delivers); the redelivery finds the same Bank
         Transaction and books the one missing Journal Entry."""
-        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self._commit_settings_restore_3901()
         self.expectErrorLog("financial_entry_error", "Mollie")
         with patch(
             "verenigingen.verenigingen_payments.services.donation_journal_entry_creator.resolve_donation_company",
@@ -561,7 +563,7 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
         Bank Transaction is written: a raise after it strands a withdrawal with no entry (the
         reversal path has no compensating withdraw for a raise, only for a None return).
         Answer is 'error', so Mollie redelivers, and the redelivery books both halves."""
-        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self._commit_settings_restore_3901()
         self._forward_booked()
         chargeback_id = self._announce_chargeback()
         reference = f"{self.payment_id}_chargeback_{chargeback_id}"

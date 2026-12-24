@@ -85,7 +85,7 @@ class TestCompanyLookupScenarioTable(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.company_a, cls.company_b = frappe.get_all("Company", pluck="name", order_by="name", limit=2)
+        cls.company_a, cls.company_b = "_Test Company", "_Test Company 1"  # the bootstrap's own rows
 
     def _scenarios(self):
         a, b, gone = self.company_a, self.company_b, MISSING_COMPANY
@@ -435,7 +435,7 @@ class TestMoneyCallersTakeSettingsFirst3901(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.company_a, cls.company_b = frappe.get_all("Company", pluck="name", order_by="name", limit=2)
+        cls.company_a, cls.company_b = "_Test Company", "_Test Company 1"  # the bootstrap's own rows
 
     def test_settings_company_is_used_over_a_different_global_default(self):
         for name, used in MONEY_CALLERS.items():
@@ -463,7 +463,7 @@ class TestUserDefaultThroughUserPermission3901(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
-        self.company_a, self.company_b = frappe.get_all("Company", pluck="name", order_by="name", limit=2)
+        self.company_a, self.company_b = "_Test Company", "_Test Company 1"  # the bootstrap's own rows
         self.email = "company3901@example.com"
         if not frappe.db.exists("User", self.email):
             frappe.get_doc(
@@ -509,7 +509,7 @@ class TestDanglingSettingsCompanyIsReportedNotRaised3901(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.company_a = frappe.get_all("Company", pluck="name", order_by="name", limit=1)[0]
+        cls.company_a = "_Test Company"
 
     def test_validate_all_mollie_accounts_reports_the_missing_company(self):
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
