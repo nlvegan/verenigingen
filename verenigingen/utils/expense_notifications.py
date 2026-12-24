@@ -37,8 +37,9 @@ def send_overdue_reminders(days_overdue: int = 7):
 
     Returns:
         dict: {success, claims_found, approvers_notified, not_notified, unassigned, message}.
-        ``not_notified`` lists {approver, reason} for each approver no mail was queued for; ``success``
-        is False when there were approvers to remind and none was.
+        ``not_notified`` lists each approver no mail was queued for; the reason is in the Error Log only,
+        because the caller may not read that a named person opted out. ``success`` is False when there were
+        approvers to remind and none was.
     """
     if not any(role in frappe.get_roles() for role in _REMINDER_ROLES):
         frappe.throw(_("You are not permitted to send expense reminders"))
@@ -92,20 +93,23 @@ def send_overdue_reminders(days_overdue: int = 7):
     approvers_notified = 0
     claims_covered = 0
     not_notified = []
+    reasons = []
     for approver, approver_claims in claims_by_approver.items():
         result = _send_reminder_email(approver, approver_claims, days_overdue)
         if result.success and not result.skip_reason:
             approvers_notified += 1
             claims_covered += len(approver_claims)
         else:
-            not_notified.append({"approver": approver, "reason": result.skip_reason or result.error_message})
+            not_notified.append(approver)
+            reasons.append(f"{approver}: {result.skip_reason or result.error_message}")
 
     message = _("Sent {0} reminder(s) covering {1} overdue expense claim(s)").format(
         approvers_notified, claims_covered
     )
     if not_notified:
-        message += ". " + _("Not mailed: {0}").format(
-            "; ".join(f"{row['approver']} ({row['reason']})" for row in not_notified)
+        frappe.log_error(title="Expense reminder not mailed", message="\n".join(reasons))
+        message += ". " + _("Not mailed: {0}. Please contact them another way.").format(
+            ", ".join(not_notified)
         )
     return {
         "success": bool(approvers_notified or not not_notified),

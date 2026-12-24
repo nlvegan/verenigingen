@@ -23,6 +23,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
@@ -437,6 +439,7 @@ class SEPAXMLAdapter:
                 """,
                 notification_key="sepa_batch_warning",
                 bypass_cooldown=True,
+                ignore_preferences=True,
             )
             if not result.success or result.skip_reason:
                 frappe.log_error(
@@ -453,7 +456,11 @@ class SEPAXMLAdapter:
                 f"Queued SEPA validation alert for batch {batch_name} to {result.data['recipients_count']} recipients"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213 has undone every write of the batch: going on would leave a half-made batch (#3659).
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA validation alert failed",
                 message=f"Batch {batch_name}: {e}\n{frappe.get_traceback(with_context=False)}",

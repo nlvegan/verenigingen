@@ -36,10 +36,10 @@ describe('Send Overdue Reminders', () => {
 	it('warns, with the text escaped, when somebody was not mailed', () => {
 		const [alert] = clickReminderButton({
 			success: false,
-			not_notified: [{ approver: '<b>x</b>', reason: 'r' }],
-			message: 'Sent 0 reminder(s). Not mailed: <b>x</b> (r)'
+			not_notified: ['<b>x</b>'],
+			message: 'Sent 0 reminder(s). Not mailed: <b>x</b>.'
 		});
 		expect(alert.indicator).toBe('orange');
-		expect(alert.message).toBe('Sent 0 reminder(s). Not mailed: &lt;b&gt;x&lt;/b&gt; (r)');
+		expect(alert.message).toBe('Sent 0 reminder(s). Not mailed: &lt;b&gt;x&lt;/b&gt;.');
 	});
 });

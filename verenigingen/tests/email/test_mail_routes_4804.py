@@ -12,10 +12,13 @@ from unittest.mock import patch
 import frappe
 from frappe.email.doctype.email_queue.email_queue import EmailQueue
 from frappe.utils import add_days, today
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.services.communication.email_configuration_service import get_email_configuration_service
 from verenigingen.services.communication.email_service import INVALID_ADDRESS_LOG_TITLE, get_email_service
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.support.sepa_test_configuration import apply_sepa_test_configuration
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.notification_state import own_notification_keys, queued_mail_count
 from verenigingen.tests.utils.reminder_mail_state import configure_notification_key, ensure_outgoing_email_account
@@ -25,6 +28,7 @@ from verenigingen.verenigingen_payments.services.sepa_xml_adapter import BatchVa
 KEY = "payment_reminder_urgent"
 SEPA_KEY = "sepa_batch_warning"
 SEPA_LOG_TITLE = "SEPA validation alert failed"
+EXPENSE_LOG_TITLE = "Expense reminder not mailed"
 CONFIG = "Verenigingen Email Configuration"
 
 
@@ -109,14 +113,114 @@ class TestSepaValidationAlertRoute4804(_MailRoutes4804):
     def test_mail_is_sent_right_after_the_commit(self):
         self._alert_4804(self.valid)
         (row,) = self._queue_rows_4804(self.valid)
-        after_commit = [
-            callback.__self__.name
+        (send,) = [
+            callback
             for callback in frappe.db.after_commit._functions
-            if getattr(callback, "__func__", None) is EmailQueue.send
+            if getattr(callback, "__func__", None) is EmailQueue.send and callback.__self__.name == row.name
         ]
-        self.assertEqual(after_commit.count(row.name), 1, after_commit)
+        frappe.flags.testing_email = True
+        self.addCleanup(frappe.flags.pop, "testing_email", None)
+        # Mock justified: the SMTP server, and the commits around the send, which would keep this test's rows.
+        with (
+            patch("frappe.email.doctype.email_account.email_account.EmailAccount.get_smtp_server") as server,
+            patch.object(frappe.db, "commit"),
+        ):
+            server.return_value.session.has_extn.return_value = False
+            send()
+        smtp = server.return_value.session.sendmail
+        self.assertEqual([call.kwargs["to_addrs"] for call in smtp.call_args_list], [self.valid])
+        self.assertEqual(frappe.db.get_value("Email Queue", row.name, "status"), "Sent")
         self.assertIn("SEPA Batch DDB-4804: Validation Issues", row.message)
         self.assertEqual((row.reference_doctype, row.reference_name), (None, None))
+
+    def test_a_personal_opt_out_does_not_stop_the_alert_but_an_unsubscribe_does(self):
+        """Money the bank is not asked for: staff must hear of it. A global Email Unsubscribe still counts."""
+        frappe.db.set_single_value(CONFIG, "respect_user_preferences", 1)
+        self.create_test_user(self.valid)
+        frappe.db.set_value("User", self.valid, "unsubscribed", 1)
+        unsubscribed = self._opted_out_4804()
+        self._alert_4804(self.valid, unsubscribed)
+        self.assertEqual([queued_mail_count(a) for a in (self.valid, unsubscribed)], [1, 0])
+        other_mail = get_email_service().send_simple_email(self.valid, "s", "<p>b</p>", notification_key=SEPA_KEY)
+        self.assertTrue(other_mail.skip_reason, "control: other mail keeps to the opt-out")
+
+    def test_job_timeout_reaches_the_job(self):
+        # Mock justified: RQ raises it from a signal handler, anywhere in the send.
+        with patch.object(frappe, "sendmail", side_effect=JobTimeoutException("4804")):
+            with self.assertRaises(JobTimeoutException):
+                self._alert_4804(self.valid)
+
+
+class TestLockErrorDuringTheAlertOfASubmit4804(_MailRoutes4804):
+    """A lock error while the alert is queued must fail the submit: the server has undone the batch's writes."""
+
+    def setUp(self):
+        apply_sepa_test_configuration()  # commits, so before anything of this test is written
+        super().setUp()
+        frappe.db.set_single_value("Verenigingen Settings", "stuck_schedule_notification_emails", self.valid)
+        self.batch = SEPATestDataFactory(seed=480401, use_faker=True).create_test_direct_debit_batch(
+            invoice_count=2
+        )
+        # Probe shortcut: a raw write of an IBAN the generator refuses, so that the second row is left out.
+        left_out, bad_iban = self.batch.invoices[1], "NL00BANK0000000000"
+        frappe.db.set_value("Direct Debit Batch Invoice", left_out.name, "iban", bad_iban)
+        frappe.db.set_value("SEPA Mandate", {"mandate_id": left_out.mandate_reference}, "iban", bad_iban)
+
+    def _state_4804(self):
+        name = self.batch.name
+        fields = ["docstatus", "status", "sepa_file", "sepa_file_generated", "sepa_message_id", "entry_count"]
+        return {
+            "batch": frappe.db.get_value("Direct Debit Batch", name, [*fields, "total_amount", "batch_log"]),
+            "rows": frappe.get_all(
+                "Direct Debit Batch Invoice",
+                filters={"parent": name},
+                fields=["name", "docstatus", "status", "result_code"],
+                order_by="idx",
+            ),
+            "files": frappe.db.count("File", {"attached_to_name": name}),
+            "uploads": frappe.db.count("SEPA Batch Upload Log", {"batch_name": name}),
+        }
+
+    def test_submit_fails_and_nothing_of_the_batch_is_changed(self):
+        self.expectErrorLog("SEPA XML Adapter - Transaction Build Error")
+        self.expectErrorLog("SEPA validation alert failed")
+        before = self._state_4804()
+        for code, error in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
+            with self.subTest(code):
+                frappe.db.savepoint("before_submit_4804")  # stands in for the start of the transaction
+                fault = driver_fault(
+                    code,
+                    match="INTO `tabEmail Queue`",
+                    write_only=True,
+                    rollback_sql="ROLLBACK TO SAVEPOINT before_submit_4804",
+                )
+                raised = None
+                with fault as fired:
+                    try:
+                        frappe.get_doc("Direct Debit Batch", self.batch.name).submit()
+                    except error as e:
+                        raised = e
+                self.assertTrue(fired, "the fault never fired")
+                if raised and code == 1205:  # undoes one statement only; the caller of a failed submit the rest
+                    frappe.db.rollback(save_point="before_submit_4804")
+                self.assertEqual(self._state_4804(), before)
+                self.assertIsNotNone(raised, "the submit reported success")
+
+    def test_submit_passes_a_job_timeout_on_as_itself(self):
+        self.expectErrorLog("SEPA XML Adapter - Transaction Build Error")
+        # Mock justified: RQ raises it from a signal handler, anywhere in the send.
+        with patch.object(frappe, "sendmail", side_effect=JobTimeoutException("4804")):
+            with self.assertRaises(JobTimeoutException):
+                frappe.get_doc("Direct Debit Batch", self.batch.name).submit()
+
+    def test_control_without_a_lock_error_the_submit_succeeds(self):
+        self.expectErrorLog("SEPA XML Adapter - Transaction Build Error")
+        batch = frappe.get_doc("Direct Debit Batch", self.batch.name)
+        batch.submit()
+        state = self._state_4804()
+        self.assertEqual(state["batch"][:2], (1, "Generated"))
+        self.assertEqual([row.status for row in state["rows"]], ["Pending", "Failed"])
+        self.assertEqual(queued_mail_count(self.valid), 1)
 
 
 class TestOverdueExpenseReminderRoute4804(_MailRoutes4804):
@@ -153,6 +257,8 @@ class TestOverdueExpenseReminderRoute4804(_MailRoutes4804):
 
     def test_approver_who_was_not_mailed_is_not_counted_and_is_named(self):
         self.expectErrorLog(INVALID_ADDRESS_LOG_TITLE)
+        self.expectErrorLog(EXPENSE_LOG_TITLE)
+        frappe.db.set_single_value(CONFIG, "respect_user_preferences", 1)
         opted_out = self._opted_out_4804()
         for approver in (self.valid, self.invalid, self.invalid, opted_out):
             self._claim_4804(approver)
@@ -160,14 +266,20 @@ class TestOverdueExpenseReminderRoute4804(_MailRoutes4804):
         self.assertEqual([queued_mail_count(a) for a in (self.valid, self.invalid, opted_out)], [1, 0, 0])
         self.assertTrue(result["success"])
         self.assertEqual(result["approvers_notified"], 1)
-        self.assertCountEqual([row["approver"] for row in result["not_notified"]], [self.invalid, opted_out])
-        self.assertTrue(all(row["reason"] for row in result["not_notified"]), result)
+        self.assertCountEqual(result["not_notified"], [self.invalid, opted_out])
         self.assertIn("Sent 1 reminder(s) covering 1 overdue", result["message"])
-        self.assertIn(self.invalid, result["message"])
-        self.assertIn(opted_out, result["message"])
+        self.assertIn(
+            f"Not mailed: {', '.join(result['not_notified'])}. Please contact them another way.",
+            result["message"],
+        )
+        # A board member must not read that a named person opted out: that is for the log.
+        self.assertNotRegex(str(result).lower(), "opted|unsubscribed|invalid address")
+        for approver, why in ((opted_out, "opted out"), (self.invalid, "invalid address")):
+            self.assertEqual(self._error_rows_4804(EXPENSE_LOG_TITLE, f"{approver}: %{why}"), 1)
 
     def test_caller_learns_that_nothing_was_sent(self):
         self.expectErrorLog(INVALID_ADDRESS_LOG_TITLE)
+        self.expectErrorLog(EXPENSE_LOG_TITLE)
         self._claim_4804(self.invalid)
         result = send_overdue_reminders()
         self.assertFalse(result["success"], result)
@@ -285,6 +397,19 @@ class TestFrappeNotificationRoute4804(_MailRoutes4804):
                 self.assertIn("unsubscribed", result.skip_reason or "")
                 self.assertEqual(queued_mail_count(to), 0)
 
+    def test_invalid_copy_does_not_turn_an_unsubscribe_into_a_failure(self):
+        self.expectErrorLog(INVALID_ADDRESS_LOG_TITLE)
+        self._link_4804(self._opted_out_4804(), cc=self.invalid)
+        result = self._send_4804()
+        self.assertIn("unsubscribed", result.skip_reason or "", result.error_message)
+        self.assertEqual(result.metadata["invalid_recipients"], [self.invalid])
+
+    def test_count_is_of_people_mailed_however_the_field_is_spaced(self):
+        for to, count in ((f"{self.valid}, {self.other}", 2), (f"{self.valid}, {self.valid}", 1)):
+            with self.subTest(to):
+                self._link_4804(to)
+                self.assertEqual(self._send_4804().data["recipients_count"], count)
+
     def test_notification_that_addresses_nobody_is_a_skip_with_a_reason(self):
         self._link_4804(None)
         self.assertIn("no recipients", self._send_4804().skip_reason or "")
@@ -312,6 +437,37 @@ class TestFrappeNotificationRoute4804(_MailRoutes4804):
                 with self.assertRaises(error):
                     self._send_4804()
                 self.assertTrue(fired, "the fault never fired")
+
+    def test_lock_error_or_timeout_after_the_mail_reaches_the_caller(self):
+        """Frappe also swallows what goes wrong when it sets a property on the document after the mail."""
+        self.expectErrorLog("Document update failed")
+        for error in (frappe.QueryDeadlockError, frappe.QueryTimeoutError, JobTimeoutException):
+            with self.subTest(error.__name__):
+                self._link_4804(
+                    self._address_4804(), set_property_after_alert="priority", property_value="High"
+                )
+                # Mock justified: fails the save of the alerted document.
+                with patch("frappe.desk.doctype.todo.todo.ToDo.validate", side_effect=error("4804")):
+                    with self.assertRaises(error):
+                        self._send_4804()
+
+    def test_ordinary_error_after_the_mail_does_not_undo_the_result(self):
+        self.expectErrorLog("Document update failed")
+        self._link_4804(self.valid, set_property_after_alert="priority", property_value="High")
+        # Mock justified: fails the save of the alerted document.
+        with patch("frappe.desk.doctype.todo.todo.ToDo.validate", side_effect=ValueError("4804")):
+            self._assert_queued_4804(self._send_4804(), self.valid)
+
+    def test_a_hundred_and_one_recipients_with_an_invalid_sender_is_a_failure(self):
+        self.expectErrorLog("Failed to send Notification")
+        self._link_4804(",".join(self._address_4804() for _ in range(101)))
+        sender = {"sender": "Sender 4804", "sender_email": self.invalid}
+        frappe.db.set_value("Notification", self.notification.name, sender)
+        # Mock justified: in a test Frappe would run the job inline, and it commits.
+        with patch("frappe.enqueue") as enqueue:
+            result = self._send_4804()
+        self.assertFalse(enqueue.called)
+        self.assertFalse(result.success, result.data)
 
     def test_more_than_a_hundred_recipients_are_left_to_frappes_job(self):
         everybody = [self._address_4804() for _ in range(101)]
@@ -369,6 +525,7 @@ class TestNoRecipients4804(_MailRoutes4804):
 
     def test_cooldown_and_opt_out_keep_their_own_reasons(self):
         configure_notification_key(KEY, enabled=1, cooldown_minutes=60)
+        frappe.db.set_single_value(CONFIG, "respect_user_preferences", 1)
 
         def reason(*recipients):
             return (

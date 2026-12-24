@@ -7,6 +7,7 @@ consistent service with proper error handling, logging, and security.
 
 import hashlib
 import re
+import sys
 import time
 import warnings
 from collections import OrderedDict
@@ -34,6 +35,10 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
+    is_job_timeout,
+    reraise_if_job_timeout,
+)
 from verenigingen.verenigingen_payments.utils.webhook_ack import first_in_window
 
 INVALID_ADDRESS_LOG_TITLE = "Invalid email address left out of a mail"
@@ -124,11 +129,16 @@ class CheckedMailNotification:
             super().send_an_email(doc, context, *args, **kwargs)
             mail.rows = list(set(self._queue_rows_about(doc)) - set(earlier))
             mail.returned = True  # nothing raised, which is not yet a mail
-        except NON_RESUMABLE_DB_ERRORS as e:
-            mail.lock_error = e
-            raise
         finally:
             mail.done = True
+
+    def log_error(self, *args, **kwargs):
+        """Frappe calls this wherever it swallows an error of ``send``. A lock error or a job timeout must reach
+        the caller instead (#2996, #1919), before Frappe goes on in a transaction that may be gone."""
+        error = sys.exc_info()[1]
+        if isinstance(error, NON_RESUMABLE_DB_ERRORS) or is_job_timeout(error):
+            raise error
+        return super().log_error(*args, **kwargs)
 
     @staticmethod
     def _reference_of(doc) -> Dict[str, str]:
@@ -539,6 +549,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -562,6 +573,7 @@ class EmailService(StatelessService):
         notification_key: str = None,
         cooldown_scope: str = None,
         bypass_cooldown: bool = False,
+        ignore_preferences: bool = False,
         **options,
     ) -> OperationResult:
         """
@@ -582,6 +594,10 @@ class EmailService(StatelessService):
             bypass_cooldown: Optional. Skips ONLY the cooldown check, for an urgent send. The enable
                              switch and user opt-outs still apply. It does not record the cooldown
                              either, so it never uses up a rate-limited sender's slot.
+            ignore_preferences: Optional. Mails a user who opted out of mail (``User.unsubscribed``) all the
+                             same. Meant ONLY for a warning to staff that money is at stake, such as an
+                             invoice left out of a SEPA file. The enable switch and a global Email
+                             Unsubscribe still apply.
 
         An invalid address (also in cc or bcc) is left out and the rest is mailed; ``metadata
         ["invalid_recipients"]`` of the result names it. With no valid recipient left it is a failure (#4778).
@@ -665,11 +681,13 @@ class EmailService(StatelessService):
                     recipients = recipients_to_send
 
                 # Honor user-level opt-outs (Email Unsubscribe + User.unsubscribed)
-                filtered = config_service.filter_recipients_by_preferences(
-                    recipients,
-                    reference_doctype=reference_doctype,
-                    reference_name=reference_name,
-                )
+                filtered = recipients
+                if not ignore_preferences:
+                    filtered = config_service.filter_recipients_by_preferences(
+                        recipients,
+                        reference_doctype=reference_doctype,
+                        reference_name=reference_name,
+                    )
                 if len(filtered) != len(recipients):
                     skipped = set(recipients) - set(filtered)
                     self.logger.info(
@@ -781,6 +799,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(
                 f"Email queueing failed: {str(e)}\n"
                 f"Recipients: {recipients}\n"
@@ -991,6 +1010,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(f"Frappe Notification delegation failed ({notification_name}): {str(e)}")
             return OperationResult.fail(f"Frappe Notification delegation failed: {str(e)}")
 
@@ -998,9 +1018,6 @@ class EmailService(StatelessService):
         self, delegated: Dict[str, Any], mail: Dict[str, Any], notification_key: str = None
     ) -> OperationResult:
         """What became of the mail of a Frappe Notification; ``mail`` is ``CheckedMailNotification``'s record."""
-        if mail.lock_error:  # Frappe logged and swallowed it, but the transaction is lost (#2996)
-            raise mail.lock_error
-
         left_out = {"invalid_recipients": mail.invalid} if mail.invalid else {}
         if mail.invalid:
             self._log_invalid_addresses(
@@ -1022,7 +1039,7 @@ class EmailService(StatelessService):
             queued_to = frappe.get_all(
                 "Email Queue Recipient", filters={"parent": ["in", mail.rows]}, pluck="recipient"
             )
-            count = len(set(mail.to) & set(queued_to))
+            count = len({a.strip() for a in mail.to} & {a.strip() for a in queued_to})
         elif mail.returned and len(mail.to) > 100:
             # No row yet: a job queues those mails after the commit (#4752).
             count = len(mail.to)
