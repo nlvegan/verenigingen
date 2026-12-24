@@ -25,6 +25,10 @@ from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.sepa_batch_loader_test_helpers import free_batch_date_for_create
+from verenigingen.tests.support.sepa_test_company import (
+    ensure_sepa_payment_terms_template,
+    get_eur_test_company,
+)
 from verenigingen.tests.test_mail_body_escaping_2307 import MailBodyEscapingBase
 
 TERMINATIONS_4648 = {
@@ -36,6 +40,16 @@ TERMINATIONS_4648 = {
 
 
 class TerminatedMembersBase4648(MailBodyEscapingBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # The shared "SEPA Direct Debit" master is built, and COMMITTED, on first use by the dues-schedule
+        # factory. Built there it commits inside a test body while ``own_notification_keys`` is armed (setUp),
+        # which that helper rightly fails. Build it here, before any test arms it (merge group, shard 12).
+        ensure_sepa_payment_terms_template()
+        # Likewise the EUR test company, which every invoice the factory writes resolves (a no-op where built)
+        get_eur_test_company()
+
     def setUp(self):
         super().setUp()
         self.sepa_4648 = SEPATestDataFactory(seed=4648, use_faker=False)
@@ -406,9 +420,49 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
         # members, invoices and mandates in the database for every later test), so the harness keeps the
         # transaction and the class-level rollback removes the fixtures.
         with patch("frappe.db.commit"):
-            execute_payment_retry(retry_record=retry.name)
+            result = execute_payment_retry(retry_record=retry.name)
         self.assertEqual(invoice_batches(), before, "a retry must not put a terminated member in a batch")
-        self.assertNotEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Retried")
+        self.assertEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Failed")
+        # "Retry Now" shows what this returns: a refusal must not read as a retry (#4659), whatever
+        # the other branches of this function return
+        self.assertIsInstance(result, dict, "the form is told nothing about what happened")
+        self.assertIs(result["success"], False)
+        self.assertEqual(result["error"]["code"], "RETRY_MEMBER_TERMINATED")
+
+    def test_an_unexpected_failure_of_a_retry_is_reported_as_a_failure(self):
+        """Control for the refusal above, and the reason it may return a value: once one path of
+        ``execute_payment_retry`` returns a result, the handler that used to fall off the end would answer
+        "nothing" for a retry that errored, and Retry Now would show that as no news. An ACTIVE member, so the
+        terminated-member refusal is not what answers."""
+        from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
+            DirectDebitBatch,
+        )
+        from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+
+        self.expectErrorLog("Payment retry failed")
+        who = self.member_with_dues_invoice_4648("Retry")
+        retry = frappe.get_doc(
+            {
+                "doctype": "SEPA Payment Retry",
+                "invoice": who.invoice,
+                "member": who.member,
+                "membership": frappe.db.get_value("Membership", {"member": who.member}, "name"),
+                "original_amount": 25,
+                "retry_count": 1,
+                "status": "Scheduled",
+                "next_retry_date": add_days(today(), -1),
+            }
+        ).insert()
+        # Fault injected at the batch's own validate, the step a real retry reaches after the mandate and
+        # sequence type are resolved; commit patched out for the reason given in the test above.
+        with patch("frappe.db.commit"), patch.object(
+            DirectDebitBatch, "validate", side_effect=frappe.ValidationError("refused")
+        ):
+            result = execute_payment_retry(retry_record=retry.name)
+        self.assertEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Error")
+        self.assertIsInstance(result, dict, "the form is told nothing about what happened")
+        self.assertIs(result["success"], False)
+        self.assertEqual(result["error"]["code"], "RETRY_ERROR")
 
 
 class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):

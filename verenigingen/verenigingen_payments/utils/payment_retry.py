@@ -7,6 +7,7 @@ from frappe.utils import add_days, flt, getdate, now_datetime, today
 
 from verenigingen.utils.constants import Roles, is_terminated_member_status
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
+from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
@@ -436,6 +437,19 @@ def execute_payment_retry(retry_record=None):
 
     retry_doc = frappe.get_doc("SEPA Payment Retry", retry_record)
 
+    # A member who has quit, died or been banned is not collected from, however the retry got
+    # scheduled (#4648). Same refusal shape as the no-mandate branch below.
+    if is_terminated_member_status(frappe.db.get_value("Member", retry_doc.member, "status")):
+        retry_doc.status = "Failed"
+        retry_doc.add_comment(
+            "Comment", "Member is terminated; the retry was not collected and no batch was created."
+        )
+        retry_doc.save()
+        return OperationResult.fail(
+            _("Not retried: the member is terminated. The retry is now marked Failed."),
+            error_code="RETRY_MEMBER_TERMINATED",
+        )
+
     # Not yet due. The guard is one-sided on purpose: a retry must never run
     # BEFORE its scheduled date, but an OVERDUE one must still run. The daily
     # sweep selects next_retry_date <= today so that a date the scheduler missed
@@ -447,16 +461,6 @@ def execute_payment_retry(retry_record=None):
 
     # Check if already processed today
     if retry_doc.last_retry_date and getdate(retry_doc.last_retry_date) == getdate(today()):
-        return
-
-    # A member who has quit, died or been banned is not collected from, however the retry got
-    # scheduled (#4648). Same refusal shape as the no-mandate branch below.
-    if is_terminated_member_status(frappe.db.get_value("Member", retry_doc.member, "status")):
-        retry_doc.status = "Failed"
-        retry_doc.add_comment(
-            "Comment", "Member is terminated; the retry was not collected and no batch was created."
-        )
-        retry_doc.save()
         return
 
     try:
@@ -598,6 +602,10 @@ def execute_payment_retry(retry_record=None):
         retry_doc.status = "Error"
         retry_doc.last_error = str(e)
         retry_doc.save()
+        return OperationResult.fail(
+            _("The retry failed: {0}. See the Error Log.").format(frappe.utils.strip_html(str(e))),
+            error_code="RETRY_ERROR",
+        )
 
 
 def execute_scheduled_payment_retries():
