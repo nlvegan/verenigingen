@@ -156,16 +156,17 @@ class TerminationExecutionService(StatelessService):
             mark_doc_in_status_flow(termination_request, "termination_execution")
             termination_request.status = "Executed"
 
-            # STEP 5: Save changes (use flags to avoid validation issues and recursion)
-            termination_request.flags.ignore_validate_update_after_submit = True
-            termination_request.flags.skip_status_change_hook = True  # Prevent recursive execution
-            termination_request.save()
-
-            # Add audit trail entry
+            # Before the save: an entry added after it is never stored (#4781). When the save fails,
+            # the savepoint rollback discards the entry and _record_failure_for_retry reloads the request.
             termination_request.add_audit_entry(
                 "Termination Executed",
                 f"System updates completed: {len(results.get('actions_taken', []))} actions",
             )
+
+            # STEP 5: Save changes (use flags to avoid validation issues and recursion)
+            termination_request.flags.ignore_validate_update_after_submit = True
+            termination_request.flags.skip_status_change_hook = True  # Prevent recursive execution
+            termination_request.save()
 
             # Body completed successfully. Release the savepoint, but tolerate
             # MySQL complaining the savepoint no longer exists — that just means
@@ -592,6 +593,12 @@ class TerminationExecutionService(StatelessService):
         would replace a 1205/1213 with a ValidationError and hide the class from callers
         that switch on it.
         """
+        own_success_entries = [
+            entry.name
+            for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
+            if entry.name
+        ]
+
         # Revert status in a savepoint so this works both standalone and
         # within an existing transaction (e.g. MijnRood sync event processor).
         try:
@@ -605,6 +612,10 @@ class TerminationExecutionService(StatelessService):
                 # Revert status to enable retry (only if currently "Executed")
                 reverted = termination_request.status == "Executed"
                 if reverted:
+                    # Still "Executed": the savepoint was already gone, so this attempt's success entry
+                    # survived too. Take out only that one, not another session's (#4781).
+                    for entry in termination_request.get("audit_trail", {"name": ["in", own_success_entries]}):
+                        termination_request.remove(entry)
                     mark_doc_in_status_flow(termination_request, "termination_approval")
                     termination_request.status = "Approved"
 
