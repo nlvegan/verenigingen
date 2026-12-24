@@ -39,6 +39,9 @@ from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_mana
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
+from verenigingen.verenigingen_payments.services.donation_journal_entry_creator import (
+    DonationJournalEntryCreator,
+)
 
 _SERVICE = "verenigingen.verenigingen_payments.mollie.services.recurring_donation_charge"
 
@@ -1513,18 +1516,21 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         self.assertEqual(result["status"], "success", result)
         self._assert_booked_once_4699(self.first_payment_id)
 
-    def test_4699_a_redelivery_keeps_the_journal_link_it_repairs(self):
-        """On a redelivery the bank line is already linked, so the booking itself commits nothing: the repaired
-        Donation.journal_entry is still pending when the audit row deadlocks."""
+    def test_4699_a_lock_error_on_the_redelivery_of_a_complete_booking_fails_and_is_repaired_by_the_next(self):
+        """The payment row exists, so nothing is lost by failing: the deadlock discards the repaired
+        Donation.journal_entry, and only a failed delivery makes Mollie come back to repair it again."""
         origin = self._setup_origin()
         payment_id = f"tr_audit_relink_{self.tag}"
         payment = self._charge(payment_id, origin.name)
+        # Stubbed: the real method logs a failed write of the link and carries on, which leaves this state.
+        with patch.object(DonationJournalEntryCreator, "_update_donation_journal_entry"):
+            self.assertEqual(self._deliver(payment)["status"], "success")
+        self.assertFalse(frappe.db.get_value("Donation", {"payment_id": payment_id}, "journal_entry"))
+
+        result = self._deliver_with_audit_row_fault_4699(1213, self._deliver, payment)
+        self.assertEqual(result["status"], "error", result)
+
         self.assertEqual(self._deliver(payment)["status"], "success")
-        frappe.db.set_value("Donation", {"payment_id": payment_id}, "journal_entry", None)
-        frappe.db.commit()
-
-        self._deliver_with_audit_row_fault_4699(1213, self._deliver, payment)
-
         self._assert_booked_once_4699(payment_id)
 
     # --- #2535: a draft Journal Entry must not claim the payment id forever ----------------

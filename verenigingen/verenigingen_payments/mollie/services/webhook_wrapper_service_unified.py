@@ -3105,12 +3105,22 @@ class UnifiedWebhookWrapperService:
                 }
 
             self.logger.info(f"✅ Created Journal Entry: {journal_entry_name}")
-            # #4699: this audit row is best effort, also for a 1213/1205, unlike the other rows this class writes.
-            # reconcile_bank_transaction_with_journal_entry has normally committed the booking by now, and the
-            # recurring-charge sweep counts a charge with a Journal Entry as booked, so failing here would lose
-            # the Donation's payment row for good. What is still pending (Donation.journal_entry, and on a
-            # redelivery anything written before it) is committed first, so a deadlock can discard only this row.
-            frappe.db.commit()
+            # #4699: while the Donation has no payment row for this entry, this audit row is best effort, also for a
+            # 1213/1205, unlike the other rows this class writes. The booking has normally been committed by now
+            # (reconcile_bank_transaction_with_journal_entry) and the recurring-charge sweep counts a charge with
+            # a Journal Entry as booked, so failing here would lose the payment row for good. What is pending
+            # (Donation.journal_entry) is committed first, so a deadlock can discard only the audit row. On a
+            # redelivery of a complete booking failing loses nothing, and Mollie delivers again.
+            steps_left = not frappe.db.exists(
+                "Donation Payment",
+                {
+                    "parent": donation.name,
+                    "mollie_payment_id": payment_id,
+                    "journal_entry": journal_entry_name,
+                },
+            )
+            if steps_left:
+                frappe.db.commit()
             try:
                 self._log_webhook_event(
                     payment_id,
@@ -3123,6 +3133,8 @@ class UnifiedWebhookWrapperService:
                     },
                 )
             except NON_RESUMABLE_DB_ERRORS as audit_error:
+                if not steps_left:
+                    raise
                 frappe.log_error(
                     title="Mollie Audit Row Lost",
                     message=f"Payment {payment_id} was booked as Bank Transaction {bank_transaction_name} and "
