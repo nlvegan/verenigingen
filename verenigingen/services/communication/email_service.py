@@ -16,7 +16,13 @@ from frappe import _
 from frappe.email.doctype.email_queue.email_queue import QueueBuilder
 from frappe.model.document import Document
 from frappe.translate import print_language
-from frappe.utils import get_datetime, get_formatted_email, split_emails, validate_email_address
+from frappe.utils import (
+    extract_email_id,
+    get_datetime,
+    get_formatted_email,
+    split_emails,
+    validate_email_address,
+)
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.email_utils import get_association_name
@@ -27,6 +33,7 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.webhook_ack import first_in_window
 
 INVALID_ADDRESS_LOG_TITLE = "Invalid email address left out of a mail"
+ADDRESS_FIELDS = ("recipients", "cc", "bcc")
 
 
 class BoundedLRUCache:
@@ -661,12 +668,12 @@ class EmailService(StatelessService):
             email_args.update(filtered_options)
 
             # Queue the email via frappe.sendmail
+            self._drop_unsubscribed(email_args)
             queued = frappe.sendmail(**email_args)
-            accepted = self._addresses_frappe_mails(queued, email_args)
 
             # [] means no mail at all. None does not: a job queues a mail to more than 100 recipients (#4752).
             if queued == []:
-                if not accepted:
+                if not any(email_args.get(field) for field in ADDRESS_FIELDS):
                     if invalid and not held_by_cooldown:
                         return nobody_left
                     return OperationResult.ok(
@@ -682,7 +689,7 @@ class EmailService(StatelessService):
                     "(see the Error Log 'Invalid email address')",
                     **left_out,
                 )
-            mailed = [r for r in recipients if r and r.strip() in accepted]
+            mailed = email_args["recipients"]
 
             # NOTE: We don't create Communication records for queued emails because:
             # 1. Frappe's Email Queue system creates its own "Email Queue" records with proper status tracking
@@ -770,17 +777,23 @@ class EmailService(StatelessService):
         )
 
     @staticmethod
-    def _addresses_frappe_mails(queued: Any, email_args: Dict[str, Any]) -> set:
-        """The addresses (cc and bcc too) Frappe did not drop as unsubscribed or ``.invalid`` (#4752).
+    def _drop_unsubscribed(email_args: Dict[str, Any]) -> None:
+        """Take the addresses Frappe does not mail (unsubscribed, ``.invalid``) out of ``email_args``.
 
-        Read from the Email Queue row; without one, from the filter ``frappe.sendmail`` itself applies.
+        ``frappe.sendmail`` drops them too, but only when the unsubscribe is spelled with the same capitals
+        (#4779). The database matches any spelling; it also matches accents, hence the comparison here.
         """
-        if isinstance(queued, Document):
-            return {row.recipient for row in queued.recipients}
-        keys = ("recipients", "cc", "bcc", "reference_doctype", "reference_name")
-        builder = QueueBuilder(**{key: email_args.get(key) for key in keys})
-        kept = builder.final_recipients() + builder.final_cc() + builder.final_bcc()
-        return {address.strip() for address in kept}
+        builder = QueueBuilder(
+            **{key: email_args.get(key) for key in (*ADDRESS_FIELDS, "reference_doctype", "reference_name")}
+        )
+        unsubscribed = {address.lower() for address in builder.get_unsubscribed_user_emails()}
+        for field in ADDRESS_FIELDS:
+            if field in email_args:
+                email_args[field] = [
+                    address
+                    for address in email_args[field]
+                    if address and extract_email_id(address).lower() not in unsubscribed
+                ]
 
     def _create_communication_record(
         self,
