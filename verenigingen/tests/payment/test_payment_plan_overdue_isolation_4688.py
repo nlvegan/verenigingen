@@ -66,6 +66,7 @@ class TestPaymentPlanOverdueIsolation(VereningingenTestCase):
         plan.payment_method = "Bank Transfer"
         plan.save()
         self.track_doc("Payment Plan", plan.name)
+        self._delete_error_logs(plan.name)  # plan names are reused, so an older run's rows can name this plan
         self.addCleanup(self._delete_error_logs, plan.name)
         return plan.name
 
