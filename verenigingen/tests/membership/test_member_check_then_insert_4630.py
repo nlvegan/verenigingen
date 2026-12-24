@@ -24,19 +24,21 @@ that is changed does not wait for the Member either.
 import json
 import threading
 import time
+from contextlib import contextmanager
 from unittest import mock
 
 import frappe
 import frappe.client
 from frappe.desk.form.save import cancel, savedocs
 from frappe.handler import run_doc_method
-from frappe.utils import set_request, today
+from frappe.utils import add_years, set_request, today
 
 from verenigingen.mijnrood_sync.services.event_application import termination_sync_service
 from verenigingen.services.approval import TerminationApprovalService
 from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
+from verenigingen.verenigingen.doctype.membership import membership as membership_module
 from verenigingen.verenigingen.doctype.membership.membership import Membership
 from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
     MembershipTerminationRequest,
@@ -74,6 +76,36 @@ class _Session4630(threading.Thread):
                 frappe.db.sql("ROLLBACK")
             finally:
                 frappe.destroy()
+
+
+@contextmanager
+def membership_row_held_during_insert(case, membership, seconds=1.2):
+    """Hold the COMMITTED row `membership` from the moment a new Membership of the same member is inserted."""
+    member = frappe.db.get_value("Membership", membership, "member")
+    held = threading.Event()
+
+    def hold(_session):
+        frappe.db.sql("SELECT name FROM `tabMembership` WHERE name = %s FOR UPDATE", membership)
+        held.set()
+        time.sleep(seconds)
+
+    holder = _Session4630(frappe.local.site, hold)
+    real = Membership.before_insert
+
+    def before_insert(doc):
+        if doc.member == member and not holder.ident:
+            holder.start()
+            case.assertTrue(held.wait(20), repr(holder.error))
+        return real(doc)
+
+    # Mock justified: call-through spy that only times the other session; the real code runs.
+    with mock.patch.object(Membership, "before_insert", before_insert):
+        try:
+            yield
+        finally:
+            if holder.ident:
+                holder.join(20)
+    case.assertTrue(held.is_set(), "the row was never held: the test would prove nothing")
 
 
 class TestMemberCheckThenInsert4630(EnhancedTestCase):
@@ -516,6 +548,91 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
                 self.assertTrue(frappe.db.exists("Membership Dues Schedule", {"membership": draft}))
                 if mode != "ON":
                     self.assertIsNone(insert.error, repr(insert.error))
+
+    # -- an old membership row that another session holds for a moment ---------------------
+    # The check tries again instead of waiting in the database. The Procurios import has the same test.
+
+    def _membership_4775(self, start_date):
+        doc = frappe.get_doc(
+            {
+                "doctype": "Membership",
+                "member": self.member,
+                "membership_type": self.membership_type,
+                "start_date": start_date,
+            }
+        )
+        doc.flags.skip_dues_schedule_creation = True
+        return doc
+
+    def _expired_membership_4775(self):
+        name = self._create_committed_doc_4775(self._membership_4775(add_years(today(), -5)), submit=True)
+        self.assertEqual(frappe.db.get_value("Membership", name, "status"), "Expired", "precondition")
+        return name
+
+    def test_an_insert_waits_for_a_held_row_and_keeps_its_transaction(self):
+        old = self._expired_membership_4775()
+        frappe.db.set_value("Member", self.member, "last_name", "Uncommitted")
+        frappe.db.savepoint("before_4775")
+        with membership_row_held_during_insert(self, old):
+            new = self._membership_4775(today()).insert()
+            new.submit()
+        frappe.db.release_savepoint("before_4775")  # raises when the transaction was rolled back
+        self.assertEqual(frappe.db.get_value("Member", self.member, "last_name"), "Uncommitted")
+        self.assertEqual(frappe.db.get_value("Membership", new.name, "status"), "Active")
+
+    def test_an_approval_waits_for_a_held_row(self):
+        """Also the route of the CSV imports (create_membership_from_csv)."""
+        old = self._expired_membership_4775()
+        member = frappe.get_doc("Member", self.member)
+        member.selected_membership_type = self.membership_type
+        with membership_row_held_during_insert(self, old):
+            new = member.create_membership_on_approval(create_invoice=False)
+        self.assertEqual(frappe.db.get_value("Membership", new.name, "status"), "Active")
+
+    def _attempts_until(self, error):
+        """The locking read fails with `error` every time; returns how often it was tried."""
+        attempts = []
+        cls = frappe.db.__class__
+        real = cls.get_values
+
+        def get_values(db, doctype, *args, **kwargs):
+            if doctype == "Membership" and kwargs.get("wait") is False:
+                attempts.append(kwargs)
+                raise error("injected 4775")
+            return real(db, doctype, *args, **kwargs)
+
+        # Mock justified: fault injection at the database layer, and no real sleeping.
+        with (
+            mock.patch.object(cls, "get_values", get_values),
+            mock.patch.object(membership_module.time, "sleep"),
+            self.assertRaises(error),
+        ):
+            self._membership_4775(today()).insert()
+        return len(attempts)
+
+    def test_a_row_that_stays_locked_ends_in_the_lock_error(self):
+        self.assertEqual(self._attempts_until(frappe.QueryTimeoutError), 10)
+
+    def test_a_deadlock_is_never_tried_again(self):
+        """1213 has rolled back the whole transaction, so there is nothing left to go on with."""
+        self.assertEqual(self._attempts_until(frappe.QueryDeadlockError), 1)
+
+    def test_a_submit_that_waits_for_the_member_holds_none_of_the_other_rows(self):
+        """Member first, then the member's rows. The reverse deadlocks with whoever holds the Member and
+        changes an old membership."""
+        old, draft = self._expired_membership_4775(), self._draft_membership_4775()
+        frappe.db.rollback()
+        frappe.db.get_value("Member", self.member, "name", for_update=True)
+        submit = _Session4630(self.site, lambda _s: self._submit_draft(draft), self._isolation_modes()[0])
+        try:
+            submit.start()
+            self.assertTrue(self._wait_until_blocked_or_done(submit), repr(submit.error))
+            locked = frappe.db.get_value("Membership", {"name": old}, "name", for_update=True, wait=False)
+            self.assertEqual(locked, old)
+        finally:
+            frappe.db.rollback()
+            self._join(submit)
+        self.assertIsNone(submit.error, repr(submit.error))
 
     # -- disciplinary termination request -------------------------------------------------
 

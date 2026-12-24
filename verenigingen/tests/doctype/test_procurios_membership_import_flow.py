@@ -20,7 +20,9 @@ from frappe.utils import add_years, today
 from verenigingen.tests.utils.force_delete import force_delete
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.held_membership_row import membership_row_held_during_insert
+from verenigingen.tests.membership.test_member_check_then_insert_4630 import (
+    membership_row_held_during_insert,
+)
 from verenigingen.tests.support.procurios_import_stubs import (
     _submit_import_doc_without_worker_2491,
 )
@@ -402,7 +404,7 @@ class TestMembershipImportFlow(EnhancedTestCase):
         # Skipped summary reflects exactly the one no_member skip.
         self.assertIn("no_member: 1", doc.skipped_summary)
 
-    def _create_expired_membership_4775(self, member):
+    def _expired_membership_4775(self, member):
         old = frappe.get_doc(
             {
                 "doctype": "Membership",
@@ -413,14 +415,13 @@ class TestMembershipImportFlow(EnhancedTestCase):
         )
         old.flags.skip_dues_schedule_creation = True
         old.insert().submit()
-        frappe.db.commit()
-        return old.name
+        return old.name  # _run_import() commits it before the import starts
 
     def test_a_row_held_for_a_second_does_not_stop_the_import(self):
         """#4775: a lock error abandons the whole import, with the members before it done and the rest not."""
         ids = ("947751", "947752", "947753")
         members = [self.create_test_member(procurios_id=procurios_id).name for procurios_id in ids]
-        old = self._create_expired_membership_4775(members[1])
+        old = self._expired_membership_4775(members[1])
         with membership_row_held_during_insert(self, old):
             doc = self._run_import(
                 [f"{i},Test {i},Maandlid,1 Maand,2022-11-27,,,2.5,{i}" for i in ids],
