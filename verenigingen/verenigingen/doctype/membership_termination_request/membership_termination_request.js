@@ -508,6 +508,14 @@ function execute_termination(frm) {
 							r?.message || __('Failed to execute termination. Please try again or contact support.'),
 						indicator: 'red'
 					});
+				},
+				always(r) {
+					// A failed attempt is stored on the request, so this form is out of date and the next
+					// click would be refused (#4795). Not in error(): Frappe does not call it for a lock
+					// error. Unsaved changes are left alone: Frappe then shows its own "Refresh" banner.
+					if (!r?.message && !frm.is_dirty()) {
+						frm.reload_doc();
+					}
 				}
 			});
 		}

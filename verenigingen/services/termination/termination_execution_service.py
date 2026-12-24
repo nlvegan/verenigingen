@@ -601,7 +601,12 @@ class TerminationExecutionService(StatelessService):
         needs this recovery WITHOUT ``_handle_error``'s closing ``frappe.throw``, which
         would replace a 1205/1213 with a ValidationError and hide the class from callers
         that switch on it.
+
+        The entry written here lasts only when the caller commits (the MijnRood sync). A web request
+        and a job roll it back with everything else, so it is stored again after such a rollback (#4795).
         """
+        self._keep_failure_after_rollback(termination_request.name, error_msg)
+
         own_success_entries = [
             entry.name
             for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
@@ -648,6 +653,44 @@ class TerminationExecutionService(StatelessService):
         # opposite of what this method exists to do.
         except Exception as revert_error:  # non-resumable-ok: recovery after the failure
             self.logger.error(f"Failed to revert status for {termination_request.name}: {str(revert_error)}")
+
+    def _keep_failure_after_rollback(self, request_name: str, error_msg: str) -> None:
+        """Store the "Execution Failed" entry again if the whole transaction is rolled back (#4795).
+
+        Exactly one of the two entries lasts: a commit keeps the first one and makes Frappe drop this
+        callback, a rollback removes the first one and runs it.
+        """
+
+        def store() -> None:
+            # A commit empties this queue: put the other callbacks aside, or they would never run.
+            others = frappe.db.after_rollback.cut(0)
+            try:
+                self._store_failure_entry(request_name, error_msg)
+                # The rollback has just ended the caller's transaction and nobody commits after it.
+                frappe.db.commit()
+            except Exception:  # non-resumable-ok: the attempt is over, its own error is on its way out
+                frappe.db.rollback()
+                frappe.log_error(
+                    title="Termination failure not stored",
+                    message=f"{request_name}\n{frappe.get_traceback()}",
+                )
+            finally:
+                for callback in others:
+                    frappe.db.after_rollback.add(callback)
+
+        frappe.db.after_rollback.add(store)
+
+    def _store_failure_entry(self, request_name: str, error_msg: str) -> None:
+        """Add only the audit row, not a save(): that would run the hooks and add "Document Updated"."""
+        # Lock before the first plain read, so that the read sees what another session just committed.
+        if not frappe.db.get_value("Membership Termination Request", request_name, "name", for_update=True):
+            return  # created in the transaction that was rolled back (MijnRood sync)
+
+        request = frappe.get_doc("Membership Termination Request", request_name)
+        request.add_audit_entry("Execution Failed", f"Error: {error_msg}")
+        request.audit_trail[-1].db_insert()
+        # A form opened before this must not be saved: that would delete the row it does not know.
+        request.db_set("modified", now(), notify=True)
 
 
 def get_termination_execution_service() -> TerminationExecutionService:

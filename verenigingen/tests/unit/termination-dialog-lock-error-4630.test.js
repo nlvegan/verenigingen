@@ -5,7 +5,8 @@
  * calling the caller's `error()`; only `always()` runs. The shipped controller is evaluated in a vm
  * with the framework edge stubbed, and the dialog's own primary action is driven.
  *
- * Also here: a refusal (`{success: false, error}`) and a call that fails without a response (#4782).
+ * Also here: a refusal (`{success: false, error}`) and a call that fails without a response (#4782), and
+ * the request form that reloads after a failed execution (#4795).
  */
 const fs = require('fs');
 const vm = require('vm');
@@ -156,5 +157,42 @@ describe('Disciplinary termination dialog when no request was created (#4782)', 
 		expect(state.call.method).toBe(button);
 		state.call.error();
 		expect(state.messages.map((m) => m.message)).toEqual([fallback]);
+	});
+});
+
+describe('The request form after pressing Execute (#4795)', () => {
+	function pressExecute({ dirty = false } = {}) {
+		const state = submitDisciplinaryDialog();
+		state.ctx.frappe.confirm = (_question, yes) => yes();
+		state.ctx.frappe.show_alert = () => {};
+		const frm = { doc: {}, is_dirty: () => dirty, reload_doc: jest.fn(), refresh: jest.fn() };
+		state.ctx.execute_termination(frm);
+		return { call: state.call, frm };
+	}
+
+	// A lock error reaches only always(); a lost connection gives it null.
+	test.each([
+		['a refusal', { exc_type: 'ValidationError', exception: 'frappe.exceptions.ValidationError: x' }],
+		['a lock error', { exc_type: 'QueryDeadlockError', exception: 'frappe.exceptions.QueryDeadlockError' }],
+		['no response', null]
+	])('reloads after %s, so that the next click is not refused as outdated', (_case, response) => {
+		const { call, frm } = pressExecute();
+		call.always(response);
+		expect(frm.reload_doc).toHaveBeenCalledTimes(1);
+	});
+
+	test('does not throw away unsaved changes', () => {
+		const { call, frm } = pressExecute({ dirty: true });
+		call.always({ exc_type: 'ValidationError' });
+		expect(frm.reload_doc).not.toHaveBeenCalled();
+	});
+
+	test('control: a successful execution refreshes the form as before', () => {
+		const { call, frm } = pressExecute();
+		const response = { message: { status: 'Executed' } };
+		call.callback(response);
+		call.always(response);
+		expect(frm.refresh).toHaveBeenCalledTimes(1);
+		expect(frm.reload_doc).not.toHaveBeenCalled();
 	});
 });

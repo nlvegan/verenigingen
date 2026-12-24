@@ -190,20 +190,19 @@ class TestTerminationMemberStatusFailure4681(EnhancedTestCase):
 
     # ---- where the failure reason is persisted ---------------------------------------------
 
-    def test_the_failure_reason_survives_a_caller_that_commits_but_not_a_request_rollback_4681(self):
-        """Frappe's request layer rolls the whole transaction back when the request raises
-        (``frappe/app.py``: ``db.rollback(chain=True)`` in the exception path), so the
-        ``Execution Failed`` audit row written before the throw is durable only for a caller that
-        catches the error and commits (the MijnRood sync route), not for a desk or API call."""
+    def test_the_failure_reason_is_part_of_the_callers_transaction_4681(self):
+        """A caller that commits (the MijnRood sync) keeps the reason; one that undoes its own savepoint
+        does not, as Frappe runs no callback then. After a rollback of the whole transaction, as in a web
+        request, the reason is stored again: test_termination_failure_kept_4795."""
         member = self._loaded_sepa_member(holder="Holder Present")
         self._sub_minimum_age(member.name)
         request = self._approved_request(member.name)
 
-        frappe.db.savepoint("request_layer_4681")  # stands for the request's own transaction
+        frappe.db.savepoint("caller_4681")
         with self.assertRaises(frappe.ValidationError):
             request.execute_termination()
         self.assertEqual(len(self._audit(request, "Execution Failed")), 1, "a committing caller keeps it")
 
-        frappe.db.rollback(save_point="request_layer_4681")  # what the request layer does on the raise
+        frappe.db.rollback(save_point="caller_4681")
         self.assertEqual(self._audit(request, "Execution Failed"), [])
         self.assertEqual(request.status, "Approved")
