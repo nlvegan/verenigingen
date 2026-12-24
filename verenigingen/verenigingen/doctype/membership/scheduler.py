@@ -137,10 +137,13 @@ def _process_expired_memberships_impl():
     count = 0
     first_lock_error = None
     for membership in memberships:
+        # Keeps the previous membership (a failed one is already undone) and starts a fresh snapshot.
+        # Without it, a change by another session since the last commit is not seen, and overwritten.
+        frappe.db.commit()
         try:
             with atomic_status_transition("expire_membership"):
                 doc = frappe.get_doc("Membership", membership.name)
-                # The commits below end the snapshot the list was read in: it may have changed since.
+                # It may have changed since the list was read.
                 still_due = getdate(doc.renewal_date) < getdate(today())
                 if doc.docstatus != 1 or doc.status != "Active" or not still_due:
                     continue
@@ -159,7 +162,6 @@ def _process_expired_memberships_impl():
 
                 # Update member status
                 doc.update_member_status()
-            frappe.db.commit()
             count += 1
         except Exception as e:
             reraise_if_job_timeout(e)  # RQ raises it once: it must end the job
@@ -172,6 +174,7 @@ def _process_expired_memberships_impl():
                 title=f"Membership expiry failed: {membership.name}",
                 message=f"{e}\n\n{frappe.get_traceback()}",
             )
+    frappe.db.commit()
 
     if count:
         frappe.logger().info(f"Processed {count} expired memberships")

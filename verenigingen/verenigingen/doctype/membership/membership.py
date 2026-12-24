@@ -1017,10 +1017,10 @@ def process_membership_statuses():
     first_lock_error = None
 
     for membership_info in memberships:
+        frappe.db.commit()  # keeps the previous one and starts a fresh snapshot, as in the scheduler
         try:
             with atomic_status_transition("membership_status"):
                 _process_membership_status(membership_info.name, today_date)
-            frappe.db.commit()
 
         except Exception as e:
             reraise_if_job_timeout(e)
@@ -1031,6 +1031,7 @@ def process_membership_statuses():
                 f"Error processing membership status for {membership_info.name}: {str(e)}",
                 "Membership Status Update Error",
             )
+    frappe.db.commit()
 
     if first_lock_error:
         raise first_lock_error

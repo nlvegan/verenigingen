@@ -12,7 +12,7 @@ import threading
 from unittest import mock
 
 import frappe
-from frappe.utils import add_days, today
+from frappe.utils import add_days, getdate, today
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
@@ -180,6 +180,65 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
             frappe.db.sql("ROLLBACK")
             frappe.destroy()
 
+    def _allow_stale_snapshots_4783(self):
+        """As on MariaDB 10.6/10.11: a locking read of a row changed since the snapshot does not fail."""
+        rows = frappe.db.sql("SHOW SESSION VARIABLES LIKE 'innodb_snapshot_isolation'")
+        if rows:
+            frappe.db.sql("SET SESSION innodb_snapshot_isolation = 0")
+            self.addCleanup(frappe.db.sql, f"SET SESSION innodb_snapshot_isolation = {rows[0][1]}")
+
+    def _renew_in_other_session_4783(self, name, renewal_date):
+        """Commit a new renewal date on a second connection, without touching ``modified``, as
+        extend_membership_renewal_on_submit does."""
+        out = []
+
+        def renew(site):
+            try:
+                frappe.init(site=site)
+                frappe.connect()
+                frappe.db.set_value(
+                    "Membership", name, "renewal_date", renewal_date, update_modified=False
+                )
+                frappe.db.sql("COMMIT")
+                out.append("renewed")
+            except Exception as exc:  # reported to the asserting thread
+                out.append(f"{type(exc).__name__}: {exc}")
+            finally:
+                frappe.destroy()
+
+        thread = threading.Thread(target=renew, args=(frappe.local.site,))
+        thread.start()
+        thread.join(60)
+        self.assertEqual(out, ["renewed"])
+
+    def _when_job_has_read_4783(self, actions):
+        """Call ``actions[name]`` once, right after the job has loaded that membership."""
+        real = frappe.get_doc
+
+        def get_doc(*args, **kwargs):
+            doc = real(*args, **kwargs)
+            if args[:1] == ("Membership",) and args[-1] in actions:
+                actions.pop(args[-1])()
+            return doc
+
+        # Mock justified: call-through, it only times the other session.
+        return mock.patch.object(frappe, "get_doc", get_doc)
+
+    def _assert_second_keeps_its_renewal_4783(self, job):
+        """The first membership fails; meanwhile another session renews the second one."""
+        self._allow_stale_snapshots_4783()
+        renewed_until = getdate(add_days(today(), 300))
+        renew = {self.first: lambda: self._renew_in_other_session_4783(self.second, renewed_until)}
+        with self._fail_after_saving_4783(self.first, frappe.ValidationError("after the write 4783")):
+            with self._when_job_has_read_4783(renew):
+                job()
+
+        self.assertEqual(renew, {}, "the other session never ran")
+        self.assertEqual(
+            self._persisted_4783(), [("Active", "Active"), ("Active", "Active"), ("Expired", "Cancelled")]
+        )
+        self.assertEqual(frappe.db.get_value("Membership", self.second, "renewal_date"), renewed_until)
+
     # ------------------------------------------------------------------ process_expired_memberships
 
     def test_real_deadlock_fails_the_run_and_costs_one_membership(self):
@@ -285,6 +344,41 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
             self._persisted_4783(), [("Expired", "Cancelled"), ("Active", "Active"), ("Expired", "Cancelled")]
         )
 
+    def test_membership_renewed_by_another_session_after_a_failure_stays_active(self):
+        self._assert_second_keeps_its_renewal_4783(scheduler.process_expired_memberships)
+
+    def test_membership_renewed_by_another_session_after_a_skipped_one_stays_active(self):
+        self._allow_stale_snapshots_4783()
+        renewed_until = getdate(add_days(today(), 300))
+        renewals = {
+            self.first: lambda: self._renew_in_other_session_4783(self.second, renewed_until),
+            self.second: lambda: self._renew_in_other_session_4783(self.third, renewed_until),
+        }
+        with self._when_job_has_read_4783(renewals):
+            scheduler.process_expired_memberships()
+
+        self.assertEqual(renewals, {}, "the other session never ran")
+        self.assertEqual(
+            self._persisted_4783(), [("Expired", "Cancelled"), ("Active", "Active"), ("Active", "Active")]
+        )
+        self.assertEqual(frappe.db.get_value("Membership", self.third, "renewal_date"), renewed_until)
+
+    def test_expiry_job_leaves_memberships_cancelled_during_the_run_alone(self):
+        def cancel_the_others(name):
+            if name == self.first:
+                frappe.db.set_value("Membership", self.second, "status", "Cancelled")
+                frappe.db.set_value("Membership", self.third, "docstatus", 2)
+
+        with self._around_schedule_cancel_4783(before=cancel_the_others):
+            count = scheduler.process_expired_memberships()
+
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            self._persisted_4783(), [("Expired", "Cancelled"), ("Cancelled", "Active"), ("Active", "Active")]
+        )
+        # Without the docstatus check the third is refused by save() and logged as a failure.
+        self.assertEqual(self._error_logs_4783(self.third), [])
+
     def test_advisory_lock_is_held_across_commit_and_rollback_and_then_released(self):
         holder = []
 
@@ -331,6 +425,9 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
         self.assertEqual(
             self._persisted_4783(), [("Expired", "Cancelled"), ("Active", "Active"), ("Expired", "Cancelled")]
         )
+
+    def test_status_job_keeps_a_renewal_by_another_session_after_a_failure(self):
+        self._assert_second_keeps_its_renewal_4783(membership_module.process_membership_statuses)
 
     def test_status_job_leaves_a_membership_cancelled_during_the_run_alone(self):
         def cancel_second(name):
