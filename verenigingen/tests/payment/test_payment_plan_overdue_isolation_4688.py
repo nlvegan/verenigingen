@@ -46,9 +46,11 @@ class TestPaymentPlanOverdueIsolation(VereningingenTestCase):
         process_overdue_installments()
         self.notified.clear()
 
-        own = {self._new_plan_two_overdue(), self._new_plan_two_overdue()}
+        own = [self._new_plan_two_overdue(), self._new_plan_two_overdue()]
         # The plan to break must be the one the job reaches first, whatever its default order is.
-        self.first, self.second = [n for n in frappe.get_all("Payment Plan", pluck="name") if n in own]
+        self.first, self.second = frappe.get_all(
+            "Payment Plan", filters={"name": ["in", own]}, pluck="name"
+        )
 
     def _new_plan_two_overdue(self):
         """Three monthly installments, due about 40 and 10 days ago and in 20 days."""
