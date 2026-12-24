@@ -7,6 +7,7 @@ from frappe.modules import patch_handler
 from frappe.utils import add_days, now, today
 
 from verenigingen.patches.v2_2 import rescore_closed_churn_goals_4734 as rescore_patch
+from verenigingen.setup import patch_fragments
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.membership_goal.membership_goal import MembershipGoal
 
@@ -70,4 +71,5 @@ class TestRescoreClosedChurnGoals4734(EnhancedTestCase):
         self.assertEqual([self._row(name) for name in names], before)
 
     def test_the_patch_is_registered(self):
+        patch_fragments.install()
         self.assertIn(rescore_patch.__name__, patch_handler.get_patches_from_app("verenigingen"))
