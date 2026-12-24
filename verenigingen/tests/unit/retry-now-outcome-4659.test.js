@@ -57,7 +57,7 @@ function pressRetryNow(response) {
 	const frm = {
 		doc: { name: 'RETRY-1', status: 'Scheduled', next_retry_date: '2026-12-24', retry_count: 1 },
 		page: { set_indicator: () => {} },
-		fields_dict: { retry_info_html: { wrapper: {} } },
+		dashboard: { add_section: () => {}, show: () => {} },
 		is_new: () => false,
 		add_custom_button: (label, fn) => {
 			buttons[label] = fn;
@@ -87,9 +87,19 @@ describe('Retry Now (#4659)', () => {
 		expect(frm.reload_doc).toHaveBeenCalledTimes(1);
 	});
 
+	test('the batch name in the green message is shown as text, not as markup', () => {
+		const { alerts } = pressRetryNow(
+			ok({ success: true, meta: { message: 'Direct Debit Batch <img src=x> was submitted.' } })
+		);
+		expect(alerts).toEqual([
+			{ message: 'Direct Debit Batch &lt;img src=x&gt; was submitted.', indicator: 'green' }
+		]);
+	});
+
 	test.each([
 		['RETRY_NOT_DUE', 'blue'],
 		['RETRY_ALREADY_PROCESSED_TODAY', 'blue'],
+		['RETRY_NOT_SCHEDULED', 'blue'],
 		['RETRY_DEFERRED', 'orange'],
 		['RETRY_INVOICE_IN_OPEN_BATCH', 'orange'],
 		['RETRY_NO_MANDATE', 'red'],

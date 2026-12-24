@@ -487,6 +487,16 @@ def execute_payment_retry(retry_record=None):
             error_code="RETRY_ALREADY_PROCESSED_TODAY",
         )
 
+    # The sweep selects Scheduled records only, but a form opened earlier still offers "Retry Now"
+    # after the record was resolved or escalated, and that must not collect.
+    if retry_doc.status != "Scheduled":
+        return OperationResult.fail(
+            _("Nothing was done: only a scheduled retry can be carried out. Its status is {0}.").format(
+                _(retry_doc.status)
+            ),
+            error_code="RETRY_NOT_SCHEDULED",
+        )
+
     batch = None
     try:
         # Get invoice and create new direct debit batch

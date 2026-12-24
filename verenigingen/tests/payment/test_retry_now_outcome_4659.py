@@ -107,6 +107,21 @@ class TestRetryNowOutcome4659(ReleasesWhatTheBatcherCommitted, RetryBase):
         self._assert_not_retried(result, "RETRY_NOT_DUE", "Nothing was done", formatdate(due))
         self.assertEqual((rec.status, self._batches_4659()), ("Scheduled", {}))
 
+    def test_a_record_that_is_no_longer_scheduled_is_not_collected(self):
+        """A form opened before the record was resolved still shows the button."""
+        rec = self._due_record_4659()
+        with patch(XML_GENERATION, return_value="/files/dummy-sepa.xml"):
+            for status in ("Pending", "Retried", "Failed", "Escalated", "Resolved", "Error"):
+                with self.subTest(status=status):
+                    rec.db_set("status", status)
+                    result = self._press_retry_now(rec)
+                    self._assert_not_retried(result, "RETRY_NOT_SCHEDULED", "Nothing was done", status)
+                    self.assertEqual((rec.status, self._batches_4659()), (status, {}))
+            # Control: the same record is collected once it is Scheduled.
+            rec.db_set("status", "Scheduled")
+            self.assertIs(self._press_retry_now(rec)["success"], True)
+        self.assertEqual(list(self._batches_4659().values()), [1])
+
     def test_no_mandate(self):
         rec = self._due_record_4659(mandate=False)
         result = self._press_retry_now(rec)
