@@ -59,8 +59,8 @@ UNPAID_INVOICE_LOOKUP_LIMIT = 3  # Number of recent unpaid invoices to include i
 class DuesPaymentProcessor:
     """Process Mollie payments for membership dues"""
 
-    def __init__(self):
-        self.mollie_client = MollieClient()
+    def __init__(self, client: Optional[MollieClient] = None):
+        self.mollie_client = client or MollieClient()
         self.classifier = PaymentClassifier()
         self.bank_tx_creator = get_bank_transaction_creator()
 

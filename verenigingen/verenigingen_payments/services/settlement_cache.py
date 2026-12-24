@@ -62,7 +62,10 @@ class SettlementCache:
             bank_reference: Bank reference from statement
 
         Returns:
-            Settlement object or None if not found
+            Settlement object or None if Mollie does not list it
+
+        Raises:
+            The fetch error. An entry older than the TTL is not served instead: the caller books it (#4797)
         """
         # Refresh cache if stale
         if self._is_cache_stale():
@@ -113,39 +116,35 @@ class SettlementCache:
 
         Args:
             days: Number of days to look back (default: 90)
+
+        Raises:
+            The fetch error, already logged by the client; the cache is then unchanged (#4797)
         """
-        try:
-            end_date = datetime.now()
-            start_date = end_date - timedelta(days=days)
+        end_date = datetime.now()
+        start_date = end_date - timedelta(days=days)
 
-            frappe.logger().info(f"Refreshing settlement cache (last {days} days)")
+        frappe.logger().info(f"Refreshing settlement cache (last {days} days)")
 
-            # Fetch settlements
-            settlements = self.settlements_client.list_settlements(from_date=start_date, until_date=end_date)
+        # Fetch settlements
+        settlements = self.settlements_client.list_settlements(from_date=start_date, until_date=end_date)
 
-            # Clear old cache if it's getting too large
-            if len(self._cache) > self.MAX_CACHE_SIZE:
-                self._cache.clear()
-                self._reference_index.clear()
+        # Clear old cache if it's getting too large
+        if len(self._cache) > self.MAX_CACHE_SIZE:
+            self._cache.clear()
+            self._reference_index.clear()
 
-            # Add to cache
-            now = datetime.now()
-            for settlement in settlements:
-                self._cache[settlement.id] = (settlement, now)
+        # Add to cache
+        now = datetime.now()
+        for settlement in settlements:
+            self._cache[settlement.id] = (settlement, now)
 
-                # Index by bank reference
-                if settlement.reference:
-                    self._reference_index[settlement.reference] = settlement.id
+            # Index by bank reference
+            if settlement.reference:
+                self._reference_index[settlement.reference] = settlement.id
 
-            self._last_refresh = now
+        self._last_refresh = now
 
-            frappe.logger().info(f"Settlement cache refreshed: {len(settlements)} settlements cached")
-
-        except Exception as e:
-            frappe.log_error(
-                title="Settlement Cache Error", message=f"Error refreshing settlement cache: {str(e)}"
-            )
-            # Don't raise - allow system to continue with stale cache
+        frappe.logger().info(f"Settlement cache refreshed: {len(settlements)} settlements cached")
 
     def _is_cache_stale(self) -> bool:
         """
@@ -231,30 +230,17 @@ class SettlementCache:
         self._refresh_cache(days=days)
 
 
-# Global cache instance (singleton pattern)
-_settlement_cache: Optional[SettlementCache] = None
-
-
 def get_settlement_cache() -> SettlementCache:
+    """The settlement cache of this run (one request or job), shared by all calls in it.
+
+    It holds the site's organisation token and settlements, so it lives in `frappe.local`: the next run of
+    this process can be for another site, or come after the token was replaced elsewhere (#4841).
     """
-    Get global settlement cache instance
-
-    Returns:
-        SettlementCache singleton
-    """
-    global _settlement_cache
-
-    if _settlement_cache is None:
-        _settlement_cache = SettlementCache()
-
-    return _settlement_cache
+    if getattr(frappe.local, "mollie_settlement_cache", None) is None:
+        frappe.local.mollie_settlement_cache = SettlementCache()
+    return frappe.local.mollie_settlement_cache
 
 
 def clear_settlement_cache():
-    """
-    Clear global settlement cache
-
-    Useful for testing or when cache becomes inconsistent
-    """
-    if _settlement_cache:
-        _settlement_cache.clear_cache()
+    """Let the next get_settlement_cache() of this run build a new one."""
+    frappe.local.mollie_settlement_cache = None

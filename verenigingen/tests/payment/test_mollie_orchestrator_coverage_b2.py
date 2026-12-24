@@ -37,6 +37,7 @@ from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.tests.support.mollie_settings import own_mollie_clearing_account
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.support.mollie_client_test_isolation import isolate_mollie_client
 from verenigingen.verenigingen_payments.services import mollie_payment_orchestrator as orch_mod
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
     MollieConfigurationService,
@@ -63,23 +64,10 @@ class OrchestratorBase(EnhancedTestCase):
             seed=frappe.generate_hash(length=4).__hash__() & 0xFFFF, use_faker=True
         )
         self.pid = f"tr_{frappe.generate_hash(length=20)}"
-        self._isolate_mollie_client()
+        isolate_mollie_client(self)
         # The processing-status probe looks on the Mollie bank account (#2620); an
         # unresolvable account would log a configuration Error Log row per call.
         self._mollie = pin_mollie_bank_account(self)
-
-    def _isolate_mollie_client(self):
-        """Make MollieClient construction independent of ambient Mollie Settings,
-        so MolliePaymentOrchestrator() can be built without live creds."""
-        from verenigingen.verenigingen_payments.mollie.core import client as client_mod
-
-        real_get_key = client_mod.MollieClient._get_api_key
-        client_mod.MollieClient._get_api_key = lambda self: "test_dummy_key_for_tests"
-        self.addCleanup(setattr, client_mod.MollieClient, "_get_api_key", real_get_key)
-
-        prev = orch_mod._orchestrator_instance
-        orch_mod._orchestrator_instance = None
-        self.addCleanup(setattr, orch_mod, "_orchestrator_instance", prev)
 
     def _make_member_with_customer(self, first_name="Orch"):
         member = self.sepa.create_test_member(first_name=first_name)

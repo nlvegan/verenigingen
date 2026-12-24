@@ -187,7 +187,8 @@ class MolliePaymentOrchestrator:
         )
 
         self.mollie_client = MollieClient()
-        self.dues_processor = DuesPaymentProcessor()
+        # One client, so that a run uses one key, also when the key is replaced meanwhile (#4841)
+        self.dues_processor = DuesPaymentProcessor(client=self.mollie_client)
         self.bt_creator = get_bank_transaction_creator()
         self._bank_config_cache = None
 
@@ -244,19 +245,6 @@ class MolliePaymentOrchestrator:
             return False
         self._stop_at_draft_bank_transaction(result)
         return True
-
-    def clear_bank_config_cache(self) -> None:
-        """Reset the cached Mollie bank-account configuration (#867).
-
-        `_get_bank_account_config` populates `self._bank_config_cache` from
-        `bt_creator.get_mollie_bank_account_config()` exactly once and reuses it
-        forever after, because `get_payment_orchestrator()` returns a module-level
-        singleton that survives for the life of the worker process. Unlike the
-        sibling caches in this app (`sepa_config_manager`, `sepa_xml_adapter`),
-        this one previously had no reset method at all -- see
-        `reset_payment_orchestrator` below, wired via `hooks/doc_events.py`.
-        """
-        self._bank_config_cache = None
 
     def get_processing_status(self, payment_id: str) -> ProcessingStatus:
         """
@@ -1732,33 +1720,24 @@ class MolliePaymentOrchestrator:
         return batch_result
 
 
-# Singleton accessor
-_orchestrator_instance = None
-
-
 def get_payment_orchestrator() -> MolliePaymentOrchestrator:
-    """Get singleton MolliePaymentOrchestrator instance."""
-    global _orchestrator_instance
-    if _orchestrator_instance is None:
-        _orchestrator_instance = MolliePaymentOrchestrator()
-    return _orchestrator_instance
+    """The orchestrator of this run (one request or job), shared by all calls in it.
+
+    It holds the site's Mollie key and bank account, so it lives in `frappe.local`: the next run of this
+    process can be for another site, or come after the key was replaced elsewhere (#4841).
+    """
+    if getattr(frappe.local, "mollie_payment_orchestrator", None) is None:
+        frappe.local.mollie_payment_orchestrator = MolliePaymentOrchestrator()
+    return frappe.local.mollie_payment_orchestrator
 
 
 def reset_payment_orchestrator(doc=None, method=None) -> None:
-    """Reset the singleton orchestrator's cached bank-account configuration (#867).
+    """Let the next get_payment_orchestrator() of this run build a new one (#867, #4841).
 
-    Wired via hooks/doc_events.py on "Mollie Settings" (mollie_settings.py's own
-    on_update/clear_configuration_cache call this directly), "Bank Account" and
-    "Verenigingen Settings" on_update -- the doctypes
-    `get_mollie_bank_account_config()` reads through
-    MollieConfigurationService.validate_all_mollie_accounts / get_clearing_account
-    (Mollie Settings), the Bank Account lookup by clearing GL account, and
-    `_get_default_company` (Verenigingen Settings).
-
-    Does not construct the orchestrator if it does not exist yet -- there is
-    nothing to clear, and building one here would run its (expensive) __init__.
+    Wired to on_update of what the orchestrator holds: Mollie Settings (key and accounts; its controller
+    calls this directly), and via hooks/doc_events.py "Bank Account" and "Verenigingen Settings" (the bank
+    account and the company). Work that already holds the old orchestrator finishes with it.
 
     Signature matches Frappe's doc_events call convention: fn(doc, method=None).
     """
-    if _orchestrator_instance is not None:
-        _orchestrator_instance.clear_bank_config_cache()
+    frappe.local.mollie_payment_orchestrator = None
