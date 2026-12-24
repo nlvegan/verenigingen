@@ -139,7 +139,8 @@ frappe.ui.form.on('Membership', {
 		// These dates belong to the old start date; the server calculates them on save (#4854).
 		if (frm.doc.docstatus === 0) {
 			frm.set_value('renewal_date', null);
-			if (frm.is_new()) {
+			// In an amendment the server sees whether the commitment was agreed apart.
+			if (frm.is_new() && !frm.doc.amended_from) {
 				frm.set_value('commitment_end_date', null);
 			}
 		}

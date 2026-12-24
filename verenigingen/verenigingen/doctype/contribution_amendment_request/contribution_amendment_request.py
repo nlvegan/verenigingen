@@ -63,9 +63,11 @@ class ContributionAmendmentRequest(Document):
         self.validate_replacement_billing_frequency()
         # For existing documents, only run essential validations
         # New documents get full validation in before_insert()
-        if not self.is_new():
+        # A request that is closed asks for nothing any more, also when its membership has ended (#4855)
+        if not self.is_new() and self.status not in ("Rejected", "Cancelled"):
             self.validate_membership_exists()
-            self.validate_effective_date()
+            if self.status != "Applied":  # the hourly job also applies what an earlier day left behind
+                self.validate_effective_date()
             self.validate_amount_changes()
             self.set_current_details()
             self.set_default_effective_date()
@@ -105,9 +107,7 @@ class ContributionAmendmentRequest(Document):
         )
 
         membership = frappe.get_doc("Membership", self.membership)
-        # A request of a membership that has ended can still be closed (#4855).
-        closing = self.status in ("Rejected", "Cancelled") and not self.is_new()
-        if membership.status not in ["Active", "Inactive"] and not closing:
+        if membership.status not in ["Active", "Inactive"]:
             frappe.throw(_("Can only create amendments for Active or Inactive memberships"))
 
     def validate_effective_date(self):
@@ -796,6 +796,8 @@ def process_pending_amendments():
                     frappe.logger().info(
                         "Applied amendment %s for member %s", amendment.name, amendment.member
                     )
+                elif result.get("status") == "cancelled":
+                    frappe.logger().info(f"Amendment {amendment.name}: {result['message']}")
                 else:
                     error_count += 1
                     mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)

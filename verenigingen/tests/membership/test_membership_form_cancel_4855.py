@@ -15,6 +15,10 @@ from verenigingen.patches.v2_2 import set_status_of_cancelled_memberships_4855 a
 from verenigingen.services.termination.termination_integration import cancel_membership_safe
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
+from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
+from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
+    process_pending_amendments,
+)
 from verenigingen.verenigingen.doctype.membership.membership import cancel_membership
 from verenigingen.verenigingen_payments.utils.payment_retry import PaymentRetryManager
 
@@ -154,30 +158,6 @@ class TestFormCancel4855(_FormCancelCase4855):
         self.assertEqual(retry.member, self.member.name, "precondition")
         self.assertFalse(retry.membership)
 
-    def test_a_pending_amendment_of_the_cancelled_membership_can_only_be_rejected(self):
-        """An amendment needs a live membership, but closing it must stay possible."""
-        name = self._submitted()
-        amendment = frappe.get_doc(
-            {
-                "doctype": "Contribution Amendment Request",
-                "member": self.member.name,
-                "membership": name,
-                "amendment_type": "Fee Change",
-                "requested_amount": 42,
-                "reason": "More 4855",
-                "effective_date": today(),
-            }
-        ).insert()
-        self.track_doc("Contribution Amendment Request", amendment.name)
-        frappe.db.set_value(amendment.doctype, amendment.name, "status", "Pending Approval")  # PROBE SHORTCUT
-        self._press_cancel(name)
-
-        with self.assertRaisesRegex(frappe.ValidationError, "Active or Inactive memberships"):
-            frappe.get_doc(amendment.doctype, amendment.name).approve_amendment()
-        frappe.get_doc(amendment.doctype, amendment.name).reject_amendment("Membership ended")
-
-        self.assertEqual(frappe.db.get_value(amendment.doctype, amendment.name, "status"), "Rejected")
-
     def test_a_termination_afterwards_finds_nothing_to_cancel(self):
         name = self._submitted()
         self._press_cancel(name)
@@ -212,6 +192,140 @@ class TestFormCancel4855(_FormCancelCase4855):
         cancel_membership(second)
 
         self.assertEqual(self._schedules(), ["Cancelled"])
+
+
+class TestAmendmentOfEndedMembership4855(_FormCancelCase4855):
+    """A fee change needs a live membership; one that waits when the membership ends must be closable."""
+
+    def _fee_change(self, membership, amount, status, **changes):
+        request = frappe.get_doc(
+            {
+                "doctype": "Contribution Amendment Request",
+                "member": self.member.name,
+                "membership": membership,
+                "amendment_type": "Fee Change",
+                "requested_amount": amount,
+                "reason": "Change 4855",
+                "effective_date": today(),
+            }
+        ).insert()
+        self.track_doc("Contribution Amendment Request", request.name)
+        # PROBE SHORTCUT: the approval itself has its own tests; a date passes by waiting.
+        frappe.db.set_value(request.doctype, request.name, {"status": status, **changes})
+        return request.name
+
+    def _request(self, name):
+        return frappe.get_doc("Contribution Amendment Request", name)
+
+    def _rates(self):
+        schedules = frappe.get_all(
+            "Membership Dues Schedule",
+            {"member": self.member.name, "is_template": 0, "status": "Active"},
+            pluck="dues_rate",
+        )
+        return [frappe.db.get_value("Member", self.member.name, "dues_rate"), *schedules]
+
+    def _rejoin_after(self, end_membership):
+        first = self._submitted()
+        old = self._fee_change(first, 42, "Approved")
+        end_membership(first)
+        process_pending_amendments()
+        self.assertNotEqual(self._rates(), [42], "nothing is applied to the member that left")
+
+        new = self._fee_change(self._submitted(), 20, "Approved")
+        process_pending_amendments()
+        self.assertEqual(self._request(new).status, "Applied", "precondition")
+        self.assertEqual(self._rates(), [20, 20], "precondition")
+        process_pending_amendments()
+
+        self.assertEqual(self._rates(), [20, 20], "the change of the ended membership came back")
+        closed = self._request(old)
+        self.assertEqual((closed.status, closed.applied_date), ("Cancelled", None))
+        self.assertIn(first, closed.internal_notes)
+
+    def test_an_old_change_does_not_come_back_after_a_rejoin_button(self):
+        self._rejoin_after(self._press_cancel)
+
+    def test_an_old_change_does_not_come_back_after_a_rejoin_endpoint(self):
+        self._rejoin_after(cancel_membership)
+
+    def test_an_approved_change_is_closed_after_its_date_as_well(self):
+        name = self._submitted()
+        request = self._fee_change(name, 42, "Approved", effective_date=add_days(today(), -3))
+        self._press_cancel(name)
+
+        result = process_pending_amendments()
+
+        self.assertEqual(result["errors"], 0, "closing it is no failure")
+        self.assertEqual(self._request(request).status, "Cancelled")
+
+    def test_a_change_whose_date_has_passed_is_applied_once(self):
+        """The hourly job was down on the day itself. The save refused the date after the rate was written."""
+        request = self._fee_change(
+            self._submitted(), 42, "Approved", effective_date=add_days(today(), -3)
+        )
+
+        process_pending_amendments()
+
+        self.assertEqual(self._request(request).status, "Applied")
+        self.assertEqual(self._rates(), [42, 42])
+
+    def test_a_change_that_cannot_be_saved_as_applied_writes_nothing(self):
+        request = self._fee_change(self._submitted(), 42, "Approved")
+        before = self._rates()
+        # PROBE SHORTCUT: below the minimum fee, as after the minimum was raised.
+        frappe.db.set_value("Contribution Amendment Request", request, "requested_amount", 1)
+        doc = self._request(request)
+
+        self.assertEqual(doc.apply_amendment()["status"], "error")
+
+        self.assertEqual(self._rates(), before)
+        self.assertEqual((doc.status, self._request(request).status), ("Approved", "Approved"))
+
+    def test_a_pending_change_can_only_be_rejected(self):
+        name = self._submitted()
+        request = self._fee_change(name, 42, "Pending Approval")
+        self._press_cancel(name)
+
+        with self.assertRaisesRegex(frappe.ValidationError, "Active or Inactive memberships"):
+            self._request(request).approve_amendment()
+        frappe.db.set_value("Contribution Amendment Request", request, "effective_date", add_days(today(), -3))
+        self._request(request).reject_amendment("Membership ended")
+
+        self.assertEqual(self._request(request).status, "Rejected")
+
+    def test_a_newer_change_cancels_the_planned_one_of_the_ended_membership(self):
+        name = self._submitted()
+        old = self._fee_change(name, 42, "Approved", effective_date=add_days(today(), 20))
+        self._press_cancel(name)
+        rejoined = self._submitted()
+        self.assertEqual(self._request(old).status, "Approved", "precondition")
+
+        self._fee_change(rejoined, 20, "Approved")  # approved by itself on insert, which cancels the others
+
+        self.assertEqual(self._request(old).status, "Cancelled")
+
+    def test_a_new_request_for_an_ended_membership_is_refused_with_any_status(self):
+        name = self._submitted()
+        self._press_cancel(name)
+        # A type change: nothing saves it a second time, so only the check of the insert can refuse it.
+        other_type = self.create_test_membership_type().name
+        for status in ("Draft", "Rejected", "Cancelled"):
+            request = frappe.get_doc(
+                {
+                    "doctype": "Contribution Amendment Request",
+                    "member": self.member.name,
+                    "membership": name,
+                    "amendment_type": "Membership Type Change",
+                    "requested_membership_type": other_type,
+                    "reason": "Change 4855",
+                    "effective_date": today(),
+                    "status": status,
+                }
+            )
+            mark_doc_in_status_flow(request, AMENDMENT_FLOW)
+            with self.assertRaisesRegex(frappe.ValidationError, "Active or Inactive memberships"):
+                request.insert()
 
 
 class TestAmendAfterFormCancel4855(_FormCancelCase4855):
@@ -277,6 +391,20 @@ class TestAmendAfterFormCancel4855(_FormCancelCase4855):
         stored = self._stored(draft["name"])
         self.assertEqual(getdate(stored.cancellation_date), getdate(add_days(today(), 90)))
         self.assertEqual(stored.cancellation_reason, "Agreed")
+
+
+class TestDuplicate4855(_FormCancelCase4855):
+    def test_the_cancellation_is_not_copied(self):
+        """The form's Duplicate leaves out what is `no_copy`; Amend copies that as well.
+
+        Read from the file: the meta of a site is as old as its last migrate.
+        """
+        path = frappe.get_app_path(
+            "verenigingen", "verenigingen", "doctype", "membership", "membership.json"
+        )
+        fields = {field["fieldname"]: field for field in frappe.get_file_json(path)["fields"]}
+        for fieldname in ("cancellation_date", "cancellation_reason", "cancellation_type"):
+            self.assertEqual(fields[fieldname].get("no_copy"), 1, fieldname)
 
 
 class TestExistingRowsPatch4855(_FormCancelCase4855):

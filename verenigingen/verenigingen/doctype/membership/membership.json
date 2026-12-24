@@ -148,18 +148,21 @@
     {
       "fieldname": "cancellation_date",
       "fieldtype": "Date",
-      "label": "Cancellation Date"
+      "label": "Cancellation Date",
+      "no_copy": 1
     },
     {
       "fieldname": "cancellation_reason",
       "fieldtype": "Small Text",
-      "label": "Cancellation Reason"
+      "label": "Cancellation Reason",
+      "no_copy": 1
     },
     {
       "depends_on": "eval:doc.cancellation_date",
       "fieldname": "cancellation_type",
       "fieldtype": "Select",
       "label": "Cancellation Type",
+      "no_copy": 1,
       "options": "Immediate\nEnd of Period"
     },
     {
@@ -184,7 +187,7 @@
       "link_fieldname": "member"
     }
   ],
-  "modified": "2026-12-24 12:00:00.000000",
+  "modified": "2026-12-24 20:30:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Membership",

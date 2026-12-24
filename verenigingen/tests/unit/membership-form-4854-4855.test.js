@@ -53,6 +53,13 @@ describe('Membership start date (#4854)', () => {
 		expect(frm.doc.commitment_end_date).toBeNull();
 	});
 
+	test('an unsaved amendment leaves the commitment to the server, as a draft does', () => {
+		const frm = openForm({ docstatus: 0, amended_from: 'MEMB-1', ...DATES }, true);
+		frm.trigger('start_date');
+		expect(frm.doc.renewal_date).toBeNull();
+		expect(frm.doc.commitment_end_date).toBe('2027-12-24');
+	});
+
 	test('a submitted membership keeps its dates', () => {
 		const frm = openForm({ docstatus: 1, ...DATES });
 		frm.trigger('start_date');

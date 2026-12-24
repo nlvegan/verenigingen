@@ -281,6 +281,9 @@ function apply_amendment(frm) {
 							message: __('Amendment applied successfully'),
 							indicator: 'green'
 						});
+					} else if (response.status === 'cancelled') {
+						// The membership has ended; the reason is shown via msgprint in Python
+						frm.reload_doc();
 					} else if (response.status === 'warning') {
 						// Warning is already shown via msgprint in Python
 						// Just show a brief alert as well

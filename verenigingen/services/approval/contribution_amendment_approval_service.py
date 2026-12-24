@@ -25,7 +25,12 @@ from verenigingen.services.billing.billing_period_calculator import BILLING_PERI
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
 if TYPE_CHECKING:
@@ -204,7 +209,7 @@ class ContributionAmendmentApprovalService(StatefulService):
         Apply the approved amendment to the membership and dues schedule.
 
         Returns:
-            dict: Operation result with status ("success", "error", "warning") and message
+            dict: Operation result with status ("success", "error", "warning", "cancelled") and message
 
         Raises:
             frappe.ValidationError: If amendment is not approved or other validation fails
@@ -212,6 +217,9 @@ class ContributionAmendmentApprovalService(StatefulService):
         if self.request.status != "Approved":
             frappe.msgprint(_("Only approved amendments can be applied"), indicator="red")
             return {"status": "error", "message": "Amendment not approved"}
+
+        if frappe.db.get_value("Membership", self.request.membership, "status") in ("Cancelled", "Expired"):
+            return self._close_for_ended_membership()
 
         # For future-dated amendments, only apply if explicitly requested
         if DateRangeValidator.is_date_in_future(self.request.effective_date):
@@ -227,6 +235,9 @@ class ContributionAmendmentApprovalService(StatefulService):
                 )
                 return {"status": "warning", "message": "Amendment scheduled for future date"}
 
+        # The schedule and the member are written before the request: a refused save must undo them (#4855).
+        savepoint = safe_savepoint_name("apply_amendment", self.request.name)
+        frappe.db.savepoint(savepoint)
         try:
             membership = frappe.get_doc("Membership", self.request.membership)
 
@@ -242,14 +253,29 @@ class ContributionAmendmentApprovalService(StatefulService):
             self.request.applied_date = now_datetime()
             self.request.applied_by = frappe.session.user
             self.request.save()
+            release_savepoint_if_present(savepoint)  # queueing the Mollie sync commits
 
             frappe.msgprint(_("Amendment applied successfully"), indicator="green")
             return {"status": "success", "message": "Amendment applied successfully"}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            rollback_to_savepoint(savepoint)
+            self.request.reload()
             self.logger.error(f"Error applying amendment {self.request.name}: {str(e)}")
             frappe.msgprint(_("Error applying amendment: {0}").format(str(e)), indicator="red")
             return {"status": "error", "message": f"Error applying amendment: {str(e)}"}
+
+    def _close_for_ended_membership(self) -> Dict[str, str]:
+        """Left Approved, the change would be applied to the schedule of a member that rejoins (#4855)."""
+        message = _("Cancelled: membership {0} has ended").format(self.request.membership)
+        self.request.internal_notes = f"{self.request.internal_notes or ''}\n{message}".strip()
+        mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
+        self.request.status = "Cancelled"
+        self.request.save()
+        frappe.msgprint(message, indicator="orange")
+        return {"status": "cancelled", "message": message}
 
     def apply_fee_change(self, membership) -> None:
         """Apply fee change to membership."""
