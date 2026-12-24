@@ -8,12 +8,16 @@ import frappe
 from frappe.model.document import Document
 from frappe.query_builder import DocType
 from frappe.query_builder.functions import Count
-from frappe.utils import flt, getdate, now_datetime
+from frappe.utils import cint, flt, getdate, now_datetime
 
-from verenigingen.utils.api_response import api_response_handler
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.utils.validation_utilities import DateRangeValidator, QueryBuilder
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+
+# Ruling #4734: these rates can still turn until the period is over, so they get no final status before that.
+FINAL_ONLY_AFTER_END_DATE = ("Retention Rate", "Churn Reduction")
 
 
 class MembershipGoal(Document):
@@ -31,18 +35,41 @@ class MembershipGoal(Document):
         self.update_achievement()
 
     def update_achievement(self):
-        """Calculate current value and achievement percentage"""
-        self.current_value = self.calculate_current_value()
+        """Calculate current value, achievement percentage and status.
 
-        if self.target_value and self.target_value > 0:
+        A final status stays until a scoring field changes. A closed churn or retention goal keeps its
+        figures too; a growth goal still shows fresh ones.
+        """
+        final = self._stored_final_version()
+        if final and self.goal_type in FINAL_ONLY_AFTER_END_DATE:
+            for field in ("status", "current_value", "achievement_percentage", "last_updated"):
+                self.set(field, final.get(field))
+            return
+
+        self.current_value = self.calculate_current_value()
+        self.score_current_value()
+        self.last_updated = now_datetime()
+        if final:
+            self.status = final.status
+
+    def score_current_value(self):
+        """Set achievement percentage and status from the current value, without recounting members."""
+        if self.goal_type == "Churn Reduction":
+            self.achievement_percentage = self._lower_is_better_percentage()
+        elif self.target_value and self.target_value > 0:
             self.achievement_percentage = (flt(self.current_value) / flt(self.target_value)) * 100
         else:
             self.achievement_percentage = 0
 
-        self.last_updated = now_datetime()
-
         # Update status based on achievement and dates
         self.update_status()
+
+    def _lower_is_better_percentage(self) -> float:
+        """100% at or below the target; above it, the share target/current (twice the target is 50%)."""
+        current, target = flt(self.current_value), flt(self.target_value)
+        if current <= target:
+            return 100
+        return target / current * 100 if target > 0 else 0
 
     def calculate_current_value(self) -> Union[int, float]:
         """Calculate the current value based on goal type"""
@@ -249,9 +276,6 @@ class MembershipGoal(Document):
             "Member", filters={"status": "Active", "member_since": ["<", self.start_date]}
         )
 
-        if total_members == 0:
-            return 0
-
         # Members lost during period
         churned = frappe.db.count(
             "Membership Termination Request",
@@ -260,6 +284,10 @@ class MembershipGoal(Document):
                 "status": "Executed",
             },
         )
+
+        if total_members == 0:
+            # Nobody left to divide by: that is full churn if members were lost, not zero churn.
+            return 100 if churned else 0
 
         churn_rate = (churned / total_members) * 100
         return churn_rate
@@ -297,8 +325,8 @@ class MembershipGoal(Document):
             else:
                 self.status = "Missed"
         elif today >= getdate(self.start_date):
-            # Goal period is active
-            if self.achievement_percentage >= 100:
+            # Goal period is active; the end date itself still counts (the metrics include it)
+            if self.achievement_percentage >= 100 and self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
                 self.status = "Achieved"
             else:
                 self.status = "In Progress"
@@ -306,29 +334,98 @@ class MembershipGoal(Document):
             # Goal hasn't started yet
             self.status = "Active"
 
+    def has_final_status(self) -> bool:
+        """Whether the status is final: any goal once closed after its end date, a growth goal also once
+        Achieved (recalculating later would keep changing the result: it counts today's members).
+        """
+        if self.status == "Achieved" and self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
+            return True
+        return (
+            self.status in ("Achieved", "Missed")
+            and bool(self.last_updated)
+            and getdate(self.last_updated) > getdate(self.end_date)
+        )
+
+    def _stored_final_version(self):
+        """The goal as stored, if its status is final and still applies; None if it must be scored."""
+        if self.is_new() or self.status == "Draft":
+            return None
+        stored = self.get_doc_before_save() or self
+        if stored.has_final_status() and stored._scoring_inputs() == self._scoring_inputs():
+            return stored
+        return None
+
+    def _scoring_inputs(self) -> tuple:
+        """What the user sets that decides the score, normalised: a form sends dates as text."""
+        return (
+            self.goal_type,
+            flt(self.target_value),
+            getdate(self.start_date),
+            getdate(self.end_date),
+            cint(self.applies_to_all_chapters),
+            self.chapter or None,
+            cint(self.applies_to_all_types),
+            self.membership_type or None,
+        )
+
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
-@api_response_handler
-def update_all_goals() -> str:
-    """Update achievement for all active goals"""
-    goals = QueryBuilder.get_all_active_records(
-        "Membership Goal", filters={"status": ["in", ["Active", "In Progress"]]}
-    )
+def update_all_goals() -> dict:
+    """Daily job: recalculate every goal without a final status.
 
-    for goal in goals:
-        doc = frappe.get_doc("Membership Goal", goal.name)
-        doc.update_achievement()
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-        save_result = secure_document_operation(
-            operation="save",
-            doc=doc,
-            justification=f"Update achievement for membership goal {doc.name} in batch operation",
-            required_permissions=["Membership Goal:write"],
-        )
-
-        if not save_result.success:
-            frappe.log_error(f"Could not update goal {doc.name}: Permission denied")
+    Returns ``{"updated": goals saved, "failed": [goal names]}``. A failed goal is rolled back, logged by
+    name and does not stop the others. No @api_response_handler: it turns every error into a response, so
+    the scheduler would log a broken run as Complete.
+    """
+    updated, failed = 0, []
+    for name in _goals_without_final_status():
+        try:
+            with atomic_status_transition("membership_goal"):
+                _recalculate_goal(name)
+            updated += 1
+        except NON_RESUMABLE_DB_ERRORS:
+            # The transaction, savepoints included, may be gone: its owner must abandon the whole run.
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)  # RQ raises it once: it ends the job, it is not this goal's failure
+            failed.append(name)
+            frappe.log_error(title=f"Membership goal not updated: {name}", message=frappe.get_traceback())
 
     frappe.db.commit()
-    return f"Updated {len(goals)} goals"
+    return {"updated": updated, "failed": failed}
+
+
+def _goals_without_final_status() -> list:
+    """Open goals, plus churn and retention goals that were closed before their period was over (#4734)."""
+    names = [
+        goal.name
+        for goal in QueryBuilder.get_all_active_records(
+            "Membership Goal", filters={"status": ["in", ["Active", "In Progress"]]}
+        )
+    ]
+    closed = frappe.get_all(
+        "Membership Goal",
+        filters={
+            "goal_type": ["in", FINAL_ONLY_AFTER_END_DATE],
+            "status": ["in", ["Achieved", "Missed"]],
+        },
+        pluck="name",
+    )
+    names += [name for name in closed if not frappe.get_doc("Membership Goal", name).has_final_status()]
+    return names
+
+
+def _recalculate_goal(name: str) -> None:
+    doc = frappe.get_doc("Membership Goal", name)
+    doc.update_achievement()
+    # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+    save_result = secure_document_operation(
+        operation="save",
+        doc=doc,
+        justification=f"Update achievement for membership goal {name} in batch operation",
+        required_permissions=["Membership Goal:write"],
+    )
+    if not save_result.success:
+        # It returns the failure; raise it, so that the caller undoes a row that was already written.
+        frappe.throw("; ".join(save_result.errors))

@@ -47,12 +47,20 @@ combination.
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, now, today
+from frappe.client import set_value as client_set_value
+from frappe.utils import add_days, get_datetime, getdate, now, today
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
 from verenigingen.services.termination import TerminationExecutionService
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.chapter.chapter import assign_member_to_chapter_with_cleanup
+from verenigingen.verenigingen.doctype.membership_goal.membership_goal import (
+    MembershipGoal,
+    update_all_goals,
+)
+from verenigingen.verenigingen.page.membership_analytics.membership_analytics import get_goals_progress
 
 
 class TestMembershipGoalChapterScope(EnhancedTestCase):
@@ -411,3 +419,403 @@ class TestMembershipGoalChapterScope(EnhancedTestCase):
 
         goal = self._make_goal("New Member Acquisition", self.chapter_a.name)
         self.assertEqual(goal.current_value, 0)
+
+
+class TestUpdateAllGoals4640(EnhancedTestCase):
+    """The daily scheduler job recalculates open goals and leaves Draft, Achieved and Missed ones alone.
+
+    It never found a goal before #4640 (QueryBuilder added docstatus=1, which no Membership Goal has).
+    """
+
+    STALE = 987
+
+    def _stale_goal_4640(self, status, start, end, goal_type="New Member Acquisition", target=1000000):
+        """A real goal whose stored figures no longer match what a recalculation gives."""
+        goal = frappe.get_doc(
+            {
+                "doctype": "Membership Goal",
+                "goal_name": f"MG4640-{status}-{self.uid}",
+                "goal_type": goal_type,
+                "target_value": target,
+                "start_date": add_days(today(), start),
+                "end_date": add_days(today(), end),
+            }
+        ).insert()
+        self.track_doc("Membership Goal", goal.name)
+        # The state the job meets later on: time has passed since the last save.
+        frappe.db.set_value("Membership Goal", goal.name, {"status": status, "current_value": self.STALE})
+        return goal.name
+
+    def _run_job_4640(self):
+        with patch("frappe.db.commit"):  # Mock justified: keep the job's writes in the test transaction
+            return update_all_goals()
+
+    def _stored_4640(self, name):
+        return frappe.db.get_value("Membership Goal", name, ["status", "current_value"])
+
+    def test_job_recalculates_open_goals(self):
+        goals = {
+            self._stale_goal_4640("Active", 3650, 3660): "Active",
+            self._stale_goal_4640("Active", -3, 3): "In Progress",
+            self._stale_goal_4640("In Progress", -9, -5): "Missed",
+        }
+        self._run_job_4640()
+        for name, expected in goals.items():
+            status, value = self._stored_4640(name)
+            self.assertEqual(status, expected)
+            self.assertNotEqual(value, self.STALE, "the job did not recalculate an open goal")
+
+    def test_job_leaves_closed_and_draft_goals_alone(self):
+        goals = {self._stale_goal_4640(s, -9, -5): s for s in ("Draft", "Achieved", "Missed")}
+        self._run_job_4640()
+        for name, status in goals.items():
+            self.assertEqual(self._stored_4640(name), (status, self.STALE))
+
+    def test_job_does_not_rewrite_a_final_churn_goal(self):
+        name = self._stale_goal_4640("Achieved", -9, -5, "Churn Reduction")
+        modified = frappe.db.get_value("Membership Goal", name, "modified")
+        self._run_job_4640()
+        self.assertEqual(self._stored_4640(name), ("Achieved", self.STALE))
+        self.assertEqual(frappe.db.get_value("Membership Goal", name, "modified"), modified)
+
+    def test_job_closes_a_churn_goal_only_after_its_end_date(self):
+        """Target 1000000%: any churn is below it, so only the dates decide."""
+        goals = {
+            self._stale_goal_4640("In Progress", -9, 3, "Churn Reduction"): "In Progress",
+            self._stale_goal_4640("In Progress", -9, 0, "Churn Reduction"): "In Progress",
+            self._stale_goal_4640("In Progress", -9, -1, "Churn Reduction"): "Achieved",
+        }
+        self._run_job_4640()
+        for name, expected in goals.items():
+            self.assertEqual(self._stored_4640(name)[0], expected)
+
+    def test_job_rechecks_rate_goals_closed_before_their_period_was_over(self):
+        """The old code closed them early. Zero churn is not 987, so a recalculation shows."""
+        goals = {}
+        for end, last_updated, expected in (
+            (3, -4, "In Progress"),
+            (-1, -4, "Achieved"),
+            (-1, -1, "Achieved"),  # closed ON the end date is still too early
+        ):
+            name = self._stale_goal_4640("Achieved", -9, end, "Churn Reduction")
+            frappe.db.set_value("Membership Goal", name, "last_updated", add_days(now(), last_updated))
+            goals[name] = expected
+        self._run_job_4640()
+        for name, expected in goals.items():
+            status, value = self._stored_4640(name)
+            self.assertEqual(status, expected)
+            self.assertNotEqual(value, self.STALE)
+
+    def _three_open_goals_4734(self):
+        names = [self._stale_goal_4640("In Progress", -3, 3) for _ in range(3)]
+        for name in names:
+            self._delete_error_logs_4734(name)  # goal names are reused after a rollback
+            self.addCleanup(self._delete_error_logs_4734, name)
+        # The goal to break must not be the last one the job reaches.
+        return frappe.get_all("Membership Goal", filters={"name": ["in", names]}, pluck="name")
+
+    @staticmethod
+    def _delete_error_logs_4734(name):
+        # Error Log is MyISAM: a rollback does not remove these rows.
+        frappe.db.delete("Error Log", {"method": ["like", f"%{name}%"]})
+        frappe.db.delete("Error Log", {"error": ["like", f"%Document: Membership Goal {name}%"]})
+
+    def _goal_error_logs_4734(self, name):
+        return frappe.get_all("Error Log", {"method": ["like", f"%{name}%"]}, ["method", "error"])
+
+    def test_one_broken_goal_does_not_stop_or_inflate_the_run(self):
+        broken, *others = self._three_open_goals_4734()
+        frappe.db.set_value("Membership Goal", broken, "chapter", "Gone Chapter 4734")
+        open_goals = frappe.db.count("Membership Goal", {"status": ["in", ["Active", "In Progress"]]})
+
+        result = self._run_job_4640()
+
+        self.assertIn(broken, result["failed"])
+        self.assertEqual(result["updated"], open_goals - len(result["failed"]))
+        self.assertEqual(self._stored_4640(broken), ("In Progress", self.STALE))
+        for name in others:
+            self.assertNotIn(name, result["failed"])
+            self.assertNotEqual(self._stored_4640(name)[1], self.STALE)
+        logs = self._goal_error_logs_4734(broken)
+        self.assertEqual(len(logs), 1)
+        self.assertIn("Gone Chapter 4734", logs[0].error)
+
+    def test_a_calculation_error_does_not_stop_the_run(self):
+        names = self._three_open_goals_4734()
+        real = MembershipGoal.calculate_current_value
+
+        def fail_for_first(goal):
+            if goal.name == names[0]:
+                raise ZeroDivisionError("calculation fails #4734")
+            return real(goal)
+
+        with patch.object(
+            MembershipGoal, "calculate_current_value", autospec=True, side_effect=fail_for_first
+        ):
+            result = self._run_job_4640()
+
+        self.assertEqual([n for n in result["failed"] if n in names], [names[0]])
+        self.assertNotEqual(self._stored_4640(names[2])[1], self.STALE)
+        self.assertIn("calculation fails #4734", self._goal_error_logs_4734(names[0])[0].error)
+
+    def test_a_goal_that_fails_after_its_row_was_written_is_undone(self):
+        names = self._three_open_goals_4734()
+        with patch.object(
+            MembershipGoal, "on_update", create=True, side_effect=frappe.ValidationError("late #4734")
+        ):
+            result = self._run_job_4640()
+        self.assertTrue(set(names) <= set(result["failed"]))
+        for name in names:
+            self.assertEqual(self._stored_4640(name), ("In Progress", self.STALE))
+
+    def test_lock_errors_and_job_timeouts_end_the_run(self):
+        """The scheduler marks a run Failed only when the job raises."""
+        name = self._three_open_goals_4734()[1]
+        for code, error in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
+            with self.subTest(code=code):
+                with db_fault_below({"update_all_goals"}, code, match=name) as fired:
+                    with self.assertRaises(error):
+                        self._run_job_4640()
+                self.assertTrue(fired, "the injected lock error never fired")
+        with patch.object(
+            MembershipGoal, "calculate_current_value", side_effect=JobTimeoutException("300s")
+        ) as calculation:
+            with self.assertRaises(JobTimeoutException):
+                self._run_job_4640()
+        self.assertEqual(calculation.call_count, 1)
+        self.assertEqual(self._goal_error_logs_4734(name), [])
+
+
+class TestGoalScoring4734(EnhancedTestCase):
+    """Churn succeeds at or below its target; churn and retention close only once the period is over."""
+
+    RATE_METHOD = {
+        "Churn Reduction": "calculate_churn_rate",
+        "Retention Rate": "calculate_retention_rate",
+        "Member Count Growth": "calculate_member_growth",
+        "Revenue Growth": "calculate_revenue_growth",
+        "New Member Acquisition": "calculate_new_members",
+        "Chapter Expansion": "calculate_chapter_expansion",
+    }
+    # No member or termination on a test site falls in this period, except the ones made here.
+    OLD_PERIOD = ("1950-01-01", "1950-12-31")
+
+    def _goal_4734(self, goal_type, target, start, end):
+        return frappe.get_doc(
+            {
+                "doctype": "Membership Goal",
+                "goal_name": f"MG4734-{self.uid}-{frappe.generate_hash(length=4)}",
+                "goal_type": goal_type,
+                "target_value": target,
+                "start_date": start,
+                "end_date": end,
+            }
+        )
+
+    def _scored_4734(self, goal_type, value, target, start=-9, end=-1):
+        goal = self._goal_4734(goal_type, target, add_days(today(), start), add_days(today(), end))
+        # Mock justified: the rates are site-wide counts; the scoring of a given value is under test.
+        with patch.object(MembershipGoal, self.RATE_METHOD[goal_type], return_value=value):
+            goal.update_achievement()
+        return goal
+
+    def _old_member_4734(self):
+        return self.factory.create_member(
+            first_name="MG4734",
+            last_name="Member",
+            email=f"mg4734-{self.uid}-{frappe.generate_hash(length=6)}@example.com",
+            member_since="1940-01-01",
+        )
+
+    def _terminated_in_old_period_4734(self, member):
+        frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": member.name,
+                "termination_type": "Voluntary",
+                "termination_reason": "Test termination",
+                "termination_date": "1950-06-01",
+                "requested_by": frappe.session.user,
+                "request_date": today(),
+                "status": "Executed",
+            }
+        ).insert()
+
+    def test_ended_churn_goal_is_scored_as_lower_is_better(self):
+        for value, target, percentage, status in (
+            (0, 5, 100, "Achieved"),
+            (5, 5, 100, "Achieved"),
+            (3, 5, 100, "Achieved"),
+            (10, 5, 50, "Missed"),
+            (5.01, 5, 99.8, "Missed"),
+            (0, 0, 100, "Achieved"),
+            (3, 0, 0, "Missed"),
+            (0, -1, 0, "Missed"),
+        ):
+            with self.subTest(churn=value, target=target):
+                goal = self._scored_4734("Churn Reduction", value, target)
+                self.assertAlmostEqual(goal.achievement_percentage, percentage, places=1)
+                self.assertEqual(goal.status, status)
+
+    def test_ended_retention_goal_is_still_higher_is_better(self):
+        self.assertEqual(self._scored_4734("Retention Rate", 95, 90).status, "Achieved")
+        below = self._scored_4734("Retention Rate", 45, 90)
+        self.assertEqual((below.achievement_percentage, below.status), (50, "Missed"))
+
+    def test_only_churn_and_retention_wait_for_the_end_of_the_period(self):
+        for goal_type in self.RATE_METHOD:
+            waits = goal_type in ("Churn Reduction", "Retention Rate")
+            for end in (3, 0):  # the end date itself still counts
+                with self.subTest(goal_type=goal_type, end=end):
+                    goal = self._scored_4734(goal_type, 90, 90, end=end)
+                    self.assertEqual(goal.achievement_percentage, 100)
+                    self.assertEqual(goal.status, "In Progress" if waits else "Achieved")
+            self.assertEqual(self._scored_4734(goal_type, 90, 90, end=-1).status, "Achieved")
+
+    def test_churn_goal_from_real_members(self):
+        """No mock: one stayer alone is 0% churn; one loss next to one stayer is above a 5% target."""
+        self._old_member_4734()
+        goal = self._goal_4734("Churn Reduction", 5, *self.OLD_PERIOD).insert()
+        self.assertEqual((goal.current_value, goal.achievement_percentage), (0, 100))
+        self.assertEqual(goal.status, "Achieved")
+
+        self._terminated_in_old_period_4734(self._old_member_4734())
+        goal.save()
+        self.assertEqual((goal.current_value, goal.status), (0, "Achieved"), "a closed goal was rescored")
+
+        goal.target_value = 4
+        goal.save()
+        self.assertGreater(goal.current_value, 5)
+        self.assertEqual(goal.status, "Missed")
+
+    def test_churn_goal_is_missed_when_every_member_left(self):
+        """Without remaining members the rate has no denominator; that must not read as zero churn."""
+        member = self._old_member_4734()
+        self._terminated_in_old_period_4734(member)
+        frappe.db.set_value("Member", member.name, "status", "Quit")
+        before = {"status": "Active", "member_since": ["<", self.OLD_PERIOD[0]]}
+        self.assertEqual(frappe.db.count("Member", before), 0)
+
+        goal = self._goal_4734("Churn Reduction", 5, *self.OLD_PERIOD).insert()
+        self.assertEqual((goal.current_value, goal.status), (100, "Missed"))
+
+    def _dashboard_status_4734(self, goal, value):
+        with patch.object(MembershipGoal, self.RATE_METHOD[goal.goal_type], return_value=value):
+            rows = get_goals_progress(goal.goal_year)
+        row = next(r for r in rows if r.name == goal.name)
+        stored = frappe.db.get_value("Membership Goal", goal.name, "status")
+        self.assertEqual(row.status, stored)
+        return stored
+
+    def _inserted_4734(self, goal_type, value, target, end):
+        goal = self._goal_4734(goal_type, target, add_days(today(), -9), add_days(today(), end))
+        with patch.object(MembershipGoal, self.RATE_METHOD[goal_type], return_value=value):
+            goal.insert()
+        return goal
+
+    def test_dashboard_does_not_close_a_running_rate_goal(self):
+        for goal_type in ("Churn Reduction", "Retention Rate"):
+            with self.subTest(goal_type=goal_type):
+                goal = self._inserted_4734(goal_type, 90, 90, end=3)
+                self.assertEqual(self._dashboard_status_4734(goal, 90), "In Progress")
+
+    def test_dashboard_keeps_the_final_status_of_an_ended_rate_goal(self):
+        """The rates count today's members, so they drift after the period; the final status may not."""
+        for goal_type, drifted in (("Churn Reduction", 99), ("Retention Rate", 10)):
+            with self.subTest(goal_type=goal_type):
+                goal = self._inserted_4734(goal_type, 90, 90, end=-1)
+                self.assertEqual(goal.status, "Achieved")
+                self.assertEqual(self._dashboard_status_4734(goal, drifted), "Achieved")
+
+    def test_dashboard_rechecks_a_rate_goal_achieved_before_its_end_date(self):
+        """Stored by the old code: Achieved while running, so it is not a final status."""
+        goal = self._inserted_4734("Retention Rate", 90, 90, end=-1)
+        frappe.db.set_value("Membership Goal", goal.name, "last_updated", add_days(now(), -4))
+        with patch.object(MembershipGoal, "calculate_retention_rate", return_value=10):
+            get_goals_progress(goal.goal_year)
+        self.assertEqual(frappe.db.get_value("Membership Goal", goal.name, "status"), "Missed")
+
+    FIGURES = ("status", "current_value", "achievement_percentage", "last_updated")
+
+    def _figures_4734(self, goal):
+        return frappe.db.get_value("Membership Goal", goal.name, self.FIGURES)
+
+    def _edit_4734(self, goal, value, **changes):
+        """Save as the dashboard's Edit dialog does, which sends every field it shows, dates as text."""
+        shown = ("goal_name", "goal_type", "target_value", "goal_year", "description")
+        values = {field: goal.get(field) for field in shown}
+        values |= {"start_date": str(getdate(goal.start_date)), "end_date": str(getdate(goal.end_date))}
+        with patch.object(MembershipGoal, "calculate_current_value", return_value=value):
+            client_set_value("Membership Goal", goal.name, frappe.as_json(values | changes))
+        return self._figures_4734(goal)
+
+    def test_editing_the_text_of_a_closed_rate_goal_does_not_rescore_it(self):
+        for goal_type, drifted in (("Churn Reduction", 99), ("Retention Rate", 10)):
+            with self.subTest(goal_type=goal_type):
+                goal = self._inserted_4734(goal_type, 90, 90, end=-1)
+                closed = self._figures_4734(goal)
+                self.assertEqual(closed[0], "Achieved")
+                self.assertEqual(self._edit_4734(goal, drifted, description="new text"), closed)
+                # Status and figures are computed: sending them does not change a closed goal either.
+                self.assertEqual(self._edit_4734(goal, drifted, status="Active", current_value=1), closed)
+                measured = frappe.db.get_value("Membership Goal", goal.name, "last_updated")
+                self._edit_4734(goal, drifted, last_updated=add_days(now(), 5))
+                self.assertEqual(frappe.db.get_value("Membership Goal", goal.name, "last_updated"), measured)
+
+    def test_changing_a_scoring_field_of_a_closed_rate_goal_rescores_it(self):
+        chapter = self.factory.create_chapter(chapter_name=f"MG4734-{self.uid}").name
+        for changes in (
+            {"goal_type": "Retention Rate", "target_value": 200},
+            {"goal_type": "Retention Rate"},
+            {"target_value": 80},
+            {"start_date": add_days(today(), -8)},
+            {"end_date": add_days(today(), -2)},
+            {"applies_to_all_chapters": 0},
+            {"chapter": chapter},
+            {"applies_to_all_types": 0},
+            {"membership_type": self.ensure_membership_type("MG4734 Type").name},
+        ):
+            with self.subTest(changes=changes):
+                goal = self._inserted_4734("Churn Reduction", 90, 90, end=-1)
+                self.assertEqual(self._edit_4734(goal, 99, **changes)[1], 99)
+
+    def test_a_running_rate_goal_is_rescored_on_every_save(self):
+        goal = self._inserted_4734("Churn Reduction", 90, 90, end=3)
+        self.assertEqual(self._edit_4734(goal, 99, description="new text")[:2], ("In Progress", 99))
+
+    def test_an_achieved_growth_goal_stays_achieved_on_every_path(self):
+        """The figures are still refreshed; only the status is final."""
+        for goal_type in set(self.RATE_METHOD) - {"Churn Reduction", "Retention Rate"}:
+            for end in (3, -1):
+                with self.subTest(goal_type=goal_type, end=end):
+                    goal = self._inserted_4734(goal_type, 95, 90, end=end)
+                    self.assertEqual(goal.status, "Achieved")
+                    self.assertEqual(self._dashboard_status_4734(goal, 10), "Achieved")
+                    self.assertEqual(self._figures_4734(goal)[1], 10)
+                    self.assertEqual(self._edit_4734(goal, 20, description="new text")[:2], ("Achieved", 20))
+                    with patch("frappe.db.commit"):  # Mock justified: keep the job in the test transaction
+                        update_all_goals()
+                    self.assertEqual(self._figures_4734(goal)[0], "Achieved")
+
+                    reopened = self._edit_4734(goal, 20, target_value=100)
+                    self.assertEqual(reopened[0], "In Progress" if end > 0 else "Missed")
+
+    def test_a_growth_goal_is_final_once_achieved_or_ended(self):
+        missed = self._inserted_4734("New Member Acquisition", 10, 90, end=-1)
+        self.assertEqual(missed.status, "Missed")
+        self.assertEqual(self._edit_4734(missed, 95, description="new text")[0], "Missed")
+        self.assertEqual(self._edit_4734(missed, 95, target_value=80)[0], "Achieved")
+
+        running = self._inserted_4734("New Member Acquisition", 10, 90, end=3)
+        self.assertEqual(self._edit_4734(running, 10, status="Achieved")[0], "In Progress")
+
+    def test_a_closed_goal_can_still_be_set_to_draft(self):
+        for goal_type in ("Churn Reduction", "New Member Acquisition"):
+            goal = self._inserted_4734(goal_type, 90, 90, end=-1)
+            self.assertEqual(self._edit_4734(goal, 90, status="Draft")[0], "Draft")
+
+    def test_a_rate_goal_closed_on_its_end_date_is_not_final(self):
+        goal = self._inserted_4734("Churn Reduction", 90, 90, end=-1)
+        for days, final in ((-1, False), (0, True)):
+            goal.last_updated = get_datetime(add_days(now(), days))
+            self.assertIs(goal.has_final_status(), final)

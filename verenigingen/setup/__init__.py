@@ -566,8 +566,8 @@ def _complete_partial_settings(company):
 def _resolve_install_company():
     """The global default Company, else the first Company by name, else None.
 
-    Company is not submittable, so QueryBuilder.get_all_active_records("Company")
-    (which falls back to docstatus=1) always returned [] and hid every real Company.
+    A plain lookup, because every Company counts here. QueryBuilder.get_all_active_records
+    hid every real Company until #4640: it filtered docstatus=1 on non-submittable DocTypes too.
     """
     default = frappe.defaults.get_global_default("company")
     if default and frappe.db.exists("Company", default):
