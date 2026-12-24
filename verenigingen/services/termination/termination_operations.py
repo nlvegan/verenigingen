@@ -281,13 +281,16 @@ class SuspendTeamMembershipsOperation(TerminationOperation):
     def execute(self, results: TerminationResults) -> None:
         from frappe.utils import today
 
-        from verenigingen.services.termination.termination_integration import suspend_team_memberships_safe
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            suspend_team_memberships_safe,
+        )
 
         failures = []
         teams_suspended = suspend_team_memberships_safe(
             self.member_name,
             self.termination_request.termination_date or today(),
-            f"Member terminated - Request: {self.termination_request.name}",
+            f"{MEMBER_TERMINATED_REASON} Request: {self.termination_request.name}",
             failures=failures,
         )
         results.teams_suspended = teams_suspended

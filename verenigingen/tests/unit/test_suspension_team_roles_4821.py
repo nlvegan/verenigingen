@@ -10,14 +10,16 @@ team's profile through a real Team save. Shortcut, stated: `Member.user` is set 
 from unittest.mock import patch
 
 import frappe
+import MySQLdb
 from frappe.core.doctype.user.user import User
 from frappe.utils import today
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.api.suspension_api import bulk_suspend_members, suspend_member, unsuspend_member
 from verenigingen.services.member.account import user_role_profile_calculator as calc
-from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below, driver_fault, persistent_select_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
 from verenigingen.tests.support.termination_request import execute_real_termination
 from verenigingen.utils.project_permissions import has_project_permission_via_team
 from verenigingen.verenigingen.doctype.team.team import Team
@@ -74,6 +76,17 @@ class TeamRoles4821Base(EnhancedTestCase):
 
     def _unsuspend(self):
         return self._result_data_4821(unsuspend_member(self.member.name, "test 4821"))
+
+    def _access_4821(self):
+        return self._held_profiles_4821(), self._held_roles_4821()
+
+    def _end_place_by_hand(self):
+        team = frappe.get_doc("Team", self.team)
+        team.team_members[0].update({"is_active": 0, "status": "Inactive"})
+        team.save()
+
+    def _place_is_active(self):
+        return bool(frappe.db.get_value("Team Member", {"parent": self.team, "volunteer": self.volunteer.name}, "is_active"))
 
     def _assert_team_access(self, held):
         check = self.assertIn if held else self.assertNotIn
@@ -151,15 +164,16 @@ class TestOnlyWhatTheTeamGave(TeamRoles4821Base):
         user.save()
         self._give_role_by_hand(loose_role)
 
-        self._suspend(suspend_user=False)
-
-        self._assert_team_access(False)
-        self.assertIn(hand_profile, self._held_profiles_4821())
-        self.assertLessEqual({hand_role, loose_role, "Verenigingen Member"}, self._held_roles_4821())
-        self._unsuspend()
-        self._assert_team_access(True)
-        self.assertIn(hand_profile, self._held_profiles_4821())
-        self.assertLessEqual({hand_role, loose_role}, self._held_roles_4821())
+        for suspend_user in (False, True):
+            with self.subTest(suspend_user=suspend_user):
+                self._suspend(suspend_user=suspend_user)
+                self._assert_team_access(False)
+                self.assertIn(hand_profile, self._held_profiles_4821())
+                self.assertLessEqual({hand_role, loose_role, "Verenigingen Member"}, self._held_roles_4821())
+                self._unsuspend()
+                self._assert_team_access(True)
+                self.assertIn(hand_profile, self._held_profiles_4821())
+                self.assertLessEqual({hand_role, loose_role}, self._held_roles_4821())
 
     def test_the_volunteer_profile_stays(self):
         self._suspend(suspend_user=False)
@@ -211,6 +225,53 @@ class TestOnlyWhatTheTeamGave(TeamRoles4821Base):
         self._assert_team_access(False)
         self.assertIn(other_role, self._held_roles_4821())
         self.assertIn(other_profile, self._held_profiles_4821())
+
+    def test_a_place_that_ended_after_an_earlier_suspension_does_not_come_back(self):
+        self._suspend(suspend_user=False)
+        self._unsuspend()
+        self._end_place_by_hand()
+        self._assert_team_access(False)
+
+        self._suspend(suspend_user=False)
+        self._unsuspend()
+
+        self.assertFalse(self._place_is_active())
+        self._assert_team_access(False)
+
+    def test_a_second_suspension_is_restored_like_the_first(self):
+        for _cycle in range(3):
+            self._suspend(suspend_user=False)
+            self._assert_team_access(False)
+            self._unsuspend()
+            self.assertTrue(self._place_is_active())
+            self._assert_team_access(True)
+
+    def test_a_team_without_a_leader_to_restore_is_not_saved(self):
+        self._suspend(suspend_user=False)
+        with patch.object(Team, "on_update", autospec=True, side_effect=Team.on_update) as saved:
+            self._unsuspend()
+        self.assertTrue(self._place_is_active())
+        saved.assert_not_called()
+
+    def test_no_employee_is_made_for_somebody_who_leaves(self):
+        """The profile that remains can need an Employee; only granting access may make one."""
+        roles = frappe.get_all("Has Role", {"parent": calc.PROFILE_VOLUNTEER}, pluck="role")
+        self.assertIn("Employee", roles, "premise: the remaining profile needs an Employee")
+        for name in frappe.get_all("Employee", {"user_id": self.user}, pluck="name"):
+            frappe.delete_doc("Employee", name, force=True)
+        self._suspend(suspend_user=False)
+        self._assert_team_access(False)
+        self.assertFalse(frappe.db.exists("Employee", {"user_id": self.user}))
+
+    def test_a_profile_of_unknown_origin_is_named(self):
+        """Without a sync record a custom profile is not withdrawn; staff must be told."""
+        frappe.db.set_value("User", self.user, calc.SYNC_GRANTED_FIELD, None)
+        frappe.clear_document_cache("User", self.user)
+        data = self._suspend(suspend_user=False)
+        self.assertIn(self.team_profile, self._held_profiles_4821())
+        lines = [e for e in data["errors"] if "keeps role profile" in e]
+        self.assertEqual(len(lines), 1, data)
+        self.assertIn(self.team_profile, lines[0])
 
     def test_two_teams_are_both_withdrawn_and_restored(self):
         """One person holds one team profile at a time; the other team must not supply it instead."""
@@ -287,11 +348,138 @@ class TestTheTeamLead(TeamRoles4821Base):
                 self._assert_leads(True)
                 self.assertEqual((self._held_profiles_4821(), self._held_roles_4821()), before)
 
+    def test_a_role_and_a_profile_given_by_hand_stay(self):
+        hand_role, hand_profile = self._role_and_profile("Hand")
+        loose_role, _unused = self._role_and_profile("Loose")
+        user = frappe.get_doc("User", self.user)
+        user.append("role_profiles", {"role_profile": hand_profile})
+        user.save()
+        calc._restore_direct_roles(self.user, ["Team Lead"])  # that save dropped it
+        self._give_role_by_hand(loose_role)
+        self._assert_leads(True)
+        for suspend_user in (False, True):
+            with self.subTest(suspend_user=suspend_user):
+                self._suspend(suspend_user=suspend_user)
+                self._assert_leads(False)
+                self.assertLessEqual({hand_role, loose_role}, self._held_roles_4821())
+                self._unsuspend()
+                self._assert_leads(True)
+                self.assertLessEqual({hand_role, loose_role}, self._held_roles_4821())
+                self.assertIn(hand_profile, self._held_profiles_4821())
+
+    def test_becoming_a_lead_keeps_a_role_given_by_hand(self):
+        """The same on an ordinary Team save, without a suspension."""
+        self._end_place_by_hand()
+        self._assert_leads(False)
+        loose_role, _unused = self._role_and_profile("Loose")
+        self._give_role_by_hand(loose_role)
+        team = frappe.get_doc("Team", self.team)
+        team.team_members[0].update({"is_active": 1, "status": "Active"})
+        team.save()
+        self._assert_leads(True)
+        self.assertIn(loose_role, self._held_roles_4821())
+
+    def test_a_lead_without_an_active_place_loses_the_access(self):
+        """Rows were written directly before, so a team can name a lead whose row has ended."""
+        frappe.db.set_value("Team Member", {"parent": self.team}, {"is_active": 0, "status": "Inactive"})
+        self._assert_leads(True)
+        self._suspend(suspend_user=False)
+        self._assert_leads(False)
+
+    def test_a_staff_lead_is_left_alone_and_reported(self):
+        self._give_role_by_hand("System Manager")
+        before = self._access_4821()
+        data = self._suspend(suspend_user=False)
+        self.assertIsNone(self._lead())
+        self.assertEqual(self._access_4821(), before)
+        self.assertEqual(len([e for e in data["errors"] if NOT_RECALCULATED in e and self.user in e]), 1, data)
+        self.assertFalse(self._unsuspend().get("partial"))
+        self.assertEqual(self._lead(), self.user)
+        self.assertEqual(self._access_4821(), before)
+
+    def test_a_staff_lead_is_reported_when_only_the_lead_role_is_left_over(self):
+        """The profile can already be right while the "Team Lead" role is not."""
+        user = frappe.get_doc("User", self.user)
+        user.set("role_profiles", [{"role_profile": calc.PROFILE_VOLUNTEER}])
+        user.save()
+        calc._restore_direct_roles(self.user, ["Team Lead", "System Manager"])
+        data = self._suspend(suspend_user=False)
+        self.assertIn("Team Lead", self._held_roles_4821())
+        self.assertEqual(len([e for e in data["errors"] if NOT_RECALCULATED in e and self.user in e]), 1, data)
+
     def test_a_new_lead_is_not_replaced(self):
         self._suspend(suspend_user=False)
-        frappe.db.set_value("Team", self.team, "team_lead", "Administrator")
+        other = self.create_test_member()
+        other_user = self.create_test_user(
+            f"lead4821-{frappe.generate_hash(length=8)}0@example.com", roles=["Verenigingen Member"]
+        ).name
+        frappe.db.set_value("Member", other.name, "user", other_user)
+        volunteer = self.create_test_volunteer(member_name=other.name)
+        team = frappe.get_doc("Team", self.team)
+        role = team.team_members[0].team_role
+        team.append(
+            "team_members",
+            {"volunteer": volunteer.name, "team_role": role, "is_active": 1, "status": "Active", "from_date": today()},
+        )
+        team.save()
+        self.assertEqual(self._lead(), other_user)
         self._unsuspend()
-        self.assertEqual(self._lead(), "Administrator")
+        self.assertEqual(self._lead(), other_user)
+
+    def _fail_at_every_write(self, change):
+        """Fail each write of the recalculation in turn: either the result names it, or all of it was done."""
+        before = self._access_4821()
+        frappe.db.savepoint("clean4821")
+        change([])
+        done = self._access_4821()
+        frappe.db.rollback(save_point="clean4821")
+        self.assertNotEqual(before, done)
+        reported = 0
+        for skip in range(300):
+            frappe.clear_cache(user=self.user)
+            frappe.db.savepoint("write4821")
+            failures = []
+            with driver_fault(
+                1064,
+                frames={"sync_user_role_profile", "_sync_team_lead_role"},
+                write_only=True,
+                skip=skip,
+                error_class=MySQLdb.ProgrammingError,
+            ) as fired:
+                change(failures)
+            after = self._access_4821()
+            frappe.db.rollback(save_point="write4821")
+            if not fired:
+                break
+            with self.subTest(statement=fired[0]):
+                named = [f for f in failures if NOT_RECALCULATED in f and self.user in f]
+                reported += len(named)
+                if not named:
+                    self.assertEqual(after, done, "not reported and not done")
+                elif after[0] == before[0]:
+                    self.assertEqual(after[1], before[1], "a half-written user was left behind")
+                else:
+                    self.assertEqual((after[0], after[1] ^ {"Team Lead"}), done)
+        else:
+            self.fail("more writes than expected")
+        self.assertGreater(reported, 2)
+
+    def test_a_failure_at_any_write_of_the_withdrawal_is_reported(self):
+        from verenigingen.services.termination.termination_integration import suspend_team_memberships_safe
+
+        self.expectErrorLog("Team Lead Role Sync")
+        self._fail_at_every_write(
+            lambda failures: suspend_team_memberships_safe(self.member.name, today(), "test 4821", failures=failures),
+        )
+
+    def test_a_failure_at_any_write_of_the_restore_is_reported(self):
+        from verenigingen.services.termination.termination_integration import restore_team_memberships_safe
+
+        self.expectErrorLog("Team Lead Role Sync")
+        self._suspend(suspend_user=False)
+        self._fail_at_every_write(
+            lambda failures: restore_team_memberships_safe(self.member.name, "test 4821", failures=failures),
+        )
 
     def test_a_lead_that_could_not_be_restored_is_reported(self):
         self._suspend(suspend_user=False)
@@ -325,6 +513,40 @@ class TestAStaffAccount(TeamRoles4821Base):
         self.assertFalse(self._suspend(suspend_user=False).get("partial"))
 
 
+    def test_somebody_who_became_staff_gets_the_access_back(self):
+        """Only withdrawing is refused for staff."""
+        frappe.db.delete("Has Role", {"parent": self.user, "role": "System Manager"})
+        frappe.clear_cache(user=self.user)
+        self._suspend(suspend_user=False)
+        self._assert_team_access(False)
+        self._give_role_by_hand("System Manager")
+        self.assertFalse(self._unsuspend().get("partial"))
+        self._assert_team_access(True)
+
+
+class TestAfterARejoin(ApprovalCase, TeamRoles4821Base):
+    def test_a_place_ended_by_a_termination_does_not_come_back(self):
+        """Real termination, application and approval; later the same person is suspended and restored."""
+        member = self.create_test_member(email=self.email)
+        volunteer = self.create_test_volunteer(member_name=member.name)
+        self.create_test_team_member(self.team, volunteer.name)
+        row = {"parent": self.team, "volunteer": volunteer.name}
+        execute_real_termination(self, member.name, today())
+        self.assertEqual(frappe.db.get_value("Team Member", row, "is_active"), 0)
+        application = self._stage_and_confirm(selected_chapter=self.chapter.name)
+        result = self._approve_as(
+            application, membership_type=self.membership_type.name, chapter=self.chapter.name, create_invoice=True
+        )
+        self.assertTrue(result["success"], result)
+        self.assertEqual(frappe.db.get_value("Member", member.name, "status"), "Active", "premise: rejoined")
+
+        self._result_data_4821(suspend_member(member.name, "test 4821", suspend_user=False))
+        self._result_data_4821(unsuspend_member(member.name, "test 4821"))
+
+        self.assertEqual(frappe.db.get_value("Member", member.name, "status"), "Active")
+        self.assertEqual(frappe.db.get_value("Team Member", row, "is_active"), 0)
+
+
 class TestARecalculationThatFails(TeamRoles4821Base):
     def _assert_reported(self, data, member_status):
         self.assertTrue(data["partial"])
@@ -353,6 +575,33 @@ class TestARecalculationThatFails(TeamRoles4821Base):
         self.assertEqual(frappe.db.count("Team Member", {"parent": self.team, "is_active": 1}), 1)
         self.assertEqual((self._held_profiles_4821(), self._held_roles_4821()), before)
 
+    def test_a_failed_read_is_not_taken_for_no_team(self):
+        """Counted as "none", it would withdraw or omit a profile and call that a success."""
+        self.expectErrorLog("Role Profile: ")
+        reads = {
+            "suspend": [
+                ("get_board_member_profiles", "Volunteer"),
+                ("get_team_profiles", "Volunteer"),
+                ("get_team_profiles", "Team"),
+                ("is_active_volunteer", "Volunteer"),
+            ],
+            "unsuspend": [("get_team_profiles", "Team Member"), ("_get_cached_team_profile_config", "Team")],
+        }
+        for route, places in reads.items():
+            for function, table in places:
+                with self.subTest(route=route, function=function, table=table):
+                    if route == "unsuspend":
+                        self._suspend(suspend_user=False)
+                    calc.invalidate_profile_config_cache()
+                    before = self._access_4821()
+                    with persistent_select_fault({function}, table, code=1064) as fired:
+                        data = self._suspend(suspend_user=False) if route == "suspend" else self._unsuspend()
+                    self.assertTrue(fired, "the fault never fired")
+                    self._assert_reported(data, "Suspended" if route == "suspend" else "Active")
+                    self.assertEqual(self._access_4821(), before)
+                    if route == "suspend":
+                        self._unsuspend()
+
     def test_bulk_marks_the_member_as_partial(self):
         with self._failing_after_the_write():
             data = self._result_data_4821(bulk_suspend_members([self.member.name], "test 4821", suspend_user=False))
@@ -378,11 +627,14 @@ class TestErrorsThatMustNotBeSwallowed(TeamRoles4821Base):
             "unsuspend": lambda: unsuspend_member(self.member.name, "test 4821"),
         }
 
-    def _run_with_fault(self, name, fault, expected):
-        frappe.db.commit()  # the endpoint rolls everything back; tearDown deletes the fixtures
-        if name == "unsuspend":
+    def _create_committed_member_state(self, suspended):
+        """The endpoint rolls everything back, the fixtures too if they are not saved; tearDown deletes them."""
+        if suspended:
             self._suspend(suspend_user=False)
-            frappe.db.commit()
+        frappe.db.commit()
+
+    def _run_with_fault(self, name, fault, expected):
+        self._create_committed_member_state(suspended=name == "unsuspend")
         with fault as fired, self.assertRaises(expected):
             self._calls()[name]()
         self.assertTrue(fired, "the fault never fired")
@@ -443,3 +695,60 @@ class TestErrorsThatMustNotBeSwallowed(TeamRoles4821Base):
         with self._timeout_below("get_live_seats"), self.assertRaises(JobTimeoutException):
             TerminationExecutor(steps).execute()
         self.assertEqual(frappe.db.get_value("Member", self.member.name, "status"), "Active")
+
+    def _faults_inside_the_sync(self):
+        """(function, options) of one statement in each step that goes on after an ordinary error."""
+        return (
+            ("is_active_volunteer", {"match": "`tabVolunteer`"}),
+            ("_get_cached_team_profile_config", {"match": "`tabTeam`"}),
+            ("_create_profile_change_audit_log", {"write_only": True}),
+        )
+
+    def test_no_step_of_the_sync_swallows_a_lock_error_or_a_timeout(self):
+        errors = (
+            (1213, None, frappe.QueryDeadlockError),
+            (1205, None, frappe.QueryTimeoutError),
+            (0, JobTimeoutException, JobTimeoutException),
+        )
+        for function, options in self._faults_inside_the_sync():
+            for code, error_class, expected in errors:
+                with self.subTest(function=function, error=expected.__name__):
+                    frappe.db.savepoint("step4821")
+                    user = frappe.get_doc("User", self.user)
+                    user.set("role_profiles", [])  # so the sync has something to change
+                    user.save()
+                    calc.invalidate_profile_config_cache()
+                    frappe.clear_document_cache("Team", self.team)
+                    with driver_fault(code, frames={function}, error_class=error_class, **options) as fired:
+                        with self.assertRaises(expected):
+                            calc.auto_sync_on_role_change(self.user)
+                    self.assertTrue(fired, "the fault never fired")
+                    frappe.db.rollback(save_point="step4821")
+
+    def test_a_job_timeout_during_the_save_of_a_led_team_goes_on(self):
+        from verenigingen.services.termination.termination_integration import (
+            restore_team_memberships_safe,
+            suspend_team_memberships_safe,
+        )
+
+        team = frappe.get_doc("Team", self.team)
+        team.team_members[0].team_role = self.ensure_team_role(
+            "Lead 4821", {"is_team_leader": 1, "permissions_level": "Leader"}
+        ).name
+        team.save()
+        self.assertEqual(frappe.db.get_value("Team", self.team, "team_lead"), self.user)
+        for call in (
+            lambda: suspend_team_memberships_safe(self.member.name, today(), "test 4821"),
+            lambda: restore_team_memberships_safe(self.member.name, "test 4821"),
+        ):
+            for function in ("_save_team_or_undo", "_sync_team_lead_role"):
+                with self.subTest(function=function):
+                    frappe.db.savepoint("lead4821")
+                    with driver_fault(
+                        0, frames={function}, write_only=True, error_class=JobTimeoutException
+                    ) as fired:
+                        with self.assertRaises(JobTimeoutException):
+                            call()
+                    self.assertTrue(fired, "the fault never fired")
+                    frappe.db.rollback(save_point="lead4821")
+            call()
