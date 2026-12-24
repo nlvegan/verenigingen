@@ -160,6 +160,23 @@ class TestAuditLogRetentionCleanup4691(VereningingenTestCase):
         self.assertLess(len(left), len(info))
         self.assertFalse(self._new_summary("info")["complete"])
 
+    def test_a_severity_the_run_never_reached_is_recorded_with_nothing_deleted(self):
+        critical = self._backlog(1, severity="critical")
+        ticks = iter(range(10_000))
+
+        # Time for one batch, which goes to the first severity.
+        with (
+            patch.object(audit_logging, "CLEANUP_BUDGET_SECONDS", 2),
+            patch.object(audit_logging, "_monotonic", lambda: next(ticks)),
+        ):
+            cleanup_old_audit_logs()
+
+        self.assertEqual(self._surviving(critical), critical)
+        summary = self._new_summary("critical")
+        self.assertEqual(summary["total_deleted"], 0)
+        self.assertEqual(summary["failed_count"], 0)
+        self.assertFalse(summary["complete"])
+
     def test_deadlock_and_lock_timeout_propagate(self):
         for code, raised in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
             with self.subTest(code=code):
