@@ -1,0 +1,24 @@
+# Known form-script references to fields that do not exist (#4661): the ratchet baseline for
+# scripts/validation/production/javascript_doctype_field_validator.py. Format:
+#     <js file>::<field>::<count>        (a grid column is <table>.<column>)
+# The DocType is not in the key: a child script's forms change when a table is reused.
+# This file should only shrink: fix a reference, then regenerate with --update-baseline.
+verenigingen/verenigingen/doctype/brand_settings/brand_settings.js::color_preview::1
+verenigingen/verenigingen/doctype/chapter/chapter.js::current_sepa_mandate::2
+verenigingen/verenigingen/doctype/member/member.js::amendment_status_section::6
+verenigingen/verenigingen/doctype/member/member.js::fee_management_section::4
+verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::donation_payment_account::1
+verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::inv_print_format::1
+verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::membership_debit_account::1
+verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::membership_payment_account::1
+verenigingen/verenigingen/doctype/verenigingen_settings/verenigingen_settings.js::membership_print_format::1
+verenigingen/verenigingen/doctype/volunteer_interest_area/volunteer_interest_area.js::preferred_time_commitment::1
+verenigingen/verenigingen/doctype/volunteer_interest_area/volunteer_interest_area.js::training_required::1
+verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::batch_reference::2
+verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::frm.add_field::1
+verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::reference_doctype::3
+verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::reference_name::6
+verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::usage_stats_html::2
+verenigingen/verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js::frm.add_field::2
+verenigingen/verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js::retry_info_html::2
+verenigingen/verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js::retry_timeline_html::2

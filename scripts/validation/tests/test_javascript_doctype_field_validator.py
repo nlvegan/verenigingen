@@ -8,6 +8,9 @@ fail is the thing under test, so these plant a bad reference and require it to b
 Runs the script as the hook does (a subprocess), against a directory passed as argv[1].
     python -m unittest scripts.validation.tests.test_javascript_doctype_field_validator
 """
+import contextlib
+import importlib.util
+import io
 import json
 import re
 import shutil
@@ -92,6 +95,242 @@ class TestJavascriptDoctypeFieldValidator(unittest.TestCase):
             )
         self.assertIn("not_in_this_copy_1899", result.stdout, result.stdout)
         self.assertNotIn("'only_in_this_copy' not found", result.stdout)
+
+
+def _load_validator_module():
+    spec = importlib.util.spec_from_file_location("javascript_doctype_field_validator_4661", _SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up here
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        del sys.modules[spec.name]
+    return module
+
+
+def _form_script(doctype: str, body: str) -> str:
+    return f"frappe.ui.form.on('{doctype}', {{\n\trefresh(frm) {{\n{body}\n\t}}\n}});\n"
+
+
+class TestFormScriptFieldReferences(unittest.TestCase):
+    """#4661: every shape a form script names a field with, against the form it runs on."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.validator = _load_validator_module().AdvancedJavaScriptFieldValidator()
+
+    def _findings(self, source: str) -> list:
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.js"
+            probe.write_text(source)
+            return sorted((i.field_name, i.doctype) for i in self.validator.validate_javascript_file(str(probe)))
+
+    def test_each_reference_shape_is_flagged_when_the_field_is_missing(self):
+        shapes = {
+            "doc": "if (frm.doc.zz_missing) {}",
+            "doc optional": "if (frm.doc?.zz_missing) {}",
+            "fields_dict": "frm.fields_dict.zz_missing.grid.refresh();",
+            "fields_dict optional": "frm.fields_dict.zz_missing?.grid?.refresh();",
+            "fields_dict index": "frm.fields_dict['zz_missing'].grid.refresh();",
+            "set_value": "frm.set_value('zz_missing', 1);",
+            "set_value over two lines": "frm.set_value(\n'zz_missing',\n1);",
+            "set_query": "frm.set_query('zz_missing', () => ({}));",
+            "toggle_reqd list": "frm.toggle_reqd(['first_name', 'zz_missing'], 1);",
+            "set_df_property": "frm.set_df_property('zz_missing', 'hidden', 1);",
+            "refresh_field": "frm.refresh_field('zz_missing');",
+            "same line as a response read": "frm.set_value('zz_missing', r.message.total);",
+            "after a url and a regex": "const u = 'http://x'; const q = /['\"]/; frm.set_value('zz_missing', u);",
+        }
+        for name, line in shapes.items():
+            with self.subTest(shape=name):
+                self.assertEqual(self._findings(_form_script("Member", line)), [("zz_missing", "Member")])
+                # Control: the same shape with a real field is silent.
+                self.assertEqual(
+                    self._findings(_form_script("Member", line.replace("zz_missing", "last_name"))), []
+                )
+
+    def test_a_reference_far_below_form_on_is_still_flagged(self):
+        # The old look-back stopped 20 lines up, which is why sepa_audit_log.js passed.
+        body = "\n" * 40 + "frm.set_value('zz_missing', 1);"
+        self.assertEqual(self._findings(_form_script("Member", body)), [("zz_missing", "Member")])
+
+    def test_frm_add_field_is_flagged_and_excuses_nothing(self):
+        # Frappe's Form has no add_field: the call throws, so the guarded field never exists.
+        body = "if (!frm.fields_dict.zz_html) {\nfrm.add_field({ fieldname: 'zz_html', fieldtype: 'HTML' }, 'x');\n}"
+        self.assertEqual(
+            self._findings(_form_script("Member", body)), [("frm.add_field", "Member"), ("zz_html", "Member")]
+        )
+
+    def test_page_add_field_is_not_flagged_and_excuses_no_form_field(self):
+        body = "frm.page.add_field({ fieldname: 'zz_filter', fieldtype: 'Data' });"
+        self.assertEqual(self._findings(_form_script("Member", body)), [])
+        body += "\nfrm.set_value('zz_filter', 1);"
+        self.assertEqual(self._findings(_form_script("Member", body)), [("zz_filter", "Member")])
+
+    def test_custom_fields_this_app_creates_in_python_are_known(self):
+        # One per shape: create_custom_fields({dt: [..]}), create_custom_field(dt, {..}), {"dt": .., "fieldname": ..}.
+        created = {
+            "btw_exemption_type": "Membership",
+            "procurios_membership_id": "Membership",
+            "data_earliest_date": "E-Boekhouden Settings",
+        }
+        for field, doctype in created.items():
+            with self.subTest(field=field):
+                body = f"frm.toggle_display('{field}', true);"
+                self.assertEqual(self._findings(_form_script(doctype, body)), [])
+                # Control: known on its own DocType only.
+                self.assertEqual(self._findings(_form_script("Member", body)), [(field, "Member")])
+
+    def test_client_side_properties_and_methods_are_not_fields(self):
+        body = "if (frm.doc.localname || frm.doc.__islocal || frm.doc._stash || frm.doc.hasOwnProperty('x')) {}"
+        self.assertEqual(self._findings(_form_script("Member", body)), [])
+
+    def test_text_in_a_string_is_not_code_but_a_template_expression_is(self):
+        body = (
+            "console.log('frm.doc.zz_quoted', \"it's frm.doc.zz_double\");\n"
+            "const re = /['\"`]frm.doc.zz_regex/;\n"
+            "const t = `frm.doc.zz_text ${frm.doc.zz_code ? `frm.doc.zz_nested ${frm.doc.zz_deep}` : ''} frm.doc.zz_tail`;"
+        )
+        self.assertEqual(
+            self._findings(_form_script("Member", body)), [("zz_code", "Member"), ("zz_deep", "Member")]
+        )
+
+    def test_the_opt_out_marker_needs_a_reason_and_covers_one_reference(self):
+        flagged = [("zz_missing", "Member")]
+        call = "frm.set_value('zz_missing', 1);"
+        cases = {
+            f"{call} // js-field-ok: added by a site customisation": [],
+            f"// js-field-ok: added by a site customisation\n{call}": [],
+            f"{call} // js-field-ok:": flagged,
+            f"// js-field-ok: too far away\n\n{call}": flagged,
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(self._findings(_form_script("Member", body)), expected)
+
+    def test_frm_in_a_child_table_script_is_the_parent_form(self):
+        body = "frm.doc.sepa_mandates.forEach(() => {}); frm.refresh_field('is_current');"
+        # sepa_mandates is Member's table; is_current is a column of the child row, not of the form.
+        self.assertEqual(
+            self._findings(_form_script("Member SEPA Mandate Link", body)), [("is_current", "Member")]
+        )
+
+    def test_a_grid_query_checks_the_table_on_the_form_and_the_column_on_the_row(self):
+        body = (
+            "frm.set_query('sepa_mandate', 'sepa_mandates', () => ({}));\n"
+            "frm.set_query('zz_column', 'sepa_mandates', () => ({}));\n"
+            "frm.set_query('sepa_mandate', 'zz_table', () => ({}));"
+        )
+        self.assertEqual(
+            self._findings(_form_script("Member", body)),
+            [("zz_column", "Member SEPA Mandate Link"), ("zz_table", "Member")],
+        )
+
+    def test_comments_and_another_doctype_named_nearby_are_not_findings(self):
+        # `volunteer_name` is on Volunteer, not on Member (#1950's false positive).
+        body = (
+            "// frm.doc.zz_missing\n/* frm.set_value('zz_missing', 1); */\n"
+            "frappe.call({ args: { doctype: 'Member' } });\nif (frm.doc.volunteer_name) {}"
+        )
+        self.assertEqual(self._findings(_form_script("Volunteer", body)), [])
+
+
+class TestFormScriptFieldRatchet(unittest.TestCase):
+    """--ratchet over a throwaway app: what passes, what fails, and what it refuses to judge."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.app = Path(tmp.name) / "app"
+        self.module = _load_validator_module()
+        self.module.DEFAULT_BASELINE = self.baseline = Path(tmp.name) / "baseline.txt"
+        self.app.mkdir()
+        (self.app / "pyproject.toml").write_text('[project]\nname = "verenigingen"\n')
+        self._doctype("Zz Row", [{"fieldname": "column", "fieldtype": "Data"}], istable=1)
+        self.rows = {"fieldname": "rows", "fieldtype": "Table", "options": "Zz Row"}
+        self._doctype("Zz Form", [self.rows])
+
+    def _doctype(self, name, fields, **extra):
+        slug = name.lower().replace(" ", "_")
+        folder = self.app / "verenigingen" / "zz" / "doctype" / slug
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{slug}.json").write_text(json.dumps({"name": name, "fields": fields, **extra}))
+        return folder
+
+    def _script(self, doctype, body):
+        slug = doctype.lower().replace(" ", "_")
+        path = self.app / "verenigingen" / "zz" / "doctype" / slug / f"{slug}.js"
+        path.write_text(_form_script(doctype, body))
+
+    def _ratchet(self, update=False):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.module.ratchet(update=update, app_root=self.app)
+        return code, out.getvalue()
+
+    def _baseline_lines(self):
+        return [line for line in self.baseline.read_text().splitlines() if not line.startswith("#")]
+
+    def test_committed_baseline_covers_the_real_tree(self):
+        result = subprocess.run([sys.executable, str(_SCRIPT), "--ratchet"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_new_key_fails_and_a_recorded_one_passes(self):
+        self._script("Zz Form", "frm.set_value('gone', 1);")
+        code, out = self._ratchet()
+        self.assertEqual(code, 1, out)
+        self.assertIn("zz_form.js::gone", out)
+        self.assertEqual(self._ratchet(update=True)[0], 0)
+        self.assertEqual(self._ratchet()[0], 0)
+
+    def test_a_higher_count_on_a_known_key_fails_and_a_lower_one_passes(self):
+        self._script("Zz Form", "frm.doc.gone;\nfrm.doc.gone;")
+        self._ratchet(update=True)
+        self.assertEqual(self._baseline_lines(), ["verenigingen/zz/doctype/zz_form/zz_form.js::gone::2"])
+        self._script("Zz Form", "frm.doc.gone;\nfrm.doc.gone;\nfrm.doc.gone;")
+        code, out = self._ratchet()
+        self.assertEqual(code, 1, out)
+        self.assertIn("3 found, 2 in the baseline", out)
+        self._script("Zz Form", "frm.doc.gone;")
+        self.assertEqual(self._ratchet()[0], 0)
+
+    def test_adding_a_parent_does_not_change_a_child_scripts_keys(self):
+        self._script("Zz Row", "frm.doc.gone;\nfrm.set_query('gone', 'rows', () => ({}));")
+        self._ratchet(update=True)
+        before = self._baseline_lines()
+        self.assertEqual(len(before), 2, before)  # the form field and the grid column stay apart
+        self._doctype("Zz Other Form", [self.rows])
+        self.assertEqual(self._ratchet()[0], 0)
+        self._ratchet(update=True)
+        self.assertEqual(self._baseline_lines(), before)
+
+    def test_an_unreadable_doctype_json_fails_and_writes_no_baseline(self):
+        self._script("Zz Form", "frm.doc.gone;")
+        self._ratchet(update=True)
+        before = self.baseline.read_text()
+        (self._doctype("Zz Broken", []) / "zz_broken.json").write_text("{ <<<<<<< HEAD")
+        for update in (False, True):
+            with self.subTest(update=update):
+                code, out = self._ratchet(update=update)
+                self.assertEqual(code, 2, out)
+                self.assertIn("zz_broken.json", out)
+        self.assertEqual(self.baseline.read_text(), before)
+
+    def test_an_unreadable_form_script_fails(self):
+        self._script("Zz Form", "")
+        (self.app / "verenigingen" / "zz" / "doctype" / "zz_form" / "zz_form.js").write_bytes(b"\xff\xfe\x00")
+        code, out = self._ratchet()
+        self.assertEqual(code, 2, out)
+        self.assertIn("zz_form.js", out)
+
+    def test_zero_doctypes_fails(self):
+        shutil.rmtree(self.app / "verenigingen" / "zz")
+        for update in (False, True):
+            with self.subTest(update=update):
+                code, out = self._ratchet(update=update)
+                self.assertEqual(code, 2, out)
+                self.assertIn("no DocTypes", out)
 
 
 if __name__ == "__main__":
