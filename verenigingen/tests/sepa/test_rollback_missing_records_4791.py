@@ -6,11 +6,11 @@ mail service and its recipients are replaced.
 
 import ast
 import inspect
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import frappe
 from MySQLdb import ProgrammingError
-from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
@@ -23,8 +23,6 @@ COMPENSATION_STATUS = "UPDATE `tabSEPA_Compensation_Transaction`"
 OPERATION_STATUS = "UPDATE `tabSEPA_Rollback_Operation`"
 # 1213 undoes the open transaction, as MariaDB does.
 LOCK_ERRORS = ({"code": 1213, "rollback_sql": "ROLLBACK"}, {"code": 1020}, {"code": 1205})
-# Not the default code 1213: Frappe would turn the timeout into a deadlock.
-JOB_TIMEOUT = {"code": 0, "error_class": JobTimeoutException, "message": "job timeout"}
 
 
 def _is_commit(text, args):
@@ -32,16 +30,18 @@ def _is_commit(text, args):
 
 
 class TestRollbackMissingRecords4791(SecondDebitBase4741):
-    def _rolled_back_4791(self, **fault):
-        """Roll back a paid batch while ``fault`` is active; what the caller, the mail and the tables say."""
+    def _rolled_back_4791(self, invoices=1, first=None, **fault):
+        """Roll back a paid batch while ``fault`` is active; what the caller, the mail and the tables say.
+
+        ``first``: another fault, on a statement that then does not reach ``fault``."""
         earlier, self._customers_4741 = self._customers_4741, []
         try:
-            chain = self._chain_4741("RollbackRecords")
-            batch = self._submitted_batch_4741(chain)
+            chains = [self._chain_4741(f"RollbackRecords{n}") for n in range(invoices)]
+            batch = self._submitted_batch_4741(*chains)
             batch.mark_invoices_as_paid()
         finally:
             self._customers_4741 = earlier + self._customers_4741
-        self.invoice_4791 = chain["invoice"].name
+        self.invoices_4791 = [chain["invoice"].name for chain in chains]
         mails, raised, result = [], None, None
         with (
             patch.object(srm, "get_email_service") as service,
@@ -50,12 +50,15 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
             ),
         ):
             service.return_value.send_simple_email.side_effect = lambda **mail: mails.append(mail)
-            with driver_fault(**fault) as fired:
+            with (
+                driver_fault(**fault) as fired,
+                driver_fault(**first) if first else nullcontext([True]) as fired_first,
+            ):
                 try:
                     result = self._rollback_4741(batch.name)
                 except Exception as e:
                     raised = e
-        self.assertTrue(fired, "the fault was never reached")
+        self.assertTrue(fired and fired_first, "the fault was never reached")
         frappe.db.rollback()  # only what was committed counts
         rows = {}
         for table, column in (
@@ -70,7 +73,6 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
                 )
             )
         return frappe._dict(
-            batch_name=batch.name,
             result=result,
             raised=raised,
             mails=mails,
@@ -122,15 +124,23 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
                     seen = self._rolled_back_4791(match=statement, persistent=True, **error)
                     self._assert_finished_4791(seen, name)
                     self.assertEqual((seen.operation, seen.compensation), (operation, compensation))
-                    if statement == COMPENSATION:
-                        self.assertIn(self.invoice_4791, seen.result["message"])
-                        details = seen.result["rollback_details"]["compensation_result"]
-                        self.assertIs(details["success"], False)
 
     def test_an_action_that_failed_is_named(self):
         seen = self._rolled_back_4791(match=COMPENSATION_STATUS, code=1146, error_class=ProgrammingError)
         self._assert_finished_4791(seen, "status of the compensation row of invoice")
         self.assertEqual(seen.compensation, ["failed"])
+
+    def test_an_action_that_succeeds_at_the_second_attempt_is_not_named(self):
+        """The first attempt fails, and so does storing that it failed."""
+        failed = {"match": COMPENSATION_STATUS, "code": 1146, "error_class": ProgrammingError}
+        for fault in (
+            {"match": COMPENSATION_STATUS},
+            {"frames": {"execute_action"}, "predicate": _is_commit},
+        ):
+            with self.subTest(fault=fault):
+                seen = self._rolled_back_4791(first=failed, code=1205, **fault)
+                self._assert_finished_4791(seen)
+                self.assertEqual(seen.compensation, ["completed"])
 
     def test_an_error_on_the_commit(self):
         for frame, missing in (
@@ -153,87 +163,43 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
         self._assert_finished_4791(seen)
         self.assertEqual(seen.compensation, ["completed"])
 
-    def test_the_end_of_the_job_before_the_steps_stops_the_rollback(self):
-        for fault, operation, batch in (
-            # Draft: nothing at all was committed, not even the submit of this test
-            ({"frames": {"_get_batch_info"}}, [], "Draft"),
-            ({"match": "INSERT INTO `tabSEPA_Rollback_Operation`"}, [], "Draft"),
-            ({"match": AUDIT}, ["failed"], "Processed"),
-        ):
-            with self.subTest(fault=fault):
-                seen = self._rolled_back_4791(**fault, **JOB_TIMEOUT)
-                self.assertIsInstance(seen.raised, JobTimeoutException)
-                self.assertEqual((seen.operation, seen.batch), (operation, batch))
-                self.assertEqual((seen.compensation, seen.mails), ([], []))
-
     def test_a_lock_error_while_the_batch_is_read_is_not_batch_not_found(self):
         seen = self._rolled_back_4791(frames={"_get_batch_info"}, code=1205)
         self.assertIsInstance(seen.raised, frappe.QueryTimeoutError)
 
-    def test_the_end_of_the_job_during_a_step_is_a_failed_rollback(self):
-        for frame in (
-            "_rollback_batch_status",
-            "_rollback_invoice_statuses",
-            "_rollback_payment_entries",
-            "_rollback_batch_invoice_rows",
-            "_rollback_membership_statuses",
-            "_rollback_mandate_usage",
-        ):
-            with self.subTest(frame=frame):
-                seen = self._rolled_back_4791(frames={frame}, **JOB_TIMEOUT)
-                self.assertIsInstance(seen.raised, JobTimeoutException)
-                self.assertEqual((seen.operation, seen.compensation), (["failed"], []))
-                (mail,) = seen.mails
-                self.assertIn("Failed", mail["subject"])
-                self.assertIn("may be partly done", mail["message"])
+    def test_every_invoice_gets_its_own_row(self):
+        seen = self._rolled_back_4791(invoices=2, match=COMPENSATION, **LOCK_ERRORS[0])
+        self._assert_finished_4791(seen)
+        self.assertEqual(seen.compensation, ["completed", "completed"])
 
-    def test_the_end_of_the_job_leaves_no_half_cancelled_payment(self):
+    def test_every_invoice_without_a_row_is_named(self):
+        seen = self._rolled_back_4791(invoices=2, match=COMPENSATION, persistent=True, **LOCK_ERRORS[0])
+        self._assert_finished_4791(seen, *self.invoices_4791)
+        self.assertEqual(seen.compensation, [])
+        self.assertIs(seen.result["rollback_details"]["compensation_result"]["success"], False)
+
+    def test_a_failed_rollback_names_its_missing_record_and_is_not_called_done(self):
         seen = self._rolled_back_4791(
-            frames={"_rollback_payment_entries"}, match="INSERT INTO `tabGL Entry`", **JOB_TIMEOUT
+            match=AUDIT, first={"frames": {"_rollback_batch_status"}, "code": 1205}, **LOCK_ERRORS[0]
         )
-        self.assertIsInstance(seen.raised, JobTimeoutException)
-        self.assertEqual(seen.operation, ["failed"])
-        entries = frappe.get_all("Payment Entry", {"reference_no": seen.batch_name}, pluck="docstatus")
-        self.assertEqual(entries, [1])
-
-    def test_the_end_of_the_job_after_the_steps_keeps_the_result(self):
-        for fault, missing, compensation in (
-            ({"match": AUDIT, "skip": 1}, ["rollback_steps_executed", "compensation rows of invoices"], []),
-            ({"match": COMPENSATION}, [], ["completed"]),
-            ({"match": COMPENSATION_STATUS}, [], ["completed"]),
-            ({"match": OPERATION_STATUS}, [], ["completed"]),
-        ):
-            with self.subTest(fault=fault):
-                seen = self._rolled_back_4791(**fault, **JOB_TIMEOUT)
-                self._assert_finished_4791(seen, *missing)
-                self.assertEqual((seen.operation, seen.compensation), (["completed"], compensation))
-
-    def test_the_end_of_the_job_while_mailing_keeps_the_result(self):
-        operation = srm.RollbackOperation(
-            "OP-4791", "B-4791", srm.RollbackReason.USER_REQUESTED, srm.RollbackScope.FULL_BATCH, "a", None, [], [], 0
-        )
-        with (
-            patch.object(srm, "get_email_service") as service,
-            patch.object(srm.SEPARollbackManager, "_get_notification_recipients", return_value=["a", "b"]),
-        ):
-            send = service.return_value.send_simple_email
-            send.side_effect = JobTimeoutException("job timeout")
-            srm.SEPARollbackManager()._send_rollback_notifications(operation, {"success": True})
-        self.assertEqual(send.call_count, 1)
-        self.assertEqual(operation.missing_records, ["the mail about this rollback"])
+        self.assertEqual((seen.result["success"], seen.operation), (False, ["failed"]))
+        (mail,) = seen.mails
+        self.assertIn("Failed (records missing)", mail["subject"])
+        for text in (seen.result["message"], mail["message"]):
+            self.assertIn("rollback_initiated", text)
+            self.assertNotIn("The rollback itself is done", text)
 
     def test_no_broad_handler_hides_the_end_of_the_job(self):
-        """All handlers of the module, except the one around the ROLLBACK statement itself."""
         checked = 0
         for function in ast.walk(ast.parse(inspect.getsource(srm))):
-            if not isinstance(function, ast.FunctionDef) or function.name == "_drop_open_transaction":
+            if not isinstance(function, ast.FunctionDef):
                 continue
             for handler in ast.walk(function):
                 if isinstance(handler, ast.ExceptHandler) and catches_bare_exception(handler):
                     checked += 1
                     source = ast.unparse(handler)
                     self.assertTrue(
-                        "job_timeout(e)" in source or source.rstrip().endswith("raise"),
+                        "reraise_if_job_timeout(e)" in source or source.rstrip().endswith("raise"),
                         f"{function.name}, line {handler.lineno}",
                     )
         self.assertGreater(checked, 15)
