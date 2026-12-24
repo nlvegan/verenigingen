@@ -1020,7 +1020,7 @@ class DocumentPortalService(StatelessService):
             member_name = self._get_member_for_user(user)
             volunteer_name = self._get_volunteer_for_user(user)
             user_roles = frappe.get_roles(user)
-            is_admin = Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles
+            is_admin = self._sees_every_organization(user_roles)
             is_member = "Verenigingen Member" in user_roles
 
             # Get accessible organizations
@@ -1241,73 +1241,52 @@ class DocumentPortalService(StatelessService):
 
         return organizations
 
+    def viewing_scope(self, user: str) -> Optional[Dict[str, set]]:
+        """The organizations whose documents the user may view: the ONE viewing rule.
+
+        None means all of them (System Manager, Verenigingen Administrator, Verenigingen Staff).
+        Otherwise {"Chapter": {...}, "Team": {...}, "Movement": {...}}: chapters the user is an active
+        member of, plus published and national chapters for a Verenigingen Member; teams and movements
+        where the user's Volunteer has an active seat.
+
+        The portal pages, ``can_view_organization_documents``, the Organization Document
+        ``has_permission`` hook and its ``permission_query_conditions`` all read this.
+        """
+        user_roles = frappe.get_roles(user)
+        if self._sees_every_organization(user_roles):
+            return None
+
+        organizations = self._get_viewable_organizations(
+            user=user,
+            member_name=self._get_member_for_user(user),
+            volunteer_name=self._get_volunteer_for_user(user),
+            is_admin=False,
+            is_member="Verenigingen Member" in user_roles,
+        )
+        scope = {"Chapter": set(), "Team": set(), "Movement": set()}
+        for organization in organizations:
+            scope[organization["organization_type"]].add(organization["name"])
+        return scope
+
+    @staticmethod
+    def _sees_every_organization(user_roles) -> bool:
+        return bool(
+            {Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN, Roles.VERENIGINGEN_STAFF} & set(user_roles)
+        )
+
     def can_view_organization_documents(
         self, user: str, organization_type: str, organization_name: str
     ) -> bool:
         """
-        Check if user can view documents from an organization.
+        Check if user can view documents from an organization (see ``viewing_scope``).
 
-        View permissions (broader than upload):
-        - Chapter: Member of chapter, OR chapter is published, OR chapter is national
-        - Team: Team member
-        - Movement: Movement member
-        - Admins: Always
-
-        Args:
-            user: User email/ID
-            organization_type: Chapter, Team, or Movement
-            organization_name: Name of the organization
-
-        Returns:
-            True if user can view, False otherwise
+        View permissions are broader than upload permissions: a chapter member, a published or national
+        chapter for any member, a team or movement seat; administrators and staff see everything.
         """
-        user_roles = frappe.get_roles(user)
-
-        # Admins can view anything
-        if Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles:
+        scope = self.viewing_scope(user)
+        if scope is None:
             return True
-
-        member_name = self._get_member_for_user(user)
-        volunteer_name = self._get_volunteer_for_user(user)
-        is_member = "Verenigingen Member" in user_roles
-
-        if organization_type == "Chapter":
-            # Check if user is chapter member
-            if member_name:
-                is_chapter_member = frappe.db.exists(
-                    "Chapter Member",
-                    {
-                        "parent": organization_name,
-                        "member": member_name,
-                        "status": "Active",
-                        "enabled": 1,
-                    },
-                )
-                if is_chapter_member:
-                    return True
-
-            # Check if chapter is published (for any member)
-            if is_member:
-                is_published = frappe.db.get_value("Chapter", organization_name, "published")
-                if is_published:
-                    return True
-
-                # Check if it's the national chapter
-                national_chapter = frappe.db.get_single_value(
-                    "Verenigingen Settings", "national_board_chapter"
-                )
-                if organization_name == national_chapter:
-                    return True
-
-            return False
-
-        elif organization_type == "Team":
-            return self._is_team_member(volunteer_name, organization_name)
-
-        elif organization_type == "Movement":
-            return self._is_movement_member(volunteer_name, organization_name)
-
-        return False
+        return organization_name in scope.get(organization_type, ())
 
 
 # Singleton instance

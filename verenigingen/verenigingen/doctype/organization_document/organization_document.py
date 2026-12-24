@@ -274,3 +274,44 @@ class OrganizationDocument(Document):
         """Get a human-readable organization name for display"""
         org_name = self._get_organization_name()
         return f"{self.organization_type}: {org_name}"
+
+
+READ_PERMISSION_TYPES = ("read", "select", "print", "email", "export", "report")
+ORGANIZATION_FIELDS = {"Chapter": "chapter", "Team": "team", "Movement": "movement"}
+
+
+def has_permission(doc, ptype=None, user=None):
+    """Reading follows the portal's viewing rule (``DocumentPortalService.viewing_scope``).
+
+    Only denies: write, create and delete stay with the DocType permissions and the upload rule. A
+    document that is not saved yet has no organization to judge.
+    """
+    field = ORGANIZATION_FIELDS.get(doc.get("organization_type"))
+    if ptype not in READ_PERMISSION_TYPES or not field or not doc.get(field):
+        return True
+
+    from verenigingen.services.document.document_portal_service import get_document_portal_service
+
+    return get_document_portal_service().can_view_organization_documents(
+        user or frappe.session.user, doc.organization_type, doc.get(field)
+    )
+
+
+def get_permission_query_conditions(user=None, doctype=None):
+    """List queries show only the documents of organizations the user may view (same scope as above)."""
+    from verenigingen.services.document.document_portal_service import get_document_portal_service
+
+    scope = get_document_portal_service().viewing_scope(user or frappe.session.user)
+    if scope is None:
+        return ""
+
+    clauses = []
+    for organization_type, field in ORGANIZATION_FIELDS.items():
+        names = sorted(scope[organization_type])
+        if names:
+            values = ", ".join(frappe.db.escape(name) for name in names)
+            clauses.append(
+                f"(`tabOrganization Document`.`organization_type` = {frappe.db.escape(organization_type)}"
+                f" AND `tabOrganization Document`.`{field}` IN ({values}))"
+            )
+    return f"({' OR '.join(clauses)})" if clauses else "1=0"
