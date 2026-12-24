@@ -38,10 +38,12 @@ const el = (id) => document.getElementById(id);
 
 function openPage(page) {
 	const html = fs.readFileSync(path.join(PAGES, `${page}.html`), 'utf8');
-	const [, script] = html.match(/<script>([\s\S]*?)<\/script\s*>/);
+	const doc = new DOMParser().parseFromString(html, 'text/html'); // runs no script
+	const script = doc.querySelector('script:not([src])').textContent;
+	doc.querySelectorAll('script, style').forEach((node) => node.remove());
 	const jinja = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g;
 	// A fresh body: listeners of the page before this one go with its elements.
-	document.body.innerHTML = html.replace(/<(script|style)>[\s\S]*?<\/\1\s*>/g, '').replace(jinja, '');
+	document.body.innerHTML = doc.body.innerHTML.replace(jinja, '');
 	Element.prototype.scrollIntoView = () => {};
 
 	const calls = []; // each frappe.call, answered by the test: calls[i].answer(message) or .fail(error)
