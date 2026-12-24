@@ -87,19 +87,29 @@ class TestReturnOfARemainder4741(SecondDebitBase4741):
             frappe.db.exists("Error Log", {"method": "SEPA Return Not Matched", "error": ["like", "%15.0%"]})
         )
 
-    def test_the_returned_debit_is_reversed_not_an_earlier_one(self):
-        """Two direct debits on one invoice: 10.00 and 15.00. The bank returns the 15.00."""
-        chain = self._chain_4741("ReturnSecond")
-        first = self._another_batch_4741(chain, 10)
-        receive_against_invoice(self, chain["invoice"].name, 10, "SEPA Direct Debit")
-        frappe.db.set_value("Direct Debit Batch Invoice", first.invoices[0].name, "status", "Successful")
-        second = self._another_batch_4741(chain, 15)
-        self.assertEqual(mark_invoices_as_paid(second.name), 1)
-        self.assertEqual(self._return_4741(chain)["status"], "processed")
-        self.assertEqual(self._booked_4741(second.name, chain), [])
-        self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 15.0))
-        self.assertEqual(self._row_4741(first.name, chain).status, "Successful")
+    def test_only_the_debit_that_came_back_is_reversed(self):
+        """Two direct debits on one invoice, 10.00 and then 15.00. Either one can come back."""
+        for returned in (10.0, 15.0):
+            with self.subTest(returned=returned):
+                chain = self._chain_4741(f"ReturnOneOf{int(returned)}")
+                first = self._another_batch_4741(chain, 10)
+                entry = receive_against_invoice(self, chain["invoice"].name, 10, "SEPA Direct Debit")[1]
+                # Shortcut: mark-paid books the whole outstanding, so the 10.00 is stamped by hand.
+                frappe.db.set_value("Payment Entry", entry.name, "reference_no", first.name)
+                frappe.db.set_value(
+                    "Direct Debit Batch Invoice", first.invoices[0].name, "status", "Successful"
+                )
+                second = self._another_batch_4741(chain, 15)
+                self.assertEqual(mark_invoices_as_paid(second.name), 1)
 
+                self.assertEqual(self._return_4741(chain, returned)["status"], "processed")
+                self.assertEqual(self._booked_4741(first.name, chain), [] if returned == 10 else [10.0])
+                self.assertEqual(self._booked_4741(second.name, chain), [] if returned == 15 else [15.0])
+                self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", returned))
+                statuses = [self._row_4741(b.name, chain).status for b in (first, second)]
+                self.assertEqual(
+                    statuses, ["Failed", "Successful"] if returned == 10 else ["Successful", "Failed"]
+                )
 
     def test_the_same_return_twice_reverses_no_other_invoice(self):
         chain, _batch = self._collected_remainder_4741("ReturnTwice")
