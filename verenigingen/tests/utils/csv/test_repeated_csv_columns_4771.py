@@ -6,6 +6,9 @@
 SecureCSVParser kept the last of the two values for a CSV file and the first for an Excel file. The
 importer tests run process_import_background, which reads the file again when the import is executed.
 The Mollie pages have their own tests, next to their other tests.
+
+#4798: the same for two columns with different names that fill one field. That is decided per row,
+because a file may have both columns with only one of them filled.
 """
 
 import csv
@@ -16,6 +19,7 @@ import openpyxl
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.csv.csv_data_validator import CSVDataValidator
+from verenigingen.utils.csv.procurios_data_validator import ProcuriosDataValidator
 from verenigingen.utils.csv.procurios_mandate_validator import READ_COLUMNS as MANDATE_COLUMNS
 from verenigingen.utils.csv.procurios_mandate_validator import ProcuriosMandateValidator
 from verenigingen.utils.csv.procurios_membership_validator import READ_COLUMNS as MEMBERSHIP_COLUMNS
@@ -177,6 +181,116 @@ class TestParserRefusesRepeatedColumns4771(EnhancedTestCase):
                 self.assertFalse(reads(name), msg=name)
 
 
+class TestTwoNamesForOneField4798(EnhancedTestCase):
+    IBAN = "NL91ABNA0417164300"
+    IBAN_COLUMNS = ("Bankrekening", "Bankrekening (alleen het IBAN deel)")
+
+    def _both_orders(self, validator, base, columns, values):
+        """Map one row with the two columns in both orders: (mapped rows, messages) for each order."""
+        pair = list(zip(columns, values))
+        return [validator.validate_and_map_data([{**base, **dict(p)}]) for p in (pair, pair[::-1])]
+
+    def _mijnrood(self, columns, values):
+        return self._both_orders(
+            CSVDataValidator(), {"Voornaam": "Jan", "Achternaam": "Berg"}, columns, values
+        )
+
+    def _member_import(self, columns, values, **base):
+        base = {"NVV-relatienummer": "1", "Voornaam": "Jan", "Volledige naam": "Jan Berg", **base}
+        return self._both_orders(ProcuriosDataValidator(), base, columns, values)
+
+    def _assert_row_refused(self, outcome, columns):
+        rows, errors = outcome
+        self.assertEqual(rows, [])
+        self.assertEqual(len(errors), 1, msg=errors)
+        self.assertTrue(errors[0].startswith("Row 2: "), msg=errors)
+        for column in columns:
+            self.assertIn(f"'{column}'", errors[0])
+
+    MIJNROOD_PAIRS = (
+        (("Lidnr", "Lidnr."), "member_id", "123", "456"),
+        (("Email", "E-mailadres"), "email", "a@example.com", "b@example.com"),
+        (("Telefoon", "Telefoonnr."), "contact_number", "0612345678", "0687654321"),
+        (("Tussenvoegsel", "middle_name"), "tussenvoegsel", "van", "de"),
+    )
+
+    def test_mijnrood_refuses_two_different_values(self):
+        for columns, _field, one, other in self.MIJNROOD_PAIRS:
+            for outcome in self._mijnrood(columns, (one, other)):
+                self._assert_row_refused(outcome, columns)
+
+    def test_mijnrood_uses_the_filled_one_of_two_columns(self):
+        for columns, field, value, _other in self.MIJNROOD_PAIRS:
+            for empty in (None, "", "-", "n/a"):
+                for rows, errors in self._mijnrood(columns, (value, empty)):
+                    self.assertEqual((errors, rows[0][field]), ([], value))
+
+    def test_mijnrood_accepts_two_spellings_of_one_value(self):
+        for columns, values, field, expected in (
+            (("Telefoon", "Telefoonnr."), ("+31 6 12345678", "06-12345678"), "contact_number", "0612345678"),
+            (("Email", "E-mailadres"), ("A@Example.com", "a@example.com "), "email", "a@example.com"),
+        ):
+            for rows, errors in self._mijnrood(columns, values):
+                self.assertEqual((errors, rows[0][field]), ([], expected))
+
+    def test_every_mijnrood_field_with_two_names_is_covered_above(self):
+        names = {}
+        for name, field in CSVDataValidator.FIELD_MAPPING.items():
+            names.setdefault(field, set()).add(name)
+        double = {field: found for field, found in names.items() if len(found) > 1}
+        tested = {field: {c.lower() for c in columns} for columns, field, *_rest in self.MIJNROOD_PAIRS}
+        self.assertEqual(double, tested)
+
+    def test_vip_has_one_name_per_field(self):
+        fields = list(VIPDataValidator.FIELD_MAPPING.values())
+        self.assertEqual(len(fields), len(set(fields)))
+
+    def test_member_import_refuses_two_different_accounts(self):
+        for other in (
+            "NL02ABNA0123456789",
+            "NL02ABNA0123456789 / ABNANL2A",
+            f"NL02ABNA0123456789 / {self.IBAN}",
+            "12.34.56.789",
+            "NL92ABNA0417164300",  # one digit off: not a valid IBAN
+        ):
+            for outcome in self._member_import(self.IBAN_COLUMNS, (other, self.IBAN)):
+                self._assert_row_refused(outcome, self.IBAN_COLUMNS)
+
+    def test_member_import_uses_the_iban_when_both_columns_name_the_same_account(self):
+        for other in (
+            "nl91 abna 0417 1643 00",
+            f"{self.IBAN} / ABNANL2A",
+            f"{self.IBAN} ABNANL2A",
+            f"J. Jansen, {self.IBAN}",
+            "41.71.64.300",
+            "0417164300 / ABNANL2A",
+            "417164300 ABNANL2A",
+            "417164300 t.n.v. J. Jansen",
+            "onbekend",
+            "",
+        ):
+            for rows, errors in self._member_import(self.IBAN_COLUMNS, (other, self.IBAN)):
+                self.assertEqual((errors, rows[0]["iban"]), ([], self.IBAN))
+
+    def test_member_import_warns_once_when_the_two_procurios_ids_differ(self):
+        """Not refused: it is not known whether these are two different numbers by design."""
+        columns = ("Systeem ID", "Procurios relatie ID")
+        base = {"Voornaam": "Jan", "Volledige naam": "Jan Berg"}
+        for order in (1, -1):
+            with self.subTest(order=order):
+                rows = [
+                    {**base, **dict(list(zip(columns, ids))[::order])}
+                    for ids in (("1", "901"), ("2", "902"), ("903", "903"), ("4", ""), ("", "905"))
+                ]
+                mapped, messages = ProcuriosDataValidator().validate_and_map_data(rows)
+                self.assertEqual([m["procurios_id"] for m in mapped], ["901", "902", "903", "4", "905"])
+                kept = [[d["field_value"] for d in m["procurios_data"]] for m in mapped]
+                self.assertEqual(kept, [["1"], ["2"], [], [], []])
+                self.assertEqual(len(messages), 1, msg=messages)
+                for part in ("'Systeem ID'", "'Procurios relatie ID'", "2 row(s)", "2, 3"):
+                    self.assertIn(part, messages[0])
+
+
 class TestImportersRefuseRepeatedColumns4771(EnhancedTestCase):
     def _run_import_job(self, doctype, rows, extension="csv", **fields):
         """Run the background job on an unvalidated import: the check may not depend on the preview."""
@@ -313,3 +427,44 @@ class TestImportersRefuseRepeatedColumns4771(EnhancedTestCase):
                 else:
                     # The file was read: the job stops at the next step, the type that is not mapped.
                     self.assertIn("Complete the membership-type mapping", doc.error_log)
+
+    def test_mijnrood_refuses_the_file_when_two_names_for_one_field_differ_4798(self):
+        last_name = f"Dubbel{frappe.generate_hash(length=6)}"
+        rows = [
+            ["Voornaam", "Achternaam", "Email", "E-mailadres"],
+            ["Jan", last_name, f"a{last_name}@example.com", f"b{last_name}@example.com"],
+        ]
+        doc = self._run_import_job("Mijnrood CSV Import", rows, encoding="utf-8")
+        self.assertEqual(doc.import_status, "Failed")
+        self.assertIn("'Email', 'E-mailadres'", doc.error_log)
+        self.assertFalse(frappe.db.exists("Member", {"last_name": last_name}))
+
+    MEMBER_HEADER = ["Systeem ID", "Procurios relatie ID", "Voornaam", "Volledige naam"]
+    MEMBER_HEADER += ["Bankrekening", "Bankrekening (alleen het IBAN deel)"]
+
+    def test_member_import_names_the_refused_row_in_its_result_4798(self):
+        """The job reads the file again; it left out rows that were refused then without a word."""
+        name = f"x{frappe.generate_hash(length=7)}"
+        good, bad = f"{name}Goed", f"{name}Fout"
+        iban, other = "NL91ABNA0417164300", "NL02ABNA0123456789"
+        rows = [
+            self.MEMBER_HEADER,
+            [f"S{good}", f"R{good}", "Jan", f"Jan {good}", f"{iban} / ABNANL2A", iban],
+            ["", f"R{bad}", "Jan", f"Jan {bad}", other, iban],
+        ]
+        doc = self._run_import_job("Member Import", rows, csv_delimiter="Comma")
+        self.assertEqual((doc.import_status, doc.members_created), ("Completed", 1), msg=doc.error_log)
+        member = frappe.get_doc("Member", {"last_name": good})
+        self.assertEqual((member.iban.replace(" ", ""), member.procurios_id), (iban, f"R{good}"))
+        self.assertFalse(frappe.db.exists("Member", {"last_name": bad}))
+        self.assertIn("Row 3: ", doc.error_log)
+        self.assertIn("'Bankrekening', 'Bankrekening (alleen het IBAN deel)'", doc.error_log)
+        self.assertIn("'Procurios relatie ID'", doc.error_log)
+
+    def test_member_import_says_why_no_row_is_left_4798(self):
+        last_name = f"Dubbel{frappe.generate_hash(length=6)}"
+        row = ["", "R1", "Jan", f"Jan {last_name}", "NL02ABNA0123456789", "NL91ABNA0417164300"]
+        doc = self._run_import_job("Member Import", [self.MEMBER_HEADER, row], csv_delimiter="Comma")
+        self.assertEqual(doc.import_status, "Failed")
+        self.assertIn("'Bankrekening', 'Bankrekening (alleen het IBAN deel)'", doc.error_log)
+        self.assertFalse(frappe.db.exists("Member", {"last_name": last_name}))

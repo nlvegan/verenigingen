@@ -1404,9 +1404,10 @@ class TestSepaReturnParsing(ReconBase):
                     self.assertFalse(rows[0].get("member_error"), msg=rows)
 
     def test_parse_csv_refuses_two_member_columns_when_neither_is_spelled_exactly_4770(self):
-        with self.assertRaises(ValueError) as refused:
-            recon.parse_sepa_return_csv("member_id,Amount,Member_ID \nMEM-1,42.00,MEM-2\n")
-        self.assertIn("'Member_ID' column occurs more than once (columns 1, 3)", str(refused.exception))
+        for header in ("member_id,Amount,Member_ID ", "MEMBER_ID,Amount,Member_Id"):
+            with self.subTest(header), self.assertRaises(ValueError) as refused:
+                recon.parse_sepa_return_csv(f"{header}\nMEM-1,42.00,MEM-2\n")
+            self.assertIn("'Member_ID' column occurs more than once (columns 1, 3)", str(refused.exception))
 
     def test_parse_csv_names_the_empty_column_in_a_file_with_only_reference_4770(self):
         """The blank line in the file counts for the line number, as it does in a text editor."""

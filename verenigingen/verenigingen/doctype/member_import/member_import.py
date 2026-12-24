@@ -359,10 +359,10 @@ def process_import_background(import_doc_name: str, test_mode=False):
 
     try:
         csv_data = doc._read_csv_file()
-        mapped_data, _errors = doc._validate_and_map_data(csv_data)
+        mapped_data, messages = doc._validate_and_map_data(csv_data)
 
         if not mapped_data:
-            mark_import_failed(doc, "No valid rows to import")
+            mark_import_failed(doc, " ".join(["No valid rows to import.", *messages[:1]]))
             return
 
         if test_mode:
@@ -384,11 +384,15 @@ def process_import_background(import_doc_name: str, test_mode=False):
         # redundant: nothing in the prologue above writes a Member doc,
         # so the flag's hook-suppression effect would never have fired.
         # Resetting it in the outer `finally` was likewise redundant.
+        def finalize(created, updated, skipped, error_log, *members):
+            # Without the messages, a row that was refused above would be missing without a word (#4798)
+            doc._finalize_import_results(created, updated, skipped, messages + error_log, *members)
+
         with bulk_member_operations(import_doc_name):
             processor.process_import(
                 data_rows=mapped_data,
                 process_row_callback=doc._process_single_member,
-                finalize_callback=doc._finalize_import_results,
+                finalize_callback=finalize,
                 batch_size=50,
                 batch_commit=True,
             )

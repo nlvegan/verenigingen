@@ -279,6 +279,58 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
             self.assertIn("'customer_id' column occurs more than once (columns 1, 3)", result["error"])
             MockSvc.return_value.debug_customer.assert_not_called()
 
+    def _validate_4799(self, content, **kwargs):
+        with patch(_SERVICE) as MockSvc:
+            MockSvc.return_value.debug_subscription.return_value = {
+                "subscription_data": {"amount": "25.00 EUR", "status": "active", "description": "Old"}
+            }
+            return msr.parse_and_validate_csv(content, **kwargs), MockSvc.return_value
+
+    def test_columns_are_recognised_in_any_capitals_and_spaces_4799(self):
+        """'Next_Payment_Date' was ignored, so the subscription kept its own date."""
+        result, _service = self._validate_4799(
+            "Customer_ID, subscription_ID ,Description,NEXT_PAYMENT_DATE\ncst_a,sub_a,New,2099-01-02\n"
+        )
+        self.assertEqual(result["status"], "success", msg=result)
+        row = result["results"][0]
+        found = [row[k] for k in ("customer_id", "subscription_id", "planned_description")]
+        self.assertEqual(found, ["cst_a", "sub_a", "New"])
+        self.assertEqual(row["planned_next_invoice_date"], "2099-01-02")
+
+    def test_a_column_that_only_resembles_the_date_refuses_the_file_4799(self):
+        for resembling in ("Next payment date", "next_payment_dat", "next_invoice_date", "Date"):
+            with self.subTest(resembling):
+                result, service = self._validate_4799(
+                    f"customer_id,subscription_id,{resembling}\ncst_a,sub_a,2099-01-02\n"
+                )
+                self.assertEqual(result["status"], "error", msg=result)
+                self.assertIn(f"'{resembling}'", result["error"])
+                self.assertIn("'next_payment_date'", result["error"])
+                service.debug_subscription.assert_not_called()
+
+    def test_unknown_columns_are_named_but_not_those_of_the_export_4799(self):
+        export = "customer_id,subscription_id,amount,interval,description,next_payment_date,mandate_id"
+        result, _service = self._validate_4799(f"{export},Omschrijving\ncst_a,sub_a,1,2,3,,4,5\n")
+        self.assertEqual((result["status"], result["unknown_columns"]), ("success", ["Omschrijving"]))
+
+    def test_a_missing_id_column_names_the_columns_that_were_found_4799(self):
+        result, _service = self._validate_4799("customer_id,Subscription ID\ncst_a,sub_a\n")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("Subscription ID", result["error"])
+
+    def test_export_recognises_customer_id_in_any_capitals_and_spaces_4799(self):
+        with patch(_SERVICE) as MockSvc:
+            MockSvc.return_value.debug_customer.return_value = {"subscriptions": []}
+            msr.export_subscriptions_from_customers("Name, Customer_ID\nJan,cst_a\n")
+            MockSvc.return_value.debug_customer.assert_called_once_with("cst_a")
+
+    def test_export_refuses_a_customer_id_that_differs_only_in_capitals_4799(self):
+        self.expectErrorLog("Export subscriptions error")
+        with patch(_SERVICE) as MockSvc:
+            result = msr.export_subscriptions_from_customers("customer_id,Customer_ID\ncst_a,cst_b\n")
+            self.assertIn("occurs more than once (columns 1, 2)", result["error"])
+            MockSvc.return_value.debug_customer.assert_not_called()
+
     def test_blocks_non_active_subscription(self):
         csv = "customer_id,subscription_id\ncst_abc,sub_abc\n"
         with patch(_SERVICE) as MockSvc:

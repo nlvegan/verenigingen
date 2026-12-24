@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import time
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -17,7 +18,12 @@ from frappe.utils import add_days, getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
+from verenigingen.utils.csv.repeated_columns import (
+    canonical_header,
+    refuse_repeated_columns,
+    refuse_resembling_columns,
+    unknown_columns,
+)
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.settings_utils import populate_mollie_context
@@ -32,6 +38,7 @@ from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
 MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads
 MAX_CSV_ROWS = 500  # Maximum rows to process (lower for payments)
 MAX_PAYMENTS_PAYLOAD_SIZE = 100 * 1024  # 100KB for base64 payload
+READ_COLUMNS = ("customer_id", "amount", "charge_date", "description")
 
 
 def get_context(context):
@@ -73,6 +80,8 @@ def validate_csv_members(
 
     Expected CSV format:
     customer_id[,amount][,charge_date][,description]
+    Capitals and surrounding spaces in the names do not matter. A column that only resembles amount
+    or charge_date refuses the file; other names are returned as unknown_columns (#4799).
 
     Args:
         csv_content: CSV file content
@@ -119,17 +128,23 @@ def validate_csv_members(
         reader = csv.DictReader(io.StringIO(csv_content))
 
         # Validate CSV has required columns
-        if not reader.fieldnames or "customer_id" not in reader.fieldnames:
+        found = reader.fieldnames or []
+        reader.fieldnames = canonical_header(found, READ_COLUMNS)
+        if "customer_id" not in reader.fieldnames:
             return {
-                "error": "Invalid CSV format. Required column: customer_id (optional: amount, charge_date, description)",
+                "error": "Invalid CSV format. Required column: customer_id (optional: amount, charge_date, "
+                f"description). Columns in the file: {', '.join(found)}",
                 "status": "error",
             }
 
         # DictReader keeps the last of two equal columns: another customer or amount (#4771)
-        refuse_repeated_columns(
+        consequence = _("No payment was prepared.")
+        refuse_repeated_columns(reader.fieldnames, READ_COLUMNS, consequence)
+        # The global amount or date would be used without a word (#4799)
+        refuse_resembling_columns(
             reader.fieldnames,
-            ("customer_id", "amount", "charge_date", "description"),
-            _("No payment was prepared."),
+            {"amount": "bedrag", "charge_date": "^(date|datum)$|incassodatum"},
+            consequence,
         )
 
         # Check which optional columns are present
@@ -225,16 +240,14 @@ def validate_csv_members(
                 "issues": [],
             }
 
-            # Parse row-specific amount
-            if has_amount_column and row.get("amount"):
-                try:
-                    result["amount"] = float(row["amount"].strip())
-                except (ValueError, AttributeError):
-                    pass
-
-            # Use global amount if no row-specific amount
-            if not result["amount"] and parsed_global_amount:
+            # Parse row-specific amount; the global amount is only for a row without one (#4799)
+            amount_text = (row.get("amount") or "").strip() if has_amount_column else ""
+            if not amount_text:
                 result["amount"] = parsed_global_amount
+            elif re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?", amount_text) and float(amount_text) > 0:
+                result["amount"] = float(amount_text)
+            else:
+                result["issues"].append(_("'{0}' is not an amount. Write it as 1250.00").format(amount_text))
 
             # Parse row-specific date
             if has_date_column and row.get("charge_date"):
@@ -354,6 +367,7 @@ def validate_csv_members(
             "status": "success",
             "results": validation_results,
             "total_rows": len(validation_results),
+            "unknown_columns": unknown_columns(reader.fieldnames, READ_COLUMNS),
         }
 
     except Exception as e:

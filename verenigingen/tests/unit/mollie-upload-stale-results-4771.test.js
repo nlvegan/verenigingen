@@ -49,7 +49,7 @@ function openPage(page) {
 	const msgprints = [];
 	const confirms = { held: false, yes: [] }; // held: the dialog stays open until the test calls yes[i]()
 	const frappe = {
-		utils: { escape_html: (t) => String(t) },
+		utils: { escape_html: (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;') },
 		msgprint: (o) => msgprints.push(o.message),
 		confirm: (message, yes) => (confirms.held ? confirms.yes.push(yes) : yes()),
 		show_alert: () => {},
@@ -153,6 +153,20 @@ describe.each(PAGE_CASES)('$page: rows of an earlier file (#4771)', (c) => {
 		expect(el('validation_results_card').classList.contains('hidden')).toBe(false);
 		clickCreate();
 		expect(c.sentRows(created()[0].args)[0].customer_id).toBe('cst_A');
+	});
+
+	test('the columns that were not used are named above the table, until another file is selected (#4799)', async () => {
+		selectAndRead('a.csv');
+		el('validate_btn').click();
+		await page.calls[0].answer({ ...answerWithRow('cst_A'), unknown_columns: ['Omschrijving', '<b>x</b>'] });
+		expect(el('validation_summary').textContent).toContain('Columns that were not used: Omschrijving, <b>x</b>');
+
+		selectAndRead('b.csv');
+		expect(el('validation_summary').textContent).toBe('');
+		el('validate_btn').click();
+		await page.calls[1].answer({ ...answerWithRow('cst_B'), unknown_columns: [] });
+		expect(el('validation_summary').textContent).toContain('Valid');
+		expect(el('validation_summary').textContent).not.toContain('not used');
 	});
 
 	test('selecting another file clears them, before that file is read', async () => {

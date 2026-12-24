@@ -14,6 +14,7 @@ import frappe
 from frappe.utils import getdate, today
 
 from verenigingen.utils.csv.data_transformers import clean_value
+from verenigingen.utils.csv.repeated_columns import differing_columns_message
 from verenigingen.utils.validation.iban_validator import validate_iban as iban_validator_validate
 
 
@@ -132,15 +133,25 @@ class CSVDataValidator:
             row_num: Row number for error reporting
 
         Returns:
-            Dictionary with mapped field names and cleaned values
+            Dictionary with mapped field names and cleaned values. When two columns fill one field,
+            the filled one is used; "column_conflicts" lists the ones that differ (#4798).
         """
         mapped = {"row_number": row_num}
+        filled: Dict[str, Dict[str, Any]] = {}
 
         for csv_field, value in row.items():
             clean_field = csv_field.lower().strip()
             if clean_field in self.FIELD_MAPPING:
                 target_field = self.FIELD_MAPPING[clean_field]
-                mapped[target_field] = clean_value(value, target_field)
+                cleaned = clean_value(value, target_field)
+                if cleaned not in (None, ""):
+                    filled.setdefault(target_field, {})[csv_field] = cleaned
+                mapped.setdefault(target_field, cleaned)
+
+        for target_field, columns in filled.items():
+            mapped[target_field] = next(iter(columns.values()))
+            if len(set(columns.values())) > 1:
+                mapped.setdefault("column_conflicts", []).append(differing_columns_message(columns))
 
         return mapped
 
@@ -155,7 +166,7 @@ class CSVDataValidator:
         Returns:
             List of validation error messages (empty if valid)
         """
-        errors = []
+        errors = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
 
         # Required fields - be lenient, only check if they exist and are not empty
         if not row.get("first_name") or not str(row.get("first_name", "")).strip():

@@ -2,9 +2,12 @@
 # For license information, please see license.txt
 
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from frappe import _
 
 from verenigingen.utils.csv.data_transformers import clean_phone_number, parse_date
+from verenigingen.utils.csv.repeated_columns import differing_columns_message
 
 
 class ProcuriosDataValidator:
@@ -102,14 +105,17 @@ class ProcuriosDataValidator:
         self.import_gender = import_gender
 
     def validate_and_map_data(self, csv_data: List[Dict]) -> Tuple[List[Dict], List[str]]:
-        """Validate and map CSV rows. Returns (mapped_data, errors)."""
+        """Validate and map CSV rows. Returns (mapped_data, messages): row errors, warnings first."""
         mapped_data = []
         errors = []
+        differing_ids = []
 
         for i, row in enumerate(csv_data):
             row_num = i + 2  # 1-indexed + header row
             mapped = self.map_row_data(row, row_num)
             row_errors = self.validate_row(mapped, row_num)
+            if mapped.pop("procurios_ids_differ", False) and not row_errors:
+                differing_ids.append(row_num)
 
             if row_errors:
                 errors.extend(row_errors)
@@ -119,7 +125,20 @@ class ProcuriosDataValidator:
             if len(errors) >= 100:
                 break
 
-        return mapped_data, errors[:100]
+        return mapped_data, (self._differing_ids_warning(differing_ids) + errors)[:100]
+
+    def _differing_ids_warning(self, row_numbers: List[int]) -> List[str]:
+        """One line for the whole file: if the two differ by design, they do so on every row."""
+        if not row_numbers:
+            return []
+        shown = ", ".join(str(n) for n in row_numbers[:5]) + (", ..." if len(row_numbers) > 5 else "")
+        return [
+            _(
+                "Warning: 'Systeem ID' and 'Procurios relatie ID' differ in {0} row(s) (row {1}). "
+                "'Procurios relatie ID' was used as the Procurios ID; 'Systeem ID' was kept with the "
+                "other Procurios data."
+            ).format(len(row_numbers), shown)
+        ]
 
     def map_row_data(self, row: Dict, row_num: int) -> Dict:
         """Map a single CSV row to Member fields + procurios_data list."""
@@ -127,6 +146,8 @@ class ProcuriosDataValidator:
 
         # Collect address fields grouped by type
         address_data: Dict[str, Dict[str, str]] = {}
+        # The filled columns of each native field: two names can fill one field (#4798)
+        native: Dict[str, Dict[str, str]] = {}
 
         for original_key, value in row.items():
             if not value or not str(value).strip():
@@ -139,6 +160,7 @@ class ProcuriosDataValidator:
             if key_lower in self.NATIVE_FIELD_MAPPING:
                 member_field = self.NATIVE_FIELD_MAPPING[key_lower]
                 mapped[member_field] = self._clean_native_field(member_field, value)
+                native.setdefault(member_field, {})[original_key] = value
                 continue
 
             # IBAN column name varies by export, e.g.
@@ -150,6 +172,7 @@ class ProcuriosDataValidator:
             # via the exact NATIVE_FIELD_MAPPING lookup above.
             if key_lower.startswith("bankrekening") and "iban" in key_lower:
                 mapped["iban"] = self._clean_native_field("iban", value)
+                native.setdefault("iban", {})[original_key] = value
                 continue
 
             # Birth year (year-only column). Stored as <year>-01-01 so it
@@ -211,6 +234,13 @@ class ProcuriosDataValidator:
                 }
             )
 
+        if len(native.get("iban", {})) > 1:
+            mapped["iban"] = self._iban_of_one_account(native["iban"].values())
+            if not mapped["iban"]:
+                mapped["column_conflicts"] = [differing_columns_message(native["iban"])]
+        if len(set(native.get("procurios_id", {}).values())) > 1:
+            self._use_relation_id(mapped, native["procurios_id"])
+
         # Derive last_name from full name
         mapped["last_name"] = self._derive_last_name(mapped)
 
@@ -243,7 +273,7 @@ class ProcuriosDataValidator:
 
     def validate_row(self, row: Dict, row_num: int) -> List[str]:
         """Validate a mapped row. Returns list of error messages."""
-        errors = []
+        errors = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
 
         if not row.get("member_id") and not row.get("procurios_id"):
             errors.append(
@@ -262,6 +292,48 @@ class ProcuriosDataValidator:
             errors.append(f"Row {row_num}: Invalid IBAN")
 
         return errors
+
+    def _iban_of_one_account(self, values: Iterable[str]) -> Optional[str]:
+        """The value to use when every column names the same account; None when they differ (#4798).
+
+        "Bankrekening" can hold more than "Bankrekening (alleen het IBAN deel)": a BIC, a name, or the
+        old account number. The valid IBAN is used, whichever column has it.
+        """
+        cleaned = {self._clean_native_field("iban", value) for value in values}
+        valid = {iban for iban in cleaned if self._validate_iban(iban)}
+        if len(valid) == 1:
+            iban = valid.pop()
+            return iban if all(self._names_account(value, iban) for value in values) else None
+        return cleaned.pop() if len(cleaned) == 1 else None
+
+    def _names_account(self, value: str, iban: str) -> bool:
+        """Whether the value holds this IBAN or its old account number, or no number at all."""
+        text = re.sub(r"[^A-Z0-9]", "", value.upper())
+        if iban in text:
+            return True
+        if re.search(r"[A-Z]{2}\d{2}[A-Z0-9]{10}", text):  # another IBAN, perhaps with a typo
+            return False
+        numbers = re.findall(r"\d+", re.sub(r"[\s.-]", "", value.split("/")[0]))
+        old_number = re.sub(r"\D", "", iban[4:]).lstrip("0")
+        return not numbers or old_number in [number.lstrip("0") for number in numbers]
+
+    def _use_relation_id(self, mapped: Dict, columns: Dict[str, str]) -> None:
+        """Two different Procurios numbers: a warning, as they may differ by design (#4798).
+
+        Member.procurios_id is the relation ID, which the mandate and membership imports match on.
+        """
+        for column, value in columns.items():
+            if column.strip().lower() == "procurios relatie id":
+                mapped["procurios_id"] = value
+            else:
+                mapped["procurios_data"].append(
+                    {
+                        "field_label": column.strip(),
+                        "field_value": value,
+                        "field_category": self.categorize_field(column.strip()),
+                    }
+                )
+        mapped["procurios_ids_differ"] = True
 
     def categorize_field(self, field_label: str) -> str:
         """Categorize a Procurios field label for the child table."""

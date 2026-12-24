@@ -17,7 +17,12 @@ from frappe.utils import getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
+from verenigingen.utils.csv.repeated_columns import (
+    canonical_header,
+    refuse_repeated_columns,
+    refuse_resembling_columns,
+    unknown_columns,
+)
 from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import (
@@ -31,6 +36,17 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_
 # Configuration constants
 MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads
 MAX_CSV_ROWS = 1000  # Maximum rows to process
+# The export writes these, and a recreation file may hold them all. amount, interval and mandate_id
+# are not used there: the subscription keeps its own.
+EXPORT_COLUMNS = (
+    "customer_id",
+    "subscription_id",
+    "amount",
+    "interval",
+    "description",
+    "next_payment_date",
+    "mandate_id",
+)
 MAX_SUBSCRIPTIONS_PAYLOAD_SIZE = 100 * 1024  # 100KB for base64 payload
 CANCELLATION_POLL_MAX_ATTEMPTS = 20  # Increased from 10 for reliability
 CANCELLATION_POLL_INITIAL_DELAY = 0.3  # Initial delay in seconds
@@ -255,12 +271,13 @@ def parse_and_validate_csv(
         rows = []
         reader = csv.DictReader(io.StringIO(csv_content))
 
-        # Validate CSV has required columns
-        if not reader.fieldnames or not all(
-            col in reader.fieldnames for col in ["customer_id", "subscription_id"]
-        ):
+        # Validate CSV has required columns, in any capitals (#4799)
+        found = reader.fieldnames or []
+        reader.fieldnames = canonical_header(found, EXPORT_COLUMNS)
+        if not all(col in reader.fieldnames for col in ["customer_id", "subscription_id"]):
             return {
-                "error": "Invalid CSV format. Required columns: customer_id, subscription_id (optional: amount, description, next_payment_date)",
+                "error": "Invalid CSV format. Required columns: customer_id, subscription_id (optional: "
+                f"amount, description, next_payment_date). Columns in the file: {', '.join(found)}",
                 "status": "error",
             }
 
@@ -269,6 +286,11 @@ def parse_and_validate_csv(
         refuse_repeated_columns(
             reader.fieldnames,
             ("customer_id", "subscription_id", "description", "next_payment_date"),
+            _("No subscription was prepared."),
+        )
+        refuse_resembling_columns(
+            reader.fieldnames,
+            {"next_payment_date": "nextinvoicedate|^(date|datum)$"},
             _("No subscription was prepared."),
         )
 
@@ -443,7 +465,12 @@ def parse_and_validate_csv(
                 }
             )
 
-        return {"status": "success", "results": validation_results, "total_rows": len(validation_results)}
+        return {
+            "status": "success",
+            "results": validation_results,
+            "total_rows": len(validation_results),
+            "unknown_columns": unknown_columns(reader.fieldnames, EXPORT_COLUMNS),
+        }
 
     except Exception as e:
         return {"error": str(e), "status": "error"}
@@ -690,6 +717,7 @@ def export_subscriptions_from_customers(customer_ids_csv: str) -> Dict:
         reader = csv.DictReader(csv_file)
 
         # Validate required column
+        reader.fieldnames = canonical_header(reader.fieldnames or [], ["customer_id"])
         if "customer_id" not in reader.fieldnames:
             return {"error": "CSV must contain 'customer_id' column", "status": "error"}
         refuse_repeated_columns(reader.fieldnames, ("customer_id",), _("No subscription was exported."))
@@ -750,16 +778,7 @@ def export_subscriptions_from_customers(customer_ids_csv: str) -> Dict:
 
         # Generate CSV output
         output = io.StringIO()
-        fieldnames = [
-            "customer_id",
-            "subscription_id",
-            "amount",
-            "interval",
-            "description",
-            "next_payment_date",
-            "mandate_id",
-        ]
-        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer = csv.DictWriter(output, fieldnames=EXPORT_COLUMNS)
         writer.writeheader()
         writer.writerows(output_rows)
 

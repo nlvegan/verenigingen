@@ -495,6 +495,90 @@ class TestValidateCsvMembers(_BulkPageTest):
         self.assertEqual(res["status"], "success", msg=res)
         self.assertEqual([(r["status"], r["amount"]) for r in res["results"]], [("valid", 25.0)])
 
+    def _validate_4799(self, content, global_amount="25.00", global_charge_date=None):
+        with _patch_sdk(FakeSDKClient(mandates=[_Mandate("mdt_4799")])):
+            return page.validate_csv_members(
+                content, global_amount=global_amount, global_charge_date=global_charge_date or _future_date(30)
+            )
+
+    def test_columns_are_recognised_in_any_capitals_and_spaces_4799(self):
+        """'Amount' was ignored, so each row got the global amount and was valid."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        date = _future_date(60)
+        for header in (
+            "customer_id,Amount,Charge_Date,Description",
+            " Customer_ID , AMOUNT,charge_date ,DESCRIPTION",
+            '\ufeffCUSTOMER_ID,"amount ",\u00a0Charge_date,description',
+        ):
+            with self.subTest(header=header):
+                res = self._validate_4799(f"{header}\n{cid},250.00,{date},Dues\n")
+                self.assertEqual(res["status"], "success", msg=res)
+                row = res["results"][0]
+                found = [row[key] for key in ("status", "amount", "charge_date", "description")]
+                self.assertEqual(found, ["valid", 250.0, date, "Dues"])
+                self.assertEqual(res["unknown_columns"], [])
+
+    def test_a_column_that_only_resembles_one_that_is_read_refuses_the_file_4799(self):
+        self.expectErrorLog("Bulk payment validation error")
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for resembling, column in (
+            ("Amount (EUR)", "amount"),
+            ("amount_eur", "amount"),
+            ("Ammount", "amount"),
+            ("Amout", "amount"),
+            ("Bedrag", "amount"),
+            ("Contributiebedrag", "amount"),
+            ("Charge date", "charge_date"),
+            ("chargedate", "charge_date"),
+            ("Chage_date", "charge_date"),
+            ("Date", "charge_date"),
+            ("Incassodatum", "charge_date"),
+        ):
+            with self.subTest(resembling):
+                res = self._validate_4799(f"customer_id,{resembling}\n{cid},250.00\n")
+                self.assertEqual(res["status"], "error", msg=res)
+                self.assertIn(f"'{resembling}'", res["error"])
+                self.assertIn(f"'{column}'", res["error"])
+                self.assertNotIn("results", res)
+
+    def test_a_missing_customer_id_column_names_the_columns_that_were_found_4799(self):
+        for header in ("Customer ID,amount", "customer_id;amount", "klant,amount"):
+            with self.subTest(header):
+                res = self._validate_4799(f"{header}\ncst_a,250.00\n")
+                self.assertEqual(res["status"], "error", msg=res)
+                self.assertIn("Required column: customer_id", res["error"])
+                self.assertIn(header.split(",")[0], res["error"])
+
+    def test_unknown_columns_are_named_and_do_not_refuse_the_file_4799(self):
+        """A resembling column next to the real one is not in doubt either."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        res = self._validate_4799(
+            f"customer_id,amount,Account,Birth_date,Discount,amount paid,,\n{cid},250.00,a,b,c,99,,\n"
+        )
+        self.assertEqual(res["status"], "success", msg=res)
+        self.assertEqual(res["results"][0]["amount"], 250.0)
+        self.assertEqual(res["unknown_columns"], ["Account", "Birth_date", "Discount", "amount paid"])
+        for header in ("customer_id,Account,Birth_date,Discount", "customer_id"):
+            res = self._validate_4799(f"{header}\n{cid},a,b,c\n")
+            self.assertEqual(res["results"][0]["amount"], 25.0, msg=res)
+            self.assertEqual(res["unknown_columns"], header.split(",")[1:])
+
+    def test_an_amount_that_cannot_be_read_does_not_become_the_global_amount_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for text in ("250,00", "€ 250.00", "0", "-5", "nan", "inf", "2_50", "1.250"):
+            with self.subTest(text):
+                row = self._validate_4799(f'customer_id,amount\n{cid},"{text}"\n')["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("error", None))
+                self.assertIn(f"'{text}'", row["issues"][0])
+        # The page promises the global amount to a row without an amount.
+        for text in ("", " "):
+            row = self._validate_4799(f"customer_id,amount\n{cid},{text}\n")["results"][0]
+            self.assertEqual((row["status"], row["amount"]), ("valid", 25.0))
+
     # -- input guards ---------------------------------------------------------
     def test_invalid_interval_rejected(self):
         with _patch_sdk(FakeSDKClient()):

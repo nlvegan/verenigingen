@@ -742,6 +742,12 @@ validateBtn.addEventListener('click', async () => {
     }
 });
 
+// Staff must see that a column was not used, such as a misspelled one (#4799).
+function unknownColumnsLine(data) {
+    const names = (data.unknown_columns || []).map(name => `<code>${esc(name)}</code>`).join(', ');
+    return names ? `<p style="margin: 0.5rem 0 0; color: #92400e;">Columns that were not used: ${names}</p>` : '';
+}
+
 function displayValidationResults(data) {
     const card = document.getElementById('validation_results_card');
     const summary = document.getElementById('validation_summary');
@@ -760,6 +766,7 @@ function displayValidationResults(data) {
             <span style="color: #d97706;">⚠ Warnings: ${warningCount}</span> |
             <span style="color: #dc2626;">✗ Errors: ${errorCount}</span>
         </p>
+        ${unknownColumnsLine(data)}
     `;
 
     // Populate table
