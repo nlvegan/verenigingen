@@ -219,7 +219,16 @@ class ContributionAmendmentApprovalService(StatefulService):
             return {"status": "error", "message": "Amendment not approved"}
 
         if frappe.db.get_value("Membership", self.request.membership, "status") in ("Cancelled", "Expired"):
-            return self._close_for_ended_membership()
+            return self._close(_("membership {0} has ended").format(self.request.membership))
+
+        newer = self._newer_applied_request()
+        if newer:
+            return self._close(
+                _(
+                    "request {0} of this member was approved later and is already applied. "
+                    "Enter this change again if it is still wanted"
+                ).format(newer)
+            )
 
         # For future-dated amendments, only apply if explicitly requested
         if DateRangeValidator.is_date_in_future(self.request.effective_date):
@@ -267,9 +276,33 @@ class ContributionAmendmentApprovalService(StatefulService):
             frappe.msgprint(_("Error applying amendment: {0}").format(str(e)), indicator="red")
             return {"status": "error", "message": f"Error applying amendment: {str(e)}"}
 
-    def _close_for_ended_membership(self) -> Dict[str, str]:
-        """Left Approved, the change would be applied to the schedule of a member that rejoins (#4855)."""
-        message = _("Cancelled: membership {0} has ended").format(self.request.membership)
+    def _newer_applied_request(self) -> Optional[str]:
+        """An Applied request of this member that was approved after this one: that one counts (#4855).
+
+        Read from the database. Two approvals at the same moment count in the order they were entered.
+        """
+        doctype = self.request.doctype
+        own = frappe.db.get_value(doctype, self.request.name, ["approved_date", "creation"], as_dict=True)
+        approved = own.approved_date or own.creation
+        applied = frappe.get_all(
+            doctype,
+            filters={
+                "member": self.request.member,
+                "status": "Applied",
+                "name": ["!=", self.request.name],
+                "approved_date": [">=", approved],
+            },
+            fields=["name", "approved_date", "creation"],
+            order_by="approved_date desc, creation desc",
+            limit=1,
+        )
+        if applied and (applied[0].approved_date, applied[0].creation) > (approved, own.creation):
+            return applied[0].name
+        return None
+
+    def _close(self, why: str) -> Dict[str, str]:
+        """Left Approved, the hourly job would apply the change over what counts now (#4855)."""
+        message = _("Cancelled: {0}").format(why)
         self.request.internal_notes = f"{self.request.internal_notes or ''}\n{message}".strip()
         mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
         self.request.status = "Cancelled"

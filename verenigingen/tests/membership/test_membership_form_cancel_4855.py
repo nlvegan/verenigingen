@@ -6,13 +6,16 @@ status only took the membership for a live one. Cancelling runs through the form
 """
 
 import json
+from unittest import mock
 
 import frappe
 from frappe.desk.form.save import cancel, discard, savedocs
-from frappe.utils import add_days, getdate, today
+from frappe.handler import run_doc_method
+from frappe.utils import add_days, add_to_date, getdate, today
 
 from verenigingen.patches.v2_2 import set_status_of_cancelled_memberships_4855 as patch
 from verenigingen.services.termination.termination_integration import cancel_membership_safe
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
@@ -194,8 +197,17 @@ class TestFormCancel4855(_FormCancelCase4855):
         self.assertEqual(self._schedules(), ["Cancelled"])
 
 
-class TestAmendmentOfEndedMembership4855(_FormCancelCase4855):
-    """A fee change needs a live membership; one that waits when the membership ends must be closable."""
+class _AmendmentCase4855(_FormCancelCase4855):
+    def setUp(self):
+        super().setUp()
+        # The queue edge: a running worker would pick up the Mollie sync of a member that is already removed.
+        queue = mock.patch(f"{process_pending_amendments.__module__}.enqueue_deduplicated")
+        queue.start()
+        self.addCleanup(queue.stop)
+
+    def _new_member(self):
+        self.member = self._create_schedule_test_member("Amend")
+        return self.member
 
     def _fee_change(self, membership, amount, status, **changes):
         request = frappe.get_doc(
@@ -224,6 +236,10 @@ class TestAmendmentOfEndedMembership4855(_FormCancelCase4855):
             pluck="dues_rate",
         )
         return [frappe.db.get_value("Member", self.member.name, "dues_rate"), *schedules]
+
+
+class TestAmendmentOfEndedMembership4855(_AmendmentCase4855):
+    """A fee change needs a live membership; one that waits when the membership ends must be closable."""
 
     def _rejoin_after(self, end_membership):
         first = self._submitted()
@@ -257,6 +273,16 @@ class TestAmendmentOfEndedMembership4855(_FormCancelCase4855):
         result = process_pending_amendments()
 
         self.assertEqual(result["errors"], 0, "closing it is no failure")
+        self.assertEqual(self._request(request).status, "Cancelled")
+
+    def test_a_planned_change_of_an_expired_membership_is_closed_at_once(self):
+        """Apply closes it instead of answering that it waits for its date."""
+        name = self._submitted()
+        request = self._fee_change(name, 42, "Approved", effective_date=add_days(today(), 20))
+        frappe.db.set_value("Membership", name, "status", "Expired")  # PROBE SHORTCUT
+
+        self.assertEqual(self._request(request).apply_amendment()["status"], "cancelled")
+
         self.assertEqual(self._request(request).status, "Cancelled")
 
     def test_a_change_whose_date_has_passed_is_applied_once(self):
@@ -326,6 +352,190 @@ class TestAmendmentOfEndedMembership4855(_FormCancelCase4855):
             mark_doc_in_status_flow(request, AMENDMENT_FLOW)
             with self.assertRaisesRegex(frappe.ValidationError, "Active or Inactive memberships"):
                 request.insert()
+
+
+class TestOrderOfAmendments4855(_AmendmentCase4855):
+    """What was approved last counts, also when an older request is applied later."""
+
+    def _applied(self, membership, amount):
+        name = self._fee_change(membership, amount, "Approved")
+        self.assertEqual(self._request(name).apply_amendment()["status"], "success", "precondition")
+        return name
+
+    def _closed_as_older(self, old, new):
+        closed = self._request(old)
+        self.assertEqual((closed.status, closed.applied_date), ("Cancelled", None))
+        self.assertIn(new, closed.internal_notes)
+        self.assertIn("Enter this change again", closed.internal_notes)
+        self.assertEqual(self._rates(), [20, 20])
+
+    def test_an_older_change_does_not_undo_a_newer_one(self):
+        """On the day itself, and one that was left behind on an earlier day."""
+        for days in (0, -3):
+            membership = self._submitted(self._new_member())
+            old = self._fee_change(membership, 42, "Approved", effective_date=add_days(today(), days))
+            new = self._applied(membership, 20)
+
+            result = process_pending_amendments()
+
+            self._closed_as_older(old, new)
+            self.assertEqual((result["closed"], result["errors"]), ([old], 0))
+            self.assertIn(old, result["message"])
+
+    def test_an_older_type_change_is_closed_too(self):
+        membership = self._submitted()
+        old = self._fee_change(membership, 42, "Approved")
+        frappe.db.set_value(
+            "Contribution Amendment Request",
+            old,
+            {
+                "amendment_type": "Membership Type Change",
+                "requested_membership_type": self.create_test_membership_type().name,
+            },
+        )
+        before = frappe.db.get_value("Membership", membership, "membership_type")
+        new = self._applied(membership, 20)
+
+        process_pending_amendments()
+
+        self._closed_as_older(old, new)
+        self.assertEqual(frappe.db.get_value("Membership", membership, "membership_type"), before)
+
+    def test_a_change_approved_after_the_applied_one_goes_through(self):
+        membership = self._submitted()
+        self._applied(membership, 20)
+        planned = self._fee_change(membership, 42, "Approved")
+
+        process_pending_amendments()
+
+        self.assertEqual(self._request(planned).status, "Applied")
+        self.assertEqual(self._rates(), [42, 42])
+
+    def test_two_approvals_at_the_same_moment_count_in_order_of_entry(self):
+        moment = add_to_date(None, hours=-1, as_datetime=True).replace(microsecond=0)
+        for first, second, expected in ((42, 20, "Cancelled"), (20, 42, "Applied")):
+            membership = self._submitted(self._new_member())
+            names = [self._fee_change(membership, amount, "Approved") for amount in (first, second)]
+            for name in names:
+                frappe.db.set_value("Contribution Amendment Request", name, "approved_date", moment)
+            waiting, applied = names if expected == "Cancelled" else reversed(names)
+            self.assertEqual(self._request(applied).apply_amendment()["status"], "success", "precondition")
+
+            process_pending_amendments()
+
+            self.assertEqual(self._request(waiting).status, expected)
+
+    def test_a_request_without_approval_date_counts_from_its_creation(self):
+        membership = self._submitted()
+        old = self._fee_change(membership, 42, "Approved", approved_date=None)
+        new = self._applied(membership, 20)
+        later = self._fee_change(membership, 30, "Approved", approved_date=None)
+
+        self.assertEqual(self._request(old).apply_amendment()["status"], "cancelled")
+        self._closed_as_older(old, new)
+        self.assertEqual(self._request(later).apply_amendment()["status"], "success")
+
+    def test_an_applied_request_without_approval_date_closes_nothing(self):
+        """The limit: nobody can tell which of the two is newer."""
+        membership = self._submitted()
+        old = self._fee_change(membership, 42, "Approved")
+        new = self._applied(membership, 20)
+        frappe.db.set_value("Contribution Amendment Request", new, "approved_date", None)
+
+        self.assertEqual(self._request(old).apply_amendment()["status"], "success")
+
+    def test_another_members_change_plays_no_part(self):
+        old = self._fee_change(self._submitted(), 42, "Approved")
+        self._applied(self._submitted(self._new_member()), 20)
+
+        self.assertEqual(self._request(old).apply_amendment()["status"], "success")
+
+
+class TestAmendmentAllOrNothing4855(_AmendmentCase4855):
+    def _lock_on_request(self, name):
+        """A real 1205 undoes only its own statement: the schedule and the member stay written."""
+        return driver_fault(1205, write_only=True, match=name, predicate=self._writes_the_request)
+
+    def _writes_the_request(self, text, _args):
+        return text.lower().startswith("update `tabcontribution amendment request`")
+
+    def test_a_lock_error_in_the_hourly_job_applies_nothing_and_is_retried(self):
+        ended = self._submitted()
+        closed = self._fee_change(ended, 30, "Approved")
+        self._press_cancel(ended)
+        request = self._fee_change(self._submitted(self._new_member()), 42, "Approved")
+        before = self._rates()
+
+        with self._lock_on_request(request) as fired:
+            result = process_pending_amendments()
+
+        self.assertTrue(fired, "the fault never fired")
+        self.assertEqual(self._rates(), before)
+        self.assertEqual(self._request(request).status, "Approved")
+        self.assertEqual((result["closed"], result["errors"]), ([closed], 1))
+        self.assertEqual(self._request(closed).status, "Cancelled", "what was done before it is kept")
+
+        process_pending_amendments()
+        self.assertEqual(self._rates(), [42, 42])
+
+    def test_a_lock_error_reaches_the_caller(self):
+        """The caller has to end the transaction, so it must not look like an ordinary refusal."""
+        request = self._fee_change(self._submitted(), 42, "Approved")
+
+        with self._lock_on_request(request) as fired, self.assertRaises(frappe.QueryTimeoutError):
+            self._request(request).apply_amendment()
+
+        self.assertTrue(fired, "the fault never fired")
+
+    def test_an_applied_request_keeps_what_was_applied(self):
+        request = self._fee_change(self._submitted(), 42, "Approved")
+        self._request(request).apply_amendment()
+        for field, value in {
+            "requested_amount": 20,
+            "amendment_type": "Billing Interval Change",
+            "requested_membership_type": self.create_test_membership_type().name,
+            "effective_date": add_days(today(), 5),
+            "approved_date": add_days(today(), -5),
+            "applied_date": add_days(today(), -5),
+        }.items():
+            doc = self._request(request)
+            doc.set(field, value)
+            with self.assertRaisesRegex(frappe.ValidationError, "already applied"):
+                doc.save()
+
+        # PROBE SHORTCUT: applying it made the current amount equal, which every later save refuses.
+        frappe.db.set_value("Contribution Amendment Request", request, "current_amount", 15)
+        doc = self._request(request)
+        doc.internal_notes = "Checked"
+        doc.save()
+        self.assertEqual(self._request(request).internal_notes, "Checked")
+
+    def test_a_request_that_is_not_approved_in_the_database_changes_nothing(self):
+        membership = self._submitted()
+        user = self.create_test_user(f"own-4855-{frappe.generate_hash(length=8)}@example.org", ["Verenigingen Member"])
+        frappe.db.set_value("Member", self.member.name, {"user": user.name, "email": user.name})
+        before = self._rates()
+        with self.set_user(user.name):
+            request = frappe.get_doc(
+                {
+                    "doctype": "Contribution Amendment Request",
+                    "member": self.member.name,
+                    "membership": membership,
+                    "amendment_type": "Fee Change",
+                    "requested_amount": 42,
+                    "reason": "Change 4855",
+                    "effective_date": today(),
+                }
+            ).insert()
+            self.track_doc("Contribution Amendment Request", request.name)
+            self.assertEqual(self._request(request.name).status, "Pending Approval", "precondition")
+            sent = {**self._request(request.name).as_dict(), "status": "Approved", "requested_amount": 20}
+
+            run_doc_method("apply_amendment", docs=json.dumps(sent, default=str))
+
+        self.assertEqual(self._rates(), before)
+        stored = self._request(request.name)
+        self.assertEqual((stored.status, stored.requested_amount), ("Pending Approval", 42))
 
 
 class TestAmendAfterFormCancel4855(_FormCancelCase4855):
