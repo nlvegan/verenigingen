@@ -257,20 +257,32 @@ class DuesScheduleHealthManager:
             self.results["draft_memberships_waiting"].append(report)
 
     def _advice_for_drafts(self, drafts):
-        too_old = []
-        for draft in drafts:
-            submitted_status = status_if_submitted_today(draft.membership_type, draft.start_date)
-            if submitted_status != "Active":
-                too_old.append(
-                    f"submitting {draft.name} gives an {submitted_status} membership "
-                    f"(start date {draft.start_date}), so first set the start date you want"
-                )
-        if len(drafts) > 1:
-            # In this order: Frappe refuses to delete the draft that the Member still points to.
+        problems = [problem for problem in map(self._why_submitting_does_not_help, drafts) if problem]
+        if len(problems) == len(drafts):
+            # Not "correct the draft": the form refuses a start date after the old renewal date. In this order,
+            # here and below: Frappe refuses to delete the draft that the Member still points to.
+            names = ", ".join(draft.name for draft in drafts)
+            advice = f"make a new membership with the start date you want and submit it, then delete {names}"
+        elif len(drafts) > 1:
             advice = "first submit the one that is right, then delete the others"
         else:
-            advice = None if too_old else "check it and submit it"
-        return "; ".join(["nothing was repaired", *filter(None, [advice]), *too_old])
+            advice = "check it and submit it"
+        return "; ".join(["nothing was repaired", *problems, advice])
+
+    def _why_submitting_does_not_help(self, draft):
+        """Why the member has no active membership after this draft is submitted, or None if they do."""
+        type_is_active = frappe.db.get_value("Membership Type", draft.membership_type, "is_active")
+        if not type_is_active:
+            reason = "no longer exists" if type_is_active is None else "is not active"
+            return f"{draft.name} cannot be submitted: membership type {draft.membership_type} {reason}"
+        status = status_if_submitted_today(draft.membership_type, draft.start_date, draft.cancellation_date)
+        if status == "Active":
+            return None
+        field = "cancellation_date" if status == "Cancelled" else "start_date"
+        return (
+            f"submitting {draft.name} gives a membership with status {status} "
+            f"({field.replace('_', ' ')} {draft.get(field)})"
+        )
 
     def reconstruct_dues_schedule(self, member_name):
         """
@@ -409,7 +421,7 @@ class DuesScheduleHealthManager:
 
             # Find active membership
             active_membership = frappe.db.get_value(
-                "Membership", {"member": member_name, "status": "Active"}, "name"
+                "Membership", {"member": member_name, "status": "Active", "docstatus": 1}, "name"
             )
 
             if active_membership and member_doc.current_membership_plan != active_membership:

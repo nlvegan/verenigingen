@@ -16,6 +16,8 @@ import MySQLdb
 from rq.timeouts import JobTimeoutException
 
 import frappe
+import frappe.client
+from frappe.desk.form.save import savedocs
 from frappe.utils import add_days, add_months, today
 
 from verenigingen.services.billing.dues_schedule_health_manager import (
@@ -31,6 +33,8 @@ from verenigingen.verenigingen.doctype.membership.membership import Membership
 WAIT = 40
 WAITING = "draft_memberships_waiting"
 NOT_MADE = "memberships_not_made"
+MAKE_A_NEW_ONE = "make a new membership with the start date you want and submit it, then delete"
+SUBMIT_THE_RIGHT_ONE = "first submit the one that is right, then delete the others"
 LOCK_LOG_TITLE = "Dues Health Check Lock Error"
 
 
@@ -175,7 +179,7 @@ class TestHealthRepairOneDraft4828(_HealthRepairCase4828):
         drafts = [self._create_draft_4828() for _ in range(3)]
         results = self._repair()
         self._assert_waiting(results, drafts)
-        self.assertIn("first submit the one that is right, then delete the others", results[WAITING][0])
+        self.assertIn(SUBMIT_THE_RIGHT_ONE, results[WAITING][0])
         self.assertNotIn("Expired", results[WAITING][0])
         self.assertEqual(self._names(), sorted(drafts))
 
@@ -324,8 +328,9 @@ class TestHealthRepairLeavesTheDecisionToStaff4828(_HealthRepairCase4828):
         old = self._create_draft_4828(start_date=old_date)
         results = self._repair()
         self._assert_waiting(results, [old])
-        self.assertIn(f"submitting {old} gives an Expired membership", results[WAITING][0])
+        self.assertIn(f"submitting {old} gives a membership with status Expired", results[WAITING][0])
         self.assertIn(old_date, results[WAITING][0])
+        self.assertIn(f"{MAKE_A_NEW_ONE} {old}", results[WAITING][0])
         self.assertNotIn("check it and submit it", results[WAITING][0])
         # CONTROL: that is what a submit does.
         doc = frappe.get_doc("Membership", old)
@@ -337,8 +342,105 @@ class TestHealthRepairLeavesTheDecisionToStaff4828(_HealthRepairCase4828):
         good = self._create_draft_4828()
         results = self._repair()
         self._assert_waiting(results, [old, good])
-        self.assertIn(f"submitting {old} gives an Expired membership", results[WAITING][0])
+        self.assertIn(f"submitting {old} gives a membership with status Expired", results[WAITING][0])
         self.assertNotIn(f"submitting {good}", results[WAITING][0])
+        self.assertIn(SUBMIT_THE_RIGHT_ONE, results[WAITING][0])
+        self.assertNotIn(MAKE_A_NEW_ONE, results[WAITING][0])
+
+    def test_staff_are_not_told_to_submit_one_of_two_drafts_that_are_both_too_old(self):
+        drafts = [self._create_draft_4828(start_date=add_months(today(), -30)) for _ in range(2)]
+        results = self._repair()
+        self._assert_waiting(results, drafts)
+        self.assertIn(f"{MAKE_A_NEW_ONE} {', '.join(sorted(drafts))}", results[WAITING][0])
+        self.assertNotIn(SUBMIT_THE_RIGHT_ONE, results[WAITING][0])
+
+    def test_the_steps_for_a_draft_that_is_too_old_work_on_the_form(self):
+        """Follows the line literally, with the calls of the form's own buttons, for a member who still points
+        at the draft (as every run before #4828 left them)."""
+        old = self._create_draft_4828(start_date=add_months(today(), -30))
+        self._create_member_values_4828(current_membership_plan=old)
+        self.assertIn(
+            "make a new membership with the start date you want and submit it, then delete " + old,
+            self._repair()[WAITING][0],
+        )
+        # CONTROL: why the line gives this order.
+        with self.assertRaises(frappe.LinkExistsError):
+            frappe.client.delete("Membership", old)
+        frappe.db.rollback()
+
+        form = {
+            "doctype": "Membership",
+            "name": "new-membership-4828",
+            "__islocal": 1,
+            "docstatus": 0,
+            "member": self.member,
+            "membership_type": self.membership_type,
+            "start_date": today(),
+        }
+        savedocs(frappe.as_json(form), "Save")
+        (new,) = [name for name in self._pending_names_4828() if name != old]
+        savedocs(frappe.get_doc("Membership", new).as_json(), "Submit")
+        frappe.client.delete("Membership", old)
+        self._create_committed_rows_4828()
+
+        self.assertEqual([(m.name, m.status, m.docstatus) for m in self._memberships()], [(new, "Active", 1)])
+        self.assertEqual(frappe.db.get_value("Member", self.member, "current_membership_plan"), new)
+        after = self._repair()
+        self.assertEqual(
+            [after[key] for key in (WAITING, NOT_MADE, "actions_taken", "errors")], [[], [], [], []]
+        )
+
+    def _pending_names_4828(self):
+        """The member's memberships in this transaction, committed or not."""
+        return frappe.get_all("Membership", filters={"member": self.member}, pluck="name")
+
+    def test_a_waiting_draft_with_a_cancellation_date_is_reported_as_such(self):
+        """`set_status` looks at the cancellation date first; only one that has come makes it Cancelled."""
+        for days, status in ((-1, "Cancelled"), (0, "Cancelled"), (1, "Active")):
+            with self.subTest(days=days):
+                self._delete_memberships()
+                draft = self._create_draft_4828()
+                date = add_days(today(), days)
+                frappe.db.set_value("Membership", draft, "cancellation_date", date)
+                self._create_committed_rows_4828()
+                results = self._repair()
+                self._assert_waiting(results, [draft])
+                line = results[WAITING][0]
+                self.assertEqual("check it and submit it" in line, status == "Active", line)
+                self.assertEqual(
+                    f"submitting {draft} gives a membership with status Cancelled (cancellation date {date})" in line,
+                    status == "Cancelled",
+                    line,
+                )
+                self.assertEqual(f"{MAKE_A_NEW_ONE} {draft}" in line, status == "Cancelled", line)
+                # CONTROL: that is what a submit does.
+                doc = frappe.get_doc("Membership", draft)
+                doc.submit()
+                self.assertEqual(doc.status, status)
+
+    def test_a_waiting_draft_that_cannot_be_submitted_because_of_its_type_is_named(self):
+        gone = f"Deleted type {frappe.generate_hash(length=8)}"
+        inactive = self.create_test_membership_type().name
+        frappe.db.set_value("Membership Type", inactive, "is_active", 0)
+        self._create_committed_rows_4828()
+        for membership_type, reason, error in (
+            (gone, "no longer exists", frappe.LinkValidationError),
+            (inactive, "is not active", frappe.ValidationError),
+        ):
+            with self.subTest(reason):
+                self._delete_memberships()
+                draft = self._create_draft_4828()
+                frappe.db.set_value("Membership", draft, "membership_type", membership_type)
+                self._create_committed_rows_4828()
+                results = self._repair()
+                self._assert_waiting(results, [draft])
+                line = results[WAITING][0]
+                self.assertIn(f"{draft} cannot be submitted: membership type {membership_type} {reason}", line)
+                self.assertIn(f"{MAKE_A_NEW_ONE} {draft}", line)
+                self.assertNotIn("check it and submit it", line)
+                # CONTROL: that is what a submit does.
+                with self.assertRaises(error):
+                    frappe.get_doc("Membership", draft).submit()
 
     def test_looking_at_a_draft_shows_no_messages_about_its_period(self):
         frappe.db.set_value("Membership Type", self.membership_type, "billing_period", "Monthly")
@@ -348,16 +450,42 @@ class TestHealthRepairLeavesTheDecisionToStaff4828(_HealthRepairCase4828):
         self._repair()
         self.assertEqual(frappe.get_message_log(), [])
         self.assertFalse(frappe.flags.mute_messages)
+        # A caller that had muted the messages itself keeps them muted.
+        self.addCleanup(frappe.flags.pop, "mute_messages", None)
+        frappe.flags.mute_messages = True
+        self._repair()
+        self.assertIs(frappe.flags.mute_messages, True)
+
+    def _submit_and_cancel_4828(self, name):
+        """As the Cancel button of the form does: the status stays Active."""
+        doc = frappe.get_doc("Membership", name)
+        doc.submit()
+        doc.reload()
+        doc.cancel()
+        self.assertEqual(frappe.db.get_value("Membership", name, ["status", "docstatus"]), ("Active", 2))
+
+    def test_the_member_keeps_pointing_at_the_active_membership_and_not_at_a_cancelled_one(self):
+        """The invoice run copies `current_membership_plan` to the next invoice."""
+        older, newer = self._create_draft_4828(), self._create_draft_4828()
+        self._submit_and_cancel_4828(newer)
+        frappe.get_doc("Membership", older).submit()
+        self._create_committed_rows_4828()
+        self.assertEqual(frappe.db.get_value("Member", self.member, "current_membership_plan"), older)
+
+        results = self._repair()
+
+        self.assertEqual(frappe.db.get_value("Member", self.member, "current_membership_plan"), older)
+        self.assertEqual((results["actions_taken"], results["errors"]), ([], []))
+        # CONTROL: the sync still corrects a member who points at the cancelled one.
+        self._create_member_values_4828(current_membership_plan=newer)
+        self.assertEqual(self._repair()["fields_synchronized"], 1)
+        self.assertEqual(frappe.db.get_value("Member", self.member, "current_membership_plan"), older)
 
     def test_a_membership_cancelled_on_its_form_is_not_active(self):
         """Cancelling on the form leaves the status at Active; only the docstatus says it is over."""
         cancelled = self._create_draft_4828()
-        doc = frappe.get_doc("Membership", cancelled)
-        doc.submit()
-        doc.reload()
-        doc.cancel()
+        self._submit_and_cancel_4828(cancelled)
         self._create_committed_rows_4828()
-        self.assertEqual(frappe.db.get_value("Membership", cancelled, ["status", "docstatus"]), ("Active", 2))
         results = self._repair()
         self.assertEqual((results["memberships_reconstructed"], results[WAITING]), (1, []))
         self.assertEqual(len(self._names()), 2)

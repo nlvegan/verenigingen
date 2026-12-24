@@ -49,7 +49,15 @@ def read_memberships_of_locked_member(filters: dict) -> list:
             return frappe.db.get_values(
                 "Membership",
                 filters,
-                ["name", "membership_type", "start_date", "renewal_date", "status", "docstatus"],
+                [
+                    "name",
+                    "membership_type",
+                    "start_date",
+                    "renewal_date",
+                    "cancellation_date",
+                    "status",
+                    "docstatus",
+                ],
                 as_dict=True,
                 order_by="modified desc",
                 for_update=True,
@@ -61,10 +69,17 @@ def read_memberships_of_locked_member(filters: dict) -> list:
             time.sleep(LOCKED_ROW_PAUSE)
 
 
-def status_if_submitted_today(membership_type: str, start_date) -> str:
-    """The status a membership of this type and start date gets when it is submitted today. Saves nothing."""
+def status_if_submitted_today(membership_type: str, start_date, cancellation_date=None) -> str:
+    """The status a membership with these values gets when it is submitted today. Saves nothing."""
     membership = frappe.new_doc("Membership")
-    membership.update({"membership_type": membership_type, "start_date": start_date, "docstatus": 1})
+    membership.update(
+        {
+            "membership_type": membership_type,
+            "start_date": start_date,
+            "cancellation_date": cancellation_date,
+            "docstatus": 1,
+        }
+    )
     muted, frappe.flags.mute_messages = frappe.flags.mute_messages, True  # its notes are for a form
     try:
         membership.set_renewal_date()
