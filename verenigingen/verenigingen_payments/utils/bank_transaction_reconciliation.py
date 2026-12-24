@@ -168,6 +168,8 @@ class PaymentReconciliationManager:
     # counted on the next run. Comments are the only per-transaction attempt record;
     # Bank Transaction has no retry-count field.
     RETRY_COMMENT_MARKER = "Reconciliation failed (will retry)"
+    # Follows the settlement id in the comment of a partly allocated deposit (#4776).
+    PARTLY_ALLOCATED_MARKER = "only partly allocated"
 
     # Prefix of the Comment `_record_near_miss` writes for a sub-threshold best match (#560).
     NEAR_MISS_COMMENT_MARKER = "Near-miss reconciliation candidate"
@@ -211,6 +213,8 @@ class PaymentReconciliationManager:
         self._processed_mollie_payments = set()  # Track processed payment IDs
         # (window) -> settlements, for the length of this run. See _settlements_in_window.
         self._settlement_window_cache = {}
+        # Settlements whose latest attempt stopped at the payment list, so before booking (#4776).
+        self._unread_payment_lists = set()
         # settlement id -> Mollie payment ids it was processed with (#4552 staff notice).
         self._settlement_payment_ids = {}
 
@@ -1171,10 +1175,10 @@ class PaymentReconciliationManager:
         this dict lives exactly as long as the run does -- the same lifetime as
         ``_processed_mollie_payments``.
 
-        A failed fetch is cached too. ``get_settlements_by_date_range`` wraps its
-        own errors with ``suppress_errors=True`` and returns ``[]``, and the API is
-        up or down for the length of a run; retrying it once per transaction only
-        multiplied the log entries.
+        A failed fetch is cached too, as no settlements: nothing is matched to Mollie,
+        the transactions stay in the pool for the next run, and the client has already
+        logged the error (#4776). The API is up or down for the length of a run; retrying
+        it once per transaction only multiplied the log entries.
 
         This does NOT collapse a run to a single fetch: transactions on D distinct
         dates still ask for D windows. Doing better needs either a union window
@@ -1193,9 +1197,14 @@ class PaymentReconciliationManager:
         """
         key = (str(date_from), str(date_to))
         if key not in self._settlement_window_cache:
-            self._settlement_window_cache[key] = SettlementsClient().get_settlements_by_date_range(
-                date_from, date_to
-            )
+            client = SettlementsClient()
+            try:
+                settlements = client.get_settlements_by_date_range(date_from, date_to)
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception:  # swallow-ok: logged by the client, see the docstring
+                settlements = []
+            self._settlement_window_cache[key] = settlements
         return self._settlement_window_cache[key]
 
     def fuzzy_match_member_name(self, description, amount):
@@ -1520,11 +1529,11 @@ class PaymentReconciliationManager:
                         # The Select already carries this state, and
                         # api/sepa_reconciliation.py uses it for the same semantic. Set it
                         # so an operator can filter for these rather than reading Comments.
-                        self._set_processing_status(bank_trans, "Partial - Manual Review Required")
+                        self._set_processing_status(bank_trans, bank_transaction_status.PARTIAL)
                         self._comment_transaction_failure(
                             transaction,
-                            f"Mollie settlement {settlement_result['settlement_id']} only "
-                            f"partly allocated: {settlement_result['processed_count']} of "
+                            f"Mollie settlement {settlement_result['settlement_id']} "
+                            f"{self.PARTLY_ALLOCATED_MARKER}: {settlement_result['processed_count']} of "
                             f"{settlement_result['total_payments']} payments booked, "
                             f"{settlement_result['unaccounted_count']} unresolved "
                             f"({unresolved}). No fee entry booked and the deposit is not "
@@ -1612,11 +1621,73 @@ class PaymentReconciliationManager:
 
         settlement_id = (match.get("settlement_data") or {}).get("id") or match.get("reference")
 
-        if self._settlement_has_posted_accounting(settlement_id):
+        booked_earlier = self._booked_before_an_unread_payment_list(transaction, settlement_id)
+        if booked_earlier:
+            account = (
+                f"{reason}. The payments of Mollie settlement {settlement_id} could not be read and this "
+                f"run booked nothing. An earlier run booked {', '.join(booked_earlier)} and left at least "
+                "one payment of the settlement open"
+            )
+            self._comment_transaction_failure(transaction, account)
+            self._tell_staff_partly_booked_settlement_given_up(transaction, account)
+        elif self._settlement_has_posted_accounting(settlement_id):
             self._mark_transaction_unreconciled(transaction, reason)
             self._tell_staff_posted_vouchers_unlinked(transaction, settlement_id, reason)
         else:
             self._comment_transaction_failure(transaction, reason)
+
+    def _tell_staff_partly_booked_settlement_given_up(self, transaction, account):
+        """Alert staff when the retries of a partly booked deposit have ended (#4776). Once: only a
+        row that is now terminal, and a terminal row is out of the pool."""
+        if frappe.db.get_value("Bank Transaction", transaction["name"], bank_transaction_status.FIELD) != (
+            bank_transaction_status.FAILED
+        ):
+            return
+        from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
+
+        PaymentAlertService().send_reconciliation_alert(
+            source="Mollie settlement reconciliation",
+            transaction_id=transaction["name"],
+            issue_type="Settlement only partly booked, no more automatic retries",
+            details=f"{account}. The settlement must be completed by hand.",
+        )
+
+    def _booked_before_an_unread_payment_list(self, transaction, settlement_id):
+        """The Payment Entries an earlier run booked for a deposit that stays retryable because this
+        run stopped at the payment list, so before it booked anything; else [] (#4776).
+
+        They are the expected state between two runs of a partly allocated deposit, and the
+        per-payment dedup skips them once Mollie answers. Any other posted voucher is one this
+        Bank Transaction does not know about, which is #4552's terminal case; so is a payout or fee
+        entry, because those are only booked once every payment is accounted for.
+        """
+        if not settlement_id or settlement_id not in self._unread_payment_lists:
+            return []
+        if not self._left_partly_allocated(transaction["name"], settlement_id):
+            return []
+        vouchers = self._posted_settlement_vouchers(settlement_id)
+        if any(doctype != "Payment Entry" for doctype, _name in vouchers):
+            return []
+        return [name for _doctype, name in vouchers]
+
+    def _left_partly_allocated(self, bank_transaction_name, settlement_id):
+        """Whether an earlier run recorded on this Bank Transaction that it allocated part of
+        *settlement_id*. The label alone does not say which settlement, and SEPA uses it too."""
+        return frappe.db.get_value(
+            "Bank Transaction", bank_transaction_name, bank_transaction_status.FIELD
+        ) == bank_transaction_status.PARTIAL and bool(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Bank Transaction",
+                    "reference_name": bank_transaction_name,
+                    "content": [
+                        "like",
+                        f"%Mollie settlement {settlement_id} {self.PARTLY_ALLOCATED_MARKER}%",
+                    ],
+                },
+            )
+        )
 
     def _tell_staff_posted_vouchers_unlinked(self, transaction, settlement_id, reason):
         """Comment the posted vouchers on the Bank Transaction and alert staff once (#4552).
@@ -2252,6 +2323,7 @@ class PaymentReconciliationManager:
         - Processing fees as expenses
         """
 
+        self._unread_payment_lists.discard(settlement_id)
         try:
             # Leftover drafts are checked FIRST, before the idempotency short-circuit
             # below, because the two states co-occur. The pre-fix code counted a DRAFT
@@ -2287,7 +2359,11 @@ class PaymentReconciliationManager:
 
             # Get payments for this settlement from Mollie API
             settlements_client = SettlementsClient()
-            payments = settlements_client.get_payments_for_settlement(settlement_id)
+            try:
+                payments = settlements_client.get_payments_for_settlement(settlement_id)
+            except Exception:
+                self._unread_payment_lists.add(settlement_id)
+                raise
             # Kept for the staff notice of a failed save (#4552): a payment booked earlier by the
             # webhook has no settlement stamp, so only its payment id finds its Payment Entry.
             self._settlement_payment_ids[settlement_id] = [p["id"] for p in payments if p.get("id")]
@@ -2694,11 +2770,9 @@ class PaymentReconciliationManager:
           the settlement's. ``list_settlement_reconciliation`` and
           ``settlement_bank_transaction_processor`` both read ``settlementAmount`` for
           exactly that reason.
-        * those two siblings do compute ``payments - refunds - chargebacks``, but their
-          client calls return ``[]`` on failure as well as on "none"
-          (``suppress_errors=True``), so a failed refunds fetch silently overstates the
-          fee. There is no such failure mode in reading a number the payload already
-          carries.
+        * those two siblings do compute ``payments - refunds - chargebacks``, which takes
+          three more fetches, each of which can fail. There is no such failure mode in
+          reading a number the payload already carries.
 
         Returns ``None`` -- distinct from ``Decimal("0")``, which is a real answer -- when
         the payload carries no costs at all, so the caller can decline to book rather than

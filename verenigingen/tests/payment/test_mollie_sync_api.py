@@ -288,7 +288,8 @@ class TestMollieSyncAPI(AuditLogFixtureMixin, EnhancedTestCase):
             with self.set_user("Administrator"):
                 result = sync_customer_payments("cst_test")
 
-        self.assertEqual(result["payments_synced"], 2)
+        # The failed payment is shown, not counted (#4860).
+        self.assertEqual((result["status"], result["payments_synced"]), ("error", 1))
         error_entry = next(p for p in result["payments"] if p["id"] == "tr_explode")
         self.assertIn("error", error_entry)
 

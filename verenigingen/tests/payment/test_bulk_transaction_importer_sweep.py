@@ -4,23 +4,18 @@ Coverage sweep for the Mollie bulk transaction importer's import/extraction path
 Complements ``test_bulk_transaction_importer.py`` (which covers the pure helpers)
 and the consumer-data QA suite by exercising the previously-uncovered branches:
 
-    - _create_bank_transaction_from_payment: deposit vs WITHDRAWAL sign, description
-      fallback, consumer extraction per method (ideal/banktransfer/directdebit/
-      creditcard), member matching -> party_type/party, invalid-IBAN-not-matched.
     - _create_bank_transaction_from_settlement: settlement -> Bank Transaction
       (deposit, reference, custom settlement id, description).
-    - _process_payment_for_import / _process_settlement_for_import: date parsing,
-      missing-date guards, imported flags.
-    - import_transactions orchestration (settlements / payments / hybrid) driven by
+    - _process_settlement_for_import: date parsing, missing-date guard, imported flag.
+    - import_transactions orchestration (settlements / hybrid) driven by
       hand-written stub API clients (the live Mollie HTTP boundary only), asserting
       real imported counts and a persisted MT940 Import record.
-    - _import_payment_data duplicate skipping.
     - _save_import_record persisted-field mapping.
     - get_import_history / estimate_import_size against stub clients.
 
 Only the Mollie SDK/HTTP boundary is stubbed (hand-written stub clients returning
 canned API dicts). Every importer method under test runs for real, against real
-Bank Transaction / Member / SEPA Mandate / MT940 Import documents.
+Bank Transaction / MT940 Import documents.
 """
 
 from datetime import datetime, timezone
@@ -46,14 +41,6 @@ class _StubSettlementsClient:
 
     def get_settlements_by_date_range(self, from_str, to_str):
         return list(self._settlements)
-
-
-class _StubPaymentsClient:
-    def __init__(self, payments):
-        self._payments = payments
-
-    def list_payments(self, from_date=None, to_date=None):
-        return list(self._payments)
 
 
 def _payment(payment_id, value="25.00", method="ideal", details=None, **extra):
@@ -182,134 +169,6 @@ class _BulkImporterSweepBase(EnhancedTestCase):
         super().setUp()
         self.imp = BulkTransactionImporter()
 
-    def _unique_iban(self, bank_code="RABO"):
-        from verenigingen.utils.validation.iban_validator import generate_test_iban
-
-        account_number = (str(self.uid) + "0000000000")[:10]
-        return generate_test_iban(bank_code, account_number=account_number)
-
-
-class TestCreateBankTransactionFromPayment(_BulkImporterSweepBase):
-    """_create_bank_transaction_from_payment field mapping and branches."""
-
-    def _create_bt(self, payment, date=None):
-        date = date or datetime(2024, 3, 15, 10, 30, tzinfo=timezone.utc)
-        return self.imp._create_bank_transaction_from_payment(payment, date, self.company, self.bank_account)
-
-    def test_positive_amount_is_deposit(self):
-        bt = self._create_bt(_payment(f"tr_pos_{self.uid}", value="75.50", method="ideal"))
-        self.assertIsNotNone(bt)
-        self.assertEqual(bt.deposit, 75.50)
-        self.assertEqual(bt.withdrawal, 0)
-        self.assertEqual(bt.currency, "EUR")
-        self.assertEqual(bt.date, getdate("2024-03-15"))
-        self.assertEqual(bt.reference_number, f"tr_pos_{self.uid}")
-        self.assertEqual(bt.bank_account, self.bank_account)
-        self.assertEqual(bt.company, self.company)
-
-    def test_negative_amount_is_withdrawal(self):
-        """A negative Mollie amount (e.g. refund/chargeback) must map to WITHDRAWAL,
-        not deposit. This sign branch is not exercised by the QA suite (all-positive)."""
-        bt = self._create_bt(_payment(f"tr_neg_{self.uid}", value="-30.00", method="ideal"))
-        self.assertIsNotNone(bt)
-        self.assertEqual(bt.withdrawal, 30.0)
-        self.assertEqual(bt.deposit, 0)
-
-    def test_description_fallback_when_missing(self):
-        """No 'description' key -> synthesized 'Mollie Payment <id>'."""
-        payment = _payment(f"tr_nodesc_{self.uid}", value="10.00")
-        payment.pop("description", None)  # ensure absent (default already absent)
-        bt = self._create_bt(payment)
-        self.assertEqual(bt.description, f"Mollie Payment tr_nodesc_{self.uid}")
-
-    def test_explicit_description_preserved(self):
-        payment = _payment(f"tr_desc_{self.uid}", value="10.00")
-        payment["description"] = "Contributie maart"
-        bt = self._create_bt(payment)
-        self.assertEqual(bt.description, "Contributie maart")
-
-    def test_ideal_consumer_iban_extracted(self):
-        bt = self._create_bt(
-            _payment(
-                f"tr_ideal_{self.uid}",
-                method="ideal",
-                details={"consumerName": "Jan de Vries", "consumerAccount": "NL91ABNA0417164300"},
-            )
-        )
-        self.assertEqual(bt.bank_party_name, "Jan de Vries")
-        self.assertEqual(bt.bank_party_iban, "NL91ABNA0417164300")
-        self.assertEqual(bt.bank_party_account_number, "NL91ABNA0417164300")
-        self.assertEqual(bt.get("custom_mollie_method"), "ideal")
-        self.assertEqual(bt.get("custom_mollie_status"), "paid")
-        self.assertEqual(bt.get("custom_mollie_import_source"), "Bulk Import")
-
-    def test_banktransfer_consumer_iban_extracted(self):
-        bt = self._create_bt(
-            _payment(
-                f"tr_bt_{self.uid}",
-                method="banktransfer",
-                details={"consumerName": "Maria Jansen", "consumerAccount": "DE89370400440532013000"},
-            )
-        )
-        self.assertEqual(bt.bank_party_name, "Maria Jansen")
-        self.assertEqual(bt.bank_party_iban, "DE89370400440532013000")
-
-    def test_directdebit_consumer_iban_extracted(self):
-        bt = self._create_bt(
-            _payment(
-                f"tr_dd_{self.uid}",
-                method="directdebit",
-                details={"consumerName": "Piet Bakker", "consumerAccount": "BE68539007547034"},
-            )
-        )
-        self.assertEqual(bt.bank_party_name, "Piet Bakker")
-        self.assertEqual(bt.bank_party_iban, "BE68539007547034")
-
-    def test_creditcard_leaves_consumer_fields_blank(self):
-        """creditcard is not one of the IBAN-extracting branches; no consumer fields,
-        no party matching."""
-        bt = self._create_bt(_payment(f"tr_cc_{self.uid}", method="creditcard", details={"cardHolder": "X"}))
-        self.assertIsNone(bt.bank_party_name)
-        self.assertIsNone(bt.bank_party_iban)
-        self.assertFalse(bt.party_type)
-        self.assertFalse(bt.party)
-        self.assertEqual(bt.get("custom_mollie_method"), "creditcard")
-
-    def test_invalid_consumer_iban_not_stored_as_iban(self):
-        """A non-IBAN consumerAccount must leave bank_party_iban unset (validate_iban
-        fails) while still recording the raw account number."""
-        bt = self._create_bt(
-            _payment(
-                f"tr_badiban_{self.uid}",
-                method="ideal",
-                details={"consumerName": "Bad Iban", "consumerAccount": "NOT-AN-IBAN"},
-            )
-        )
-        self.assertIsNone(bt.bank_party_iban)
-        self.assertEqual(bt.bank_party_account_number, "NOT-AN-IBAN")
-
-    def test_member_matched_sets_party(self):
-        """A directdebit whose consumerAccount matches an Active SEPA Mandate IBAN
-        links the Bank Transaction to that Member (party_type/party)."""
-        member = self.create_test_member(
-            first_name="Match",
-            last_name=f"Payer{self.uid}",
-            email=f"match.payer.{self.uid}@example.com",
-        )
-        iban = self._unique_iban("RABO")
-        mandate = self.create_test_sepa_mandate(member=member.name, status="Active", iban=iban)
-        self.created_records.append(("SEPA Mandate", mandate.name))
-
-        bt = self._create_bt(
-            _payment(
-                f"tr_member_{self.uid}",
-                method="directdebit",
-                details={"consumerName": "Anything", "consumerAccount": iban},
-            )
-        )
-        self.assertEqual(bt.party_type, "Member")
-        self.assertEqual(bt.party, member.name)
-
 
 class TestCreateBankTransactionFromSettlement(_BulkImporterSweepBase):
     """_create_bank_transaction_from_settlement field mapping."""
@@ -338,20 +197,7 @@ class TestCreateBankTransactionFromSettlement(_BulkImporterSweepBase):
 
 
 class TestProcessForImport(_BulkImporterSweepBase):
-    """_process_payment_for_import / _process_settlement_for_import wrappers."""
-
-    def test_process_payment_missing_date_errors(self):
-        result = self.imp._process_payment_for_import({"id": "tr_x"}, self.company, self.bank_account)
-        # Early return replaces the seed dict, so only the error key is present.
-        self.assertEqual(result, {"error": "No payment date"})
-
-    def test_process_payment_imports_and_returns_name(self):
-        self.imp.import_id = f"b_{self.uid}"
-        result = self.imp._process_payment_for_import(
-            _payment(f"tr_proc_{self.uid}", value="40.00"), self.company, self.bank_account
-        )
-        self.assertTrue(result["imported"])
-        self.assertTrue(frappe.db.exists("Bank Transaction", result["transaction"]))
+    """_process_settlement_for_import wrapper."""
 
     def test_process_settlement_missing_date_skipped(self):
         result = self.imp._process_settlement_for_import(
@@ -382,26 +228,6 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
             datetime(2024, 3, 31, tzinfo=timezone.utc),
         )
 
-    def test_payments_only_strategy(self):
-        payments = [
-            _payment(f"tr_imp_a_{self.uid}", value="10.00"),
-            _payment(f"tr_imp_b_{self.uid}", value="20.00"),
-        ]
-        self.imp.payments_client = _StubPaymentsClient(payments)
-        self.imp.settlements_client = _StubSettlementsClient([])
-
-        from_d, to_d = self._from_to()
-        results = self.imp.import_transactions(from_d, to_d, "payments", self.company, self.bank_account)
-
-        self.assertEqual(results["transactions"]["payments_imported"], 2)
-        self.assertEqual(results["transactions"]["settlements_imported"], 0)
-        self.assertEqual(results["transactions"]["total_imported"], 2)
-        self.assertEqual(results["status"], "completed")
-        self.assertEqual(results["strategy"], "payments")
-        # Both payments persisted as real Bank Transactions.
-        self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": f"tr_imp_a_{self.uid}"}))
-        self.assertTrue(frappe.db.exists("Bank Transaction", {"reference_number": f"tr_imp_b_{self.uid}"}))
-
     def test_settlements_only_strategy(self):
         settlements = [
             {
@@ -412,7 +238,6 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
             }
         ]
         self.imp.settlements_client = _StubSettlementsClient(settlements)
-        self.imp.payments_client = _StubPaymentsClient([])
 
         from_d, to_d = self._from_to()
         results = self.imp.import_transactions(from_d, to_d, "settlements", self.company, self.bank_account)
@@ -424,8 +249,7 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
         )
 
     def test_hybrid_strategy_imports_settlements_not_payments_and_persists_import_record(self):
-        # #4009: hybrid is the settlement net payouts only; the payment is NOT booked.
-        payments = [_payment(f"tr_hy_{self.uid}", value="15.00")]
+        # #4009: hybrid is the settlement net payouts only.
         settlements = [
             {
                 "id": f"stl_hy_{self.uid}",
@@ -434,7 +258,6 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
                 "settledAt": "2024-03-12T00:00:00.000Z",
             }
         ]
-        self.imp.payments_client = _StubPaymentsClient(payments)
         self.imp.settlements_client = _StubSettlementsClient(settlements)
 
         from_d, to_d = self._from_to()
@@ -443,7 +266,6 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
         self.assertEqual(results["transactions"]["settlements_imported"], 1)
         self.assertEqual(results["transactions"]["payments_imported"], 0)
         self.assertEqual(results["transactions"]["total_imported"], 1)
-        self.assertFalse(frappe.db.exists("Bank Transaction", {"reference_number": f"tr_hy_{self.uid}"}))
         self.assertEqual(results["status"], "completed")
         self.assertIn("duration_seconds", results)
 
@@ -459,26 +281,6 @@ class TestImportTransactionsOrchestration(_BulkImporterSweepBase):
         self.assertEqual(rec.transactions_created, 1)
         self.assertEqual(rec.mollie_import_strategy, "hybrid")
 
-    def test_duplicate_payment_skipped(self):
-        """Re-importing the same payment id is detected as a duplicate, not re-created."""
-        payment = _payment(f"tr_dupimp_{self.uid}", value="33.00")
-        self.imp.settlements_client = _StubSettlementsClient([])
-
-        from_d, to_d = self._from_to()
-        # First import creates the Bank Transaction.
-        self.imp.payments_client = _StubPaymentsClient([payment])
-        first = self.imp.import_transactions(from_d, to_d, "payments", self.company, self.bank_account)
-        self.assertEqual(first["transactions"]["payments_imported"], 1)
-        frappe.db.commit()
-
-        # Second import of the same payment id: duplicate detection skips it.
-        imp2 = BulkTransactionImporter()
-        imp2.settlements_client = _StubSettlementsClient([])
-        imp2.payments_client = _StubPaymentsClient([payment])
-        second = imp2.import_transactions(from_d, to_d, "payments", self.company, self.bank_account)
-        self.assertEqual(second["transactions"]["payments_imported"], 0)
-        self.assertEqual(second["transactions"]["duplicates_skipped"], 1)
-
 
 class TestSaveImportRecordAndHistory(_BulkImporterSweepBase):
     """_save_import_record persisted fields + get_import_history retrieval."""
@@ -486,14 +288,14 @@ class TestSaveImportRecordAndHistory(_BulkImporterSweepBase):
     def _results(self):
         return {
             "import_id": f"hist_{self.uid}",
-            "strategy": "payments",
+            "strategy": "settlements",
             "company": self.company,
             "bank_account": self.bank_account,
             "status": "completed",
             "date_range": {"from": "2024-03-01T00:00:00+00:00", "to": "2024-03-31T00:00:00+00:00"},
             "transactions": {
-                "settlements_imported": 0,
-                "payments_imported": 3,
+                "settlements_imported": 3,
+                "payments_imported": 0,
                 "duplicates_skipped": 1,
                 "errors": 0,
                 "total_imported": 3,
@@ -525,8 +327,8 @@ class TestSaveImportRecordAndHistory(_BulkImporterSweepBase):
         self.assertEqual(rec.bank_account, self.bank_account)
         self.assertEqual(rec.transactions_created, 3)
         self.assertEqual(rec.transactions_skipped, 1)
-        # strategy "payments" maps to DocType value "payments_only".
-        self.assertEqual(rec.mollie_import_strategy, "payments_only")
+        # strategy "settlements" maps to DocType value "balances_only".
+        self.assertEqual(rec.mollie_import_strategy, "balances_only")
         self.assertEqual(rec.import_status, "Completed")
 
     def test_get_import_history_returns_saved_record(self):
@@ -549,14 +351,6 @@ class TestEstimateImportSize(_BulkImporterSweepBase):
         self.assertEqual(est["settlements_count"], 3)
         self.assertEqual(est["estimated_transactions"], 3)
         self.assertEqual(est["date_range"]["days"], 30)
-
-    def test_estimate_payments_warns_on_large_range(self):
-        self.imp.settlements_client = _StubSettlementsClient([])
-        from_d = datetime(2024, 1, 1, tzinfo=timezone.utc)
-        to_d = datetime(2024, 6, 1, tzinfo=timezone.utc)  # >90 days
-        est = self.imp.estimate_import_size(from_d, to_d, "payments")
-        self.assertIn("estimated_payments", est)
-        self.assertTrue(any("Large date range" in w for w in est["warnings"]))
 
 
 class TestWhitelistedApiEndpoints(_BulkImporterSweepBase):

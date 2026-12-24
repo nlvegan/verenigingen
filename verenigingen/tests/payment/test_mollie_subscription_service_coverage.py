@@ -5,7 +5,7 @@ consolidation / amendment-sync suites:
 * get_subscription_status (full field mapping incl. is_active/is_canceled)
 * process_subscription_payment (membership / donation / unknown / not-paid /
   no-customer routing)
-* list_member_subscriptions (no customer, with subscription, error swallow)
+* list_member_subscriptions (no customer, with subscription, error raised)
 * list_subscriptions (limit clamping, active_only filter, customer-not-found
   error, generic error sanitisation)
 * admin_cancel_subscription (validation, already-cancelled tolerance, hard error)
@@ -245,7 +245,7 @@ class TestListMemberSubscriptions(EnhancedTestCase):
         self.assertEqual(subs[0]["id"], "sub_M")
         self.assertEqual(subs[0]["type"], "membership_dues")
 
-    def test_subscription_fetch_error_is_swallowed(self):
+    def test_subscription_fetch_error_is_raised(self):
         member = self._make_member(customer_id="cst_M", subscription_id="sub_M")
 
         class _Raising(_FakeMollieClient):
@@ -253,8 +253,9 @@ class TestListMemberSubscriptions(EnhancedTestCase):
                 raise RuntimeError("mollie down")
 
         service = SubscriptionService(client=_Raising())
-        # Error is logged, empty list returned.
-        self.assertEqual(service.list_member_subscriptions(member.name), [])
+        # An empty list would read as "this member has no subscription" (#4824).
+        with self.assertRaisesRegex(RuntimeError, "mollie down"):
+            service.list_member_subscriptions(member.name)
 
 
 class _FakeSubscriptionsList:
