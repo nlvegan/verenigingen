@@ -512,7 +512,6 @@ def _release_redis_lock(lock_name: str) -> bool:
             return False
     except Exception as e:
         frappe.logger("advisory_lock").warning(f"Failed to release Redis lock {lock_name}: {str(e)}")
-        _clear_lock_token(lock_name)  # Clean up token even on error
         return False
 
 

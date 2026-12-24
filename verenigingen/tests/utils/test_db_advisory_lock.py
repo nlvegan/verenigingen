@@ -26,6 +26,7 @@ from verenigingen.utils.db_advisory_lock import (
     release_lock_with_backend,
     _detect_backend,
     _is_redis_available,
+    _redis_lock_key,
 )
 
 
@@ -546,14 +547,27 @@ class TestLocksAreScopedToTheSite4631(EnhancedTestCase):
 
     def test_another_site_can_take_the_same_name(self):
         for backend in self.BACKENDS:
-            with self.subTest(backend=backend):
-                lock_name = self._name_4631()
-                with advisory_lock_with_backend(lock_name, timeout=0, backend=backend, ttl=60):
-                    self.assertEqual(
-                        self._try_lock_elsewhere(lock_name, backend, self.OTHER_SITE_DB), (True, False)
-                    )
-                    # The other site's release must not have freed ours.
-                    self.assertEqual(self._try_lock_elsewhere(lock_name, backend), (False, True))
+            for length in (0, 150):  # 150: the hashed form must carry the site too
+                with self.subTest(backend=backend, length=length):
+                    lock_name = self._name_4631(length)
+                    with advisory_lock_with_backend(lock_name, timeout=0, backend=backend, ttl=60):
+                        self.assertEqual(
+                            self._try_lock_elsewhere(lock_name, backend, self.OTHER_SITE_DB), (True, False)
+                        )
+                        # The other site's release must not have freed ours.
+                        self.assertEqual(self._try_lock_elsewhere(lock_name, backend), (False, True))
+
+    def test_a_redis_release_without_a_site_context_keeps_the_original_error(self):
+        lock_name = self._name_4631()
+        self.addCleanup(frappe.cache.delete, _redis_lock_key(lock_name))  # nobody can release it: TTL only
+
+        def fails_after_destroy():
+            with advisory_lock_with_backend(lock_name, timeout=0, backend="redis", ttl=60):
+                frappe.destroy()
+                raise ValueError("the original error")
+
+        with self.assertRaisesRegex(ValueError, "the original error"):
+            _on_another_connection_4631(fails_after_destroy)
 
     def test_the_same_site_is_still_excluded_until_release(self):
         for backend in self.BACKENDS:

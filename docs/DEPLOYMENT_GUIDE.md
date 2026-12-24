@@ -551,6 +551,18 @@ sudo supervisorctl restart all
 bench --site prod.verenigingen.nl set-maintenance-mode off
 ```
 
+**The release with #4631 (site-scoped lock names): do not switch the code under running processes.**
+Old and new code use different names for the same lock, so they do not exclude each other. Two batch runs
+could then list the same invoice, and that is two debits. `restart all` after the migration is too late:
+a worker can load the new code as soon as the files change. Do this instead, outside the daily job window:
+
+1. Pause the scheduler on every site: `bench --site <site> scheduler pause`.
+2. Let running and queued jobs finish; `bench doctor` shows them. Stopping a worker mid-job can kill the job.
+3. Stop the scheduler, worker and web processes.
+4. Switch the code, migrate, start the processes, and run `bench --site <site> scheduler resume`.
+
+A rollback past this release needs the same four steps, for the same reason.
+
 ### 3. Smoke Tests
 
 ```python
@@ -570,6 +582,9 @@ for test in tests:
 ## Rollback Plan
 
 ### 1. Immediate Rollback (< 1 hour)
+
+Rolling back past the #4631 release: first pause the scheduler and let running jobs finish, as described under
+[Launch Window](#2-launch-window-t-0).
 
 ```bash
 # Stop services
