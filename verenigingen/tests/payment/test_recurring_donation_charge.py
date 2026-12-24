@@ -1533,6 +1533,75 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         self.assertEqual(self._deliver(payment)["status"], "success")
         self._assert_booked_once_4699(payment_id)
 
+    def test_4699_the_redelivery_of_a_complete_booking_commits_nothing(self):
+        """A commit destroys every open savepoint, so the caller's savepoint surviving proves there was none."""
+        origin = self._setup_origin()
+        payment = self._charge(f"tr_audit_nocommit_{self.tag}", origin.name)
+        self.assertEqual(self._deliver(payment)["status"], "success")
+
+        frappe.db.savepoint("complete_booking_4699")
+        self.assertEqual(self._deliver(payment)["status"], "success")
+        try:
+            frappe.db.rollback(save_point="complete_booking_4699")
+        except Exception as e:
+            self.fail(f"the redelivery committed the caller's transaction: {e}")
+
+    def _add_payment_row_4699(self, donation, payment_id, status):
+        donation.append(
+            "payments",
+            {
+                "mollie_payment_id": payment_id,
+                "amount": donation.amount,
+                "payment_date": "2026-07-01",
+                "payment_method": "iDEAL",
+                "payment_status": status,
+            },
+        )
+        donation.update_child_table("payments")
+
+    def _deliver_first_payment_with_deadlock_4699(self, origin):
+        first = self._charge(self.first_payment_id, origin.name)
+        first["sequenceType"] = first.sequence_type = "first"
+        return self._deliver_with_audit_row_fault_4699(1213, self._deliver, first)
+
+    def test_4699_a_refund_row_does_not_make_a_booking_complete(self):
+        origin = self._setup_origin()
+        self._add_payment_row_4699(origin, f"re_audit_{self.tag}", "Refunded")
+
+        result = self._deliver_first_payment_with_deadlock_4699(origin)
+
+        self.assertEqual(result["status"], "success", result)
+        self._assert_booked_once_4699(self.first_payment_id)
+
+    def test_4699_a_payment_row_without_this_entry_does_not_make_a_booking_complete(self):
+        """The row of an earlier booking: the payment id matches, the new Journal Entry does not."""
+        origin = self._setup_origin()
+        self._add_payment_row_4699(origin, self.first_payment_id, "Paid")
+
+        result = self._deliver_first_payment_with_deadlock_4699(origin)
+
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(
+            frappe.db.get_value("Donation", origin.name, "journal_entry"),
+            self._live_journal_entries(self.first_payment_id)[0],
+        )
+
+    def test_4699_a_payment_row_on_another_donation_does_not_make_a_booking_complete(self):
+        origin = self._setup_origin()
+        payment_id = f"tr_audit_parent_{self.tag}"
+        payment = self._charge(payment_id, origin.name)
+        self.assertEqual(self._deliver(payment)["status"], "success")
+        row = frappe.db.get_value("Donation Payment", {"mollie_payment_id": payment_id}, "name")
+        frappe.db.set_value("Donation Payment", row, "parent", origin.name)
+
+        result = self._deliver_with_audit_row_fault_4699(1213, self._deliver, payment)
+
+        self.assertEqual(result["status"], "success", result)
+        charge = frappe.db.get_value("Donation", {"payment_id": payment_id}, "name")
+        self.assertTrue(
+            frappe.db.exists("Donation Payment", {"parent": charge, "mollie_payment_id": payment_id})
+        )
+
     # --- #2535: a draft Journal Entry must not claim the payment id forever ----------------
     # Probe shortcut, stated: the draft is produced by making ERPNext's own
     # JournalEntry.before_submit raise, i.e. a submit refused BEFORE anything is
