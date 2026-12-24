@@ -16,6 +16,15 @@ Known limits of the unsubscribe handling (#4731):
 - When another member now has the earlier address, the date decides whose unsubscribe it is.
   For a group row that is `modified`, which a later edit of the row moves forward.
 - An unsubscribed row stays after its member is deleted or anonymised.
+- Deleting an Email Campaign also deletes its Email Unsubscribe rows. Someone who clicked its link
+  when the group row was already gone is then added again.
+- An unsubscribe through a campaign link during a running sync can be missed: the row is added as
+  subscribed, and the next sync does not correct a row that is already there.
+- Some people are kept out although they could be added: someone whom staff subscribed again after a
+  campaign unsubscribe, once they leave and return; someone whose earlier address was taken over by
+  a member who unsubscribed and has since moved on as well; and someone who briefly had an address
+  that an earlier holder had unsubscribed. The result names them in `kept_out`; adding the row by
+  hand solves it.
 """
 
 from typing import Dict, List, Optional
@@ -216,8 +225,9 @@ def sync_email_groups_manually():
 
     message = f"Added {sync_stats['added']} members, removed {sync_stats['removed']} members"
     if opt_outs.kept_out:
-        message += f", {len(opt_outs.kept_out)} not added (unsubscribed under an earlier address)"
-        frappe.logger().info(f"Email group sync: unsubscribed under an earlier address: {opt_outs.kept_out}")
+        kept_out_members = {entry["member"] for entry in opt_outs.kept_out}
+        message += f", {len(kept_out_members)} not added (unsubscribed, now or under an earlier address)"
+        frappe.logger().info(f"Email group sync: not added, unsubscribed: {opt_outs.kept_out}")
 
     return {
         "success": len(sync_stats["errors"]) == 0,
@@ -275,24 +285,38 @@ class _OptOuts:
 
     def __init__(self, email: Optional[str] = None):
         """Read the history of every member, or only of the member(s) with this address"""
-        self.kept_out = []  # who was refused only because of an earlier address
+        self.kept_out = []  # [{member, email_group}] of everyone who was refused
         self._per_group = {}
         self._earlier = {}  # address -> [{member, email, left}]
         members = frappe.get_all(
             "Member", filters={"email": email or ["is", "set"]}, fields=["name", "email"]
         )
         current = {member.name: _address_key(member.email) for member in members}
+        self._holder = {address: member for member, address in current.items()}
         filters = {"ref_doctype": "Member", "data": ["like", '%"email"%']}
         if email:
             filters["docname"] = ["in", list(current)]
-        for version in frappe.get_all("Version", filters=filters, fields=["docname", "data", "creation"]):
+        unreadable = []
+        for version in frappe.get_all(
+            "Version", filters=filters, fields=["name", "docname", "data", "creation"]
+        ):
             if version.docname not in current:
                 continue
-            for fieldname, old, _new in frappe.parse_json(version.data).get("changed") or []:
-                if fieldname == "email" and old:
-                    self._earlier.setdefault(current[version.docname], []).append(
-                        frappe._dict(member=version.docname, email=_address_key(old), left=version.creation)
-                    )
+            try:
+                changed = frappe.parse_json(version.data).get("changed") or []
+                old_emails = [_address_key(old) for field, old, _new in changed if field == "email" and old]
+            except (ValueError, TypeError, AttributeError):
+                unreadable.append(version.name)
+                continue
+            for old in old_emails:
+                self._earlier.setdefault(current[version.docname], []).append(
+                    frappe._dict(member=version.docname, email=old, left=version.creation)
+                )
+        if unreadable:
+            frappe.log_error(
+                title="Email Group Sync",
+                message=f"Skipped Version rows that cannot be read; an earlier address may be missed: {unreadable}",
+            )
 
     def _unsubscribed_at(self, email_group: str) -> Dict:
         """{address: first moment} of the unsubscribes that count for this group"""
@@ -326,6 +350,7 @@ class _OptOuts:
         unsubscribed_at = self._unsubscribed_at(email_group)
         key = _address_key(email)
         if key in unsubscribed_at:
+            self.kept_out.append({"member": self._holder.get(key), "email_group": email_group})
             return True
         for earlier in self._earlier.get(key, []):
             at = unsubscribed_at.get(earlier.email)

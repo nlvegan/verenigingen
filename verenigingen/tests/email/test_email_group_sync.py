@@ -65,6 +65,26 @@ class EmailGroupMixin:
         self.assertEqual(member.email, email, "factory mangled the test email")
         return member
 
+    def _everywhere_4731(self, tag):
+        """A member who belongs in all three kinds of synced group."""
+        chapter = self.create_test_chapter(chapter_name=f"EGS {tag} {self.uid}")
+        chapter_group = self._ensure_group(f"{chapter.name} - All Members", track=True)
+        volunteers = self._ensure_group("All Volunteers")
+        member = self._member(tag)
+        frappe.get_doc(
+            {
+                "doctype": "Chapter Member",
+                "parenttype": "Chapter",
+                "parentfield": "members",
+                "parent": chapter.name,
+                "member": member.name,
+                "enabled": 1,
+                "status": "Active",
+            }
+        ).db_insert()
+        self.create_test_volunteer(member_name=member.name, status="Active")
+        return member, (self.active_group, chapter_group, volunteers)
+
     def _rows(self, group=None):
         return frappe.get_all(
             "Email Group Member",
@@ -622,7 +642,81 @@ class TestSyncNeverResubscribes(EmailGroupMixin, EnhancedTestCase):
 
         self.assertIn({"member": member.name, "email_group": self.active_group}, result["kept_out"])
         self.assertNotIn(self.marker, frappe.as_json(result["kept_out"]) + result["message"])
-        self.assertIn("1 not added", result["message"])
+        self.assertIn(", 1 not added", result["message"])
+        again = self._sync_4731()
+        self.assertEqual((again["added"], again["removed"]), (0, 0), "a refusal was counted as a change")
+
+    def test_a_refusal_for_the_current_address_is_reported_once_per_member(self):
+        """Staff who re-subscribed someone after a campaign unsubscribe must see why it did not stick."""
+        member, groups = self._everywhere_4731("resubscribed")
+        for group in groups:
+            self._click_unsubscribe_4731(member.email, "Email Campaign", self._campaign_4731(group))
+
+        result = self._sync_4731()
+
+        self.assertEqual(
+            sorted(k["email_group"] for k in result["kept_out"] if k["member"] == member.name), sorted(groups)
+        )
+        self.assertIn(", 1 not added", result["message"], "one member in three groups is one member")
+
+    def test_an_unsubscribe_from_one_synced_group_does_not_block_the_next(self):
+        member, groups = self._everywhere_4731("onegroup")
+        self._click_unsubscribe_4731(member.email, "Email Campaign", self._campaign_4731(groups[0]))
+
+        self._sync_4731()
+
+        self.assertEqual([self._state_4731(member.email, group) for group in groups], [None, 0, 0])
+
+    def test_the_first_moment_of_an_unsubscribe_counts(self):
+        """The row is edited after the address got a new holder; the campaign click was before that."""
+        leaver = self._member("firstmoment")
+        former = leaver.email
+        add_to_email_group(former, self.active_group)
+        self._click_unsubscribe_4731(former, "Email Campaign", self._campaign_4731(self.active_group))
+        new_email = f"firstmomentnew.{self.marker}@example.com"
+        self._change_email_4731(leaver, new_email)
+        successor = self._member("firstmomentnext")
+        frappe.db.set_value("Member", successor.name, "email", former)
+        self._unsubscribe_4731(former)
+
+        self._sync_4731()
+
+        self.assertIsNone(self._state_4731(new_email))
+
+    def test_an_earlier_address_in_capitals_counts(self):
+        member = self._member("capitals")
+        add_to_email_group(member.email, self.active_group)
+        self._unsubscribe_4731(member.email)
+        frappe.db.set_value("Member", member.name, "email", member.email.upper())
+        new_email = f"capitalsnew.{self.marker}@example.com"
+        self._change_email_4731(member, new_email)
+
+        self._sync_4731()
+
+        self.assertIsNone(self._state_4731(new_email))
+
+    def test_an_unreadable_version_is_skipped_and_logged_once(self):
+        member = self._member("badversion")
+        moved = self._member("goodversion")
+        names = []
+        for data in ('{"changed": [["email"', '["email"]'):
+            version = frappe.get_doc(
+                {"doctype": "Version", "ref_doctype": "Member", "docname": member.name, "data": data}
+            ).insert()
+            names.append(version.name)
+        add_to_email_group(moved.email, self.active_group)
+        self._unsubscribe_4731(moved.email)
+        moved_to = f"goodversionnew.{self.marker}@example.com"
+        self._change_email_4731(moved, moved_to)
+
+        with patch.object(frappe, "log_error") as log_error:
+            self._sync_4731()
+
+        self.assertEqual(self._state_4731(member.email), 0, "the sync did not go on")
+        self.assertIsNone(self._state_4731(moved_to), "the readable history was lost")
+        logged = [call for call in log_error.call_args_list if names[0] in str(call)]
+        self.assertEqual(len(logged), 1, log_error.call_args_list)
+        self.assertIn(names[1], str(logged[0]))
 
 
 class TestSyncErrors(EmailGroupMixin, EnhancedTestCase):
@@ -632,26 +726,6 @@ class TestSyncErrors(EmailGroupMixin, EnhancedTestCase):
         super().setUp()
         self._setup_groups()
         self.active_group = self._ensure_group(ACTIVE_MEMBERS_GROUP_TITLE)
-
-    def _everywhere_4731(self, tag):
-        """A member who belongs in all three kinds of synced group."""
-        chapter = self.create_test_chapter(chapter_name=f"EGS {tag} {self.uid}")
-        chapter_group = self._ensure_group(f"{chapter.name} - All Members", track=True)
-        volunteers = self._ensure_group("All Volunteers")
-        member = self._member(tag)
-        frappe.get_doc(
-            {
-                "doctype": "Chapter Member",
-                "parenttype": "Chapter",
-                "parentfield": "members",
-                "parent": chapter.name,
-                "member": member.name,
-                "enabled": 1,
-                "status": "Active",
-            }
-        ).db_insert()
-        self.create_test_volunteer(member_name=member.name, status="Active")
-        return member, (self.active_group, chapter_group, volunteers)
 
     def _assert_lock_error_4731(self, call, group, verb, code):
         def on_this_group(text, args):
@@ -696,6 +770,22 @@ class TestSyncErrors(EmailGroupMixin, EnhancedTestCase):
         self.assertEqual(result["removed"], 0, result)
         self.assertFalse(result["success"])
         self.assertIn("refused", frappe.as_json(result["errors"]))
+
+    def test_one_failing_address_does_not_stop_the_others(self):
+        for tag in ("firstbad", "secondbad"):
+            add_to_email_group(f"{tag}.{self.marker}@example.com", self.active_group)
+        real, seen = frappe.delete_doc, []
+
+        def fail_once(*args, **kwargs):
+            seen.append(args)
+            if len(seen) == 1:
+                raise frappe.ValidationError("refused")
+            return real(*args, **kwargs)
+
+        with patch.object(frappe, "delete_doc", side_effect=fail_once):
+            result = sync_email_groups_manually()
+
+        self.assertEqual((len(seen), result["removed"]), (2, 1), result)
 
     def _create_committed_row_4731(self, email):
         add_to_email_group(email, self.group)

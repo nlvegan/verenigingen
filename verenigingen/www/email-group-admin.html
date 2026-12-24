@@ -233,27 +233,32 @@ $(document).ready(function() {
                 if (r.message) {
                     if (r.message.success) {
                         frappe.show_alert({
-                            message: r.message.message,
+                            message: escapeHtml(r.message.message),
                             indicator: 'green'
                         });
-
-                        // Update last sync time
-                        let now = new Date().toLocaleString();
-                        localStorage.setItem('email_group_last_sync', now);
-                        $('#last-sync').text(now);
-
-                        // Update sync log
-                        updateSyncLog(r.message);
-
-                        // Reload statistics
-                        loadEmailGroupStats();
                     } else {
                         frappe.msgprint({
                             title: __('Sync Errors'),
-                            message: r.message.errors.map(escapeHtml).join('<br>'),
+                            message: [
+                                r.message.message,
+                                __('These changes were saved. The following failed:'),
+                                ...r.message.errors
+                            ].map((line) => escapeHtml(line)).join('<br>'),
                             indicator: 'red'
                         });
                     }
+
+                    // The server saves what worked, also when it reports errors.
+                    // Update last sync time
+                    let now = new Date().toLocaleString();
+                    localStorage.setItem('email_group_last_sync', now);
+                    $('#last-sync').text(now);
+
+                    // Update sync log
+                    updateSyncLog(r.message);
+
+                    // Reload statistics
+                    loadEmailGroupStats();
                 }
             },
             error: function(err) {
