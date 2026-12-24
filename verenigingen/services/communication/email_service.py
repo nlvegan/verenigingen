@@ -212,7 +212,10 @@ class EmailService(StatelessService):
                 return OperationResult.ok(
                     {
                         "template": template_name,
-                        "recipients_count": len(recipients),
+                        # A mail handed to a Frappe Notification carries no count.
+                        "recipients_count": result.data.get("recipients_count", len(recipients))
+                        if isinstance(result.data, dict)
+                        else len(recipients),
                         "queued": result.data.get("queued", False)
                         if isinstance(result.data, dict)
                         else False,
@@ -628,7 +631,7 @@ class EmailService(StatelessService):
                     return OperationResult.ok(
                         {
                             "skipped": True,
-                            "reason": "Frappe mails none of the recipients (unsubscribed, .invalid or empty address)",
+                            "reason": "Frappe does not mail the remaining recipients (unsubscribed, .invalid or empty address)",
                         }
                     )
                 # Nobody opted out: one invalid address makes Frappe refuse the mail for everybody.
@@ -654,6 +657,7 @@ class EmailService(StatelessService):
             return OperationResult.ok(
                 {
                     "queued": True,
+                    "recipients_count": len(mailed),
                     "message": f"Email queued for {len(mailed)} recipient(s)",
                     "tracking": "Check Email Queue for delivery status",
                 }

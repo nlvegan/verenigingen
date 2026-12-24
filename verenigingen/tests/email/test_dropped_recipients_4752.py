@@ -61,6 +61,13 @@ class TestDroppedRecipients4752(VereningingenTestCase):
             **options,
         )
 
+    def _send_template_4752(self, *recipients):
+        template = {"subject": "Dropped 4752", "content": "<p>body</p>"}
+        with patch.object(get_email_service(), "_get_template", return_value=template):
+            return get_email_service().send_templated_email(
+                template_name="dropped-4752", recipients=list(recipients), notification_key=KEY
+            )
+
     def _in_cooldown_4752(self, address):
         return not get_email_configuration_service().check_cooldown(KEY, address)
 
@@ -89,14 +96,26 @@ class TestDroppedRecipients4752(VereningingenTestCase):
         self.assertTrue(self._send_4752(address).data.get("queued"), "the next mail was held back")
         self.assertEqual(queued_mail_count(address), 1)
 
+    def test_address_unsubscribed_for_the_reference_only_is_skipped(self):
+        """Frappe matches the mail's own reference; without it the skip would look like an invalid address."""
+        frappe.db.set_single_value("Verenigingen Email Configuration", "respect_user_preferences", 0)
+        reference = {"reference_doctype": "User", "reference_name": "Administrator"}
+        address = self._address_4752()
+        frappe.get_doc({"doctype": "Email Unsubscribe", "email": address, **reference}).insert()
+        self._assert_skipped_4752(self._send_4752(address, **reference), address)
+        self.assertTrue(self._send_4752(address).data.get("queued"), "control: only for that reference")
+
     def test_templated_send_passes_the_skip_on(self):
         address = self._address_4752("dropped-4752.invalid")
-        template = {"subject": "Dropped 4752", "content": "<p>body</p>"}
-        with patch.object(get_email_service(), "_get_template", return_value=template):
-            result = get_email_service().send_templated_email(
-                template_name="dropped-4752", recipients=address, notification_key=KEY
-            )
-        self._assert_skipped_4752(result, address)
+        self._assert_skipped_4752(self._send_template_4752(address), address)
+
+    def test_reason_does_not_speak_for_a_recipient_in_cooldown(self):
+        """That one is held back by the cooldown and is mailed again later."""
+        dropped = self._address_4752("dropped-4752.invalid")
+        self.assertTrue(self._send_4752(self.valid).data.get("queued"))
+        result = self._send_4752(self.valid, dropped)
+        self._assert_skipped_4752(result, dropped)
+        self.assertIn("remaining recipients", result.skip_reason)
 
     # -- an invalid address: Frappe refuses the whole mail ------------------------------------
 
@@ -106,6 +125,8 @@ class TestDroppedRecipients4752(VereningingenTestCase):
             ("sole recipient", ["not-an-address-4752"], {}),
             ("next to a valid one", [self.valid, "not-an-address-4752"], {}),
             ("next to a dropped one", ["not-an-address-4752", "x@dropped-4752.invalid"], {}),
+            ("in cc", ["x@dropped-4752.invalid"], {"cc": ["not-an-address-4752"]}),
+            ("in bcc", ["x@dropped-4752.invalid"], {"bcc": ["not-an-address-4752"]}),
             ("sender", [self.valid], {"sender": "not-a-sender-4752"}),
         ):
             with self.subTest(name):
@@ -123,12 +144,19 @@ class TestDroppedRecipients4752(VereningingenTestCase):
     def test_only_recipients_with_a_queue_row_get_a_cooldown(self):
         dropped = self._address_4752("dropped-4752.invalid")
         padded = f" {self._address_4752()} "  # Frappe strips it in the row
-        result = self._send_4752(self.valid, dropped, padded)
+        mixed_case = self._address_4752().replace("dropped", "Dropped")  # the row keeps the case
+        result = self._send_4752(self.valid, dropped, padded, mixed_case)
         self.assertTrue(result.data.get("queued"))
-        self.assertIn("2 recipient(s)", result.data["message"])
+        self.assertIn("3 recipient(s)", result.data["message"])
         self.assertTrue(self._in_cooldown_4752(self.valid))
         self.assertTrue(self._in_cooldown_4752(padded))
+        self.assertTrue(self._in_cooldown_4752(mixed_case))
         self.assertFalse(self._in_cooldown_4752(dropped))
+
+    def test_templated_send_counts_only_the_recipients_really_queued(self):
+        result = self._send_template_4752(self.valid, self._address_4752("dropped-4752.invalid"))
+        self.assertTrue(result.data.get("queued"))
+        self.assertEqual(result.data["recipients_count"], 1)
 
     def test_empty_entry_in_the_list_does_not_turn_a_queued_mail_into_a_failure(self):
         frappe.db.set_single_value("Verenigingen Email Configuration", "respect_user_preferences", 0)
