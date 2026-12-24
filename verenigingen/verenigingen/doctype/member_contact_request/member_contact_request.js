@@ -217,9 +217,7 @@ function create_opportunity_from_lead(frm) {
 					contact_mobile: lead.phone,
 					source: lead.source,
 					opportunity_type: 'Sales',
-					title: `Follow-up: ${frm.doc.subject}`,
-					custom_member_contact_request: frm.doc.name,
-					custom_member_id: frm.doc.member
+					title: `Follow-up: ${frm.doc.subject}`
 				});
 			}
 		}

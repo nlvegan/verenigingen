@@ -245,8 +245,7 @@ class TestResolveCustomerForContext(_FactoryBase):
         # The new Customer must be persisted onto the donor.
         self.assertEqual(frappe.db.get_value("Donor", donor.name, "customer"), first)
         # A second resolve reuses it instead of minting a duplicate. Compare the
-        # global Customer count across the second resolve (environment-agnostic;
-        # the custom_donor link field is not present on every site).
+        # global Customer count across the second resolve (environment-agnostic).
         customers_before = frappe.db.count("Customer")
         d2 = self.create_test_donation(donor=donor.name, donation_purpose_type="General")
         second = self.factory_obj._resolve_customer_for_context(

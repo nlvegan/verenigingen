@@ -160,7 +160,6 @@ class TestDuplicatePreventionFailedSubmit(_SepaFixture):
     def _payment_data(self, it, batch, bt):
         invoice = frappe.get_doc("Sales Invoice", it["invoice"].name)
         bank = get_default_bank_cash_account(invoice.company, "Bank").get("account")
-        item = batch.invoices[0]
         return {
             "doctype": "Payment Entry",
             "payment_type": "Receive",
@@ -181,7 +180,6 @@ class TestDuplicatePreventionFailedSubmit(_SepaFixture):
             "mode_of_payment": "SEPA Direct Debit",
             "custom_bank_transaction": bt.name,
             "custom_sepa_batch": batch.name,
-            "custom_sepa_batch_item": item.name,
             "references": [
                 {
                     "reference_doctype": "Sales Invoice",

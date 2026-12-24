@@ -134,11 +134,15 @@ def _create_customer_for_donor(donor_doc):
                 "territory": territory,
                 "company": company,
                 # Link to donor
-                "custom_donor": donor_doc.name,
+                "donor": donor_doc.name,
                 # Contact information (only if valid)
                 "email_id": donor_email,
             }
         )
+
+        # The caller holds donor_doc and saves it afterwards. Without this flag the Customer hook
+        # sync_customer_to_donor saves the Donor first, and the caller's save then fails (#4654).
+        customer_doc.flags.from_donor_sync = True
 
         # Webhook user has Customer create permission via role
         customer_doc.insert()
