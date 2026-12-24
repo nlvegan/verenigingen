@@ -516,7 +516,12 @@ class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
         apply_sepa_test_configuration()
 
     def _instructed_4741(self, batch):
-        xml = SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741", dry_run=True)
+        return self._amounts_in_4741(
+            SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741", dry_run=True)
+        )
+
+    def _amounts_in_4741(self, xml):
+        """(control sum, {EndToEndId: InstdAmt}) of a pain.008."""
         root = ElementTree.fromstring(xml)
         control_sum = root.find(f".//{PAIN008}GrpHdr/{PAIN008}CtrlSum").text
         return control_sum, {
@@ -543,3 +548,41 @@ class TestFileOfAPartlyPaidInvoice4741(PartlyPaidBase4741):
         self.assertEqual(self._booked_4741(batch.name, chain), [15.0])
         self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
         self.assertNotIn("Settle the difference", self._row_4741(batch.name, chain).result_message)
+
+    def _deferred_batch_4741(self):
+        """Submitted by someone who may not generate the file; then one invoice is part-paid."""
+        stale, control = self._chain_4741("StaleAtFile"), self._chain_4741("FreshAtFile")
+        (name,) = self._optimizer_batches_4741()
+        batch = frappe.get_doc("Direct Debit Batch", name)
+        with patch(XML_GENERATION_4741):
+            batch.submit()
+        self._pay_4741(stale["invoice"].name, 10)
+        return stale, control, frappe.get_doc("Direct Debit Batch", name)
+
+    def test_a_first_file_leaves_out_a_row_above_the_remainder(self):
+        stale, control, batch = self._deferred_batch_4741()
+        self.expectErrorLog("SEPA XML Adapter - Transaction Build Error")
+        # Mock justified: the alert would be an e-mail; the file itself is built for real, in memory.
+        with patch.object(SEPAXMLAdapter, "_send_validation_alert"):
+            xml = SEPAXMLAdapter().generate_xml_for_batch(batch, "MSG-4741", "PMT-4741")
+        self.assertEqual(
+            self._amounts_in_4741(xml), ("25.00", {build_end_to_end_id(control["invoice"].name): "25.00"})
+        )
+        row = self._row_4741(batch.name, stale)
+        self.assertEqual(row.status, "Failed")
+        self.assertIn("only 15.00 is still owed", row.result_message)
+
+        # The form offers the remainder for another batch. (The two scheduled jobs do not while this
+        # batch exists: they skip every invoice that has a row in a live batch.)
+        rows = sepa_batch_ui.load_unpaid_invoices(date_range="all", limit=1000)
+        offered = {r["invoice"]: flt(r["amount"], 2) for r in rows}
+        self.assertEqual(offered.get(stale["invoice"].name), 15.0)
+        self.assertNotIn(control["invoice"].name, offered)
+
+    def test_a_rebuilt_file_keeps_the_rows_of_the_first(self):
+        """The first file may be at the bank: the rebuilt one must say the same."""
+        _stale, _control, batch = self._deferred_batch_4741()
+        batch.db_set("sepa_file_generated", 1)
+        control_sum, instructed = self._instructed_4741(batch)
+        self.assertEqual(control_sum, "50.00")
+        self.assertEqual(sorted(instructed.values()), ["25.00", "25.00"])

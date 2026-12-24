@@ -459,7 +459,7 @@ class BatchProcessingService:
                     for error in validation_result["errors"]:
                         validation_errors.append(f"Invoice {invoice_name}: {error}")
                         error_invoice_names.append(invoice_name)
-                elif self._row_exceeds_remainder(batch_doc, invoice_item, invoice_data):
+                elif self.row_exceeds_remainder(batch_doc, invoice_item, invoice_data):
                     validation_errors.append(
                         f"Invoice {invoice_name}: the row collects {flt(invoice_item.amount):.2f}, but the "
                         f"invoice is partly paid and only {flt(invoice_data['outstanding_amount']):.2f} is "
@@ -551,7 +551,7 @@ class BatchProcessingService:
             raise
 
     @staticmethod
-    def _row_exceeds_remainder(batch_doc, row, invoice_data) -> bool:
+    def row_exceeds_remainder(batch_doc, row, invoice_data) -> bool:
         """True for a row that would debit a partly paid invoice for more than is still owed (#4741).
 
         The row keeps the amount of the day it was made, so a payment that came in while the batch was a

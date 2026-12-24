@@ -24,6 +24,7 @@ from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     MAX_CREDITOR_NAME_LENGTH,
@@ -477,6 +478,7 @@ class SEPAXMLAdapter:
 
         for invoice_item in batch_doc.invoices:
             try:
+                self._refuse_more_than_the_remainder(batch_doc, invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     transactions.append(transaction)
@@ -502,6 +504,24 @@ class SEPAXMLAdapter:
         self._sync_batch_totals_to_file(batch_doc)
         self._log_left_out_rows(batch_doc, original_totals)
         return transactions
+
+    @staticmethod
+    def _refuse_more_than_the_remainder(batch_doc, invoice_item) -> None:
+        """Leave a row out of the FIRST file when its invoice was (partly) paid after the submit (#4741).
+
+        The file can be made long after the submit (deferred generation), and a submitted row keeps its
+        amount. Staff can then put the invoice in another batch for what is still owed. A rebuilt file
+        is not checked: the first one may already be at the bank.
+        """
+        invoice = frappe.db.get_value(
+            "Sales Invoice", invoice_item.invoice, ["outstanding_amount", "grand_total"], as_dict=True
+        )
+        if invoice and batch_processing_service.row_exceeds_remainder(batch_doc, invoice_item, invoice):
+            frappe.throw(
+                _("the row collects {0}, but only {1} is still owed").format(
+                    f"{flt(invoice_item.amount):.2f}", f"{flt(invoice['outstanding_amount']):.2f}"
+                )
+            )
 
     def _set_row_state(self, invoice_item, status: str, result_code, result_message) -> None:
         """Write a batch row's status fields. The batch is submitted and these child fields are not
