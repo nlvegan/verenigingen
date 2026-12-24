@@ -100,9 +100,9 @@ def shifted_row_message(header: Sequence[str], fields: Sequence[str]) -> Optiona
         reason = amount_split_reason(cells[0], cells[1], r"(\d{1,3}|\d+[.,]\d{1,2})$")
     if not reason:
         return None
-    return _("The row was refused: {0}. Write an amount as 1250.00 and put a text with a comma in quotes").format(
-        reason
-    )
+    return _(
+        "The row was refused: {0}. Write an amount as 1250.00 and put a text with a comma in quotes"
+    ).format(reason)
 
 
 def refuse_repeated_columns(

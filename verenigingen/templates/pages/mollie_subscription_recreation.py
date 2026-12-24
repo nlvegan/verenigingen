@@ -343,7 +343,9 @@ def parse_and_validate_csv(
                             # Not the global or current date without a word (#4799)
                             row_data.setdefault(
                                 "refused",
-                                _("'{0}' is not a next_payment_date. Write it as YYYY-MM-DD").format(date_str),
+                                _("'{0}' is not a next_payment_date. Write it as YYYY-MM-DD").format(
+                                    date_str
+                                ),
                             )
 
                 rows.append(row_data)
