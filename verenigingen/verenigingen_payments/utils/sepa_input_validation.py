@@ -21,6 +21,7 @@ from frappe.utils import add_days, getdate, today
 from verenigingen.utils.error_handling import SEPAError, ValidationError
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.validation.iban_validator import (
+    normalize_iban,
     validate_bic as _canonical_validate_bic,
     validate_iban,
 )
@@ -379,7 +380,7 @@ class SEPAInputValidator:
             else:
                 # validate_iban() returns only {valid, message}; normalize the IBAN
                 # here to the compact, uppercase form used throughout SEPA processing.
-                result["cleaned_invoice"]["iban"] = str(invoice["iban"]).replace(" ", "").upper()
+                result["cleaned_invoice"]["iban"] = normalize_iban(str(invoice["iban"]))
 
             # Validate member name
             name_result = SEPAInputValidator.validate_sepa_text(

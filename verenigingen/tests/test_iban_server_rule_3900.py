@@ -68,7 +68,7 @@ class TestOneNlBankTable(IntegrationTestCase):
                     self.assertEqual(bank, {"bank_code": code, "bank_name": name, "bic": bic})
 
     def test_names_are_the_spelling_the_bank_rows_get(self):
-        """r21: Ponto and the e-Boekhouden import write these into Bank records."""
+        """Ponto and the e-Boekhouden import write these spellings into Bank records."""
         from verenigingen.e_boekhouden.utils.eboekhouden_coa_import import identify_bank_name_enhanced
         from verenigingen.verenigingen_payments.ponto.utils.bank_account_creator import DUTCH_BANK_CODES
 
@@ -117,7 +117,8 @@ class TestSepaCountryRule(IntegrationTestCase):
         from verenigingen.utils.validation.iban_validator import IBAN_SPECS
 
         self.assertLessEqual(set(IBAN_SPECS), SEPA_IBAN_COUNTRIES)
-        self.assertEqual(len({"NL", "EE", "LV", "LT", "SI", "HR"} - SEPA_IBAN_COUNTRIES), 0)
+        self.assertEqual(len({"NL", "EE", "LV", "LT", "SI", "HR", "RS"} - SEPA_IBAN_COUNTRIES), 0)
+        self.assertEqual(len(SEPA_IBAN_COUNTRIES - {"GI"}), 41)  # the EPC list counts GI under GB
         self.assertFalse({"US", "BR", "SA", "AE", "TR"} & SEPA_IBAN_COUNTRIES)
 
     def test_application_form_server_check_follows_the_rule(self):
@@ -167,4 +168,3 @@ class TestSepaCountryRule(IntegrationTestCase):
             unsaved_member(US_IBAN, "SEPA Direct Debit").validate_bank_details()
         unsaved_member(US_IBAN, "Bank Transfer").validate_bank_details()  # control: not a direct debit
         unsaved_member(EE_IBAN, "SEPA Direct Debit").validate_bank_details()  # control: SEPA country
-

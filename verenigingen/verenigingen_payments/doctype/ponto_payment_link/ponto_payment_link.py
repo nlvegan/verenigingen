@@ -121,9 +121,9 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
             return
 
         # Canonical validator (country length, BBAN shape, mod-97): money is sent to this IBAN (#3900)
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 
-        iban = self.creditor_iban.replace(" ", "").upper()
+        iban = normalize_iban(self.creditor_iban)
         result = validate_iban(iban)
         if not result["valid"]:
             frappe.throw(
