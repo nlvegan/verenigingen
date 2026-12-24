@@ -278,6 +278,10 @@ REMAINING_READERS = {
 
 
 class TestNoPrivateCompanyChain(EnhancedTestCase):
+    """Blind spot: this sees calls only. Attribute reads such as ``settings.company`` on a
+    loaded Verenigingen Settings document are NOT seen, so those readers are neither pinned
+    nor listed in REMAINING_READERS."""
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
