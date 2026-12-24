@@ -74,7 +74,21 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
             pluck="name",
         ):
             force_delete("File", name)
+        self._release_batch_records_4741()
         super()._release_committed_batches()
+
+    def _release_batch_records_4741(self):
+        """The upload log refuses a normal delete, and the rollback tables have no DocType."""
+        batches = frappe.get_all(
+            "Direct Debit Batch", filters={"creation": [">=", self._batcher_window_start]}, pluck="name"
+        ) or [""]
+        frappe.db.delete("SEPA Batch Upload Log", {"batch_name": ["in", batches]})
+        for table in ("Compensation_Transaction", "Rollback_Audit", "Rollback_Operation"):
+            frappe.db.sql(
+                f"""DELETE FROM `tabSEPA_{table}` WHERE operation_id IN (
+                    SELECT operation_id FROM `tabSEPA_Rollback_Operation` WHERE batch_name IN %s)""",
+                (tuple(batches),),
+            )
 
     def _chain_4741(self, first_name, paid=0, overdue=False):
         chain = self._build_chain(first_name)
@@ -128,14 +142,27 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         self.assertEqual([flt(a, 2) for a in self._usage_amounts_4741(chain)], [amount])
 
     def _monthly_batch_4741(self):
-        batch = SEPABatchProcessor().create_dues_collection_batch(today(), verify_invoicing=False)
+        processor = SEPABatchProcessor()
+        select = processor.get_existing_unpaid_sepa_invoices
+        # The real selection, offered only this test's invoices, as in _optimizer_batches_4741.
+        processor.get_existing_unpaid_sepa_invoices = lambda collection_date: [
+            row for row in select(collection_date) if row["customer"] in self._customers_4741
+        ]
+        batch = processor.create_dues_collection_batch(today(), verify_invoicing=False)
         self.assertIsNotNone(batch, "the monthly job made no batch")
         return batch
 
     def _optimizer_batches_4741(self):
-        result = dd_batch_optimizer.create_optimal_batches(
-            target_date=today(), config={"min_invoices_per_batch": 1}
-        )
+        """The real optimizer, offered only this test's invoices: another module may have left its own."""
+        select = dd_batch_optimizer.get_eligible_invoices_for_batching
+        with patch.object(
+            dd_batch_optimizer,
+            "get_eligible_invoices_for_batching",
+            lambda: [row for row in select() if row["customer"] in self._customers_4741],
+        ):
+            result = dd_batch_optimizer.create_optimal_batches(
+                target_date=today(), config={"min_invoices_per_batch": 1}
+            )
         self.assertIs(result["success"], True, result)
         return result["batch_names"]
 
@@ -556,12 +583,6 @@ class TestRollbackKeepsTheMembersOwnPayment4741(PartlyPaidBase4741):
         self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
 
         result = initiate_sepa_batch_rollback(batch.name, "technical_error", "full_batch")
-        for table in ("Compensation_Transaction", "Rollback_Audit", "Rollback_Operation"):
-            self.addCleanup(
-                frappe.db.sql,
-                f"DELETE FROM `tabSEPA_{table}` WHERE operation_id = %s",
-                (result.get("operation_id"),),
-            )
         self.assertIs(result["success"], True, result)
         self.assertEqual(self._booked_4741(batch.name, chain), [])
         self.assertEqual(frappe.db.get_value("Payment Entry", own.name, "docstatus"), 1)

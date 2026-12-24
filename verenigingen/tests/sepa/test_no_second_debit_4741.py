@@ -4,8 +4,6 @@ Around the collection of a remainder: a rebuilt file, a second batch, a copied b
 transfer. Amounts: 25.00 invoiced, 10.00 paid by the member, 15.00 left.
 """
 
-import json
-import os
 from unittest.mock import patch
 
 import frappe
@@ -17,7 +15,9 @@ from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import (
     ConfiguredBase4741,
     PartlyPaidBase4741,
 )
-from verenigingen.verenigingen_payments.api import dd_batch_optimizer
+from verenigingen.tests.support.invoice_payments import receive_against_invoice
+from verenigingen.tests.support.sepa_test_company import get_eur_bank_account
+from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui
 from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import trigger_sepa_generation
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
@@ -28,11 +28,18 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation im
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_rollback_manager import initiate_sepa_batch_rollback
 
 BUILD_ERROR = "SEPA XML Adapter - Transaction Build Error"
 
 
 class SecondDebitBase4741(ConfiguredBase4741):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # What receive_against_invoice reads. Here and not in a test: it commits.
+        get_eur_bank_account()
+
     def setUp(self):
         super().setUp()
         self.expectErrorLog(BUILD_ERROR)
@@ -74,6 +81,34 @@ class SecondDebitBase4741(ConfiguredBase4741):
             batch.db_set("sepa_file_generated", 1)
         return batch
 
+    def _rollback_4741(self, batch_name, scope="full_batch", invoices=None):
+        return initiate_sepa_batch_rollback(batch_name, "technical_error", scope, affected_invoices=invoices)
+
+    def _bank_made_entry_4741(self, chain, amount):
+        """As the bank matcher books it: the bank's own reference, no batch, only the mode of payment."""
+        return receive_against_invoice(self, chain["invoice"].name, amount, "SEPA Direct Debit")[1]
+
+    def _mark_collected_4741(self, batch):
+        """Shortcut: the row status the bank reconciliation needs before it books an entry."""
+        frappe.db.set_value("Direct Debit Batch Invoice", batch.invoices[0].name, "status", "Successful")
+
+    def _docstatus_4741(self, entry_name):
+        return frappe.db.get_value("Payment Entry", entry_name, "docstatus")
+
+    def _collected_by_hand_instead_4741(self, first_name, naming_field):
+        """Batch A booked 15.00, staff cancelled that entry, and the member then transferred 15.00.
+
+        Returns (chain, batch A, the entry of the member's transfer)."""
+        chain = self._chain_4741(first_name, paid=10)
+        batch = self._another_batch_4741(chain, 15)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        (booked,) = frappe.get_all("Payment Entry", {"reference_no": batch.name, "docstatus": 1}, pluck="name")
+        if naming_field != "reference_no":
+            frappe.db.set_value("Payment Entry", booked, {"reference_no": "BANK-4741", naming_field: batch.name})
+        frappe.get_doc("Payment Entry", booked).cancel()
+        self.assertEqual(self._row_4741(batch.name, chain).status, "Successful")
+        return chain, batch, self._bank_made_entry_4741(chain, 15)
+
     def _left_out_4741(self):
         """The first file of batch A holds the control only; the stale row was left out of it."""
         stale, control, batch = self._deferred_batch_4741()
@@ -113,6 +148,37 @@ class TestRebuiltFile4741(SecondDebitBase4741):
         self.assertEqual(control_sum, "50.00")
         self.assertEqual(instructed[build_end_to_end_id(stale["invoice"].name)], "25.00")
         self.assertEqual(self._row_4741(batch.name, stale).status, "Pending")
+
+    def test_it_returns_when_the_other_batch_let_go_of_the_invoice(self):
+        def cancelled(other):
+            other.cancel()
+
+        def cancelled_before_1230(other):
+            """Until #1230 a cancel did not store the status."""
+            other.cancel()
+            other.db_set("status", "Generated")
+
+        def rolled_back(other):
+            self.assertIs(self._rollback_4741(other.name)["success"], True)
+
+        def left_out_there_too(other):
+            """Shortcut: what the generator writes on a row it leaves out."""
+            frappe.db.set_value(
+                "Direct Debit Batch Invoice",
+                other.invoices[0].name,
+                {"status": "Failed", "result_code": ROW_NOT_IN_FILE_CODE},
+            )
+
+        for let_go in (cancelled, cancelled_before_1230, rolled_back, left_out_there_too):
+            with self.subTest(let_go=let_go.__name__):
+                stale, _control, batch, first = self._left_out_4741()
+                other = self._another_batch_4741(stale, 15)
+                self._cancel_own_payment_4741(stale)
+                self.assertEqual(self._rebuilt_4741(batch.name), first)
+                let_go(other)
+                control_sum, instructed = self._rebuilt_4741(batch.name)
+                self.assertEqual(control_sum, "50.00")
+                self.assertIn(build_end_to_end_id(stale["invoice"].name), instructed)
 
     def test_a_row_of_the_first_file_is_repeated_after_a_payment(self):
         """That file may be at the bank, so the rebuilt one must ask the same."""
@@ -190,23 +256,76 @@ class TestRowAboveTheOutstanding4741(PartlyPaidBase4741):
             self.assertIn(fact, str(refused.exception))
 
 
-class TestACopiedBatchHasNoFile4741(PartlyPaidBase4741):
-    def test_the_file_and_row_results_are_not_copied(self):
-        """Read from the JSON, so it holds on a site that has not migrated yet."""
-        root = os.path.join(frappe.get_app_path("verenigingen"), "verenigingen_payments", "doctype")
-        for doctype, fields in {
-            "direct_debit_batch": (
-                "sepa_file_generated",
-                "sepa_file",
-                "sepa_message_id",
-                "sepa_payment_info_id",
-                "sepa_generation_date",
-            ),
-            "direct_debit_batch_invoice": ("status", "result_code", "result_message"),
-        }.items():
-            with open(os.path.join(root, doctype, f"{doctype}.json"), encoding="utf-8") as f:
-                no_copy = {d["fieldname"] for d in json.load(f)["fields"] if d.get("no_copy")}
-            self.assertEqual(set(fields) - no_copy, set(), doctype)
+class TestACopiedBatchStartsAfresh4741(SecondDebitBase4741):
+    """The form's Duplicate, on a batch that went through its whole life."""
+
+    def _duplicate_4741(self, batch_name):
+        copy = frappe.copy_doc(frappe.get_doc("Direct Debit Batch", batch_name), ignore_no_copy=False)
+        copy.docstatus = 0  # copy_doc clears it everywhere except in a test
+        return copy
+
+    def test_the_copy_of_a_cancelled_batch_holds_its_invoice(self):
+        chain = self._chain_4741("CopyCancelled")
+        name = chain["invoice"].name
+        original = self._another_batch_4741(chain, 25, submit=False)
+        original.submit()
+        original.cancel()
+        self.assertIn(name, self._offered_4741())
+
+        copy = self._duplicate_4741(original.name)
+        copy.insert()
+        copy.submit()
+        copy.reload()
+        content = frappe.get_doc("File", {"file_url": copy.sepa_file}).get_content()
+        content = content.decode() if isinstance(content, bytes) else content
+        self.assertEqual(self._amounts_in_4741(content), ("25.00", {build_end_to_end_id(name): "25.00"}))
+        self.assertNotIn(name, self._offered_4741())
+        self.assertNotIn(
+            name, [r["invoice"] for r in dd_batch_optimizer.get_eligible_invoices_for_batching()]
+        )
+        self.assertEqual(SEPAXMLAdapter._other_batch_holding(name, original.name), copy.name)
+        self.assertEqual(copy.status, "Generated")
+
+    def _offered_4741(self):
+        return [r["invoice"] for r in sepa_batch_ui.load_unpaid_invoices(date_range="all", limit=1000)]
+
+    def test_nothing_the_original_went_through_is_copied(self):
+        chain = self._chain_4741("CopyState")
+        original = self._another_batch_4741(chain, 25)
+        now = frappe.utils.now()
+        lived = {
+            "status": "Processed",
+            "approval_status": "Approved",
+            "risk_level": "High",
+            "approval_notes": "approved",
+            "approved_by": "Administrator",
+            "approved_on": now,
+            "related_bank_transactions": "[]",
+            "validation_status": "Critical Errors",
+            "validation_errors": "[]",
+            "validation_warnings": "[]",
+            "sepa_file_generated": 1,
+            "sepa_file": "/private/files/4741.xml",
+            "sepa_message_id": "MSG-4741",
+            "sepa_payment_info_id": "PMT-4741",
+            "sepa_generation_date": now,
+            "submitted_on": now,
+            "batch_log": "submitted",
+        }
+        lived_row = {"status": "Successful", "result_code": "PDNG", "result_message": "booked"}
+        frappe.db.set_value("Direct Debit Batch", original.name, lived)
+        frappe.db.set_value("Direct Debit Batch Invoice", original.invoices[0].name, lived_row)
+
+        copy = self._duplicate_4741(original.name)
+        self.assertEqual({f: copy.get(f) for f in lived if copy.get(f)}, {})
+        self.assertEqual({f: copy.invoices[0].get(f) for f in lived_row if copy.invoices[0].get(f)}, {})
+        # What staff duplicate a batch for does come along.
+        self.assertEqual((copy.invoices[0].invoice, copy.invoices[0].amount), (chain["invoice"].name, 25))
+        copy.insert()
+        self.assertEqual(
+            (copy.status, copy.approval_status, copy.invoices[0].status),
+            ("Draft", "Pending Approval", "Pending"),
+        )
 
 
 class TestTransferForTheRemainder4741(PartlyPaidBase4741):
