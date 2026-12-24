@@ -32,8 +32,9 @@ _FROM_DT = datetime(2024, 3, 1, tzinfo=timezone.utc)
 _TO_DT = datetime(2024, 3, 31, tzinfo=timezone.utc)
 
 # "payments_only" and "balances_only" are the DocType's words, not the importer's.
-_REFUSED_BY_IMPORTER = ("payments", "payments_only", "balances", "nonsense", "", None)
+_REFUSED_BY_IMPORTER = ("payments", "payments_only", "balances", "nonsense")
 _REFUSED_BY_ENDPOINT = ("payments", "payments_only", "nonsense")
+_BLANK = ("", None)
 
 
 class _MollieBulkStrategyBase4009(_BulkImporterSweepBase):
@@ -107,6 +108,15 @@ class TestImporterRefusesUnknownStrategies4009(_MollieBulkStrategyBase4009):
         self.assertEqual(self._booked(), [58.5])
         self.assertEqual(self.requested_paths, ["/v2/settlements", "/v2/settlements"])
 
+    def test_blank_strategy_means_hybrid_for_the_import_and_the_estimate(self):
+        for blank in _BLANK:
+            with self.subTest(strategy=blank):
+                result = run_bulk_import(_FROM, _TO, blank, self.company, self.bank_account)
+                self.assertEqual((result["strategy"], result["status"]), ("hybrid", "completed"))
+                estimate = estimate_bulk_import_size(_FROM, _TO, blank)
+                self.assertEqual((estimate["strategy"], estimate["settlements_count"]), ("hybrid", 1))
+        self.assertEqual(self._booked(), [58.5])
+
 
 class TestImportDocumentStrategies4009(_MollieBulkStrategyBase4009):
     def setUp(self):
@@ -148,6 +158,18 @@ class TestImportDocumentStrategies4009(_MollieBulkStrategyBase4009):
                 self.assertFalse(result["success"], result)
                 self.assertIn(f'"{strategy}"', result["error"])
                 self.assertEqual(self._import_records(), before)
+
+    def test_create_takes_a_blank_strategy_as_hybrid(self):
+        for blank in _BLANK:
+            with self.subTest(strategy=blank):
+                created = self._create(blank)
+                self.assertTrue(created["success"], created)
+                self.assertEqual(
+                    frappe.db.get_value(
+                        "MT940 Import", created["import_doc_name"], "mollie_import_strategy"
+                    ),
+                    "hybrid",
+                )
 
     def test_every_offered_strategy_is_accepted_and_runs(self):
         """The DocType's options and the /mt940_import page's options, from the shipped files."""

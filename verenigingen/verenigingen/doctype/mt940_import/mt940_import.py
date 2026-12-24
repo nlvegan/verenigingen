@@ -406,6 +406,7 @@ def create_mollie_bulk_import(from_date, to_date, strategy="hybrid", company=Non
             "balances_only": "balances_only",
         }
 
+        strategy = strategy or "hybrid"
         if strategy not in strategy_mapping:
             frappe.throw(
                 _('Unknown Mollie import strategy "{0}". Use one of: {1}.').format(

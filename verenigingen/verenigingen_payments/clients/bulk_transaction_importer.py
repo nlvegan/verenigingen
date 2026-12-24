@@ -23,14 +23,17 @@ from .settlements_client import SettlementsClient
 IMPORT_STRATEGIES = ("hybrid", "settlements")
 
 
-def _refuse_unknown_strategy(strategy: Optional[str]):
-    """An unknown strategy would match no branch and finish as "completed" with nothing imported (#4009)."""
+def _resolve_strategy(strategy: Optional[str]) -> str:
+    """Blank means "hybrid", as for a stored MT940 Import; an unknown strategy is refused, not
+    silently finished as "completed" with nothing imported (#4009)."""
+    strategy = strategy or "hybrid"
     if strategy not in IMPORT_STRATEGIES:
         frappe.throw(
             _('Unknown Mollie import strategy "{0}". Use one of: {1}.').format(
                 strategy, ", ".join(IMPORT_STRATEGIES)
             )
         )
+    return strategy
 
 
 class BulkTransactionImporter(MollieBaseClient):
@@ -64,7 +67,7 @@ class BulkTransactionImporter(MollieBaseClient):
         self,
         from_date: datetime,
         to_date: datetime,
-        import_strategy: str = "hybrid",
+        import_strategy: Optional[str] = "hybrid",
         company: Optional[str] = None,
         bank_account: Optional[str] = None,
     ) -> Dict:
@@ -74,17 +77,18 @@ class BulkTransactionImporter(MollieBaseClient):
         Args:
             from_date: Start date for import
             to_date: End date for import
-            import_strategy: "settlements" or "hybrid"; anything else is refused. "hybrid" is the same
-                code path as "settlements": the bank account only receives Mollie's NET payout,
-                which already deducts refunds, chargebacks and fees, so gross payments (any
-                status) and separate reversal rows would not match the bank (#4009).
+            import_strategy: "settlements" or "hybrid" (also when blank); anything else is refused.
+                "hybrid" is the same code path as "settlements": the bank account only
+                receives Mollie's NET payout, which already deducts refunds, chargebacks and
+                fees, so gross payments (any status) and separate reversal rows would not
+                match the bank (#4009).
             company: Company to import for
             bank_account: Bank account to link transactions to
 
         Returns:
             Dict with import results
         """
-        _refuse_unknown_strategy(import_strategy)
+        import_strategy = _resolve_strategy(import_strategy)
 
         # Ensure dates are timezone-aware before using them
         from ..utils.timezone_utils import ensure_timezone_aware
@@ -599,7 +603,9 @@ class BulkTransactionImporter(MollieBaseClient):
 
         return records
 
-    def estimate_import_size(self, from_date: datetime, to_date: datetime, strategy: str = "hybrid") -> Dict:
+    def estimate_import_size(
+        self, from_date: datetime, to_date: datetime, strategy: Optional[str] = "hybrid"
+    ) -> Dict:
         """
         Estimate the size of a bulk import before running it
 
@@ -611,7 +617,7 @@ class BulkTransactionImporter(MollieBaseClient):
         Returns:
             Dict with size estimates
         """
-        _refuse_unknown_strategy(strategy)
+        strategy = _resolve_strategy(strategy)
 
         estimates = {
             "date_range": {
@@ -641,7 +647,7 @@ class BulkTransactionImporter(MollieBaseClient):
 # API endpoints for bulk import functionality
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
-def estimate_bulk_import_size(from_date: str, to_date: str, strategy: str = "hybrid") -> Dict:
+def estimate_bulk_import_size(from_date: str, to_date: str, strategy: Optional[str] = "hybrid") -> Dict:
     """
     API endpoint to estimate bulk import size
 
@@ -669,7 +675,7 @@ def estimate_bulk_import_size(from_date: str, to_date: str, strategy: str = "hyb
 def run_bulk_import(
     from_date: str,
     to_date: str,
-    strategy: str = "hybrid",
+    strategy: Optional[str] = "hybrid",
     company: Optional[str] = None,
     bank_account: Optional[str] = None,
 ) -> Dict:
