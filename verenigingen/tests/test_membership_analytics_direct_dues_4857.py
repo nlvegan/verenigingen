@@ -307,6 +307,25 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         after = self._revenue_4857()
         self.assertAlmostEqual(start["estimated_remaining"] - after["estimated_remaining"], 150, places=2)
 
+    def test_members_without_customer_are_separate_payers(self):
+        others = [self._member_4857(), self._member_4857()]
+        own = self._owes_4857(self.member, 120)
+        # Two empty strings and a NULL: neither kind of "no customer" may become one payer.
+        for member, customer in zip([self.member, *others], ("", "", None)):
+            if member is not self.member:
+                self._owes_4857(member, 240)
+            frappe.db.set_value("Member", member.name, "customer", customer)
+        self.assertEqual(
+            [frappe.db.get_value("Member", m.name, "customer") for m in (self.member, *others)],
+            ["", "", None],
+            "control: both kinds are stored",
+        )
+        start = self._revenue_4857()
+        self._pay_4857(200, party_type="Member", party=self.member.name)
+        after = self._revenue_4857()
+        self.assertEqual(after["actual_revenue"] - start["actual_revenue"], 200)
+        self.assertAlmostEqual(start["estimated_remaining"] - after["estimated_remaining"], own, places=2)
+
     def test_payment_of_a_customer_without_member_lowers_no_estimate(self):
         self._owes_4857(self.member, 120)
         start = self._revenue_4857(income_account=self.income)
