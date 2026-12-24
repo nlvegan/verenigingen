@@ -123,8 +123,6 @@ verenigingen/e_boekhouden/services/relation_migration_service.py::RelationMigrat
 verenigingen/e_boekhouden/services/relation_migration_service.py::RelationMigrationService._get_migration_currency::1
 verenigingen/email/automated_campaigns.py::AutomatedCampaignManager._log_campaign_execution::1
 verenigingen/email/automated_campaigns.py::AutomatedCampaignManager.create_campaign::1
-verenigingen/email/email_group_sync.py::add_to_email_group::1
-verenigingen/email/email_group_sync.py::remove_from_email_group::1
 verenigingen/email/email_group_sync.py::sync_member_on_change::1
 verenigingen/email/newsletter_templates.py::send_templated_email::1
 verenigingen/email/simplified_email_manager.py::SimplifiedEmailManager.send_organization_wide::1
