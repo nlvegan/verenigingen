@@ -133,7 +133,7 @@ def get_mandate_issues():
         },
         "multiple_current_mandates": {
             "title": _("Multiple Current Mandates"),
-            "description": _("Members marked as having multiple 'current' mandates"),
+            "description": _("Members with more than one 'current' mandate for the same purpose"),
             "severity": "high",
             "count": 0,
             "members": [],
@@ -236,6 +236,7 @@ def get_mandate_issues():
             OR sml.mandate_reference != sm.mandate_id
             OR sml.valid_from != sm.sign_date
             OR sml.valid_until != sm.expiry_date
+            OR sml.is_current != (sm.status = 'Active' AND sm.is_active = 1)
         )
         {scope_sql}
         """,
@@ -244,7 +245,7 @@ def get_mandate_issues():
     issues["outdated_child_table_data"]["count"] = len(outdated_data)
     issues["outdated_child_table_data"]["members"] = outdated_data
 
-    # Multiple current mandates
+    # Multiple current mandates for one purpose; one per purpose is normal (#4813)
     multiple_current = frappe.db.sql(
         f"""
         SELECT
@@ -254,10 +255,13 @@ def get_mandate_issues():
             GROUP_CONCAT(sml.mandate_reference SEPARATOR ', ') as mandate_ids
         FROM `tabMember` m
         INNER JOIN `tabMember SEPA Mandate Link` sml ON sml.parent = m.name
+        INNER JOIN `tabSEPA Mandate` sm ON sm.name = sml.sepa_mandate
         WHERE sml.is_current = 1
         {scope_sql}
         GROUP BY m.name, m.full_name
-        HAVING current_count > 1
+        HAVING GREATEST(
+            SUM(sm.used_for_memberships), SUM(sm.used_for_donations), SUM(sm.used_for_other)
+        ) > 1
         """,
         as_dict=True,
     )

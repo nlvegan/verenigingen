@@ -311,28 +311,13 @@ class TestDetectSepaMandateInconsistencies(EnhancedTestCase):
 
     def test_detects_multiple_current_mandates(self):
         member = self.create_test_member(first_name="MultiCurrent")
-        # Two Active mandates on one member is still legitimate since #584 -- for
-        # DIFFERENT purposes. That is the state this diagnostic is about: both child
-        # links flagged is_current, which nothing in the app can then tell apart.
-        m1 = self.create_test_sepa_mandate(member=member.name)
-        m2 = self.create_test_sepa_mandate(
-            member=member.name, used_for_memberships=0, used_for_donations=1
-        )
-        # Add two child links both flagged current -> multiple_current_mandates.
-        # The Dynamic Link requires sepa_mandate_doctype to be set explicitly.
+        # Two Active mandates for DIFFERENT purposes are normal (#584, #4813). Two for
+        # the SAME purpose are the problem; save() refuses them, so activate the second
+        # one in the database, like a row from before that rule.
+        self.create_test_sepa_mandate(member=member.name)
+        second = self.create_test_sepa_mandate(member=member.name, status="Draft")
+        frappe.db.set_value("SEPA Mandate", second.name, {"status": "Active", "is_active": 1})
         member.reload()
-        for mref in (m1, m2):
-            member.append(
-                "sepa_mandates",
-                {
-                    "sepa_mandate": mref.name,
-                    "sepa_mandate_doctype": "SEPA Mandate",
-                    "mandate_reference": mref.mandate_id,
-                    "is_current": 1,
-                    "status": "Active",
-                    "valid_from": frappe.utils.today(),
-                },
-            )
         member.save()
 
         result = mgmt.detect_sepa_mandate_inconsistencies()

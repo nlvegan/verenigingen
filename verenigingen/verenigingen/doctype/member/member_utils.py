@@ -872,8 +872,6 @@ def check_and_handle_sepa_mandate(member: str, iban: str):
             for mandate_link in member_doc.sepa_mandates:
                 if mandate_link.sepa_mandate == mandate_doc.name:
                     mandate_link.is_current = 1
-                else:
-                    mandate_link.is_current = 0
 
             from verenigingen.utils.secure_operations import secure_document_operation
 
@@ -1020,11 +1018,7 @@ def create_and_link_mandate(
     # Update member document with new mandate link using ORM
     member_doc = frappe.get_doc("Member", member)
 
-    # Set all existing mandate links as inactive
-    for mandate_link in member_doc.sepa_mandates:
-        mandate_link.is_current = 0
-
-    # Add new mandate link
+    # Add new mandate link. The links of superseded mandates lost their mark when those were saved.
     member_doc.append(
         "sepa_mandates",
         {

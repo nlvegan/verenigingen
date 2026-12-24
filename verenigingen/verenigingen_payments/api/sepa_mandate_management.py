@@ -413,14 +413,17 @@ def detect_sepa_mandate_inconsistencies():
 
         issues["orphaned_child_table_entries"] = orphaned_entries
 
-        # Find members with multiple current mandates
+        # Find members with multiple current mandates for one purpose; one per purpose is normal (#4813)
         multiple_current = frappe.db.sql(
             """
-            SELECT parent as member, COUNT(*) as current_count
-            FROM `tabMember SEPA Mandate Link`
-            WHERE is_current = 1
-            GROUP BY parent
-            HAVING COUNT(*) > 1
+            SELECT sml.parent as member, COUNT(*) as current_count
+            FROM `tabMember SEPA Mandate Link` sml
+            INNER JOIN `tabSEPA Mandate` sm ON sm.name = sml.sepa_mandate
+            WHERE sml.is_current = 1
+            GROUP BY sml.parent
+            HAVING GREATEST(
+                SUM(sm.used_for_memberships), SUM(sm.used_for_donations), SUM(sm.used_for_other)
+            ) > 1
         """,
             as_dict=True,
         )
