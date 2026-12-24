@@ -8,6 +8,7 @@ import json
 import os
 import re
 import traceback
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
@@ -17,6 +18,7 @@ from frappe.utils import cint, cstr, flt, getdate, today
 
 from verenigingen.services.approval import TerminationApprovalService
 from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
+from verenigingen.services.csv_import.open_member_records import left_for_staff, names_of, what_is_open
 from verenigingen.services.member.member_lookup_service import get_member_lookup_service
 from verenigingen.utils.account_creation_manager import queue_bulk_account_creation_for_members
 from verenigingen.utils.csv.csv_data_validator import CSVDataValidator
@@ -325,16 +327,19 @@ class MijnroodCSVImport(Document):
             refusal = self._reason_to_refuse(row)
             if refusal:
                 self._report_to_staff(self.REFUSED_ROW, row, refusal)
-                return "skipped", f"{self._staff_name_of(row)}: {refusal}"
+                return "skipped", html.escape(f"{self._staff_name_of(row)}: {refusal}", quote=False)
             to_report = self._plan_leaving(row)
 
             # Use MemberImportService for member creation/update
             service = get_member_import_service()
-            result, member_name = service.create_or_update_member(
-                row_data=row,
-                import_doc_name=self.name,
-                create_volunteer_records=self.create_volunteer_records,
-            )
+            with self._termination_request_with_status(row, to_report) as undo_request:
+                result, member_name = service.create_or_update_member(
+                    row_data=row,
+                    import_doc_name=self.name,
+                    create_volunteer_records=self.create_volunteer_records,
+                )
+                if result != "updated":
+                    undo_request()
 
             # Create related records if member was successfully created/updated
             if result in ("created", "updated") and member_name:
@@ -344,6 +349,8 @@ class MijnroodCSVImport(Document):
                     self._report_to_staff(problem, row, text)
                 if row.get("phone_problem"):
                     self._report_to_staff(self.PHONE_PROBLEM, row, row["phone_problem"])
+                if row.get("joined_again"):
+                    self._joined_again_members().append((row, member_name))
                 related_failures = self._create_related_records_via_services(member_name, row)
                 if related_failures:
                     self._append_to_error_log(
@@ -1206,10 +1213,12 @@ class MijnroodCSVImport(Document):
         called (see _process_single_member). This means:
 
         1. Member exists and is fully persisted when related record creation begins
-        2. Each related record (address, mollie, termination, volunteer) is created
+        2. Each related record (address, mollie, volunteer) is created
            independently with its own try/except block
         3. If one related record fails, others will still be attempted
         4. Failures are tracked and logged, but do not cause rollback of the member
+
+        A termination request is not one of them: it is stored together with the member.
 
         This is intentional: we prioritize having the member record even if some
         related records fail (e.g., due to validation errors or external service
@@ -1219,8 +1228,7 @@ class MijnroodCSVImport(Document):
         - Member MEM-12345 created and committed
         - Address creation succeeds
         - Mollie sync fails (validation error)
-        - Termination record creation succeeds
-        - Result: Member has address and termination record, Mollie data missing
+        - Result: Member has address, Mollie data missing
         - The error log will show "mollie_data" as a failed operation
 
         Args:
@@ -1294,29 +1302,6 @@ class MijnroodCSVImport(Document):
                 frappe.log_error(
                     f"Mollie sync failed for {member_name}: {e}",
                     "CSV Import - Mollie Error",
-                )
-
-        # Termination request, if _plan_leaving() found that one is needed
-        leaving = row_data.get("leaving")
-        if leaving:
-            try:
-                request = self._create_termination_record(member_doc, **leaving)
-                self._report_to_staff(
-                    self.REQUEST_OPEN,
-                    row_data,
-                    self._next_step(request, leaving["status"], member_doc.status),
-                )
-            except NON_RESUMABLE_DB_ERRORS:
-                raise
-            except Exception as e:
-                reraise_if_job_timeout(e)
-                failed_operations.append("termination")
-                self._report_to_staff(
-                    self.TERMINATION_PROBLEM, row_data, f"termination request not created: {str(e)[:200]}"
-                )
-                frappe.log_error(
-                    f"Termination record failed for {member_name}: {e}",
-                    "CSV Import - Termination Error",
                 )
 
         # Volunteer creation - delegate to existing method
@@ -1407,17 +1392,51 @@ class MijnroodCSVImport(Document):
         return self._awaiting_termination
 
     @staticmethod
+    def _mark_repeated_numbers(rows: List[Dict]) -> None:
+        """Set `refusal` in rows that share a member number: all of them if the statuses differ, else all but one."""
+        from verenigingen.services.csv_import.member_import_service import get_member_import_service
+
+        service = get_member_import_service()
+        by_number = {}
+        for row in rows:
+            if row.get("member_id"):
+                by_number.setdefault(cstr(row["member_id"]).strip().casefold(), []).append(row)
+        for same in by_number.values():
+            if len(same) == 1:
+                continue
+            texts = [row.get("status_text") or "" for row in same]
+            # An unknown text means nothing, so it is compared as it is
+            if len({(text and service.read_status_text(text)) or text for text in texts}) > 1:
+                names = ", ".join(f"'{text[:100]}'" for text in dict.fromkeys(texts))
+                refused = same
+                refusal = f"the file has this Lidnr more than once, with different statuses ({names})"
+            else:
+                refused = same[1:]
+                refusal = f"this Lidnr is in the file more than once; only row {same[0]['row_number']} counts"
+            for row in refused:
+                row["refusal"] = refusal
+
+    @staticmethod
     def _reason_to_refuse(row_data: Dict) -> Optional[str]:
         """Why this row may not be imported, or None."""
         from verenigingen.services.csv_import.member_import_service import get_member_import_service
 
+        if row_data.get("refusal"):
+            return row_data["refusal"]
         text = row_data.get("status_text")
         if text and not get_member_import_service().read_status_text(text):
             return f"Lidmaatschapstype '{text[:100]}' is not known"
 
         # As in the sync: the member number decides who somebody is, and an e-mail address can be shared
         number, email = row_data.get("member_id"), row_data.get("email")
-        if not (number and email):
+        if not email:
+            return None
+        if not number:
+            owners = frappe.get_all("Member", filters={"email": email}, pluck="member_id")
+            if len(owners) > 1:
+                return f"the row has no Lidnr, and {len(owners)} members have its e-mail address"
+            if owners and owners[0]:
+                return f"the row has no Lidnr, and its e-mail address is that of Lidnr {owners[0]}"
             return None
         stored = frappe.db.get_value("Member", {"member_id": number}, "email")
         if stored and stored.strip().lower() == email:
@@ -1434,12 +1453,13 @@ class MijnroodCSVImport(Document):
         "Banned": ("Active", "Suspended", "Quit"),
         "Deceased": ("Active", "Suspended", "Quit", "Banned"),
     }
+    LEFT_STATUSES = ("Quit", "Banned", "Deceased")
 
     def _plan_leaving(self, row_data: Dict) -> List[Tuple[str, str]]:
         """Decide what the status text of a row does with a known member; call it before the member is saved.
 
         Returns what to tell staff, and sets in the row: `keep_status` if the member keeps its status, `has_left`,
-        and `leaving` with the termination request to make.
+        `joined_again`, and `leaving` with the termination request to make.
         """
         from verenigingen.services.csv_import.member_import_service import get_member_import_service
 
@@ -1451,99 +1471,197 @@ class MijnroodCSVImport(Document):
 
         meaning = get_member_import_service().read_status_text(text)
         row_data["has_left"] = bool(meaning.termination_type)
-        still_open = self._what_is_open(member.name) if meaning.termination_type else []
-        if meaning.status in self.KEPT_STATUSES.get(member.status, ()):
-            row_data["keep_status"] = True
-            also = f". Still open: {self._names_of(still_open)}" if still_open else ""
-            return [(self.STATUS_KEPT, f"stays {member.status}, the file says '{text}'{also}")]
-        return self._plan_termination(row_data, member, meaning, still_open) if row_data["has_left"] else []
-
-    def _plan_termination(self, row_data: Dict, member: Document, meaning, still_open: List[Dict]) -> List:
-        """The part of _plan_leaving() about termination requests.
-
-        Without anything open there is nothing to terminate, and a request would stay open for good (#4827).
-        An expulsion needs approval. That is refused for a member who is already Banned or Quit, so the member
-        keeps its status until the request is executed. The next import then sets the status of the file.
-        """
         requests = frappe.get_all(
             "Membership Termination Request",
             filters={"member": member.name, "status": ["in", ["Draft", "Pending", "Approved", "Executed"]]},
-            fields=["name", "termination_type", "status", "execution_date", "creation"],
+            fields=[
+                "name",
+                "termination_type",
+                "status",
+                "execution_date",
+                "creation",
+                "cancel_sepa_mandates",
+                "end_board_positions",
+            ],
             order_by="creation desc",
         )
-        open_request = next((r for r in requests if r.status != "Executed"), None)
+        unfinished = next((r for r in requests if r.status != "Executed"), None)
+        still_open = what_is_open(member.name) if row_data["has_left"] else []
+        stays = f"stays {member.status}, the file says '{text}'"
+
+        if not row_data["has_left"] and unfinished:
+            row_data["keep_status"] = True
+            return [
+                (
+                    self.STATUS_KEPT,
+                    f"{stays}, but {unfinished.name} ({unfinished.status}) is not finished. "
+                    "Executing it ends the membership",
+                )
+            ]
+        if meaning.status in self.KEPT_STATUSES.get(member.status, ()):
+            row_data["keep_status"] = True
+            also = f". Still open: {names_of(still_open)}" if still_open else ""
+            return [(self.STATUS_KEPT, f"{stays}{also}")]
+        if not row_data["has_left"]:
+            row_data["joined_again"] = member.status == "Quit"
+            return []
         executed = next((r for r in requests if r.status == "Executed"), None)
+        return self._plan_termination(row_data, member, meaning, still_open, unfinished, executed)
+
+    def _plan_termination(
+        self,
+        row_data: Dict,
+        member: Document,
+        meaning,
+        still_open: List[Dict],
+        unfinished: Optional[Dict],
+        executed: Optional[Dict],
+    ) -> List[Tuple[str, str]]:
+        """The part of _plan_leaving() about termination requests.
+
+        Without anything open there is nothing to terminate, and a request would stay open for good (#4827).
+        An expulsion needs approval: a current member, or somebody with something open, keeps the status here.
+        """
+        text = row_data["status_text"]
         expelled = (
             meaning.status == "Banned" or self._termination_kind(meaning.termination_type) == "disciplinary"
         )
-
         to_report = [
             (
                 self.TERMINATION_PROBLEM,
                 f"{request.name} says {request.termination_type}, the file says {meaning.termination_type}",
             )
-            for request in (open_request, executed if expelled else None)
+            for request in (unfinished, executed if expelled else None)
             if request
             and self._termination_kind(request.termination_type)
             != self._termination_kind(meaning.termination_type)
         ]
-        if not still_open:
+        names = names_of(still_open)
+        if meaning.status == "Suspended":
+            if still_open:
+                to_report.append((self.TERMINATION_PROBLEM, f"Suspended, but still open: {names}"))
             return to_report
 
-        names = self._names_of(still_open)
-        by_hand = (self.TERMINATION_PROBLEM, f"{meaning.status}, but still open: {names}")
-        if meaning.status == "Suspended":
-            return [*to_report, by_hand]
-        if not open_request and executed:
-            ended = executed.execution_date or executed.creation
-            if all(item.creation <= ended for item in still_open):
-                return [*to_report, (self.TERMINATION_PROBLEM, f"still open after {executed.name}: {names}")]
-
-        status = open_request.status if open_request else "Pending" if expelled else "Approved"
-        if status != "Approved":
-            if member.status in ("Quit", "Banned", "Deceased"):
-                return [*to_report, by_hand]
+        has_left_here = member.status in self.LEFT_STATUSES
+        waits = expelled and bool(still_open or not has_left_here)
+        if waits:
             row_data["keep_status"] = True
-        if open_request:
+        elif not still_open:
+            if unfinished:
+                to_report.append(
+                    (
+                        self.TERMINATION_PROBLEM,
+                        f"{meaning.status} and nothing is open, but {unfinished.name} ({unfinished.status}) "
+                        "is not finished",
+                    )
+                )
+            return to_report
+
+        if unfinished:
+            if unfinished.status != "Approved":
+                if has_left_here:
+                    # Such a request can be neither approved nor rejected any more
+                    return [
+                        *to_report,
+                        (
+                            self.TERMINATION_PROBLEM,
+                            f"{unfinished.name} ({unfinished.status}) cannot be finished, because the member "
+                            f"is {member.status}. End these by hand: {names}",
+                        ),
+                    ]
+                row_data["keep_status"] = True
+            stays = member.status if row_data.get("keep_status") else None
             return [
                 *to_report,
-                (self.REQUEST_OPEN, self._next_step(open_request.name, status, member.status)),
+                (
+                    self.REQUEST_OPEN,
+                    self._next_step(
+                        unfinished.name, unfinished.status, stays, left_for_staff(still_open, unfinished)
+                    ),
+                ),
+            ]
+
+        if still_open and executed:
+            ended = executed.execution_date or executed.creation
+            if all(item.creation <= ended for item in still_open):
+                also = f". The member stays {member.status}" if waits else ""
+                return [
+                    *to_report,
+                    (self.TERMINATION_PROBLEM, f"still open after {executed.name}: {names}{also}"),
+                ]
+        if waits and has_left_here:
+            # A request for somebody who has left can be neither approved nor rejected, so none is made
+            return [
+                *to_report,
+                (
+                    self.TERMINATION_PROBLEM,
+                    f"stays {member.status}, the file says '{text}'. "
+                    f"End these by hand, then import again: {names}",
+                ),
             ]
         row_data["leaving"] = {
+            "member_doc": member,
             "termination_type": meaning.termination_type,
-            "reason": self._get_termination_reason(row_data["status_text"].lower()),
-            "status": status,
+            "reason": self._get_termination_reason(text.lower()),
+            "status": "Pending" if expelled else "Approved",
         }
+        row_data["left_for_staff"] = left_for_staff(still_open)
         return to_report
 
     @staticmethod
-    def _next_step(request: str, status: str, member_status: str) -> str:
-        """What staff has to do with a termination request."""
-        if status == "Approved":
-            return f"{request} ({status}). Execute it to end what is still open"
-        return (
-            f"{request} ({status}). Fill in what is missing, approve it and execute it. "
-            f"The member stays {member_status} until then"
-        )
+    def _next_step(request: str, status: str, stays: Optional[str], by_hand: List[Dict]) -> str:
+        """What staff has to do with a termination request. `stays`: the status that the member keeps for now."""
+        step = "Execute it" if status == "Approved" else "Fill in what is missing, approve it and execute it"
+        text = f"{request} ({status}). {step}"
+        if by_hand:
+            text += f". It does not end these, end them by hand: {names_of(by_hand)}"
+        return f"{text}. The member stays {stays} until then" if stays else text
 
-    @staticmethod
-    def _what_is_open(member_name: str) -> List[Dict]:
-        """What a termination would end: memberships, dues schedules and SEPA mandates."""
-        still_open = []
-        for doctype, filters in (
-            ("Membership", {"status": ["in", ["Active", "Pending"]], "docstatus": 1}),
-            ("Membership Dues Schedule", {"status": "Active"}),
-            ("SEPA Mandate", {"status": ["in", ["Active", "Suspended"]]}),
-        ):
-            for row in frappe.get_all(
-                doctype, filters={"member": member_name, **filters}, fields=["name", "creation"]
-            ):
-                still_open.append(frappe._dict(row, doctype=doctype))
-        return still_open
+    @contextmanager
+    def _termination_request_with_status(self, row_data: Dict, to_report: List[Tuple[str, str]]):
+        """Make the request that _plan_termination() asked for in the transaction that saves the member.
 
-    @staticmethod
-    def _names_of(still_open: List[Dict]) -> str:
-        return ", ".join(f"{item.doctype} {item.name}" for item in still_open)
+        Either both are stored or neither, also when the import stops halfway (#4827). Gives a function that
+        takes the request back, for when the member was not saved. Adds what to tell staff to `to_report`.
+        """
+        leaving = row_data.get("leaving")
+        if not leaving:
+            yield lambda: None
+            return
+
+        member, status = leaving["member_doc"], leaving["status"]
+        savepoint = safe_savepoint_name("csv_leaver", member.name)
+        frappe.db.savepoint(savepoint)
+        try:
+            try:
+                request = self._create_termination_record(**leaving)
+                stays = member.status if row_data.get("keep_status") else None
+                report = (
+                    self.REQUEST_OPEN,
+                    self._next_step(request, status, stays, row_data["left_for_staff"]),
+                )
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception as e:
+                reraise_if_job_timeout(e)
+                row_data["keep_status"] = True
+                report = (
+                    self.TERMINATION_PROBLEM,
+                    f"termination request not created: {str(e)[:200]}. The member stays {member.status}",
+                )
+                frappe.log_error(
+                    title="CSV Import - Termination Error",
+                    message=f"Member {member.name}: {e}\n{frappe.get_traceback()}",
+                )
+            to_report.append(report)
+            yield lambda: rollback_to_savepoint(savepoint)
+        except NON_RESUMABLE_DB_ERRORS:
+            # After a 1205 the request can still be there, and marking the import as Failed would commit it
+            frappe.db.rollback()
+            raise
+        except Exception:
+            rollback_to_savepoint(savepoint)
+            raise
 
     def _get_termination_reason(self, membership_type: str) -> str:
         """Get human-readable termination reason from membership type."""
@@ -1564,6 +1682,7 @@ class MijnroodCSVImport(Document):
     STATUS_KEPT = "{0} member(s) whose status was not changed"
     REQUEST_OPEN = "{0} termination request(s) to finish"
     TERMINATION_PROBLEM = "{0} termination(s) to check"
+    JOINED_AGAIN = "{0} member(s) active again after leaving"
     PHONE_PROBLEM = "{0} phone number(s) to check"
 
     def _report_to_staff(self, problem: str, row_data: Dict, text: str) -> None:
@@ -1577,11 +1696,47 @@ class MijnroodCSVImport(Document):
         number = row_data.get("member_id")
         return f"Lidnr {number}" if number else f"Row {row_data.get('row_number', '?')}"
 
+    def _joined_again_members(self) -> List[Tuple[Dict, str]]:
+        if not hasattr(self, "_joined_again"):
+            self._joined_again = []
+        return self._joined_again
+
+    @staticmethod
+    def _what_to_check_after_joining_again(member_name: str) -> str:
+        """What a member who was Quit has and lacks now: the termination ended it, and the import makes only a part."""
+        still_open = what_is_open(member_name)
+        missing = [
+            text
+            for doctype, text in (
+                ("Membership", "an active membership"),
+                ("Membership Dues Schedule", "an active dues schedule"),
+                ("SEPA Mandate", "an active SEPA mandate"),
+                ("User", "an enabled user account"),
+            )
+            if not any(
+                item.doctype == doctype and (item.is_ended or doctype == "User") for item in still_open
+            )
+        ]
+        user = frappe.db.get_value("Member", member_name, "user")
+        if user and missing and missing[-1] == "an enabled user account":
+            missing[-1] += f" ({user} is disabled)"
+        text = "was Quit, is Active now"
+        if still_open:
+            text += f". Check {names_of(still_open)}"
+        return f"{text}. Missing: {', '.join(missing)}" if missing else text
+
     def _staff_report_texts(self) -> Tuple[str, str]:
         """The reported problems, as text for the import summary and for the error log.
 
-        The summary names members too: the form hides the error log when no user accounts are created.
+        Escaped, because it can have text from the file and the form shows both fields as HTML.
         """
+        # Read now and not per row, so that it names only what is stored, also after an import that stopped
+        for row, member_name in self._joined_again_members():
+            self._report_to_staff(
+                self.JOINED_AGAIN, row, self._what_to_check_after_joining_again(member_name)
+            )
+        self._joined_again = []
+
         summary, details = "", []
         for problem, entries in getattr(self, "_staff_report", {}).items():
             title = problem.format(len(entries))
@@ -1591,7 +1746,7 @@ class MijnroodCSVImport(Document):
             details.append(
                 "\n".join([f"=== {title} ===", *(f"{member}: {text}" for member, text in entries)])
             )
-        return summary, "\n\n".join(details)
+        return html.escape(summary, quote=False), html.escape("\n\n".join(details), quote=False)
 
     def _append_to_error_log(self, message: str, max_size: int = 50000):
         """Append message to error_log field with size management.
@@ -2140,6 +2295,9 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
         csv_data = import_doc._read_csv_file()
         mapped_data, validation_errors = import_doc._validate_and_map_data(csv_data)
 
+        # The whole file, also in test mode
+        import_doc._mark_repeated_numbers(mapped_data)
+
         # In test mode, limit to first 25 rows
         if test_mode and len(mapped_data) > 25:
             frappe.logger().info(f"Test mode: limiting import from {len(mapped_data)} to 25 rows")
@@ -2202,8 +2360,7 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
                     "Mijnrood CSV Import",
                     import_doc_name,
                     "error_log",
-                    # set_value does not clean the text as a save does, and it can have text from the file
-                    f"{error_log or ''}\n\n{html.escape(report_details, quote=False)}",
+                    f"{error_log or ''}\n\n{report_details}",
                 )
                 frappe.db.commit()
 
