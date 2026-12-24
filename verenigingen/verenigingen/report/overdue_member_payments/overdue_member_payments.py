@@ -244,7 +244,9 @@ def get_data(filters):
 
     # Get member information for each customer
     data = []
-    user_chapters = get_user_accessible_chapters()
+    # Every active seat (Basic, Financial, Admin) sees its own chapters' members, read only;
+    # the default levels would give a Basic seat an empty report.
+    user_chapters = get_user_accessible_chapters(required_permission_levels=["Basic", "Financial", "Admin"])
 
     for customer, agg_data in customer_data.items():
         # Get pre-loaded member info

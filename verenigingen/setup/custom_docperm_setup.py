@@ -92,6 +92,11 @@ CORE_GRANTS = (
     # prices the membership Item as the SESSION user, and a seat holds no Item read of its own once
     # the ERPNext Accounts/Sales/Purchase User roles are not part of its profile. Read only.
     ("Item", "Verenigingen Chapter Board Member", ("read",)),
+    # A chapter board seat lists, and runs the Overdue Member Payments report and the dues charts
+    # over, the invoices of its own chapter's members. `report` is what query_report.run asks of the
+    # reference doctype; the rows are narrowed by get_sales_invoice_permission_query and
+    # has_sales_invoice_permission. Nothing is exported (see NO_EXPORT_GRANTS).
+    ("Sales Invoice", "Verenigingen Chapter Board Member", ("read", "report")),
     ("Contact", "Sales User", ("read", "write", "create", "report", "export", "share", "print", "email")),
     ("Contact", "Accounts User", ("read", "write", "create", "report", "export", "share", "print", "email")),
     ("Contact", "Purchase User", ("read", "write", "create", "report", "export", "share", "print", "email")),
@@ -270,7 +275,10 @@ CORE_GRANTS = (
 
 # Grants above whose row must NOT carry `export`: Custom DocPerm turns `export` on in every row it
 # creates, and these roles may read the rows, not take them out of the system.
-NO_EXPORT_GRANTS = (("Item", "Verenigingen Chapter Board Member"),)
+NO_EXPORT_GRANTS = (
+    ("Item", "Verenigingen Chapter Board Member"),
+    ("Sales Invoice", "Verenigingen Chapter Board Member"),
+)
 
 _ROW_META = ("name", "doctype", "creation", "modified", "modified_by", "owner", "docstatus")
 

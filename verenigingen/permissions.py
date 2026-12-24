@@ -2753,3 +2753,63 @@ def has_application_permission(doc, user=None, ptype=None):
         return False
     chapter = frappe.db.get_value("Membership Application Submission", doc.name, "chapter")
     return bool(chapter) and chapter in chapters
+
+
+# Sales Invoice scope ----------------------------------------------------------------------------
+# A chapter board seat reads (and runs the Overdue Member Payments report and the dues charts over)
+# the invoices of the members it may already read, nothing else. The grant is `read` and `report` on
+# the board role (CORE_GRANTS); this pair narrows it. It binds only a user whose Sales Invoice read
+# comes from the board role alone: anyone with another role that reads Sales Invoice (accounts,
+# staff, treasurer, webhook, administrators) keeps what that role gives, and so does every user
+# without the board role.
+def _sales_invoice_access_is_board_scoped(user):
+    roles = set(frappe.get_roles(user))
+    if Roles.CHAPTER_BOARD_MEMBER not in roles:
+        return False
+    other_readers = {
+        perm.role
+        for perm in frappe.get_meta("Sales Invoice").permissions
+        if cint(perm.read) and not cint(perm.permlevel) and perm.role != Roles.CHAPTER_BOARD_MEMBER
+    }
+    return not roles & other_readers
+
+
+def get_sales_invoice_permission_query(user):
+    """List scope for Sales Invoice: unchanged except for a user limited to the board grant, who lists
+    the invoices carrying a Member link to a Member the app's Member list rule shows them (identity is
+    Member.user only, #1546). An invoice with no Member link is not listed."""
+    if not user:
+        user = frappe.session.user
+    if not _sales_invoice_access_is_board_scoped(user):
+        return ""
+    member_scope = get_member_permission_query(user)
+    if not member_scope:
+        return ""
+    return (
+        "`tabSales Invoice`.`member` IN " f"(SELECT `tabMember`.`name` FROM `tabMember` WHERE {member_scope})"
+    )
+
+
+def has_sales_invoice_permission(doc, user=None, ptype=None):
+    """Document scope for Sales Invoice; agrees with get_sales_invoice_permission_query. It can only
+    refuse: a limited user reads (never writes) an invoice of a member in scope."""
+    if not user:
+        user = frappe.session.user
+    if not _sales_invoice_access_is_board_scoped(user):
+        return True
+    if not doc.get("name") or doc.is_new():
+        return True  # nothing stored yet: the doctype's own create rule decides
+    if ptype not in ("read", "select", "report"):
+        return False
+    member = doc.get("member")
+    if not member:
+        return False
+    member_scope = get_member_permission_query(user)
+    if not member_scope:
+        return True
+    return bool(
+        frappe.db.sql(
+            f"SELECT 1 FROM `tabMember` WHERE `tabMember`.`name` = %s AND ({member_scope}) LIMIT 1",
+            member,
+        )
+    )
