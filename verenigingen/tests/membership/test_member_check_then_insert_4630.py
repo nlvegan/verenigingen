@@ -68,15 +68,18 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         self.site = frappe.local.site
-        self.member = self._create_member_4630("Race")
-        self.other_member = self._create_member_4630("Bystander")
-        self.membership_type = self.create_test_membership_type().name
-        frappe.db.commit()
+        self._create_committed_rows_4630()
 
     def tearDown(self):
         frappe.db.rollback()
         self._cleanup_rows_4630()
         super().tearDown()
+
+    def _create_committed_rows_4630(self):
+        self.member = self._create_member_4630("Race")
+        self.other_member = self._create_member_4630("Bystander")
+        self.membership_type = self.create_test_membership_type().name
+        frappe.db.commit()
 
     def _create_member_4630(self, last_name):
         return self.create_test_member(first_name="Lock4630", last_name=last_name, status="Active").name
