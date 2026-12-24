@@ -21,6 +21,7 @@ committed rows rather than on transaction rollback.
 """
 
 import unittest
+from unittest.mock import patch
 
 import frappe
 
@@ -32,7 +33,10 @@ from verenigingen.email.email_group_sync import (
     sync_email_groups_manually,
     sync_member_on_change,
 )
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.payment.test_history_manager_row_lock import row_is_locked_from_another_connection
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 ACTIVE_MEMBERS_GROUP_TITLE = "Active Members"
 
@@ -370,7 +374,7 @@ class TestScheduledEmailGroupSync(EmailGroupMixin, EnhancedTestCase):
 
 
 class TestSyncNeverResubscribes(EmailGroupMixin, EnhancedTestCase):
-    """No route through the sync may subscribe someone who unsubscribed (#4731).
+    """The sync does not add someone who unsubscribed (#4731); its known limits are in the module docstring.
 
     Runs the admin button's endpoint, which works whatever `enable_email_group_sync` says;
     the scheduled job calls the same function.
@@ -487,6 +491,227 @@ class TestSyncNeverResubscribes(EmailGroupMixin, EnhancedTestCase):
         self._sync_4731()
 
         self.assertIsNone(self._state_4731(member.email))
+
+    def _campaign_4731(self, group):
+        """An Email Campaign to a group. Written directly: its controller wants a Campaign with a schedule."""
+        campaign = frappe.new_doc("Email Campaign")
+        campaign.update({"email_campaign_for": "Email Group", "recipient": group, "status": "In Progress"})
+        campaign.name = f"egs-campaign-{frappe.generate_hash(length=10)}"
+        campaign.db_insert()
+        self.track_doc("Email Campaign", campaign.name)
+        return campaign.name
+
+    def _click_unsubscribe_4731(self, email, doctype, name):
+        """What the unsubscribe link in a mail does."""
+        frappe.get_doc(
+            {"doctype": "Email Unsubscribe", "email": email, "reference_doctype": doctype, "reference_name": name}
+        ).insert()
+
+    def test_a_campaign_unsubscribe_after_the_row_was_deleted_still_counts(self):
+        member = self._member("lateclick")
+        campaign = self._campaign_4731(self.active_group)
+        self._sync_4731()
+        frappe.db.set_value("Member", member.name, "status", "Suspended")
+        self._sync_4731()
+        self.assertIsNone(self._state_4731(member.email), "fixture: the row should be gone")
+
+        self._click_unsubscribe_4731(member.email, "Email Campaign", campaign)
+        frappe.db.set_value("Member", member.name, "status", "Active")
+        self._sync_4731()
+
+        self.assertIsNone(self._state_4731(member.email), "subscribed again after the campaign unsubscribe")
+
+    def test_an_unsubscribe_from_something_else_does_not_block(self):
+        other_campaign = self._member("othercampaign")
+        other_document = self._member("otherdocument")
+        other_group = self._member("othergroup")
+        self._click_unsubscribe_4731(other_campaign.email, "Email Campaign", self._campaign_4731(self.group))
+        self._click_unsubscribe_4731(other_document.email, "Member", other_document.name)
+        add_to_email_group(other_group.email, self.group)
+        self._unsubscribe_4731(other_group.email, self.group)
+        moved = f"othergroupnew.{self.marker}@example.com"
+        self._change_email_4731(other_group, moved)
+
+        self._sync_4731()
+
+        states = {e: self._state_4731(e) for e in (other_campaign.email, other_document.email, moved)}
+        self.assertEqual(set(states.values()), {0}, states)
+
+    def test_every_earlier_address_counts(self):
+        """Oldest and most recent: looking at one Version only fails in one of them."""
+        for unsubscribed_at in ("one", "two"):
+            with self.subTest(unsubscribed_at=unsubscribed_at):
+                one, two, three = (f"{n}of{unsubscribed_at}.{self.marker}@example.com" for n in ("one", "two", "three"))
+                member = self._member(f"oneof{unsubscribed_at}")
+                self._change_email_4731(member, two)
+                self._change_email_4731(member, three)
+                former = one if unsubscribed_at == "one" else two
+                add_to_email_group(former, self.active_group)
+                self._unsubscribe_4731(former)
+
+                self._sync_4731()
+
+                self.assertIsNone(self._state_4731(three))
+
+    def test_every_member_who_shares_an_address_counts(self):
+        """Both orders of creation and change, so that looking at one member only fails in one of them."""
+        for order in (("mover", "plain"), ("plain", "mover")):
+            with self.subTest(order=order):
+                shared = f"sharedby{''.join(order)}.{self.marker}@example.com"
+                for role in order:
+                    member = self._member(f"{role}of{''.join(order)}")
+                    if role == "mover":
+                        add_to_email_group(member.email, self.active_group)
+                        self._unsubscribe_4731(member.email)
+                        self._change_email_4731(member, shared)
+                    else:
+                        frappe.db.set_value("Member", member.name, "email", shared)
+
+                self._sync_4731()
+
+                self.assertIsNone(self._state_4731(shared))
+
+    def test_someone_elses_later_unsubscribe_of_a_former_address_does_not_block(self):
+        leaver = self._member("takenover")
+        former = leaver.email
+        add_to_email_group(former, self.active_group)
+        new_email = f"leaver.{self.marker}@example.com"
+        self._change_email_4731(leaver, new_email)
+        successor = self._member("successor")
+        frappe.db.set_value("Member", successor.name, "email", former)
+        self._unsubscribe_4731(former)
+
+        self._sync_4731()
+
+        self.assertEqual(self._state_4731(new_email), 0, "blocked by the unsubscribe of the next holder")
+        self.assertEqual(self._state_4731(former), 1)
+
+    def test_an_own_unsubscribe_counts_after_someone_else_took_the_address(self):
+        leaver = self._member("ownbefore")
+        former = leaver.email
+        add_to_email_group(former, self.active_group)
+        self._unsubscribe_4731(former)
+        new_email = f"ownafter.{self.marker}@example.com"
+        self._change_email_4731(leaver, new_email)
+        successor = self._member("ownsuccessor")
+        frappe.db.set_value("Member", successor.name, "email", former)
+
+        self._sync_4731()
+
+        self.assertIsNone(self._state_4731(new_email))
+
+    def test_a_late_click_on_a_former_address_nobody_took_over_counts(self):
+        """An old mail in the old mailbox: the click comes after the move, but it is still this person."""
+        member = self._member("oldmailbox")
+        add_to_email_group(member.email, self.active_group)
+        new_email = f"newmailbox.{self.marker}@example.com"
+        self._change_email_4731(member, new_email)
+        self._unsubscribe_4731(member.email)
+
+        self._sync_4731()
+
+        self.assertIsNone(self._state_4731(new_email))
+
+    def test_keeping_someone_out_for_a_former_address_is_reported_without_the_address(self):
+        member = self._member("reported")
+        add_to_email_group(member.email, self.active_group)
+        self._unsubscribe_4731(member.email)
+        self._change_email_4731(member, f"reportednew.{self.marker}@example.com")
+
+        result = self._sync_4731()
+
+        self.assertIn({"member": member.name, "email_group": self.active_group}, result["kept_out"])
+        self.assertNotIn(self.marker, frappe.as_json(result["kept_out"]) + result["message"])
+        self.assertIn("1 not added", result["message"])
+
+
+class TestSyncErrors(EmailGroupMixin, EnhancedTestCase):
+    """A lost transaction stops the sync; another failure is reported and not counted (#4731)."""
+
+    def setUp(self):
+        super().setUp()
+        self._setup_groups()
+        self.active_group = self._ensure_group(ACTIVE_MEMBERS_GROUP_TITLE)
+
+    def _everywhere_4731(self, tag):
+        """A member who belongs in all three kinds of synced group."""
+        chapter = self.create_test_chapter(chapter_name=f"EGS {tag} {self.uid}")
+        chapter_group = self._ensure_group(f"{chapter.name} - All Members", track=True)
+        volunteers = self._ensure_group("All Volunteers")
+        member = self._member(tag)
+        frappe.get_doc(
+            {
+                "doctype": "Chapter Member",
+                "parenttype": "Chapter",
+                "parentfield": "members",
+                "parent": chapter.name,
+                "member": member.name,
+                "enabled": 1,
+                "status": "Active",
+            }
+        ).db_insert()
+        self.create_test_volunteer(member_name=member.name, status="Active")
+        return member, (self.active_group, chapter_group, volunteers)
+
+    def _assert_lock_error_4731(self, call, group, verb, code):
+        def on_this_group(text, args):
+            statement = text.lower()
+            return verb in statement and "tabemail group member" in statement and group in f"{text} {args}"
+
+        with driver_fault(code, predicate=on_this_group, rollback_sql="ROLLBACK") as fired:
+            with self.assertRaises(NON_RESUMABLE_DB_ERRORS):
+                call()
+        self.assertTrue(fired, "the fault never fired")
+
+    def test_a_lock_error_while_adding_leaves_the_sync(self):
+        _member, groups = self._everywhere_4731("lockadd")
+        for group in groups:
+            with self.subTest(group=group):
+                self._assert_lock_error_4731(sync_email_groups_manually, group, "insert", 1205)
+
+    def test_a_lock_error_while_removing_leaves_the_sync(self):
+        _member, groups = self._everywhere_4731("lockremove")
+        for group in groups:
+            with self.subTest(group=group):
+                add_to_email_group(f"leaves.{self.marker}@example.com", group)
+                self._assert_lock_error_4731(sync_email_groups_manually, group, "for update", 1205)
+
+    def test_a_deadlock_leaves_the_scheduled_job(self):
+        self._member("deadlockjob")
+        with patch.object(frappe.db, "get_single_value", return_value=1):
+            self._assert_lock_error_4731(scheduled_email_group_sync, self.active_group, "insert", 1213)
+
+    def test_a_lock_error_leaves_sync_member_on_change(self):
+        member = self._member("lockchange")
+        self._assert_lock_error_4731(lambda: sync_member_on_change(member), self.active_group, "insert", 1205)
+
+    def test_a_failed_change_is_reported_and_not_counted(self):
+        add_to_email_group(f"stays.{self.marker}@example.com", self.group)
+        row = self._rows()[0]
+        frappe.db.set_value("Email Group Member", row.name, "email_group", self.active_group)
+
+        with patch.object(frappe, "delete_doc", side_effect=frappe.ValidationError("refused")):
+            result = sync_email_groups_manually()
+
+        self.assertEqual(result["removed"], 0, result)
+        self.assertFalse(result["success"])
+        self.assertIn("refused", frappe.as_json(result["errors"]))
+
+    def test_the_row_is_locked_between_the_check_and_the_delete(self):
+        email = f"locked.{self.marker}@example.com"
+        add_to_email_group(email, self.group)
+        row = self._rows()[0].name
+        frappe.db.commit()  # the other connection must see the row; the insert capture removes it
+        seen = []
+
+        def probe(doctype, name, **kwargs):
+            seen.append(row_is_locked_from_another_connection(doctype, name))
+
+        with patch.object(frappe, "delete_doc", side_effect=probe):
+            remove_from_email_group(email, self.group)
+
+        self.assertFalse(row_is_locked_from_another_connection("Email Group Member", "no-such-row"))
+        self.assertEqual(seen, [True], "an unsubscribe could still land between the check and the delete")
 
 
 class TestEmailGroupStats(EmailGroupMixin, EnhancedTestCase):
