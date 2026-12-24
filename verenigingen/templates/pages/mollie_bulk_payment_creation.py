@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 import time
 from datetime import datetime
@@ -22,6 +23,7 @@ from verenigingen.utils.csv.repeated_columns import (
     canonical_header,
     refuse_repeated_columns,
     refuse_resembling_columns,
+    shifted_row_message,
     unknown_columns,
 )
 from verenigingen.utils.member_utils import require_login
@@ -39,6 +41,8 @@ MAX_CSV_SIZE = 1024 * 1024  # 1MB limit for CSV uploads
 MAX_CSV_ROWS = 500  # Maximum rows to process (lower for payments)
 MAX_PAYMENTS_PAYLOAD_SIZE = 100 * 1024  # 100KB for base64 payload
 READ_COLUMNS = ("customer_id", "amount", "charge_date", "description")
+# Other names for the amount column, which refuse the file (#4799)
+AMOUNT_NAMES = "bedrag|betrag|contributie|tarief|duesrate|^amt|amt$"
 
 
 def get_context(context):
@@ -143,7 +147,7 @@ def validate_csv_members(
         # The global amount or date would be used without a word (#4799)
         refuse_resembling_columns(
             reader.fieldnames,
-            {"amount": "bedrag", "charge_date": "^(date|datum)$|incassodatum"},
+            {"amount": AMOUNT_NAMES, "charge_date": "^(date|datum)$|incassodatum"},
             consequence,
         )
 
@@ -153,7 +157,8 @@ def validate_csv_members(
         has_description_column = "description" in reader.fieldnames
 
         # Convert to list and validate row count
-        all_rows = list(reader)
+        cells = [fields for fields in reader.reader if fields]
+        all_rows = [dict(zip(reader.fieldnames, fields)) for fields in cells]
         if len(all_rows) > MAX_CSV_ROWS:
             return {"status": "error", "error": f"Too many rows. Maximum: {MAX_CSV_ROWS}"}
 
@@ -219,7 +224,7 @@ def validate_csv_members(
                 for listed_id in split_mollie_customer_ids(m.mollie_customer_id):
                     members_by_customer_id.setdefault(listed_id, []).append(m)
 
-        for row in all_rows:
+        for row, fields in zip(all_rows, cells):
             customer_id = (row.get("customer_id") or "").strip()
             if not customer_id:
                 continue
@@ -240,30 +245,35 @@ def validate_csv_members(
                 "issues": [],
             }
 
-            # Parse row-specific amount; the global amount is only for a row without one (#4799)
+            # Parse row-specific amount; the global amount is only for a row without one (#4799).
+            # A refused row keeps amount None, which makes its status "error" below.
             amount_text = (row.get("amount") or "").strip() if has_amount_column else ""
-            if not amount_text:
+            shifted = shifted_row_message(reader.fieldnames, fields)
+            if shifted:
+                result["issues"].append(shifted)
+            elif not amount_text:
                 result["amount"] = parsed_global_amount
             elif re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?", amount_text) and float(amount_text) > 0:
                 result["amount"] = float(amount_text)
             else:
                 result["issues"].append(_("'{0}' is not an amount. Write it as 1250.00").format(amount_text))
 
-            # Parse row-specific date
-            if has_date_column and row.get("charge_date"):
+            # Parse row-specific date; like the amount, one that cannot be used refuses the row (#4799)
+            date_text = (row.get("charge_date") or "").strip() if has_date_column else ""
+            if date_text:
                 try:
-                    row_date = datetime.strptime(row["charge_date"].strip(), "%Y-%m-%d").date()
+                    row_date = datetime.strptime(date_text, "%Y-%m-%d").date()
                     if row_date <= getdate():
                         result["issues"].append("Charge date must be in the future")
                     elif row_date > max_date:
                         result["issues"].append("Charge date cannot be more than 1 year in the future")
                     else:
-                        result["charge_date"] = row["charge_date"].strip()
+                        result["charge_date"] = date_text
                 except ValueError:
                     result["issues"].append("Invalid charge_date format")
 
             # Use global date if no row-specific date
-            if not result["charge_date"] and parsed_global_date:
+            elif parsed_global_date:
                 result["charge_date"] = global_charge_date
 
             # Parse row-specific description
@@ -371,7 +381,8 @@ def validate_csv_members(
         }
 
     except Exception as e:
-        frappe.log_error(f"Bulk payment validation error: {str(e)}")
+        # Not in the title: an escaped column name can make that too long to save
+        frappe.log_error(title="Bulk payment validation error", message=f"{e}\n{frappe.get_traceback()}")
         return {"error": str(e), "status": "error"}
 
 
@@ -423,7 +434,12 @@ def create_bulk_payments(payments_json: str) -> Dict:
 
             customer_id = payment_data.get("customer_id")
             member_name = payment_data.get("member_name", "Unknown")
-            amount = float(payment_data.get("amount", 0))
+            try:
+                amount = float(payment_data.get("amount", 0))
+            except (TypeError, ValueError):
+                amount = 0.0
+            if not math.isfinite(amount):
+                amount = 0.0
             charge_date = payment_data.get("charge_date")
             description = payment_data.get("description", "Membership payment")
             mandate_id = payment_data.get("mandate_id")
@@ -439,6 +455,13 @@ def create_bulk_payments(payments_json: str) -> Dict:
                 "payment_id": None,  # Will contain subscription_id
                 "error": None,
             }
+
+            # The page offers no checkbox for a refused row; do not rely on that (#4799)
+            if payment_data.get("status") == "error":
+                result["status"] = "error"
+                result["error"] = "This row was refused when the file was checked"
+                results.append(result)
+                continue
 
             # Validate required data
             if not mandate_id:

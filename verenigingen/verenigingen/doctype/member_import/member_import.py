@@ -5,6 +5,7 @@ import json
 from typing import Dict, List, Tuple
 
 import frappe
+from frappe import _
 
 from verenigingen.utils.csv.base_csv_import import (
     BaseCSVImport,
@@ -359,14 +360,17 @@ def process_import_background(import_doc_name: str, test_mode=False):
 
     try:
         csv_data = doc._read_csv_file()
+        if test_mode:
+            csv_data = csv_data[:25]
         mapped_data, messages = doc._validate_and_map_data(csv_data)
+        total, refused = len(csv_data), len(csv_data) - len(mapped_data)
+        if refused:
+            messages.insert(0, _("{0} of the {1} rows were refused.").format(refused, total))
 
         if not mapped_data:
-            mark_import_failed(doc, " ".join(["No valid rows to import.", *messages[:1]]))
+            doc.db_set({"total_rows": total, "rows_processed": total, "members_skipped": refused})
+            mark_import_failed(doc, " ".join(["No valid rows to import.", *messages[:2]]))
             return
-
-        if test_mode:
-            mapped_data = mapped_data[:25]
 
         # Extract Type field for status mapping
         for row in mapped_data:
@@ -385,8 +389,9 @@ def process_import_background(import_doc_name: str, test_mode=False):
         # so the flag's hook-suppression effect would never have fired.
         # Resetting it in the outer `finally` was likewise redundant.
         def finalize(created, updated, skipped, error_log, *members):
-            # Without the messages, a row that was refused above would be missing without a word (#4798)
-            doc._finalize_import_results(created, updated, skipped, messages + error_log, *members)
+            # The processor saw only the accepted rows; a refused one may not be missing without a word (#4798)
+            doc._finalize_import_results(created, updated, skipped + refused, messages + error_log, *members)
+            doc.db_set({"total_rows": total, "rows_processed": total}, commit=True)
 
         with bulk_member_operations(import_doc_name):
             processor.process_import(

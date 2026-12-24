@@ -529,6 +529,13 @@ class TestValidateCsvMembers(_BulkPageTest):
             ("Ammount", "amount"),
             ("Amout", "amount"),
             ("Bedrag", "amount"),
+            ("Total amount 2025", "amount"),
+            ("Amt", "amount"),
+            ("Contributie", "amount"),
+            ("Tarief", "amount"),
+            ("Betrag", "amount"),
+            ("dues_rate", "amount"),
+            ("Amount <b> & co", "amount"),  # not escaped: the page does that
             ("Contributiebedrag", "amount"),
             ("Charge date", "charge_date"),
             ("chargedate", "charge_date"),
@@ -561,8 +568,8 @@ class TestValidateCsvMembers(_BulkPageTest):
         self.assertEqual(res["status"], "success", msg=res)
         self.assertEqual(res["results"][0]["amount"], 250.0)
         self.assertEqual(res["unknown_columns"], ["Account", "Birth_date", "Discount", "amount paid"])
-        for header in ("customer_id,Account,Birth_date,Discount", "customer_id"):
-            res = self._validate_4799(f"{header}\n{cid},a,b,c\n")
+        for header, row in (("customer_id,Account,Birth_date,Discount", f"{cid},a,b,c"), ("customer_id", cid)):
+            res = self._validate_4799(f"{header}\n{row}\n")
             self.assertEqual(res["results"][0]["amount"], 25.0, msg=res)
             self.assertEqual(res["unknown_columns"], header.split(",")[1:])
 
@@ -578,6 +585,59 @@ class TestValidateCsvMembers(_BulkPageTest):
         for text in ("", " "):
             row = self._validate_4799(f"customer_id,amount\n{cid},{text}\n")["results"][0]
             self.assertEqual((row["status"], row["amount"]), ("valid", 25.0))
+
+    def test_a_row_that_a_comma_has_shifted_is_refused_4799(self):
+        """An unquoted '42,50' was a valid row of 42.00, and '1,250.00' one of 1.00."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        date = _future_date(60)
+        for header, rest in (
+            ("customer_id,amount", "42,50"),
+            ("customer_id,amount", "1,250.00"),
+            ("customer_id,description,amount", "Dues, 2025,42.50"),
+            ("customer_id,description,amount,charge_date", "Dues, 2025,42.50"),
+            ("customer_id,description,amount,charge_date", "Dues, 2025,1250.00"),
+            ("customer_id,amount,description", "42,50"),
+            ("customer_id,amount,description", "42,5"),
+            ("customer_id,amount,description", "1,250"),
+            ("customer_id,amount,charge_date,description", f"42,50,{date}"),
+            ("customer_id,amount,", "42,50"),
+            ("customer_id,amount,,", "42.00,,x"),
+        ):
+            with self.subTest(header=header, rest=rest):
+                res = self._validate_4799(f"{header}\n{cid},{rest}\n")
+                row = res["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("error", None), msg=row)
+                self.assertIn("the row", " ".join(row["issues"]).lower())
+
+    def test_a_row_that_no_comma_has_shifted_stays_valid_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        date = _future_date(60)
+        for header, rest, amount in (
+            ("customer_id,amount", "42.50,,", 42.5),
+            ("customer_id,amount,,", "42,,", 42.0),
+            ("customer_id,amount,description", "42", 42.0),
+            ("customer_id,amount,description", "42,1e kwartaal 2027", 42.0),
+            ("customer_id,amount,description", "42,2027", 42.0),
+            ("customer_id,amount,description", '42.00,"50"', 42.0),
+            ("customer_id,amount,charge_date", f"42,{date}", 42.0),
+            ("customer_id,description,amount", '"Dues, 2025",42.50', 42.5),
+        ):
+            with self.subTest(header=header, rest=rest):
+                row = self._validate_4799(f"{header}\n{cid},{rest}\n")["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("valid", amount), msg=row)
+
+    def test_a_charge_date_that_cannot_be_used_does_not_become_the_global_date_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for text in ("31-12-2099", "x", _future_date(-1), _future_date(500)):
+            with self.subTest(text):
+                row = self._validate_4799(f"customer_id,charge_date\n{cid},{text}\n")["results"][0]
+                self.assertEqual((row["status"], row["charge_date"]), ("error", None), msg=row)
+        for text in ("", " "):
+            row = self._validate_4799(f"customer_id,charge_date\n{cid},{text}\n")["results"][0]
+            self.assertEqual((row["status"], row["charge_date"]), ("valid", _future_date(30)))
 
     # -- input guards ---------------------------------------------------------
     def test_invalid_interval_rejected(self):
@@ -674,6 +734,29 @@ class TestCreateBulkPayments(_BulkPageTest):
         }
         base.update(over)
         return base
+
+    def test_a_refused_row_is_not_paid_and_does_not_stop_the_others_4799(self):
+        """amount None raised in the middle of the batch, after earlier payments were created."""
+        rows = [
+            self._payment(),
+            self._payment(status="error"),
+            self._payment(amount=None),
+            self._payment(amount="42,50"),
+            self._payment(amount=float("nan")),
+            self._payment(amount=float("inf")),
+            self._payment(customer_id="cst_CREATE02", status="valid"),
+        ]
+        sdk = FakeSDKClient()
+        with _patch_sdk(sdk):
+            res = page.create_bulk_payments(json.dumps(rows))
+        self.assertEqual(res["status"], "completed", msg=res)
+        self.assertEqual(
+            [r["status"] for r in res["results"]], ["success", *["error"] * 5, "success"], msg=res
+        )
+        self.assertEqual(
+            [cid for cid, _data in sdk.recorder.subscriptions_created], ["cst_CREATE01", "cst_CREATE02"]
+        )
+        json.dumps(res, allow_nan=False)
 
     def test_creates_subscription_with_correct_payload(self):
         sdk = FakeSDKClient()

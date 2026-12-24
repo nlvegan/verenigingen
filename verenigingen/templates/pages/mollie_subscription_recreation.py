@@ -21,6 +21,7 @@ from verenigingen.utils.csv.repeated_columns import (
     canonical_header,
     refuse_repeated_columns,
     refuse_resembling_columns,
+    shifted_row_message,
     unknown_columns,
 )
 from verenigingen.utils.csv_safety import neutralise_csv_cell
@@ -300,16 +301,20 @@ def parse_and_validate_csv(
         has_date_column = "next_payment_date" in reader.fieldnames
 
         # Convert to list and validate row count
-        all_rows = list(reader)
-        if len(all_rows) > MAX_CSV_ROWS:
+        cells = [fields for fields in reader.reader if fields]
+        if len(cells) > MAX_CSV_ROWS:
             return {"status": "error", "error": f"Too many rows. Maximum: {MAX_CSV_ROWS}"}
 
-        for row in all_rows:
+        for fields in cells:
+            row = dict(zip(reader.fieldnames, fields))
             if row.get("customer_id") and row.get("subscription_id"):
                 row_data = {
                     "customer_id": row["customer_id"].strip(),
                     "subscription_id": row["subscription_id"].strip(),
                 }
+                shifted = shifted_row_message(reader.fieldnames, fields)
+                if shifted:
+                    row_data["refused"] = shifted
 
                 # Parse optional amount column if present
                 if has_amount_column and row.get("amount"):
@@ -335,7 +340,11 @@ def parse_and_validate_csv(
                             datetime.strptime(date_str, "%Y-%m-%d").date()
                             row_data["custom_next_payment_date"] = date_str
                         except ValueError:
-                            pass  # Ignore invalid dates, will use global or current
+                            # Not the global or current date without a word (#4799)
+                            row_data.setdefault(
+                                "refused",
+                                _("'{0}' is not a next_payment_date. Write it as YYYY-MM-DD").format(date_str),
+                            )
 
                 rows.append(row_data)
 
@@ -361,7 +370,10 @@ def parse_and_validate_csv(
         validation_results = []
 
         for row in rows:
-            result = service.debug_subscription(row["subscription_id"], row["customer_id"])
+            if row.get("refused"):
+                result = {"error": row["refused"]}
+            else:
+                result = service.debug_subscription(row["subscription_id"], row["customer_id"])
 
             if "error" in result and result["error"]:
                 validation_results.append(
@@ -515,6 +527,20 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
         for sub_data in subscriptions:
             customer_id = sub_data["customer_id"]
             old_subscription_id = sub_data["subscription_id"]
+
+            # The page offers no checkbox for a refused row; do not rely on that, because the old
+            # subscription is cancelled first (#4799)
+            if sub_data.get("status") == "error":
+                results.append(
+                    {
+                        "customer_id": customer_id,
+                        "old_subscription_id": old_subscription_id,
+                        "status": "error",
+                        "error": "This row was refused when the file was checked",
+                    }
+                )
+                continue
+
             amount = sub_data["planned_amount"]
             start_date = sub_data["planned_next_invoice_date"]
             interval = sub_data.get("current_interval")

@@ -308,6 +308,58 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
                 self.assertIn("'next_payment_date'", result["error"])
                 service.debug_subscription.assert_not_called()
 
+    def test_a_row_that_a_comma_has_shifted_is_refused_4799(self):
+        """'42,50' gave the description '50' and the global date, with status valid."""
+        ids = "customer_id,subscription_id"
+        for header, rest in (
+            (f"{ids},amount,description", "42,50"),
+            (f"{ids},amount,description,next_payment_date", "42,50,New,2099-01-02"),
+            (f"{ids},description", "Dues, 2025"),
+            (f"{ids},description,", "Dues, 2025"),
+        ):
+            with self.subTest(header=header, rest=rest):
+                result, service = self._validate_4799(
+                    f"{header}\ncst_a,sub_a,{rest}\ncst_b,sub_b\n", planned_next_invoice_date="2099-05-05"
+                )
+                rows = result["results"]
+                self.assertEqual([r["customer_id"] for r in rows], ["cst_a", "cst_b"])
+                self.assertEqual([r["status"] for r in rows], ["error", "valid"], msg=rows)
+                self.assertIn("the row", rows[0]["error"].lower())
+                self.assertIsNone(rows[0]["planned_amount"])
+                service.debug_subscription.assert_called_once_with("sub_b", "cst_b")
+
+    def test_a_date_that_cannot_be_read_refuses_the_row_4799(self):
+        for given in ("", "2099-05-05"):
+            with self.subTest(given):
+                result, service = self._validate_4799(
+                    "customer_id,subscription_id,next_payment_date\ncst_a,sub_a,02-01-2099\n",
+                    planned_next_invoice_date=given,
+                )
+                row = result["results"][0]
+                self.assertEqual(row["status"], "error", msg=row)
+                self.assertIn("'02-01-2099'", row["error"])
+                service.debug_subscription.assert_not_called()
+
+    def test_a_refused_row_is_not_recreated_4799(self):
+        """Its old subscription would be cancelled first, before the create fails."""
+        result, _service = self._validate_4799(
+            "customer_id,subscription_id,next_payment_date\ncst_a,sub_a,x\n"
+        )
+        row = {**result["results"][0], "current_interval": "1 month", "current_mandate_id": "mdt_a"}
+        payload = base64.b64encode(json.dumps([{**row, "mandate_valid": True}]).encode()).decode()
+        with patch(_SERVICE) as MockSvc:
+            answer = msr.recreate_subscriptions(payload)
+            MockSvc.return_value.admin_cancel_subscription.assert_not_called()
+        self.assertEqual([r["status"] for r in answer["results"]], ["error"], msg=answer)
+
+    def test_the_export_of_this_page_is_read_back_without_a_refusal_4799(self):
+        header = "customer_id,subscription_id,amount,interval,description,next_payment_date,mandate_id"
+        for amount in ("42.00", "42"):
+            result, _service = self._validate_4799(
+                f"{header}\ncst_a,sub_a,{amount},1 month,Dues,2099-01-02,mdt_a\n"
+            )
+            self.assertEqual(result["results"][0]["status"], "valid", msg=result)
+
     def test_unknown_columns_are_named_but_not_those_of_the_export_4799(self):
         export = "customer_id,subscription_id,amount,interval,description,next_payment_date,mandate_id"
         result, _service = self._validate_4799(f"{export},Omschrijving\ncst_a,sub_a,1,2,3,,4,5\n")

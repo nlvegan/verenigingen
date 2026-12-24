@@ -5,6 +5,7 @@
   with another amount.
 - Two names fill one field (#4798): see differing_columns_message.
 - A name only resembles one that is read (#4799): see refuse_resembling_columns.
+- A comma in a value shifts the cells of one row (#4720, #4799): see misplaced_cell_reason.
 """
 
 import re
@@ -42,6 +43,7 @@ def refuse_resembling_columns(header: Sequence[str], resembling: Mapping[str, st
     Without this the column is ignored and every row gets a default, such as the global amount.
     `resembling` gives for each column a pattern of other names for it, matched on the letters and
     digits only. A name that contains the column's own name or is a likely typo of it also counts.
+    The name is not escaped in the message: the pages that use this do that when they show it.
     """
     for column, other_names in resembling.items():
         if column in header:
@@ -55,16 +57,52 @@ def refuse_resembling_columns(header: Sequence[str], resembling: Mapping[str, st
                     _(
                         "The column '{0}' is not read, but it looks like the '{1}' column. {2} Give it "
                         "the name {1} if it is that column, or remove it, and upload the file again."
-                    ).format(escape_html(name.strip()), column, consequence)
+                    ).format(name.strip(), column, consequence)
                 )
 
 
-def differing_columns_message(columns: Iterable[str]) -> str:
+def differing_columns_message(columns: Iterable[str], consequence: str) -> str:
     """For one row in which two columns that fill the same field hold different values (#4798)."""
     return _(
         "The columns {0} are read as the same field but hold different values, so it is not certain "
-        "which one is right. Empty or remove the wrong one."
-    ).format(", ".join(f"'{escape_html(column.strip())}'" for column in columns))
+        "which one is right. {1} Empty or remove the wrong one."
+    ).format(", ".join(f"'{escape_html(column.strip())}'" for column in columns), consequence)
+
+
+def misplaced_cell_reason(header: Sequence[str], fields: Sequence[str]) -> Optional[str]:
+    """Why the cells of a row are not all under their own column, or None. Empty extra cells are fine."""
+    if any(value.strip() for value in fields[len(header) :]):
+        return _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
+    if any(value.strip() for name, value in zip(header, fields) if not name.strip()):
+        return _("the row has a value in a column without a name")
+    return None
+
+
+def amount_split_reason(amount: str, next_cell: str, decimals: str) -> Optional[str]:
+    """Why a whole amount and the cell after it may be one amount, such as '42,50'; or None.
+
+    `decimals` is the pattern that the start of the next cell then matches.
+    """
+    if re.fullmatch(r"[+-]?\d+", amount) and re.match(decimals, next_cell):
+        return _("the amount may be split by a comma: '{0},{1}'").format(amount, next_cell)
+    return None
+
+
+def shifted_row_message(header: Sequence[str], fields: Sequence[str]) -> Optional[str]:
+    """Why a row of an uploaded payment file is refused because a comma shifted its cells, or None.
+
+    The cell after a whole amount is the rest of it when it is a number of 1 to 3 digits ('42,50',
+    '1,250') or has decimals (an earlier cell was split). A year or a text there is a description.
+    """
+    reason = misplaced_cell_reason(header, fields)
+    if not reason and "amount" in header:
+        cells = [value.strip() for value in fields[header.index("amount") :]] + ["", ""]
+        reason = amount_split_reason(cells[0], cells[1], r"(\d{1,3}|\d+[.,]\d{1,2})$")
+    if not reason:
+        return None
+    return _("The row was refused: {0}. Write an amount as 1250.00 and put a text with a comma in quotes").format(
+        reason
+    )
 
 
 def refuse_repeated_columns(

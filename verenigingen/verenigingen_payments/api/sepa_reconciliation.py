@@ -76,7 +76,13 @@ from verenigingen.api.sepa_duplicate_prevention import (
     release_processing_lock,
     validate_batch_mandates,
 )
-from verenigingen.utils.csv.repeated_columns import canonical_header, column_look, refuse_repeated_columns
+from verenigingen.utils.csv.repeated_columns import (
+    amount_split_reason,
+    canonical_header,
+    column_look,
+    misplaced_cell_reason,
+    refuse_repeated_columns,
+)
 from verenigingen.utils.error_handling import handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -1083,11 +1089,10 @@ def _split_amount_reason(header, fields):
     """
     import re
 
+    misplaced = misplaced_cell_reason(header, fields)
+    if misplaced:
+        return misplaced
     length_differs = _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
-    if any(value.strip() for value in fields[len(header) :]):
-        return length_differs
-    if any(value.strip() for name, value in zip(header, fields) if not name.strip()):
-        return _("the row has a value in a column without a name")
 
     position = header.index("Amount")
     amount = "".join(fields[position : position + 1]).strip()
@@ -1103,9 +1108,7 @@ def _split_amount_reason(header, fields):
             return length_differs
 
     decimals = r"\W*(\d{1,3}(\D|$)|\d{4,6}$|\d+[.,]\d)"
-    if re.fullmatch(r"[+-]?\d+", amount) and re.match(decimals, "".join(later[:1])):
-        return _("the amount may be split by a comma: '{0},{1}'").format(amount, later[0])
-    return None
+    return amount_split_reason(amount, "".join(later[:1]), decimals)
 
 
 def _return_column_names(header):

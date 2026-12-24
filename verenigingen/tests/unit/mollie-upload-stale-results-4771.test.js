@@ -169,6 +169,13 @@ describe.each(PAGE_CASES)('$page: rows of an earlier file (#4771)', (c) => {
 		expect(el('validation_summary').textContent).not.toContain('not used');
 	});
 
+	test('an error that names a column is escaped once (#4799)', async () => {
+		selectAndRead('a.csv');
+		el('validate_btn').click();
+		await page.calls[0].answer({ status: 'error', error: "The column 'Amount <b> & co' is not read" });
+		expect(page.msgprints).toEqual(["The column 'Amount &lt;b> &amp; co' is not read"]);
+	});
+
 	test('selecting another file clears them, before that file is read', async () => {
 		await showFileA();
 		el(c.createBtn).disabled = false;
