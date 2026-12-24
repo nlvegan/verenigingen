@@ -318,9 +318,9 @@ class TestScheduledEmailGroupSync(EmailGroupMixin, EnhancedTestCase):
         # every scheduler tick on this database rebuild the whole membership's email
         # groups. Restore whatever the site had.
         original_flag = frappe.db.get_single_value("Verenigingen Settings", "enable_email_group_sync")
-        self.addCleanup(self._restore_sync_flag_4731, original_flag or 0)
+        self.addCleanup(self._cleanup_sync_flag_4731, original_flag or 0)
 
-    def _restore_sync_flag_4731(self, value):
+    def _cleanup_sync_flag_4731(self, value):
         frappe.db.set_single_value("Verenigingen Settings", "enable_email_group_sync", value)
         # Committed: this runs after tearDown, so the class rollback would undo it and leave the
         # value the sync itself committed.
@@ -697,11 +697,14 @@ class TestSyncErrors(EmailGroupMixin, EnhancedTestCase):
         self.assertFalse(result["success"])
         self.assertIn("refused", frappe.as_json(result["errors"]))
 
+    def _create_committed_row_4731(self, email):
+        add_to_email_group(email, self.group)
+        frappe.db.commit()  # the other connection must see the row; the insert capture removes it
+        return self._rows()[0].name
+
     def test_the_row_is_locked_between_the_check_and_the_delete(self):
         email = f"locked.{self.marker}@example.com"
-        add_to_email_group(email, self.group)
-        row = self._rows()[0].name
-        frappe.db.commit()  # the other connection must see the row; the insert capture removes it
+        row = self._create_committed_row_4731(email)
         seen = []
 
         def probe(doctype, name, **kwargs):
