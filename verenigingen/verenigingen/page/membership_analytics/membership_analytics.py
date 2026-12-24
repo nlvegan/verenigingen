@@ -282,7 +282,8 @@ def get_current_year_revenue(year):
             # Keyword filter and income account both come from settings; a figure built
             # without them would be silently wrong, so report the documented error shape (#4165).
             return _get_error_response(payments_settings_unavailable_message())
-        direct_payments = _get_direct_dues_payments(year_start, year_end, payments_settings)
+        direct_by_payer = _get_direct_dues_payments(year_start, year_end, payments_settings)
+        direct_payments = sum(direct_by_payer.values())
 
         # 3. Get outstanding (unpaid) membership invoices
         outstanding_invoices_query = f"""
@@ -321,6 +322,8 @@ def get_current_year_revenue(year):
             )
             ungenerated_dues_query = f"""
             SELECT
+                    MIN(NULLIF(m.customer, '')) as customer,
+                    MIN(m.name) as member,
                     SUM(
                         CASE
                             -- Calculate days in year not covered by invoices
@@ -347,24 +350,28 @@ def get_current_year_revenue(year):
                 AND mds.is_template = 0
                 AND m.status = 'Active'
                 AND (m.member_end_date IS NULL OR m.member_end_date > %s)
+            GROUP BY COALESCE(NULLIF(m.customer, ''), m.name)
         """
-            ungenerated_dues = (
-                frappe.db.sql(
-                    ungenerated_dues_query,
-                    (
-                        year_start,
-                        year_start,
-                        year_end,  # for GREATEST/COALESCE checks (coverage_end default, member_since default, year_end comparison)
-                        year_end,
-                        year_start,
-                        year_start,
-                        days_in_year,
-                        year,  # for filtering invoices by year
-                        year_end,  # for member_end_date check
-                    ),
-                    as_dict=True,
-                )[0].total
-                or 0
+            expected_by_payer = frappe.db.sql(
+                ungenerated_dues_query,
+                (
+                    year_start,
+                    year_start,
+                    year_end,  # for GREATEST/COALESCE checks (coverage_end default, member_since default, year_end comparison)
+                    year_end,
+                    year_start,
+                    year_start,
+                    days_in_year,
+                    year,  # for filtering invoices by year
+                    year_end,  # for member_end_date check
+                ),
+                as_dict=True,
+            )
+            # Dues already received without an invoice are no longer expected (#4857). Per
+            # payer, so that one member's payment never lowers what another still owes.
+            ungenerated_dues = sum(
+                max(flt(row.total) - direct_by_payer.get(_dues_payer(row.customer, row.member), 0), 0)
+                for row in expected_by_payer
             )
 
         # Actual revenue = all invoiced amounts (whether paid or not) + direct payments
@@ -394,7 +401,9 @@ def get_current_year_revenue(year):
 
 
 def _get_direct_dues_payments(year_start, year_end, payments_settings):
-    """Dues received in the period that no invoice accounts for, in company currency (#4857).
+    """Dues received in the period that no invoice accounts for, per payer (#4857).
+
+    Returns {payer: amount in company currency}; see _dues_payer for the key.
 
     Two parts of a received Payment Entry, which never overlap:
     1. What is still unallocated on the member's customer, when the remarks contain a dues
@@ -403,7 +412,7 @@ def _get_direct_dues_payments(year_start, year_end, payments_settings):
        leaves that out of unallocated_amount.
     """
     period = {"year_start": year_start, "year_end": year_end}
-    total = 0.0
+    rows = []
 
     # Skip blanks: an empty keyword would match every payment.
     keywords = [
@@ -415,10 +424,9 @@ def _get_direct_dues_payments(year_start, year_end, payments_settings):
         keyword_params = {f"kw{i}": f"%{escape_sql_like_wildcards(kw)}%" for i, kw in enumerate(keywords)}
         keyword_conditions = " OR ".join(f"LOWER(pe.remarks) LIKE %({key})s" for key in keyword_params)
         # EXISTS, not JOIN: a customer can belong to more than one member.
-        total += flt(
-            frappe.db.sql(
-                f"""
-                SELECT SUM(pe.unallocated_amount * pe.source_exchange_rate)
+        rows += frappe.db.sql(
+            f"""
+                SELECT pe.party_type, pe.party, SUM(pe.unallocated_amount * pe.source_exchange_rate) AS amount
                 FROM `tabPayment Entry` pe
                 WHERE pe.docstatus = 1
                     AND pe.payment_type = 'Receive'
@@ -429,35 +437,43 @@ def _get_direct_dues_payments(year_start, year_end, payments_settings):
                             AND EXISTS (SELECT 1 FROM `tabMember` m WHERE m.customer = pe.party))
                         OR pe.party_type = 'Member'
                     )
-                """,
-                {**period, **keyword_params},
-            )[0][0]
+                GROUP BY pe.party_type, pe.party
+            """,
+            {**period, **keyword_params},
+            as_dict=True,
         )
 
     if payments_settings.dues_income_account:
         # GREATEST: a write-off against an invoice debits the account; that is no payment.
-        total += flt(
-            frappe.db.sql(
-                """
-                SELECT SUM(booked.amount)
-                FROM (
-                    SELECT GREATEST(SUM(gl.credit - gl.debit), 0) AS amount
-                    FROM `tabGL Entry` gl
-                    JOIN `tabPayment Entry` pe ON pe.name = gl.voucher_no
-                    WHERE gl.voucher_type = 'Payment Entry'
-                        AND gl.account = %(dues_income_account)s
-                        AND gl.is_cancelled = 0
-                        AND pe.docstatus = 1
-                        AND pe.payment_type = 'Receive'
-                        AND pe.posting_date BETWEEN %(year_start)s AND %(year_end)s
-                    GROUP BY pe.name
-                ) booked
-                """,
-                {**period, "dues_income_account": payments_settings.dues_income_account},
-            )[0][0]
+        rows += frappe.db.sql(
+            """
+                SELECT pe.party_type, pe.party, GREATEST(SUM(gl.credit - gl.debit), 0) AS amount
+                FROM `tabGL Entry` gl
+                JOIN `tabPayment Entry` pe ON pe.name = gl.voucher_no
+                WHERE gl.voucher_type = 'Payment Entry'
+                    AND gl.account = %(dues_income_account)s
+                    AND gl.is_cancelled = 0
+                    AND pe.docstatus = 1
+                    AND pe.payment_type = 'Receive'
+                    AND pe.posting_date BETWEEN %(year_start)s AND %(year_end)s
+                GROUP BY pe.name, pe.party_type, pe.party
+            """,
+            {**period, "dues_income_account": payments_settings.dues_income_account},
+            as_dict=True,
         )
 
-    return total
+    by_payer = {}
+    for row in rows:
+        payer = (row.party_type, row.party)
+        if row.party_type == "Member":
+            payer = _dues_payer(frappe.db.get_value("Member", row.party, "customer"), row.party)
+        by_payer[payer] = by_payer.get(payer, 0) + flt(row.amount)
+    return by_payer
+
+
+def _dues_payer(customer, member):
+    """Who pays a member's dues: the customer, which members can share, or else the member."""
+    return ("Customer", customer) if customer else ("Member", member)
 
 
 def _get_error_response(error_message):

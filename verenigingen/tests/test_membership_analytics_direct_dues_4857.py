@@ -157,6 +157,12 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         self._pay_4857(10)
         self.assertEqual(self._direct_4857(year=last_year), before_last_year)
 
+    def test_dues_of_a_member_who_left_still_count(self):
+        frappe.db.set_value("Member", self.member.name, "status", "Quit")
+        before = self._direct_4857()
+        self._pay_4857(10)
+        self.assertEqual(self._direct_4857() - before, 10)
+
     # --- payments and invoices --------------------------------------------------------
     def test_payment_of_an_invoice_counts_only_through_the_invoice(self):
         before = self._revenue_4857(income_account=self.income)
@@ -226,6 +232,88 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         before = self._direct_4857(income_account=self.income)
         self._pay_4857(24, references=self._reference_4857(invoice, 25), booked_as_income=-1)
         self.assertEqual(self._direct_4857(income_account=self.income), before)
+
+    def test_write_off_does_not_lower_another_payment(self):
+        invoice = self._invoice_4857(25)
+        before = self._direct_4857(income_account=self.income)
+        self._pay_4857(24, references=self._reference_4857(invoice, 25), booked_as_income=-1)
+        self._pay_4857(10, booked_as_income=10)
+        self.assertEqual(self._direct_4857(income_account=self.income) - before, 10)
+
+    def test_only_receipts_of_the_year_count_on_the_income_account(self):
+        last_year = getdate().year - 1
+        before = self._direct_4857(income_account=self.income)
+        before_last_year = self._direct_4857(income_account=self.income, year=last_year)
+        paid_out = self._pay_4857(
+            10, payment_type="Pay", paid_from=self.bank, paid_to=self.receivable, booked_as_income=3
+        )
+        credited = frappe.db.get_value(
+            "GL Entry", {"voucher_no": paid_out.name, "account": self.income}, "credit"
+        )
+        self.assertEqual(credited, 3, "control: the payment out credits the income account")
+        self.assertEqual(self._direct_4857(income_account=self.income), before)
+
+        self._pay_4857(10, remarks="Bank transfer", booked_as_income=10)
+        self.assertEqual(self._direct_4857(income_account=self.income) - before, 10)
+        self.assertEqual(self._direct_4857(income_account=self.income, year=last_year), before_last_year)
+
+    # --- the estimate for uncovered periods ---------------------------------------------
+    def _owes_4857(self, member, rate):
+        """Give the member an active Annual schedule without any invoice; return the open estimate."""
+        before = self._revenue_4857()["estimated_remaining"]
+        self.create_test_membership(member_name=member.name)
+        schedule = frappe.get_all(
+            "Membership Dues Schedule", filters={"member": member.name, "status": "Active"}, pluck="name"
+        )[0]
+        frappe.db.set_value("Membership Dues Schedule", schedule, "billing_frequency", "Annual")
+        frappe.db.set_value(
+            "Member", member.name, {"dues_rate": rate, "member_since": f"{getdate().year}-01-01"}
+        )
+        estimate = self._revenue_4857()["estimated_remaining"] - before
+        self.assertAlmostEqual(estimate, rate, delta=rate / 300, msg="control: a whole year is open")
+        return estimate
+
+    def test_direct_payment_lowers_the_estimate_of_that_member_only(self):
+        other = self._member_4857()
+        own, others = self._owes_4857(self.member, 120), self._owes_4857(other, 240)
+        start = self._revenue_4857()
+
+        self._pay_4857(50)
+        after = self._revenue_4857()
+        self.assertAlmostEqual(start["estimated_remaining"] - after["estimated_remaining"], 50, places=2)
+        self.assertAlmostEqual(after["total_estimated"], start["total_estimated"], places=2)
+
+        # More than this member still owes: the estimate of the other member stays.
+        self._pay_4857(150)
+        after = self._revenue_4857()
+        self.assertAlmostEqual(start["estimated_remaining"] - after["estimated_remaining"], own, places=2)
+        self.assertGreaterEqual(after["estimated_remaining"] + 0.01, others)
+        self.assertEqual(after["breakdown"]["ungenerated_dues"], after["estimated_remaining"])
+
+    def test_payment_on_the_member_as_party_lowers_the_estimate(self):
+        self._owes_4857(self.member, 120)
+        start = self._revenue_4857()
+        self._pay_4857(50, party_type="Member", party=self.member.name)
+        after = self._revenue_4857()
+        self.assertAlmostEqual(start["estimated_remaining"] - after["estimated_remaining"], 50, places=2)
+
+    def test_payment_of_a_shared_customer_lowers_the_estimate_once(self):
+        other = self._member_4857()
+        self._owes_4857(self.member, 120)
+        self._owes_4857(other, 120)
+        frappe.db.set_value("Member", other.name, "customer", self.member.customer)
+        start = self._revenue_4857()
+        self._pay_4857(150)
+        after = self._revenue_4857()
+        self.assertAlmostEqual(start["estimated_remaining"] - after["estimated_remaining"], 150, places=2)
+
+    def test_payment_of_a_customer_without_member_lowers_no_estimate(self):
+        self._owes_4857(self.member, 120)
+        start = self._revenue_4857(income_account=self.income)
+        self._pay_4857(50, party=self.factory.create_test_customer().name, booked_as_income=50)
+        after = self._revenue_4857(income_account=self.income)
+        self.assertEqual(after["actual_revenue"] - start["actual_revenue"], 50, "control: it counts")
+        self.assertAlmostEqual(after["estimated_remaining"], start["estimated_remaining"], places=2)
 
     # --- keywords ---------------------------------------------------------------------
     def test_keywords_are_literal_text(self):
