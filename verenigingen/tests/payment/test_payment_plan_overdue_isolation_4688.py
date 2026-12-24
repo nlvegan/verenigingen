@@ -136,8 +136,8 @@ class TestPaymentPlanOverdueIsolation(VereningingenTestCase):
         self._assert_result(result, updated=2, failed=[self.first])
 
     def test_plan_failing_halfway_is_undone_and_not_notified(self):
-        """The mail cooldown lives in Redis and survives a rollback, so a notification sent for an
-        installment that is then rolled back would silence the member's real one for days."""
+        """No mail for a mark that is rolled back with its plan. When the whole run is rolled back while
+        notifying, the mails already queued also lose their Redis cooldown; that relies on #4644."""
         real_save = PaymentPlan.save
         saves_of_first = []
 

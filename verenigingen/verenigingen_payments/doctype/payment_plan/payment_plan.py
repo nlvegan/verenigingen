@@ -722,8 +722,9 @@ def process_overdue_installments():
                 title=f"Overdue installments not processed: {plan_name}", message=frappe.get_traceback()
             )
 
-    # Only after every plan is done: a sent notification starts a mail cooldown in Redis, which no
-    # rollback undoes, so mail for a mark that is then rolled back would silence the real one.
+    # Only after every plan is done, so no mail is queued for a mark that its own plan rolls back.
+    # A timeout or 1213/1205 in this loop rolls back the whole run, mails already queued included.
+    # Their mail cooldown lives in Redis; that it goes too, so the next run mails again, relies on #4644.
     for plan, installment_number in marked:
         plan.send_overdue_notification(installment_number)
 
