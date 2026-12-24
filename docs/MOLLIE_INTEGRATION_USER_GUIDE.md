@@ -226,7 +226,7 @@ The system automatically configures webhook URLs when you save Mollie Settings:
 **Switching to Production**
 
 1. Return to **Mollie Settings**
-2. Enter your **Live Secret Key** (the Test Secret Key can remain for future testing)
+2. Choose **Credentials > Set API Keys** and enter your **Live Secret Key** (the Test Secret Key can remain for future testing)
 3. Enter the **Live Webhook Secret Key** for production webhook signature verification
 4. Uncheck **Test Mode**
 5. Save configuration -- the system will now use live keys and live webhook URLs

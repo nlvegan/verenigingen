@@ -424,9 +424,10 @@ sudo ufw enable
 
 Mollie does not support automatic API key rotation, and the app does not schedule it. Rotate by hand:
 
-1. Generate a new API key in the Mollie dashboard.
-2. Enter it in **Mollie Settings** (*Mollie API Live Secret Key*) and save.
-3. Check that a payment still works.
+1. Create a second live API key for the profile in the Mollie dashboard. Keep the old key for now.
+2. In **Mollie Settings**, choose **Credentials > Set API Keys** and enter it under **Live Secret Key**. Save the dialog, then save the document.
+3. Restart the web and worker processes. A running process can keep using the old key.
+4. Check that a payment still works. Only then remove the old key in the Mollie dashboard.
 
 ### 4. Webhook Security
 
