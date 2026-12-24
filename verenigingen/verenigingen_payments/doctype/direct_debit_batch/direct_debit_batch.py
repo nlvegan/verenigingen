@@ -67,6 +67,7 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
+from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
@@ -84,6 +85,7 @@ class DirectDebitBatch(Document):
         self.validate_invoices_not_in_another_open_batch()
         self.validate_invoices()
         self.validate_row_mandates_belong_to_row_members()
+        self.validate_row_mandates_are_for_the_invoice()
         self.validate_sequence_types()
         self.calculate_totals()
 
@@ -366,6 +368,32 @@ class DirectDebitBatch(Document):
                         "Row {0} (invoice {1}): the IBAN on this row does not match the IBAN of its "
                         "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
                     ).format(idx, row.invoice)
+                )
+
+    def validate_row_mandates_are_for_the_invoice(self):
+        """A mandate that is only for donations does not collect dues, nor the other way round (#4847).
+
+        Checked for rows that a save adds or changes, and for every row at a submit that makes the first
+        file. When a file already exists the bank may have it, so the batch must go on. An older draft with
+        such a row can still be saved. A file made after the submit leaves the row out
+        (`SEPAXMLAdapter._refuse_a_mandate_for_another_purpose`).
+        """
+        before_save = self.get_doc_before_save()
+        saved_rows = before_save.invoices if before_save else []
+        saved = {row.name: (row.invoice, row.mandate_reference) for row in saved_rows}
+        for idx, row in enumerate(self.invoices or [], start=1):
+            if not (row.invoice and row.mandate_reference):
+                continue  # reported by validate_sequence_types
+            unchanged = saved.get(row.name) == (row.invoice, row.mandate_reference)
+            if unchanged and (self.docstatus == 0 or before_save.sepa_file_generated):
+                continue
+            problem = mandate_candidates.mandate_purpose_problem(row.invoice, row.mandate_reference)
+            if problem:
+                frappe.throw(
+                    _(
+                        "Row {0} (invoice {1}): {2} Otherwise use the member's own active mandate for this "
+                        "kind of invoice, or remove the row."
+                    ).format(idx, row.invoice, problem)
                 )
 
     @staticmethod

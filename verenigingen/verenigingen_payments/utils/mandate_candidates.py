@@ -31,6 +31,7 @@ that way. `MandateChoice` therefore carries the refusal as its own state.
 from typing import Optional
 
 import frappe
+from frappe import _
 
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 
@@ -74,6 +75,58 @@ PURPOSE_LABELS = {
     "used_for_donations": "donations",
     "used_for_other": "other collections",
 }
+
+
+def purpose_of_invoice(invoice: str) -> Optional[str]:
+    """The purpose flag a mandate needs to collect this invoice, or None when that cannot be told (#4847).
+
+    Dues first: the jobs collect an invoice with a dues schedule on the mandate for memberships, also when
+    a donation is on the same invoice. The app itself makes no invoices for donations, but staff can fill
+    in Source Donation on one they make. Without those links, ``_is_dues_invoice`` decides, as it does for
+    the account of the invoice (#4667). None is an invoice for something else, for example a course.
+    """
+    from verenigingen.services.billing.sales_invoice_account_handler import _is_dues_invoice
+
+    links = frappe.db.get_value(
+        "Sales Invoice",
+        invoice,
+        ["is_membership_invoice", "membership_dues_schedule_display", "custom_source_donation"],
+        as_dict=True,
+    )
+    if not links:
+        return None
+    if links.is_membership_invoice or links.membership_dues_schedule_display:
+        return resolve_purpose_flag("memberships")
+    if links.custom_source_donation:
+        return resolve_purpose_flag("donations")
+    # Not get_payments_settings(): it turns the time limit of a job into "no settings".
+    settings = frappe.get_single("Verenigingen Payments Settings")
+    if _is_dues_invoice(frappe.get_doc("Sales Invoice", invoice), settings):
+        return resolve_purpose_flag("memberships")
+    return None
+
+
+def mandate_purpose_problem(invoice: str, mandate_id: str) -> Optional[str]:
+    """Why this mandate may not collect this invoice, or None when it may (#4847).
+
+    The rule of every query here: the flag for the purpose is set. An invoice of an unknown kind is not a
+    problem: no purpose is then the wrong one, and refusing would stop collections that are allowed.
+    """
+    marks = frappe.db.get_value("SEPA Mandate", {"mandate_id": mandate_id}, PURPOSE_FLAGS, as_dict=True)
+    if not marks:
+        return None  # an unknown mandate is refused elsewhere
+    needed = purpose_of_invoice(invoice)
+    if needed is None or marks[needed]:
+        return None
+    marked = ", ".join(_(PURPOSE_LABELS[flag]) for flag in PURPOSE_FLAGS if marks[flag])
+    wanted = _(PURPOSE_LABELS[needed])
+    if marked:
+        state = _("SEPA mandate {0} is for {1}, but this invoice is for {2}.")
+    else:
+        state = _("SEPA mandate {0} is not marked for any purpose, but this invoice is for {2}.")
+    advice = _("Only if the member signed this mandate for {0} too: mark it as '{1}'.")
+    label = _(frappe.get_meta("SEPA Mandate").get_label(needed))
+    return f"{state.format(mandate_id, marked, wanted)} {advice.format(wanted, label)}"
 
 
 class MandateChoice:

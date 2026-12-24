@@ -28,6 +28,7 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
     MAX_CREDITOR_NAME_LENGTH,
@@ -600,6 +601,8 @@ class SEPAXMLAdapter:
             in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
+                if not in_existing_file:
+                    self._refuse_a_mandate_for_another_purpose(invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     # Release first: when it fails, the row stays "not in the file" and must not be in it.
@@ -732,6 +735,15 @@ class SEPAXMLAdapter:
                     f"{flt(invoice_item.amount):.2f}", f"{flt(invoice['outstanding_amount']):.2f}"
                 )
             )
+
+    @staticmethod
+    def _refuse_a_mandate_for_another_purpose(invoice_item) -> None:
+        """Leave out a row that the check at submit did not see: submitted earlier, or changed since (#4847)."""
+        problem = mandate_candidates.mandate_purpose_problem(
+            invoice_item.invoice, invoice_item.mandate_reference
+        )
+        if problem:
+            frappe.throw(problem)
 
     @staticmethod
     def _other_batch_holding(invoice_name, batch_name) -> str | None:
