@@ -42,6 +42,10 @@
     "positions_ended",
     "newsletters_updated",
     "outstanding_invoices_cancelled",
+    "mollie_cancellation_status",
+    "mollie_cancellation_attempts",
+    "mollie_subscription_id",
+    "mollie_customer_id",
     "audit_section",
     "audit_trail",
     "volunteers_terminated",
@@ -282,6 +286,44 @@
       "read_only": 1
     },
     {
+      "depends_on": "mollie_cancellation_status",
+      "description": "The member's Mollie subscription is cancelled after the termination has been carried out. Pending is tried again every day; the audit trail says what happened.",
+      "fieldname": "mollie_cancellation_status",
+      "fieldtype": "Select",
+      "in_standard_filter": 1,
+      "label": "Mollie Subscription",
+      "no_copy": 1,
+      "options": "\nPending\nCancelled\nNot Cancelled",
+      "read_only": 1
+    },
+    {
+      "default": "0",
+      "depends_on": "mollie_cancellation_attempts",
+      "fieldname": "mollie_cancellation_attempts",
+      "fieldtype": "Int",
+      "label": "Failed Attempts to Cancel at Mollie",
+      "no_copy": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "mollie_subscription_id",
+      "fieldtype": "Data",
+      "hidden": 1,
+      "label": "Mollie Subscription ID at Termination",
+      "no_copy": 1,
+      "permlevel": 1,
+      "read_only": 1
+    },
+    {
+      "fieldname": "mollie_customer_id",
+      "fieldtype": "Data",
+      "hidden": 1,
+      "label": "Mollie Customer ID at Termination",
+      "no_copy": 1,
+      "permlevel": 1,
+      "read_only": 1
+    },
+    {
       "default": "0",
       "fieldname": "volunteers_terminated",
       "fieldtype": "Int",
@@ -316,7 +358,7 @@
     }
   ],
   "links": [],
-  "modified": "2025-10-10 12:00:00.000000",
+  "modified": "2026-12-24 12:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Membership Termination Request",

@@ -674,6 +674,17 @@ NOTIFICATION_KEYS = {
         "priority": PRIORITY_HIGH,
         "recipient_policy": POLICY_ROLE_BASED,
     },
+    "termination_subscription_not_cancelled": {
+        "label": "Mollie Subscription of a Former Member Not Cancelled (Admin)",
+        "category": CATEGORY_PAYMENT,
+        "description": "Sent when the Mollie subscription of a member who left could not be cancelled after the "
+        "termination, so Mollie may still collect the dues. The app tries again every day; this is sent at the "
+        "first, seventh and thirtieth failed attempt. Also sent, once, when the subscription was left alone "
+        "because somebody else or a donation uses it. The mail names the member, the Mollie customer and "
+        "subscription ids and the reason.",
+        "priority": PRIORITY_HIGH,
+        "recipient_policy": POLICY_ROLE_BASED,
+    },
     "mollie_invoice_payment_unbookable": {
         "label": "Mollie Invoice Payment Could Not Be Booked (Admin)",
         "category": CATEGORY_PAYMENT,
@@ -1034,6 +1045,7 @@ REQUIRES_ACTION_KEYS = frozenset(
         "ponto_orphaned_payment",
         "mollie_forward_payment_staff_cancelled",
         "mollie_orphan_subscription",
+        "termination_subscription_not_cancelled",
         "mollie_ambiguous_party",
         "mollie_invoice_payment_unbookable",
         "door_unavailable",

@@ -106,25 +106,9 @@ function show_termination_dialog(member_id, member_name) {
 				{
 					fieldname: 'deactivate_sepa_mandates',
 					fieldtype: 'Check',
-					label: __('Cancel Payment Mandates'),
-					default: impact_data.sepa_mandates > 0 || impact_data.mollie_mandates > 0 ? 1 : 0,
-					description: (() => {
-						const sepa_count = impact_data.sepa_mandates || 0;
-						const mollie_count = impact_data.mollie_mandates || 0;
-
-						if (sepa_count > 0 && mollie_count > 0) {
-							return __('Will cancel {0} SEPA mandate(s) and {1} Mollie mandate(s)', [
-								sepa_count,
-								mollie_count
-							]);
-						} else if (sepa_count > 0) {
-							return __('Will cancel {0} SEPA mandate(s)', [sepa_count]);
-						} else if (mollie_count > 0) {
-							return __('Will cancel {0} Mollie mandate(s)', [mollie_count]);
-						} else {
-							return __('No payment mandates found');
-						}
-					})()
+					label: __('Cancel SEPA Mandates'),
+					default: impact_data.sepa_mandates > 0 ? 1 : 0,
+					description: mandate_description(impact_data)
 				},
 				{
 					fieldname: 'end_board_positions',
@@ -217,6 +201,27 @@ function show_termination_dialog(member_id, member_name) {
 	});
 }
 
+// The checkbox is only about SEPA mandates of the association. The Mollie subscription is cancelled
+// whatever is ticked, by a job after the termination (#4861).
+function mandate_description(impact_data) {
+	const parts = [
+		impact_data.sepa_mandates > 0
+			? __('Will cancel {0} SEPA mandate(s)', [impact_data.sepa_mandates])
+			: __('No SEPA mandates found')
+	];
+	if (impact_data.mollie_subscriptions > 0) {
+		parts.push(
+			__(
+				'This member has a Mollie subscription. It is always cancelled, shortly after the termination has been carried out. Donation subscriptions are not cancelled.'
+			)
+		);
+	}
+	if (impact_data.mollie_mandates > 0) {
+		parts.push(__('The Mollie mandate is not revoked.'));
+	}
+	return parts.join('<br>');
+}
+
 function update_termination_dialog_fields(dialog) {
 	// The depends_on expressions in field definitions handle visibility automatically
 	// Just refresh the dialog to update field visibility
@@ -294,7 +299,7 @@ function create_confirmation_message(values, termination_data) {
 
 	const actions = [];
 	if (values.deactivate_sepa_mandates) {
-		actions.push(__('Cancel payment mandates'));
+		actions.push(__('Cancel SEPA mandates'));
 	}
 	if (values.end_board_positions) {
 		actions.push(__('End board positions'));
@@ -397,7 +402,7 @@ function generate_impact_assessment_html(impact_data) {
 
 	const impacts = [
 		{ label: 'SEPA Mandates', count: impact_data.sepa_mandates, icon: '💳' },
-		{ label: 'Mollie Mandates', count: impact_data.mollie_mandates || 0, icon: '🔵' },
+		{ label: 'Mollie Subscriptions', count: impact_data.mollie_subscriptions || 0, icon: '🔵' },
 		{
 			label: 'Active Memberships',
 			count: impact_data.active_memberships,
