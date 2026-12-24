@@ -179,9 +179,9 @@ class TestPaymentTermsAndAccounts(EnhancedTestCase):
         self.assertEqual(template.terms[0].credit_days, 17)
         self.assertEqual(template.terms[0].invoice_portion, 100.0)
 
-    def test_payment_terms_zero_defaults_30(self):
+    def test_payment_terms_zero_is_due_immediately(self):
         result = get_or_create_payment_terms(0)
-        self.assertEqual(result, "Netto 30 dagen")
+        self.assertEqual(result, "Netto 0 dagen")
 
     def test_payment_terms_negative_defaults_30(self):
         result = get_or_create_payment_terms(-5)

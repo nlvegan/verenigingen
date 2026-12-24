@@ -1708,6 +1708,29 @@ def _consolidate_mixed_invoice_if_needed(invoice, cost_center, company, debug_in
         )
 
 
+def _payment_days(mutation_detail):
+    """Days from posting date to due date: the REST field ``termOfPayment`` (#4638).
+
+    30 only when the provider sends no term; 0 means due on the posting date. A term that cannot
+    be a number of days is refused, so the mutation is reported as failed instead of being booked
+    with a guessed due date.
+    """
+    term = mutation_detail.get("termOfPayment")
+    if term is None or term == "":
+        return 30
+    try:
+        days = int(str(term))
+    except ValueError:
+        days = -1
+    if not 0 <= days <= 36500:  # a century; far larger values overflow the date
+        frappe.throw(
+            _("Mutation {0}: termOfPayment {1} is not a usable number of days").format(
+                mutation_detail.get("id"), term
+            )
+        )
+    return days
+
+
 def _setup_invoice_common(doc, mutation_detail, company, debug_info):
     """Set up common fields shared between sales and purchase invoices.
 
@@ -1742,19 +1765,18 @@ def _setup_invoice_common(doc, mutation_detail, company, debug_info):
     doc.conversion_rate = 1.0
 
     # Payment terms and due date
-    payment_days = mutation_detail.get("Betalingstermijn", 30)
-    if payment_days:
-        try:
-            payment_terms = get_or_create_payment_terms(payment_days)
-            if payment_terms:
-                doc.payment_terms_template = payment_terms
-            doc.due_date = add_days(doc.posting_date, payment_days)
-        except NON_RESUMABLE_DB_ERRORS:
-            # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
-            raise
-        except Exception as e:
-            debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
-            doc.due_date = add_days(doc.posting_date, payment_days)
+    payment_days = _payment_days(mutation_detail)
+    try:
+        payment_terms = get_or_create_payment_terms(payment_days)
+        if payment_terms:
+            doc.payment_terms_template = payment_terms
+        doc.due_date = add_days(doc.posting_date, payment_days)
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
+        raise
+    except Exception as e:
+        debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
+        doc.due_date = add_days(doc.posting_date, payment_days)
 
     # Description
     doc.remarks = description

@@ -23,7 +23,9 @@ from .field_mapping import (
 
 def get_or_create_payment_terms(days):
     """Get or create payment terms template with enhanced Dutch business logic"""
-    if not days or days <= 0:
+    # 0 is a real term, due on the invoice date (#4638). It needs its own template: without one
+    # ERPNext fills in the party's default terms.
+    if days is None or days < 0:
         days = 30  # Default to 30 days
 
     # Check for standard Dutch payment terms

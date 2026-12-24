@@ -419,7 +419,7 @@ class TestRestFullMigrationLockErrors3308(_LockErrorCase3308):
         self.expectErrorLog()
 
         def call(n):
-            mutation = {"id": n, "date": frappe.utils.today(), "Betalingstermijn": 1000 + n % 9000}
+            mutation = {"id": n, "date": frappe.utils.today(), "termOfPayment": 1000 + n % 9000}
             return lambda: rest_mig._setup_invoice_common(
                 frappe.new_doc("Sales Invoice"), mutation, self.company, []
             )
