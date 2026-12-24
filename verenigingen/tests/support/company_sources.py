@@ -25,7 +25,7 @@ def _settings_company():
     return frappe.db.get_single_value("Verenigingen Settings", "company")
 
 
-def _write_global_default(company):
+def write_global_default(company):
     if company:
         frappe.defaults.set_global_default("company", company)
     else:
@@ -38,7 +38,7 @@ def pinned_company_sources(settings=None, global_default=None, user_default=None
     saved_settings = _settings_company()
     saved_global = frappe.defaults.get_global_default("company")
     frappe.db.set_single_value("Verenigingen Settings", "company", settings or "")
-    _write_global_default(global_default)
+    write_global_default(global_default)
     try:
         if user_default is REAL_USER_DEFAULT:
             yield
@@ -47,4 +47,4 @@ def pinned_company_sources(settings=None, global_default=None, user_default=None
                 yield
     finally:
         frappe.db.set_single_value("Verenigingen Settings", "company", saved_settings or "")
-        _write_global_default(saved_global)
+        write_global_default(saved_global)

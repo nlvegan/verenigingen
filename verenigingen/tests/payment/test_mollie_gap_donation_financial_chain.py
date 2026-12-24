@@ -44,7 +44,7 @@ import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
-from verenigingen.tests.support.company_sources import pinned_company_sources
+from verenigingen.tests.support.company_sources import pinned_company_sources, write_global_default
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
@@ -413,11 +413,14 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
 
     # ------------------------------------------------- company lookup (#3901)
     def _commit_settings_restore_3901(self):
-        # The webhook commits mid-flow, so a rollback would not undo the pinned Settings
-        # company: its restore has to commit. That same commit also persists the Global
-        # default put back by pinned_company_sources, which exits first (cleanups run
-        # after the test body, and this one is registered before the body pins anything).
+        # The webhook commits mid-flow, so a rollback would not undo the pinned values and
+        # the drain's rollback at teardown WOULD undo an uncommitted restore of the Global
+        # default (measured: its row stayed deleted). Cleanups run last-in first-out: the
+        # Global default is written back first, then the committing Settings restore
+        # commits both.
+        saved_global = frappe.defaults.get_global_default("company")
         self.enterContext(committing_singleton_backup("Verenigingen Settings"))
+        self.addCleanup(write_global_default, saved_global)
 
     def _bank_transactions_3901(self):
         return frappe.get_all("Bank Transaction", filters={"reference_number": self.payment_id}, pluck="name")
