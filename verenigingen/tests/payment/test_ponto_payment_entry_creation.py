@@ -21,6 +21,7 @@ from frappe.utils import flt, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.utils.ledger_rows import assert_gl_entries_balance
 from verenigingen.verenigingen_payments.ponto.services.payment_entry_service import (
@@ -148,17 +149,13 @@ class TestCreatePontoPaymentEntry(EnhancedTestCase):
         )
         self.assertIn("Verenigingen Webhook User", roles, "control: the shipped profile carries the role")
         user = self.create_test_user_with_roles(roles=roles)
-        previous = frappe.db.get_single_value(settings, "webhook_user")
+        # The test commits (its payment link), so the setting needs the backup whose restore commits.
+        backup = CommittingSingletonBackup(settings)
+        backup.backup()
+        self.addCleanup(backup.restore)
+        self.addCleanup(frappe.set_user, "Administrator")  # runs before the restore
         frappe.db.set_single_value(settings, "webhook_user", user.name)
-        self.addCleanup(self._restore_webhook_user_4786, previous)
         return user.name
-
-    @staticmethod
-    def _restore_webhook_user_4786(previous):
-        # The test commits (its payment link), so the setting must be written back and committed.
-        frappe.set_user("Administrator")
-        frappe.db.set_single_value("Verenigingen Payments Settings", "webhook_user", previous)
-        frappe.db.commit()
 
     def _member_with_customer(self, first_name="PontoPay"):
         member = self.sepa.create_test_member(first_name=first_name)
