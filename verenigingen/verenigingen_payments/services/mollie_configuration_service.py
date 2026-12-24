@@ -596,7 +596,14 @@ class MollieConfigurationService:
         pipelines disagree about the same config and produced exactly that log row.
         It also missed the real defect, since one account is trivially in one company.
         """
-        booking_company = cls._booking_company()
+        try:
+            booking_company = cls._booking_company()
+        except frappe.ValidationError as exc:
+            # resolve_company(required=False) still refuses a configured company that
+            # does not exist. This runs under raise_on_error=False callers (the
+            # PaymentReconciliationManager constructor), whose contract is to REPORT a
+            # configuration problem in the result, never to raise it.
+            return [str(exc)]
         if not booking_company:
             # Nothing to compare against: without a configured company there is no
             # statement of intent, and inventing one would be a worse guess than

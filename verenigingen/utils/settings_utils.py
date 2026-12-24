@@ -270,7 +270,10 @@ def resolve_company(*, required: bool = True) -> Optional[str]:
     Args:
         required: raise ``frappe.ValidationError`` when no source names a company (the
             default: a booking must be visibly refused, not skipped). ``False`` returns
-            None instead, for callers that can legitimately run without one.
+            None instead, for callers that can legitimately run without one. It does NOT
+            relax the exists check: ``required=False`` still raises for a configured
+            company that no longer exists, so a caller that must never raise (a validator
+            that reports, a job that carries on) has to catch ``frappe.ValidationError``.
     """
     company = (
         frappe.db.get_single_value("Verenigingen Settings", "company")

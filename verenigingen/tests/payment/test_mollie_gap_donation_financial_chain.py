@@ -556,6 +556,37 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
         ]
         self.assertEqual(len(rows), 1)
 
+    def test_a_refused_refund_company_leaves_no_bank_line_and_a_redelivery_books_it_3901(self):
+        """The refund Journal Entry's company lookup is refused. The refusal must come BEFORE the
+        Bank Transaction is written: a raise after it strands a withdrawal with no entry (the
+        reversal path has no compensating withdraw for a raise, only for a None return).
+        Answer is 'error', so Mollie redelivers, and the redelivery books both halves."""
+        self.addCleanup(self._cleanup_commit_company_sources_3901)
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback()
+        reference = f"{self.payment_id}_chargeback_{chargeback_id}"
+        self.expectErrorLog("Mollie", "financial_entry_error")
+        refusal = frappe.ValidationError("No company configured")
+        with patch(
+            "verenigingen.verenigingen_payments.services.journal_entry_booking_support.resolve_donation_company",
+            side_effect=refusal,
+        ), patch(
+            "verenigingen.verenigingen_payments.services.donation_refund_journal_entry_creator.resolve_donation_company",
+            side_effect=refusal,
+        ):
+            first = self._run_webhook()
+        self.assertEqual(first["status"], "error", f"a refused reversal answered success: {first}")
+        self.assertEqual(
+            frappe.get_all("Bank Transaction", filters={"reference_number": reference}, pluck="name"),
+            [],
+            "the refusal came after the Bank Transaction was written",
+        )
+        self.assertEqual(self._reversal_jes(chargeback_id), [])
+
+        second = self._run_webhook()
+        self.assertEqual(second["status"], "success", f"redelivery failed: {second}")
+        self.assertEqual(len(self._reversal_jes(chargeback_id)), 1)
+
     def test_a_chargeback_that_cannot_be_booked_answers_an_error_so_mollie_retries(self):
         """Fault: the company's books are frozen AFTER the forward booking, so the reversal
         Journal Entry is refused by ERPNext. The forward booking is already done and

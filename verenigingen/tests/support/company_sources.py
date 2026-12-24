@@ -2,9 +2,12 @@
 
 ``settings_utils.resolve_company`` reads Verenigingen Settings.company, then the Global
 default company, then the user's default Company. Settings and the Global default are
-real rows, written here and restored on exit. The user default is the one exception: the
-framework only serves it through User Permission rows tied to a session user, so it is
-fed through the framework's own ``frappe.defaults.get_user_default`` seam instead.
+real rows, written here and restored on exit. The user default is fed through the
+framework's own ``frappe.defaults.get_user_default`` seam by default: the framework only
+serves it through a User Permission row (``is_default=1``) of the SESSION user, and building
+that user and permission for each of the table's rows is far slower for no extra coverage.
+One test builds the real row (``REAL_USER_DEFAULT`` leaves the seam alone) to prove the
+shortcut is faithful.
 A name that is not a Company row (``MISSING_COMPANY``) stands for a company deleted after
 it was configured.
 """
@@ -15,6 +18,7 @@ from unittest.mock import patch
 import frappe
 
 MISSING_COMPANY = "No Such Company 3901"
+REAL_USER_DEFAULT = object()
 
 
 def _settings_company():
@@ -36,8 +40,11 @@ def pinned_company_sources(settings=None, global_default=None, user_default=None
     frappe.db.set_single_value("Verenigingen Settings", "company", settings or "")
     _write_global_default(global_default)
     try:
-        with patch.object(frappe.defaults, "get_user_default", return_value=user_default):
+        if user_default is REAL_USER_DEFAULT:
             yield
+        else:
+            with patch.object(frappe.defaults, "get_user_default", return_value=user_default):
+                yield
     finally:
         frappe.db.set_single_value("Verenigingen Settings", "company", saved_settings or "")
         _write_global_default(saved_global)
