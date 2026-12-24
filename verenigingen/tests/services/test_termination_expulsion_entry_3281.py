@@ -123,6 +123,8 @@ class TestTerminationExpulsionEntry3281(EnhancedTestCase):
     def test_a_different_request_for_the_same_member_gets_its_own_entry(self):
         first = self._pending_request_3281()
         self._approve_as_3281(APPROVER, first)
+        # PROBE SHORTCUT: closed by a direct write; a second one next to an open one is refused (#4775).
+        first.db_set("status", "Cancelled")
         second = self._pending_request_3281("Policy Violation")
         self._approve_as_3281(APPROVER, second)
 

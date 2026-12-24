@@ -124,7 +124,10 @@ class TestAppliedChapterIsPrimary2966(ApprovalCase):
             return frappe._dict(success=True, errors=[])
 
         with patch("verenigingen.utils.secure_operations.secure_document_operation", side_effect=capture):
-            TerminationApprovalService(self._expulsion_request_2966(member))._add_to_expulsion_report()
+            request = self._expulsion_request_2966(member)
+            TerminationApprovalService(request)._add_to_expulsion_report()
+        # The caller asks this twice for one member, who may have only one open disciplinary request (#4775).
+        request.db_set("status", "Rejected")
         return captured
 
     def _force_physical_order_2966(self, member, applied, applied_first):

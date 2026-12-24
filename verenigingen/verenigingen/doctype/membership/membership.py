@@ -59,6 +59,17 @@ class Membership(Document):
             self._membership_type_doc = frappe.get_doc("Membership Type", self.membership_type)
         return getattr(self, "_membership_type_doc", None)
 
+    def before_submit(self) -> None:
+        """Two drafts of one member can both exist, so the check of the insert is repeated here (#4775).
+
+        Only for a membership that becomes Active: set_status() has already made a historical one
+        Cancelled or Expired. The Member lock is the one on_submit writes anyway, only earlier; Frappe has
+        locked this draft's own row by now, which is why the check does not wait for the member's rows.
+        """
+        if self.member and self.status == "Active":
+            frappe.db.get_value("Member", self.member, "name", for_update=True)
+            self._refuse_second_membership(self._get_open_memberships())
+
     def on_submit(self) -> None:
         """Create or update dues schedule when membership is submitted"""
         # Skip dues schedule creation if flag is set (used in testing)
@@ -365,18 +376,7 @@ class Membership(Document):
     def validate_existing_memberships(self):
         """Check if there are any existing active memberships for this member"""
         if self.is_new() and self.member:
-            # A locking read: under REPEATABLE READ a plain one answers from the snapshot taken before
-            # before_insert waited for the Member lock, and misses what the other session committed
-            # (#4630). `member` is indexed; without that index this would lock the whole table.
-            submitted = frappe.db.get_values(
-                "Membership",
-                {"member": self.member, "docstatus": 1, "name": ["!=", self.name or ""]},
-                ["name", "membership_type", "start_date", "renewal_date", "status"],
-                as_dict=True,
-                order_by="modified desc",
-                for_update=True,
-            )
-            existing_memberships = [m for m in submitted if m.status not in ("Cancelled", "Expired")]
+            existing_memberships = self._get_open_memberships()
 
             # Check for overlapping memberships
             if existing_memberships and self.start_date:
@@ -398,50 +398,74 @@ class Membership(Document):
                                 title=_("Overlapping Membership"),
                             )
 
-            if existing_memberships:
-                membership = existing_memberships[0]
-                msg = _("This member already has an active membership:")
-                msg += f"<br><b>{membership.name}</b> ({membership.membership_type})"
-                msg += f"<br>Status: {membership.status}"
-                msg += f"<br>Start Date: {frappe.format(membership.start_date, {'fieldtype': 'Date'})}"
-                msg += f"<br>Renewal Date: {frappe.format(membership.renewal_date, {'fieldtype': 'Date'})}"
+            self._refuse_second_membership(existing_memberships)
 
-                if len(existing_memberships) > 1:
-                    msg += (
-                        f"<br><br>{_('And')} {len(existing_memberships) - 1} {_('more active memberships.')}"
-                    )
+    def _get_open_memberships(self) -> list:
+        """The member's other submitted memberships that are not finished. Lock the Member row first.
 
-                # Add view memberships link
-                msg += f'<br><br><a href="/app/membership/list?member={self.member}">{_("View All Memberships")}</a>'
+        A locking read: under REPEATABLE READ a plain one answers from the snapshot taken before we waited
+        for the Member lock, and misses what the other session committed (#4630). `member` is indexed;
+        without that index this would lock the whole table.
+        `wait=False`: a form Submit or Cancel holds its membership row while it waits for the Member, which
+        this transaction holds. Waiting here would deadlock; this raises QueryTimeoutError at once and the
+        user is asked to try again (#4775).
+        """
+        submitted = frappe.db.get_values(
+            "Membership",
+            {"member": self.member, "docstatus": 1, "name": ["!=", self.name or ""]},
+            ["name", "membership_type", "start_date", "renewal_date", "status"],
+            as_dict=True,
+            order_by="modified desc",
+            for_update=True,
+            wait=False,
+        )
+        return [m for m in submitted if m.status not in ("Cancelled", "Expired")]
 
-                # The only sanctioned override is frappe.flags.allow_multiple_memberships,
-                # set exclusively by the ADMIN-gated allow_multiple_memberships() whitelisted
-                # server action below. A client-supplied `allow_multiple_memberships` value
-                # (form_dict, or the same-named hidden Check field -- both of which a plain
-                # document create/save request can set with no elevated permission at all,
-                # e.g. via POST /api/v2/document/Membership) must never decide this on its
-                # own: that would let any caller who can create a Membership silently defeat
-                # an admin-only business rule.
-                if not frappe.flags.get("allow_multiple_memberships"):
-                    msg += f"<br><br>{_('If you want to create multiple memberships for this member, check the Allow Multiple Memberships box.')}"
+    def _refuse_second_membership(self, existing_memberships: list) -> None:
+        if not existing_memberships:
+            return
 
-                    frappe.msgprint(
-                        msg=msg,
-                        title=_("Existing Membership Found"),
-                        indicator="orange",
-                        primary_action={
-                            "label": _("Create Anyway"),
-                            "server_action": "verenigingen.verenigingen.doctype.membership.membership.allow_multiple_memberships",
-                            "args": {"member": self.member},
-                        },
-                    )
+        membership = existing_memberships[0]
+        msg = _("This member already has an active membership:")
+        msg += f"<br><b>{membership.name}</b> ({membership.membership_type})"
+        msg += f"<br>Status: {membership.status}"
+        msg += f"<br>Start Date: {frappe.format(membership.start_date, {'fieldtype': 'Date'})}"
+        msg += f"<br>Renewal Date: {frappe.format(membership.renewal_date, {'fieldtype': 'Date'})}"
 
-                    frappe.throw(
-                        _(
-                            "Member already has an active membership. Cancel the existing membership before creating a new one."
-                        ),
-                        title=_("Duplicate Membership"),
-                    )
+        if len(existing_memberships) > 1:
+            msg += f"<br><br>{_('And')} {len(existing_memberships) - 1} {_('more active memberships.')}"
+
+        # Add view memberships link
+        msg += f'<br><br><a href="/app/membership/list?member={self.member}">{_("View All Memberships")}</a>'
+
+        # The only sanctioned override is frappe.flags.allow_multiple_memberships,
+        # set exclusively by the ADMIN-gated allow_multiple_memberships() whitelisted
+        # server action below. A client-supplied `allow_multiple_memberships` value
+        # (form_dict, or the same-named hidden Check field -- both of which a plain
+        # document create/save request can set with no elevated permission at all,
+        # e.g. via POST /api/v2/document/Membership) must never decide this on its
+        # own: that would let any caller who can create a Membership silently defeat
+        # an admin-only business rule.
+        if not frappe.flags.get("allow_multiple_memberships"):
+            msg += f"<br><br>{_('If you want to create multiple memberships for this member, check the Allow Multiple Memberships box.')}"
+
+            frappe.msgprint(
+                msg=msg,
+                title=_("Existing Membership Found"),
+                indicator="orange",
+                primary_action={
+                    "label": _("Create Anyway"),
+                    "server_action": "verenigingen.verenigingen.doctype.membership.membership.allow_multiple_memberships",
+                    "args": {"member": self.member},
+                },
+            )
+
+            frappe.throw(
+                _(
+                    "Member already has an active membership. Cancel the existing membership before creating a new one."
+                ),
+                title=_("Duplicate Membership"),
+            )
 
     def validate_dates(self):
         # Validate renewal date is not before start date

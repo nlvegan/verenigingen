@@ -14,6 +14,11 @@ The locks themselves must not deadlock with the other writers of a termination r
 and the MijnRood sync. The order is Member, `tabSeries` (naming), request rows. The form buttons are the
 exception: Frappe's `run_doc_method` locks the request row before any app code runs, so the disciplinary
 endpoint does not wait for a request row at all.
+
+#4775 added the other routes: two drafts that are submitted, a request that is inserted directly (the Member
+form) and one whose type is changed. Saving an existing document locks its own row first, so there the order
+is reversed: nobody who holds the Member may wait for the member's membership or request rows, and a request
+that is changed does not wait for the Member either.
 """
 
 import json
@@ -22,6 +27,8 @@ import time
 from unittest import mock
 
 import frappe
+import frappe.client
+from frappe.desk.form.save import cancel, savedocs
 from frappe.handler import run_doc_method
 from frappe.utils import set_request, today
 
@@ -32,6 +39,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.verenigingen.doctype.membership.membership import Membership
 from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+    MembershipTerminationRequest,
     initiate_disciplinary_termination,
 )
 
@@ -126,6 +134,17 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
         return initiate_disciplinary_termination(
             member=member or self.member, reason="Incident 4630", evidence="Statement"
         )
+
+    def _insert_request_directly(self, member=None):
+        """The dialog on the Member form (#4775)."""
+        values = {
+            "doctype": REQUEST,
+            "member": member or self.member,
+            "termination_type": "Expulsion",
+            "termination_reason": "Incident 4775",
+            "disciplinary_documentation": "Statement",
+        }
+        return {"success": True, "request_id": frappe.client.insert(values).name}
 
     # -- harness --------------------------------------------------------------------------
 
@@ -247,13 +266,14 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
 
     @staticmethod
     def _pause_after_request_check(pause):
-        """Pause directly after the endpoint's own read of the open requests, before anything it does next."""
+        """Pause directly after the read of the member's open requests, before anything it does next. That read
+        has filters; Frappe reads (and locks) a request that is being saved by its name."""
         cls = frappe.db.__class__  # type() would give the LocalProxy
         real = cls.get_value  # `frappe.db.exists` reads through it too
 
         def get_value(db, doctype, *args, **kwargs):
             value = real(db, doctype, *args, **kwargs)
-            if doctype == REQUEST:
+            if doctype == REQUEST and args and isinstance(args[0], dict):
                 pause()
             return value
 
@@ -294,6 +314,50 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
         # Mock justified: call-through spy that only pauses one session; the real code runs.
         return mock.patch.object(TerminationApprovalService, "_add_to_expulsion_report", add)
 
+    @staticmethod
+    def _pause_after_open_membership_check(pause):
+        real = Membership._refuse_second_membership
+
+        def refuse(doc, *args):
+            real(doc, *args)
+            pause()
+
+        # Mock justified: call-through spy that only pauses one session; the real code runs.
+        return mock.patch.object(Membership, "_refuse_second_membership", refuse)
+
+    @staticmethod
+    def _pause_before_submit_check(pause):
+        real = Membership.before_submit
+
+        def before_submit(doc):
+            pause()
+            return real(doc)
+
+        # Mock justified: call-through spy that only pauses one session; the real code runs.
+        return mock.patch.object(Membership, "before_submit", before_submit)
+
+    @staticmethod
+    def _pause_before_cancel_writes_the_member(pause):
+        real = Membership.on_cancel
+
+        def on_cancel(doc):
+            pause()
+            return real(doc)  # cancels the dues schedule, which locks the Member
+
+        # Mock justified: call-through spy that only pauses one session; the real code runs.
+        return mock.patch.object(Membership, "on_cancel", on_cancel)
+
+    @staticmethod
+    def _pause_before_open_request_check(pause):
+        real = MembershipTerminationRequest._becomes_open_disciplinary
+
+        def becomes(doc):
+            pause()
+            return real(doc)
+
+        # Mock justified: call-through spy that only pauses one session; the real code runs.
+        return mock.patch.object(MembershipTerminationRequest, "_becomes_open_disciplinary", becomes)
+
     # -- Membership -----------------------------------------------------------------------
 
     def _assert_one_membership(self, race, *args):
@@ -325,6 +389,134 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
             self.assertIsNone(session.error, repr(session.error))
         self.assertEqual(len(self._open_rows("Membership")), 2)
 
+    def _create_committed_doc_4775(self, doc, submit=False):
+        """Committed, so that another session can work on it."""
+        doc.insert()
+        if submit:
+            doc.submit()
+        frappe.db.commit()
+        return doc.name
+
+    def _draft_membership_4775(self, submit=False):
+        values = {
+            "doctype": "Membership",
+            "member": self.member,
+            "membership_type": self.membership_type,
+            "start_date": today(),
+        }
+        return self._create_committed_doc_4775(frappe.get_doc(values), submit)
+
+    def _submit_draft(self, name):
+        frappe.get_doc("Membership", name).submit()
+        return name
+
+    def _assert_gave_way(self, error, mode, message):
+        """A lock error at once ("try again") or the refusal itself, but never a 1213."""
+        self.assertNotIn("(1213,", repr(error))
+        allowed = [frappe.ValidationError, frappe.QueryTimeoutError]
+        if mode == "ON":  # 1020
+            allowed.append(frappe.QueryDeadlockError)
+        self.assertIsInstance(error, tuple(allowed))
+        if isinstance(error, frappe.ValidationError):
+            self.assertIn(message, str(error))
+
+    def test_two_drafts_submitted_at_the_same_time_give_one_membership(self):
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            first, second = self._draft_membership_4775(), self._draft_membership_4775()
+            with self.subTest(innodb_snapshot_isolation=mode):
+                a, b = self._race_paused_after_check(
+                    lambda name=first: self._submit_draft(name),
+                    self._pause_after_open_membership_check,
+                    mode,
+                    lambda name=second: self._submit_draft(name),
+                )
+                self.assertIsNone(a.error, repr(a.error))
+                self.assertEqual(self._open_rows("Membership"), [first])
+                self._assert_gave_way(b.error, mode, "already has an active membership")
+
+    def test_two_drafts_that_both_hold_their_own_row_give_one_membership(self):
+        """Both pressed Submit: each holds its own draft before either has the Member."""
+        real = Membership.before_submit
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            names = self._draft_membership_4775(), self._draft_membership_4775()
+            both_saving = threading.Barrier(2)
+
+            def before_submit(doc, both_saving=both_saving):
+                both_saving.wait(WAIT)
+                return real(doc)
+
+            sessions = [
+                _Session4630(self.site, lambda _s, name=name: self._submit_draft(name), mode)
+                for name in names
+            ]
+            # Mock justified: call-through spy that only lines the sessions up; the real code runs.
+            spy = mock.patch.object(Membership, "before_submit", before_submit)
+            with self.subTest(innodb_snapshot_isolation=mode), spy:
+                for session in sessions:
+                    session.start()
+                self._join(*sessions)
+                winners = [session.result for session in sessions if not session.error]
+                self.assertEqual(len(winners), 1, [repr(session.error) for session in sessions])
+                self.assertEqual(self._open_rows("Membership"), winners)
+                loser = next(session for session in sessions if session.error)
+                self._assert_gave_way(loser.error, mode, "already has an active membership")
+
+    def test_a_submit_and_an_insert_for_one_member_do_not_deadlock(self):
+        """The submit holds its draft and waits for the Member; the insert has the Member and reads the
+        member's rows, the draft among them."""
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            draft = self._draft_membership_4775()
+            with self.subTest(innodb_snapshot_isolation=mode):
+                submit, insert = self._race_paused_after_check(
+                    lambda name=draft: self._submit_draft(name),
+                    self._pause_before_submit_check,
+                    mode,
+                    self._submit_membership,
+                )
+                self._assert_no_deadlock(submit, insert)
+                self.assertIsNone(submit.error, repr(submit.error))
+                self.assertEqual(self._open_rows("Membership"), [draft])
+                self._assert_gave_way(insert.error, mode, "already has an active membership")
+
+    def test_a_submit_and_a_cancellation_on_the_form_do_not_deadlock(self):
+        """The cancellation holds the Active membership and writes the Member afterwards."""
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            draft = self._draft_membership_4775()
+            active = self._draft_membership_4775(submit=True)
+            with self.subTest(innodb_snapshot_isolation=mode):
+                cancellation, submit = self._race_paused_after_check(
+                    lambda name=active: cancel("Membership", name),
+                    self._pause_before_cancel_writes_the_member,
+                    mode,
+                    lambda name=draft: self._submit_draft(name),
+                )
+                self._assert_no_deadlock(cancellation, submit)
+                self.assertIsNone(cancellation.error, repr(cancellation.error))
+                self._assert_gave_way(submit.error, mode, "already has an active membership")
+
+    def test_a_submit_and_another_members_insert_do_not_deadlock(self):
+        """The check of a submit locks an index gap that the other member's row falls into, while that
+        insert holds the naming counter. The rest of the submit may therefore not need the counter."""
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            draft = self._draft_membership_4775()
+            with self.subTest(innodb_snapshot_isolation=mode):
+                submit, insert = self._race_paused_after_check(
+                    lambda name=draft: self._submit_draft(name),
+                    self._pause_after_open_membership_check,
+                    mode,
+                    lambda: self._submit_membership(self.other_member),
+                )
+                self._assert_no_deadlock(submit, insert)
+                self.assertIsNone(submit.error, repr(submit.error))
+                self.assertTrue(frappe.db.exists("Membership Dues Schedule", {"membership": draft}))
+                if mode != "ON":
+                    self.assertIsNone(insert.error, repr(insert.error))
+
     # -- disciplinary termination request -------------------------------------------------
 
     def _assert_one_request(self, race, *args):
@@ -345,6 +537,79 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
     def test_request_checked_with_a_snapshot_older_than_the_other_commit(self):
         self._assert_one_request(self._race_stale_snapshot, self._initiate)
 
+    def test_direct_insert_checked_while_another_session_holds_the_check(self):
+        for other in (self._insert_request_directly, self._initiate):
+            for first, second in ((self._insert_request_directly, other), (other, self._insert_request_directly)):
+                with self.subTest(first=first.__name__, second=second.__name__):
+                    self._assert_one_request(
+                        lambda op, pause, mode, op_b=second: self._race_paused_after_check(
+                            op, pause, mode, op_b
+                        ),
+                        first,
+                        self._pause_after_request_check,
+                    )
+
+    def test_direct_insert_checked_with_a_snapshot_older_than_the_other_commit(self):
+        self._assert_one_request(self._race_stale_snapshot, self._insert_request_directly)
+
+    def _change_to_expulsion(self, name):
+        """Save on the form: Frappe locks the request row before validate() runs."""
+        doc = frappe.get_doc(REQUEST, name)
+        doc.termination_type = "Expulsion"
+        savedocs(doc.as_json(), "Save")
+        return {"success": True, "request_id": name}
+
+    def _draft_voluntary_request(self):
+        return self._create_request_4630(
+            termination_type="Voluntary",
+            member_request_date=today(),
+            disciplinary_documentation="Statement",
+            status="Draft",
+        )
+
+    def _open_disciplinary_4775(self):
+        frappe.db.rollback()
+        return frappe.get_all(
+            REQUEST, {"member": self.member, "termination_type": "Expulsion", "status": "Draft"}, pluck="name"
+        )
+
+    def test_a_type_change_and_a_direct_insert_give_one_request(self):
+        for mode in self._isolation_modes():
+            for first in ("change", "insert"):
+                self._cleanup_rows_4630()
+                request = self._draft_voluntary_request()
+
+                def change(name=request):
+                    return self._change_to_expulsion(name)
+
+                operations = [change, self._insert_request_directly]
+                if first == "insert":
+                    operations.reverse()
+                with self.subTest(innodb_snapshot_isolation=mode, first=first):
+                    a, b = self._race_paused_after_check(
+                        operations[0], self._pause_after_request_check, mode, operations[1]
+                    )
+                    self.assertIsNone(a.error, repr(a.error))
+                    self.assertEqual(self._open_disciplinary_4775(), [a.result["request_id"]])
+                    self._assert_gave_way(b.error, mode, "already a pending disciplinary")
+
+    def test_a_type_change_and_an_execution_of_the_same_request_do_not_deadlock(self):
+        """The change holds the request row and needs the Member, the execution the other way round."""
+        for mode in self._isolation_modes():
+            self._cleanup_rows_4630()
+            request = self._approved_voluntary_request(disciplinary_documentation="Statement")
+            with self.subTest(innodb_snapshot_isolation=mode):
+                change, execution = self._race_paused_after_check(
+                    lambda name=request: self._change_to_expulsion(name),
+                    self._pause_before_open_request_check,
+                    mode,
+                    lambda name=request: self._execute(name),
+                )
+                self._assert_no_deadlock(change, execution)
+                self.assertIsInstance(change.error, frappe.QueryTimeoutError, change.result)
+                if mode != "ON":
+                    self.assertIsNone(execution.error, repr(execution.error))
+
     # -- lock order between the writers of a termination request ---------------------------
 
     def _create_request_4630(self, **fields):
@@ -353,11 +618,9 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
         )
         request.flags.skip_termination_validation = True
         mark_doc_in_status_flow(request, "termination_approval")
-        request.insert()
-        frappe.db.commit()
-        return request.name
+        return self._create_committed_doc_4775(request)
 
-    def _approved_voluntary_request(self):
+    def _approved_voluntary_request(self, **fields):
         return self._create_request_4630(
             termination_type="Voluntary",
             member_request_date=today(),
@@ -366,6 +629,7 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
             status="Approved",
             approved_by="Administrator",
             approval_date=frappe.utils.now(),
+            **fields,
         )
 
     def _pending_expulsion_request(self):
@@ -577,13 +841,15 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
     def test_a_lock_timeout_leaves_both_operations_as_a_lock_error(self):
         """The endpoint turns every other exception into {"success": False} with HTTP 200, which would
         commit whatever the request had written; a lock error must reach the transaction's owner."""
-        for operation in (self._submit_membership, self._initiate):
+        for operation in (self._submit_membership, self._initiate, self._insert_request_directly):
+            self._cleanup_rows_4630()
             with self.subTest(operation=operation.__name__):
                 session = self._run_against_a_held_member_row(operation)
                 self.assertIsInstance(session.error, frappe.QueryTimeoutError, session.result)
 
     def test_another_members_lock_does_not_hold_up_either_operation(self):
-        for operation in (self._submit_membership, self._initiate):
+        for operation in (self._submit_membership, self._initiate, self._insert_request_directly):
+            self._cleanup_rows_4630()
             with self.subTest(operation=operation.__name__):
                 session = self._run_against_a_held_member_row(lambda op=operation: op(self.other_member))
                 self.assertIsNone(session.error, repr(session.error))
@@ -594,7 +860,8 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
         numbered from the same counter for as long as the Member row is held. Snapshot isolation is OFF
         because with ON any insert that waited meets a moved counter (1020), whatever the lock order."""
         mode = self._isolation_modes()[0]
-        for operation in (self._submit_membership, self._initiate):
+        for operation in (self._submit_membership, self._initiate, self._insert_request_directly):
+            self._cleanup_rows_4630()
             with self.subTest(operation=operation.__name__):
                 frappe.db.rollback()
                 frappe.db.get_value("Member", self.member, "name", for_update=True)
