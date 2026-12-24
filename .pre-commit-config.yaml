@@ -359,10 +359,12 @@ repos:
           grandfather in. A deliberate exception (a controller invoked directly,
           never through parent.save()) is exempted with
           `def validate(self):  # child-validate-ok: <reason>`.
+          Also blocks code in a child DocType's own form script: Frappe never serves
+          it (#4755); child-row events belong in the parent's form script.
         entry: python scripts/validation/child_doctype_validate_guard.py
         language: system
         pass_filenames: true
-        files: '/doctype/.*\.py$'
+        files: '/doctype/.*\.(py|js)$'
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/)'
 

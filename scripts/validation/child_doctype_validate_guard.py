@@ -47,6 +47,15 @@ line itself. Prefer naming the actual call site in the reason, e.g.
 `# child-validate-ok: chapter_assignment_service.py loads and saves this row
 directly`.
 
+It also fails on a form script (`<name>.js`, or `_list` / `_kanban` / `_calendar` /
+`_tree`) with code in it beside an `"istable": 1` DocType (#4755). Frappe never sends
+one to the browser: `FormMeta.load_assets()` (frappe/desk/form/meta.py) calls
+`add_code()` only `if not self.istable`. #4755 removed eight (two of them empty); one
+held a rule about SEPA mandates that no user ever had. Events of a child row belong in
+the PARENT's form script, as `frappe.ui.form.on("<Child DocType>", {...})`. There is no
+exemption: no path serves such a file. Comments and an empty
+`frappe.ui.form.on("X", {})` are ignored.
+
 Usage:
     python scripts/validation/child_doctype_validate_guard.py             # whole tree
     python scripts/validation/child_doctype_validate_guard.py <files...>  # pre-commit
@@ -56,6 +65,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -79,6 +89,10 @@ EXCLUDE_DIR_NAMES = {
     "archived_removal",
 }
 EXEMPT_MARKER = "child-validate-ok:"
+# The per-DocType scripts FormMeta.add_code() reads: <name>.js and these variants.
+VIEW_SCRIPT_SUFFIXES = ("_list", "_kanban", "_calendar", "_tree")
+JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+EMPTY_FORM_REGISTRATION = re.compile(r"""frappe\.ui\.form\.on\(\s*(['"])[^'"]*\1\s*,\s*\{\s*\}\s*\)\s*;?""")
 
 
 def _rel(path: Path) -> str:
@@ -88,8 +102,8 @@ def _rel(path: Path) -> str:
         return str(path)
 
 
-def _iter_doctype_py(paths: list[str]):
-    """Yield each PHYSICAL `.py` file under a `doctype/<name>/` directory in `paths`,
+def _iter_doctype_files(paths: list[str], suffix: str):
+    """Yield each PHYSICAL `suffix` file under a `doctype/<name>/` directory in `paths`,
     exactly once.
 
     Deduping by `path.resolve()` avoids the trap a sibling validator (error_swallow)
@@ -109,8 +123,8 @@ def _iter_doctype_py(paths: list[str]):
                 posix_dir = Path(dirpath).as_posix() + "/"
                 if "/doctype/" not in posix_dir:
                     continue
-                candidates.extend(Path(dirpath) / fn for fn in filenames if fn.endswith(".py"))
-        elif p.suffix == ".py" and p.exists():
+                candidates.extend(Path(dirpath) / fn for fn in filenames if fn.endswith(suffix))
+        elif p.suffix == suffix and p.exists():
             if "/doctype/" in p.resolve().as_posix():
                 candidates.append(p)
 
@@ -171,7 +185,7 @@ def census(paths: list[str]) -> list[tuple[str, int]]:
     """[(relpath, lineno), ...] for every non-exempt `def validate` on an
     `istable: 1` controller under `paths`."""
     findings = []
-    for py_path in _iter_doctype_py(paths):
+    for py_path in _iter_doctype_files(paths, ".py"):
         json_path = _sibling_json(py_path)
         if not json_path or not is_child_doctype_json(json_path):
             continue
@@ -179,6 +193,30 @@ def census(paths: list[str]) -> list[tuple[str, int]]:
             if exempt:
                 continue
             findings.append((_rel(py_path), lineno))
+    return findings
+
+
+def _form_script_json(js_path: Path) -> Path | None:
+    """The DocType JSON whose form (or list/kanban/calendar/tree view) `js_path` scripts."""
+    stems = [js_path.stem] + [
+        js_path.stem.removesuffix(s) for s in VIEW_SCRIPT_SUFFIXES if js_path.stem.endswith(s)
+    ]
+    candidates = (js_path.with_name(f"{stem}.json") for stem in stems)
+    return next((path for path in candidates if path.exists()), None)
+
+
+def has_form_script_code(source: str) -> bool:
+    """False for an empty file, comments only, or Frappe's untouched boilerplate."""
+    return bool(EMPTY_FORM_REGISTRATION.sub("", JS_COMMENT.sub("", source)).strip())
+
+
+def form_script_census(paths: list[str]) -> list[str]:
+    """[relpath, ...] for every form script with code beside an `istable: 1` DocType."""
+    findings = []
+    for js_path in _iter_doctype_files(paths, ".js"):
+        json_path = _form_script_json(js_path)
+        if json_path and is_child_doctype_json(json_path) and has_form_script_code(js_path.read_text()):
+            findings.append(_rel(js_path))
     return findings
 
 
@@ -213,8 +251,18 @@ def main(argv=None) -> int:
         )
         for rel, lineno in findings:
             print(f"  {rel}:{lineno}")
-        return 1
-    return 0
+
+    scripts = form_script_census(paths)
+    if scripts:
+        print(
+            'Child DocType Form Script Guard: Frappe never serves the form script of an "istable": 1 '
+            "DocType, so this code cannot run (see #4755). Move the events that are wanted to the "
+            'PARENT\'s form script, as frappe.ui.form.on("<Child DocType>", {...}), and delete the file:'
+        )
+        for rel in scripts:
+            print(f"  {rel}")
+
+    return 1 if findings or scripts else 0
 
 
 if __name__ == "__main__":

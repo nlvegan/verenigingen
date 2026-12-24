@@ -212,6 +212,76 @@ class TestCensusEndToEnd(unittest.TestCase):
         self.assertEqual(findings, [], f"child-validate guard should be at zero: {findings}")
 
 
+CHILD_SCRIPT = (
+    "// Copyright (c) 2025, Someone and contributors\n\n"
+    "frappe.ui.form.on('Thing', {\n"
+    "\tis_current(frm, cdt, cdn) {\n"
+    "\t\tfrappe.model.set_value(cdt, cdn, 'other', 0);\n"
+    "\t}\n"
+    "});\n"
+)
+
+# What Frappe 16 writes for a new DocType (boilerplate/controller.js), and the older shape.
+BOILERPLATE_16 = (
+    "// Copyright (c) 2025, Someone and contributors\n"
+    "// For license information, please see license.txt\n\n"
+    '// frappe.ui.form.on("Thing", {\n// \trefresh(frm) {\n\n// \t},\n// });\n'
+)
+BOILERPLATE_OLD = (
+    "/** @fileoverview Thing */\n"
+    "frappe.ui.form.on('Thing', {\n\t// refresh: function(frm) {\n\n\t// }\n});\n"
+)
+
+
+class TestChildFormScripts(unittest.TestCase):
+    """#4755: Frappe sends no form script for a child table (`FormMeta.load_assets` skips
+    `add_code` when `istable`), so any code in one never reaches a browser."""
+
+    def _plant(self, root, filename, js, *, istable=True):
+        doctype_dir = Path(root) / "doctype"
+        _make_doctype_dir(doctype_dir, "thing", istable=istable, py_source=CHILD_NO_VALIDATE)
+        path = doctype_dir / "thing" / filename
+        path.write_text(js)
+        return doctype_dir, path
+
+    def test_a_child_form_script_with_code_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            doctype_dir, path = self._plant(d, "thing.js", CHILD_SCRIPT)
+            self.assertEqual(len(guard.form_script_census([str(doctype_dir)])), 1)
+            self.assertEqual(guard.main([str(path)]), 1)
+
+    def test_the_view_scripts_of_a_child_are_reported_too(self):
+        for suffix in ("_list", "_kanban", "_calendar", "_tree"):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as d:
+                doctype_dir, _ = self._plant(d, f"thing{suffix}.js", CHILD_SCRIPT)
+                self.assertEqual(len(guard.form_script_census([str(doctype_dir)])), 1)
+
+    def test_the_same_script_on_a_parent_is_not_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            doctype_dir, path = self._plant(d, "thing.js", CHILD_SCRIPT, istable=False)
+            self.assertEqual(guard.form_script_census([str(doctype_dir)]), [])
+            self.assertEqual(guard.main([str(path)]), 0)
+
+    def test_boilerplate_and_empty_files_are_not_reported(self):
+        for js in (BOILERPLATE_16, BOILERPLATE_OLD, "", "\n"):
+            with self.subTest(js=js), tempfile.TemporaryDirectory() as d:
+                doctype_dir, _ = self._plant(d, "thing.js", js)
+                self.assertEqual(guard.form_script_census([str(doctype_dir)]), [])
+
+    def test_code_beside_an_empty_registration_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            doctype_dir, _ = self._plant(d, "thing.js", BOILERPLATE_OLD + "window.x = 'http://a/*';\n")
+            self.assertEqual(len(guard.form_script_census([str(doctype_dir)])), 1)
+
+    def test_a_test_file_beside_a_child_is_not_a_form_script(self):
+        with tempfile.TemporaryDirectory() as d:
+            doctype_dir, _ = self._plant(d, "test_thing.js", CHILD_SCRIPT)
+            self.assertEqual(guard.form_script_census([str(doctype_dir)]), [])
+
+    def test_no_child_table_of_this_app_has_a_form_script(self):
+        self.assertEqual(guard.form_script_census(guard.SCAN_ROOTS), [])
+
+
 class TestMain(unittest.TestCase):
     def test_main_exits_nonzero_on_a_planted_violation(self):
         with tempfile.TemporaryDirectory() as d:
