@@ -164,7 +164,7 @@ COMMIT tests/member/test_member_status_transitions_enhanced.py::1  # order-depen
 COMMIT tests/member/test_user_member_image_sync.py::6  # order-dependence
 COMMIT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dependence
 COMMIT tests/payment/test_bank_transaction_reconciliation.py::1  # order-dependence
-COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::4  # order-dependence
+COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::3  # order-dependence
 COMMIT tests/payment/test_chapter_dues_domain_model.py::3  # order-dependence
 COMMIT tests/payment/test_donation_subscription_activation.py::1  # order-dependence
 COMMIT tests/payment/test_event_driven_payment_history.py::2  # order-dependence
@@ -359,6 +359,8 @@ COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_parsing.py::2  # order-dep-exe
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_ui_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_create_custom_fields_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_import_failures_partial_4487_4521.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_import_single_mutation_overwrite_payments.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_import_single_mutation_rebook_payments_4635.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_config_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_guards_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_sweep.py::1  # order-dep-exempt
@@ -409,6 +411,7 @@ COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_direct_edit_3699.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_rollback_manager.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_settlement_link_step_4822.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_shipped_template_context_2018_2020.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/repositories/test_dues_schedule_repository.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/resilience/test_bulk_chunk_partial_writes_4074.py::1  # order-dep-exempt
@@ -424,6 +427,7 @@ COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/sepa/test_dd_batch_cross_batch_invoice_1222.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_pipeline_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_bank_reconciliation_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_batch_processor_returns_coverage.py::1  # order-dep-exempt

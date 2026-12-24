@@ -22,6 +22,8 @@ FIELD = "custom_processing_status"
 
 RECONCILED = "Fully Reconciled"
 FAILED = "Reconciliation Failed"
+# Not terminal: part of the work is booked, the row stays in the pool.
+PARTIAL = "Partial - Manual Review Required"
 
 # Outcomes that take a draft out of the pool for good. "Manually Reconciled" and
 # "Mollie Settlement Processed" are written by the SEPA dashboard and the settlement branch.

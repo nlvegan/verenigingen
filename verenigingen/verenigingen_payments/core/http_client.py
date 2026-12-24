@@ -221,7 +221,17 @@ class ResilientHTTPClient:
         """
 
         def make_request():
-            response = self.session.request(**request_kwargs)
+            try:
+                response = self.session.request(**request_kwargs)
+            except ValueError as e:
+                # requests / http.client quote a header value they refuse to send, and that is
+                # the API key (#4776). Callers show and store str(error). A character outside latin-1
+                # is not quoted, but the frames of that error hold the header value.
+                if not isinstance(e, UnicodeEncodeError) and "Bearer" not in str(e):
+                    raise
+                raise requests.exceptions.InvalidHeader(
+                    _("The Mollie API key or access token contains characters that cannot be sent.")
+                ) from None
 
             # Check for rate limit headers
             self._update_rate_limit_from_headers(response.headers)
@@ -358,34 +368,6 @@ class ResilientHTTPClient:
     def patch(self, endpoint: str, **kwargs) -> Tuple[Optional[Dict[str, Any]], int]:
         """Make PATCH request"""
         return self.request("PATCH", endpoint, **kwargs)
-
-    def get_metrics(self) -> Dict[str, Any]:
-        """
-        Get client performance metrics
-
-        Returns:
-            Dict with metrics
-        """
-        metrics = self.metrics.copy()
-
-        # Calculate averages
-        if metrics["total_requests"] > 0:
-            metrics["average_latency"] = metrics["total_latency"] / metrics["total_requests"]
-            metrics["success_rate"] = metrics["successful_requests"] / metrics["total_requests"]
-        else:
-            metrics["average_latency"] = 0
-            metrics["success_rate"] = 0
-
-        # Add circuit breaker state
-        metrics["circuit_breaker_state"] = self.circuit_breaker.state
-
-        # Add rate limiter info
-        metrics["rate_limiter"] = {
-            "current_rate": self.rate_limiter.rate,
-            "available_tokens": self.rate_limiter.available_tokens,
-        }
-
-        return metrics
 
     def reset_metrics(self):
         """Reset performance metrics"""
