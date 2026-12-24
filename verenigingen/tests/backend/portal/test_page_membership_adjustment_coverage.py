@@ -28,8 +28,10 @@ get_fee_calculation_info, _calculate_type_change_effective_date.
 
 import frappe
 from frappe.utils import add_days, getdate, now_datetime, today
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.templates.pages import membership_adjustment
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
@@ -344,6 +346,52 @@ class TestMembershipAdjustmentCoverage(EnhancedTestCase):
         self.assertEqual(car.requested_by_member, 1)
         self.assertEqual(car.owner, email)
         self.assertEqual(car.status, "Pending Approval")
+
+    def _submit_with_fault_while_applying(self, code=1205, **fault):
+        """Staff with a membership of their own: their request is approved and applied at once."""
+        member, email, _mt, _membership = self._member_with_active_membership(minimum_amount=10.0)
+        frappe.get_doc("User", email).add_roles("Verenigingen Administrator", "System Manager")
+        rate = frappe.db.get_value("Member", member.name, "dues_rate")
+        schedule = self._active_dues_schedule_name(member.name)
+        schedule_rate = frappe.db.get_value("Membership Dues Schedule", schedule, "dues_rate")
+
+        def saves_the_request(text, _args):
+            return text.lower().startswith("update `tabcontribution amendment request`")
+
+        original_user = frappe.session.user
+        try:
+            frappe.set_user(email)
+            with driver_fault(code, frames={"apply_amendment"}, predicate=saves_the_request, **fault) as fired:
+                raised = None
+                try:
+                    membership_adjustment.submit_fee_adjustment_request(new_amount=75.0, reason="More")
+                except Exception as e:  # what the endpoint lets through is what the test is about
+                    raised = e
+                    frappe.db.rollback()  # as the request does
+        finally:
+            frappe.set_user(original_user)
+        self.assertTrue(fired, "the fault never fired")
+        self.assertEqual(frappe.db.get_value("Member", member.name, "dues_rate"), rate)
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "dues_rate"), schedule_rate)
+        self.assertFalse(frappe.db.exists("Contribution Amendment Request", {"member": member.name}))
+        return raised
+
+    def test_submit_fee_adjustment_lock_error_keeps_rate_and_request_together(self):
+        for code, expected in (
+            (1205, frappe.QueryTimeoutError),
+            (1213, frappe.QueryDeadlockError),
+            (1020, frappe.QueryDeadlockError),
+        ):
+            rollback = {"rollback_sql": "ROLLBACK"} if code == 1213 else {}
+            self.assertIsInstance(self._submit_with_fault_while_applying(code, **rollback), expected)
+
+    def test_submit_fee_adjustment_job_timeout_is_not_swallowed(self):
+        class _DriverTimeout(JobTimeoutException):
+            def __init__(self, *args):
+                super().__init__(str(args))
+
+        error = self._submit_with_fault_while_applying(error_class=_DriverTimeout)
+        self.assertIsInstance(error, JobTimeoutException)
 
     def test_submit_fee_adjustment_member_decrease_requires_approval(self):
         """SECURITY (C1 guard): a member cannot auto-approve a fee DECREASE to the

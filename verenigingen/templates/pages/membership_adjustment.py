@@ -17,6 +17,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.settings_utils import populate_income_calculator_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Default fallback fee amount in EUR
 DEFAULT_STANDARD_FEE = 15.0
@@ -494,7 +495,10 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
                 apply_result = amendment.apply_amendment()
                 if apply_result.get("status") == "success":
                     amendment.reload()  # Reload to get updated status
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # the rate can be written already: only the end of the transaction undoes it
             except Exception as e:
+                reraise_if_job_timeout(e)
                 # Use shorter title to avoid truncation issues
                 error_msg = str(e)
                 if len(error_msg) > 100:
@@ -520,7 +524,10 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
                 "message": _("Unable to process your request: {0}").format(error_msg),
                 "validation_error": True,
             }
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         # Handle unexpected errors
         frappe.log_error(f"Error creating fee adjustment amendment: {str(e)}", "Fee Adjustment Error")
         frappe.throw(_("An unexpected error occurred. Please try again or contact support."))

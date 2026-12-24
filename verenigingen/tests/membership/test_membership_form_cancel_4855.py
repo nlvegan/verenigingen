@@ -531,11 +531,60 @@ class TestAmendmentAllOrNothing4855(_AmendmentCase4855):
             self.assertEqual(self._request(request.name).status, "Pending Approval", "precondition")
             sent = {**self._request(request.name).as_dict(), "status": "Approved", "requested_amount": 20}
 
-            run_doc_method("apply_amendment", docs=json.dumps(sent, default=str))
+            for flags in ({}, {"ignore_permissions": True}):
+                run_doc_method("apply_amendment", docs=json.dumps({**sent, "flags": flags}, default=str))
 
         self.assertEqual(self._rates(), before)
         stored = self._request(request.name)
         self.assertEqual((stored.status, stored.requested_amount), ("Pending Approval", 42))
+
+    def _apply_as_staff(self, name, **changes):
+        user = self.create_test_user(
+            f"staff-4855-{frappe.generate_hash(length=8)}@example.org",
+            ["System Manager", "Verenigingen Administrator"],
+        )
+        # The endpoint lets nobody but Administrator act for another member.
+        frappe.db.set_value("Member", self.member.name, "user", user.name)
+        sent = {**self._request(name).as_dict(), **changes}
+        with self.set_user(user.name):
+            self.assertTrue(frappe.has_permission("Contribution Amendment Request", "write", name))
+            run_doc_method("apply_amendment", docs=json.dumps(sent, default=str))
+
+    def test_staff_apply_the_stored_request(self):
+        name = self._fee_change(self._submitted(), 42, "Pending Approval")
+        before = self._rates()
+
+        self._apply_as_staff(name, status="Approved")
+
+        self.assertEqual(self._rates(), before)
+        self.assertEqual(self._request(name).status, "Pending Approval")
+
+        frappe.db.set_value("Contribution Amendment Request", name, "status", "Approved")
+        self._apply_as_staff(name, requested_amount=20, effective_date=add_days(today(), -9))
+
+        stored = self._request(name)
+        self.assertEqual((stored.status, stored.requested_amount), ("Applied", 42))
+        self.assertEqual(getdate(stored.effective_date), getdate(today()))
+        self.assertEqual(self._rates(), [42, 42])
+
+    def test_the_request_is_locked_before_it_is_applied(self):
+        """Two callers at once: the second waits, and then sees what the first one stored."""
+        name = self._fee_change(self._submitted(), 42, "Approved")
+        before = self._rates()
+
+        with (
+            driver_fault(
+                1205,
+                match=name,
+                predicate=lambda text, _args: "for update" in text.lower()
+                and "`tabcontribution amendment request`" in text.lower(),
+            ) as fired,
+            self.assertRaises(frappe.QueryTimeoutError),
+        ):
+            self._request(name).apply_amendment()
+
+        self.assertTrue(fired, "the request was not locked")
+        self.assertEqual(self._rates(), before)
 
 
 class TestAmendAfterFormCancel4855(_FormCancelCase4855):

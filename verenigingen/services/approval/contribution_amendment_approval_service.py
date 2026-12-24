@@ -32,6 +32,7 @@ from verenigingen.utils.transaction_errors import (
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
@@ -214,6 +215,10 @@ class ContributionAmendmentApprovalService(StatefulService):
         Raises:
             frappe.ValidationError: If amendment is not approved or other validation fails
         """
+        # Apply what is stored, not the copy in hand; the lock makes a second caller wait and see the result.
+        self.request.flags.for_update = True
+        self.request.reload()
+
         if self.request.status != "Approved":
             frappe.msgprint(_("Only approved amendments can be applied"), indicator="red")
             return {"status": "error", "message": "Amendment not approved"}
@@ -271,6 +276,7 @@ class ContributionAmendmentApprovalService(StatefulService):
             raise
         except Exception as e:
             rollback_to_savepoint(savepoint)
+            reraise_if_job_timeout(e)
             self.request.reload()
             self.logger.error(f"Error applying amendment {self.request.name}: {str(e)}")
             frappe.msgprint(_("Error applying amendment: {0}").format(str(e)), indicator="red")
