@@ -390,7 +390,8 @@ For payments requiring manual handling:
 
 - **URL**: `/mollie_dashboard` (from any ERPNext page)
 - **Navigation**: Verenigingen Payments → Mollie Dashboard link
-- **Auto-refresh**: Dashboard updates every 30 seconds
+- **Auto-refresh**: A new update starts 30 seconds after the previous one ended
+- **Mollie outage**: The page says that Mollie could not be reached. It does not wait for the other parts
 
 **Key Metrics Displayed**
 

@@ -49,7 +49,10 @@ class Test733DashboardDoesNotCacheFailure(VereningingenTestCase):
         self.expectErrorLog("Financial dashboard")
         rows = [{"id": "stl_733", "status": "paidout"}]
         self.dashboard.settlements_client.get.side_effect = RuntimeError("mollie 503")
-        self.assertEqual(self.dashboard._get_settlements_data(), [])
+        # Raised on every read, not []: that would read as "Mollie has none" (#4797).
+        for _read in range(2):
+            with self.assertRaisesRegex(RuntimeError, "mollie 503"):
+                self.dashboard._get_settlements_data()
         self.assertIsNone(self.dashboard._settlements_cache)
 
         fresh = FinancialDashboard()
@@ -60,7 +63,9 @@ class Test733DashboardDoesNotCacheFailure(VereningingenTestCase):
     def test_payments_failure_is_not_stored_as_cached_data(self):
         self.expectErrorLog("Financial dashboard")
         self.dashboard.payments_client.get.side_effect = RuntimeError("mollie 503")
-        self.assertEqual(self.dashboard._get_payments_data(), [])
+        for _read in range(2):
+            with self.assertRaisesRegex(RuntimeError, "mollie 503"):
+                self.dashboard._get_payments_data()
         self.assertIsNone(self.dashboard._payments_cache)
 
     def test_one_request_costs_one_call_and_one_error_log_row_per_client(self):

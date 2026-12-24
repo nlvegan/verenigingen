@@ -88,6 +88,17 @@ class ResilientHTTPClient:
             "rate_limit_throttles": 0,
         }
 
+    def limit_waiting(self, timeout):
+        """From now on: this time limit, no retries, and no pause for a Retry-After header (#4824).
+
+        For a page that somebody waits for. ``timeout`` is what ``requests`` takes: seconds, or
+        (seconds to connect, seconds to answer).
+        """
+        self.timeout = timeout
+        self.max_retries = 0
+        self.retry_policy = SmartRetryPolicy(retry_budget=0)
+        self._configure_session()
+
     def _configure_session(self):
         """Configure session with optimized settings"""
 
@@ -221,7 +232,17 @@ class ResilientHTTPClient:
         """
 
         def make_request():
-            response = self.session.request(**request_kwargs)
+            try:
+                response = self.session.request(**request_kwargs)
+            except ValueError as e:
+                # requests / http.client quote a header value they refuse to send, and that is
+                # the API key (#4776). Callers show and store str(error). A character outside latin-1
+                # is not quoted, but the frames of that error hold the header value.
+                if not isinstance(e, UnicodeEncodeError) and "Bearer" not in str(e):
+                    raise
+                raise requests.exceptions.InvalidHeader(
+                    _("The Mollie API key or access token contains characters that cannot be sent.")
+                ) from None
 
             # Check for rate limit headers
             self._update_rate_limit_from_headers(response.headers)
@@ -249,8 +270,8 @@ class ResilientHTTPClient:
             except ValueError:
                 pass
 
-        # Check for retry-after header
-        if "Retry-After" in headers:
+        # Check for retry-after header; not after limit_waiting(), where somebody waits for the page
+        if "Retry-After" in headers and self.max_retries:
             try:
                 retry_after = int(headers["Retry-After"])
                 time.sleep(retry_after)
@@ -358,34 +379,6 @@ class ResilientHTTPClient:
     def patch(self, endpoint: str, **kwargs) -> Tuple[Optional[Dict[str, Any]], int]:
         """Make PATCH request"""
         return self.request("PATCH", endpoint, **kwargs)
-
-    def get_metrics(self) -> Dict[str, Any]:
-        """
-        Get client performance metrics
-
-        Returns:
-            Dict with metrics
-        """
-        metrics = self.metrics.copy()
-
-        # Calculate averages
-        if metrics["total_requests"] > 0:
-            metrics["average_latency"] = metrics["total_latency"] / metrics["total_requests"]
-            metrics["success_rate"] = metrics["successful_requests"] / metrics["total_requests"]
-        else:
-            metrics["average_latency"] = 0
-            metrics["success_rate"] = 0
-
-        # Add circuit breaker state
-        metrics["circuit_breaker_state"] = self.circuit_breaker.state
-
-        # Add rate limiter info
-        metrics["rate_limiter"] = {
-            "current_rate": self.rate_limiter.rate,
-            "available_tokens": self.rate_limiter.available_tokens,
-        }
-
-        return metrics
 
     def reset_metrics(self):
         """Reset performance metrics"""
