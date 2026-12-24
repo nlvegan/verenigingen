@@ -178,11 +178,12 @@ _WRITER = "def planted(name):\n    frappe.get_doc('Member', name).save()\n"
 class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
     """#4643: run_audit() end to end over a small tree; the exit code is what CI sees."""
 
-    def _run_planted(self, rel, source, baseline=""):
+    def _run_planted(self, rel, source, baseline="", others=None):
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "verenigingen" / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(source)
+            for name, text in {**(others or {}), rel: source}.items():
+                path = Path(root) / "verenigingen" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
             baseline_file = Path(root) / "baseline.txt"
             baseline_file.write_text(baseline)
             cwd = os.getcwd()
@@ -238,15 +239,28 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             "name only in an argument": "@frappe.whitelist()\n@log_as('@critical_api')\n",
             "rebound after the import": _FRAMEWORK_IMPORT + local.format("critical_api"),
             "star import may define it": "from verenigingen.other import *\n\n@frappe.whitelist()\n@critical_api()\n",
-            "rebound as a parameter": _FRAMEWORK_IMPORT + (
-                "def make(critical_api):\n    @frappe.whitelist()\n    @critical_api()\n"
-                "    def inner():\n        pass\n    return inner\n\n@frappe.whitelist()\n@critical_api()\n"
-            ),
             "rebound by a loop": _FRAMEWORK_IMPORT + (
                 "for critical_api in tools:\n    pass\n\n@frappe.whitelist()\n@critical_api()\n"
             ),
             "rebound by unpacking": _FRAMEWORK_IMPORT + (
                 "critical_api, other = tools\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound by match-as": _FRAMEWORK_IMPORT + (
+                "match tools:\n    case [critical_api]:\n        pass\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound by match-star": _FRAMEWORK_IMPORT + (
+                "match tools:\n    case [*critical_api]:\n        pass\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound by match-rest": _FRAMEWORK_IMPORT + (
+                "match tools:\n    case {**critical_api}:\n        pass\n\n@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "rebound through global": _FRAMEWORK_IMPORT + (
+                "def swap():\n    global critical_api\n    critical_api = tools\n\n"
+                "@frappe.whitelist()\n@critical_api()\n"
+            ),
+            "fallback that checks nothing": (
+                "try:\n    " + _FRAMEWORK_IMPORT + "except ImportError:\n    critical_api = lambda: (lambda f: f)\n\n"
+                "@frappe.whitelist()\n@critical_api()\n"
             ),
             "rebound by except-as": _FRAMEWORK_IMPORT + (
                 "try:\n    pass\nexcept Exception as critical_api:\n    pass\n\n"
@@ -303,7 +317,7 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
     def test_decorator_that_does_not_resolve_fails(self):
         for label, source in {
             "dict": "from verenigingen.other import TOOLS\n\n@TOOLS['expose']()\n",
-            "conditional": "from verenigingen.other import a, b\n\n@(a if b else a)\n",
+            "conditional": "from verenigingen.other import a, b\n\n@(a if b else b['w'])\n",
             "loop variable": "for expose in TOOLS:\n    pass\n\n@expose()\n",
         }.items():
             with self.subTest(label):
@@ -325,7 +339,8 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
             with self.subTest(label):
                 source = "import frappe\n" + _WRITER + source
                 self._assert_planted_fails("member_actions_g1.py", source, key="<indirect whitelist>")
-                self.assertEqual(self._run_planted("tests/test_g1.py", source)[0], 0)
+                if label != "local wrapper":  # inside a function, which a test may do
+                    self._assert_planted_fails("tests/test_g1.py", source, key="<indirect whitelist>")
 
     def test_control_plain_decorators_and_other_whitelists_pass(self):
         source = (
@@ -335,6 +350,219 @@ class TestPlantedEndpointsFailTheAudit(unittest.TestCase):
         )
         code, out = self._run_planted("member_actions_g1.py", source)
         self.assertEqual(code, 0, out)
+
+    def test_ordinary_decorators_are_not_findings(self):
+        body = "def planted(value):\n    pass\n"
+        for label, source in {
+            "property setter beside a parameter": (
+                "class Doc:\n    def __init__(self, status):\n        self._status = status\n\n"
+                "    @property\n    def status(self):\n        return self._status\n\n"
+                "    @status.setter\n    def status(self, value):\n        self._status = value\n"
+            ),
+            "parameter of another function": (
+                "from frappe.rate_limiter import rate_limit\n\ndef other(rate_limit):\n    return rate_limit\n\n"
+                "@rate_limit(limit=5, seconds=60)\n" + body
+            ),
+            "local variable of another function": (
+                "from verenigingen.other import retry\n\ndef other(items):\n    for retry in items:\n        pass\n\n"
+                "@retry\n" + body
+            ),
+            "comprehension variable": (
+                "from verenigingen.other import retry\nNAMES = [retry for retry in range(3)]\n\n@retry\n" + body
+            ),
+            "singledispatch register": (
+                "import functools\n\n@functools.singledispatch\ndef f(value):\n    pass\n\n"
+                "def apply(f):\n    return f()\n\n@f.register(int)\n" + body
+            ),
+            "optional import": (
+                "try:\n    from verenigingen.other import dec\nexcept ImportError:\n    dec = None\n\n@dec\n" + body
+            ),
+            "optional import, no-op fallback": (
+                "try:\n    from verenigingen.other import dec\nexcept ImportError:\n    dec = lambda f: f\n\n@dec\n" + body
+            ),
+            # tests/security_property_tests.py has this one, at class level.
+            "conditional": "from hypothesis import given\n\n@given(1) if given else lambda f: f\n" + body,
+            "method of self": (
+                "class Registry:\n    def setup(self):\n        @self.register('x')\n"
+                "        def planted(value):\n            pass\n"
+            ),
+        }.items():
+            with self.subTest(label):
+                code, out = self._run_planted("member_actions_g1.py", source)
+                self.assertEqual(code, 0, out)
+
+    def test_a_name_that_may_be_whitelist_is_found_in_any_scope(self):
+        """The other side of the test above: resolving by scope must not lose a binding."""
+        planted = "def planted():\n    pass\n"
+        for label, (source, key) in {
+            # Dropping "unknown" as soon as one binding resolves would pass this one.
+            "loop over an import": (
+                "from verenigingen.other import TOOLS, expose\nfor expose in TOOLS:\n    pass\n\n@expose()\n" + planted,
+                "planted",
+            ),
+            "global statement": (
+                "from verenigingen.other import TOOLS, expose\n\ndef swap():\n    global expose\n"
+                "    expose = TOOLS['w']\n\nswap()\n\n@expose()\n" + planted,
+                "planted",
+            ),
+            "nonlocal statement": (
+                "from verenigingen.other import TOOLS, expose\n\ndef outer():\n    expose = None\n    def swap():\n"
+                "        nonlocal expose\n        expose = TOOLS['w']\n    swap()\n    @expose()\n"
+                "    def planted():\n        pass\n",
+                "outer.planted",
+            ),
+            "enclosing parameter": (
+                "def outer(expose):\n    @expose()\n    def planted():\n        pass\n",
+                "outer.planted",
+            ),
+            "class body reads the module's name first": (
+                "from frappe import whitelist\n\nclass Doc:\n    @whitelist()\n    def whitelist(self):\n        pass\n",
+                "Doc.whitelist",
+            ),
+            "attribute of an unknown object": (
+                "for module in MODULES:\n    @module.whitelist()\n    def planted():\n        pass\n",
+                "planted",
+            ),
+            "branch of a conditional": (
+                "import frappe\n\n@(None or (print if print else frappe.whitelist))()\n" + planted,
+                "planted",
+            ),
+            "getattr with a constant": (
+                "for module in MODULES:\n    @getattr(module, 'whitelist')()\n    def planted():\n        pass\n",
+                "planted",
+            ),
+            "getattr with a computed name": (
+                "import frappe\n\n@getattr(frappe, NAME)()\n" + planted,
+                "planted",
+            ),
+            "star import after another binding": (
+                "def whitelist():\n    pass\n\nfrom frappe import *\n\n@whitelist()\n" + planted,
+                "planted",
+            ),
+        }.items():
+            with self.subTest(label):
+                self._assert_planted_fails("member_actions_g1.py", source, key=key)
+
+    def test_a_security_name_rebound_as_a_parameter_protects_only_outside_that_function(self):
+        source = "import frappe\n" + _FRAMEWORK_IMPORT + (
+            "def make(critical_api):\n    @frappe.whitelist()\n    @critical_api()\n"
+            "    def inner():\n        pass\n    return inner\n\n@frappe.whitelist()\n@critical_api()\n"
+        ) + _WRITER
+        self._assert_planted_fails("member_actions_g1.py", source, key="make.inner")
+        self.assertNotIn("::planted ", self._run_planted("member_actions_g1.py", source)[1])
+
+    def test_the_message_names_line_decorator_and_remedy_of_each_kind(self):
+        source = (
+            "import frappe\nfrom verenigingen.other import TOOLS\n\n"
+            "@frappe.whitelist(methods=['POST'])\ndef bare():\n    pass\n\n"
+            "@TOOLS['w'](1)\ndef odd():\n    pass\n\nexpose = frappe.whitelist\n"
+        )
+        _code, out = self._run_planted("member_actions_g1.py", source)
+        path = "verenigingen/member_actions_g1.py"
+        for key, line, text, remedy in (
+            ("bare", 4, "@frappe.whitelist(methods=['POST'])", "@critical_api"),
+            ("odd", 8, "@TOOLS['w'](1)", "whitelist-audit-ok: not-whitelist"),
+            ("<indirect whitelist>", 12, "frappe.whitelist", "directly as a decorator"),
+        ):
+            with self.subTest(key):
+                # A section is its findings followed by what to do; blank lines separate them.
+                (section,) = [part for part in out.split("\n\n") if f"::{key} " in part]
+                self.assertIn(f"{path}:{line}: {text}\n", section)
+                self.assertIn(remedy, section)
+                self.assertEqual("@critical_api" in section, key == "bare")
+
+    def test_marker_exempts_only_a_decorator_that_cannot_be_resolved(self):
+        marker = "  # whitelist-audit-ok: not-whitelist\n"
+        imports = "import frappe\nfrom verenigingen.other import TOOLS\n\n"
+        code, out = self._run_planted("member_actions_g1.py", imports + "@TOOLS['w']()" + marker + _WRITER)
+        self.assertEqual(code, 0, out)
+        for label, source in {
+            "endpoint": "@frappe.whitelist()" + marker,
+            "endpoint below an exempt decorator": "@TOOLS['w']()" + marker + "@frappe.whitelist()\n",
+            "object that may be frappe": "for m in TOOLS:\n    pass\n\n@m.whitelist()" + marker,
+            "one of two decorators": "@TOOLS['w']()" + marker + "@TOOLS['x']()\n",
+            "no reason": "@TOOLS['w']()  # whitelist-audit-ok\n",
+            "unknown reason": "@TOOLS['w']()  # whitelist-audit-ok: trust-me\n",
+            "marker in a string": "@TOOLS['# whitelist-audit-ok: not-whitelist']()\n",
+            "marker on another line": "# whitelist-audit-ok: not-whitelist\n@TOOLS['w']()\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_planted_fails("member_actions_g1.py", imports + source + _WRITER)
+        source = imports + _WRITER + "\nexpose = frappe.whitelist" + marker
+        self._assert_planted_fails("member_actions_g1.py", source, key="<indirect whitelist>")
+
+    def test_module_level_shapes_in_a_test_module_fail(self):
+        # verenigingen.tests.* is importable, so frappe.get_attr dispatches to it (#4643).
+        source = "import frappe\nfrom verenigingen.other import TOOLS\n\n@TOOLS['w'](allow_guest=True)\n" + _WRITER
+        self._assert_planted_fails("tests/test_g1.py", source)
+        for label, source in {
+            "rebinding": "planted = frappe.whitelist()(planted)\n",
+            "class body": "class Case:\n    planted = frappe.whitelist()(planted)\n",
+            "comprehension": "ALL = [frappe.whitelist()(f) for f in (planted,)]\n",
+            "default argument": "def run(f=frappe.whitelist()(planted)):\n    pass\n",
+        }.items():
+            with self.subTest(label):
+                source = "import frappe\n\n" + _WRITER + source
+                self._assert_planted_fails("tests/test_g1.py", source, key="<indirect whitelist>")
+
+    def test_control_function_local_shapes_in_a_test_module_pass(self):
+        source = (
+            "import frappe\nfrom verenigingen.other import TOOLS\n\nclass Case:\n    def test_x(self):\n"
+            "        f = frappe.whitelist()(print)\n        @TOOLS['w']()\n        def probe():\n            pass\n"
+            "        class Local:\n            g = frappe.whitelist()\n"
+        )
+        code, out = self._run_planted("tests/test_g1.py", source)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self._run_planted("member_actions_g1.py", source)[0], 1)
+
+    def test_a_whitelist_of_the_apps_own_is_not_frappes(self):
+        config = {"ip_config.py": "whitelist = ['127.0.0.1']\n"}
+        net = {"net.py": "class Config:\n    whitelist = ()\n\nip_config = Config()\n\ndef whitelist(ip):\n    pass\n"}
+        for label, (source, others) in {
+            "module attribute": ("from verenigingen import ip_config\nALLOWED = ip_config.whitelist\n", config),
+            "imported object": ("from verenigingen.net import ip_config\nALLOWED = ip_config.whitelist\n", net),
+            "imported function": ("from verenigingen.net import whitelist\nwhitelist('::1')\n", net),
+            "local function": ("def whitelist(ip):\n    pass\n\nwhitelist('::1')\n", {}),
+            "local function as a decorator": ("def whitelist(f):\n    return f\n\n@whitelist\n" + _WRITER, {}),
+            "local list": ("whitelist = ['::1']\nprint(whitelist)\n", {}),
+            "imported value": (
+                "from verenigingen.conf import whitelist\nprint(whitelist)\n", {"conf.py": "whitelist = CONF['x']\n"}
+            ),
+            "getattr on a document": ("def f(doc):\n    return getattr(doc, 'whitelist', None)\n", {}),
+        }.items():
+            with self.subTest(label):
+                code, out = self._run_planted("member_actions_g1.py", source, others=others)
+                self.assertEqual(code, 0, out)
+
+    def test_a_whitelist_an_app_module_takes_from_frappe_is_frappes(self):
+        for label, compat in {
+            "re-exported": "from frappe import whitelist\n",
+            "star": "from frappe import *\n",
+            "through a second module": "from verenigingen.second import whitelist\n",
+            "one of two bindings": "whitelist = None\nfrom frappe import whitelist\n",
+            "value the audit cannot follow": "whitelist = TOOLS['w']\n",
+            "unreadable": "def (:\n",
+        }.items():
+            others = {"compat.py": compat, "second.py": "from frappe import whitelist\n"}
+            with self.subTest(label):
+                source = "from verenigingen.compat import whitelist\n\n@whitelist()\n" + _WRITER
+                code, out = self._run_planted("member_actions_g1.py", source, others=others)
+                self.assertEqual(code, 1, out)
+                self.assertIn("member_actions_g1.py::planted ", out)
+
+    def test_resolving_a_long_chain_of_rebindings_is_not_exponential(self):
+        for label, link in {
+            "names": "a{1} = a{0}\na{1} = a{0}\n",
+            "attributes": "a{1} = a{0}.x\na{1} = a{0}.y\n",
+        }.items():
+            with self.subTest(label):
+                chain = "a0 = tools\n" + "".join(link.format(i, i + 1) for i in range(40))
+                program = (
+                    f"import sys; sys.path.insert(0, {str(_MOD_PATH.parent)!r}); import api_security_audit as a; "
+                    f"a.find_api_endpoints({chain + '@a40' + chr(10) + _WRITER!r})"
+                )
+                # Linear work takes well under a second; the unmemoised walk needs 2**40 steps.
+                subprocess.run([sys.executable, "-c", program], timeout=20, check=True)
 
     def test_only_a_function_local_probe_of_a_test_is_exempt(self):
         source = "import frappe\n\ndef outer():\n    @frappe.whitelist()\n    def planted():\n        pass\n"
@@ -424,18 +652,18 @@ class TestCiJobSteps(unittest.TestCase):
         # A second one, so removing "old" is a shrink and not the gate's empty-census refusal.
         self._write("kept.py", self._ENDPOINT.format("kept"))
         self._shell("python3 scripts/validation/api_security_audit.py --update-baseline", check=True)
-        self._git("init", "-q")
-        self.base = self._commit()
+        self._audit_repo_git("init", "-q")
+        self.base = self._audit_repo_commit()
 
-    def _git(self, *args):
+    def _audit_repo_git(self, *args):
         ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
         done = subprocess.run(["git", *ident, *args], cwd=self.repo, capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
-    def _commit(self):
-        self._git("add", "-A")
-        self._git("commit", "-q", "--no-verify", "-m", "x")
-        return self._git("rev-parse", "HEAD")
+    def _audit_repo_commit(self):
+        self._audit_repo_git("add", "-A")
+        self._audit_repo_git("commit", "-q", "--no-verify", "-m", "x")
+        return self._audit_repo_git("rev-parse", "HEAD")
 
     def _write(self, name, source):
         (self.repo / "verenigingen" / name).write_text(source)
@@ -451,11 +679,11 @@ class TestCiJobSteps(unittest.TestCase):
 
     def _run_pr_job(self):
         """Exit codes of the three gate steps, each on the committed tree."""
-        self._commit()
+        self._audit_repo_commit()
         codes = []
         for name in (self._AUDIT, self._SYNC, self._GROWTH):
             codes.append(self._shell(self.steps[name]))
-            self._git("checkout", "-q", "--", ".")
+            self._audit_repo_git("checkout", "-q", "--", ".")
         return codes
 
     def test_control_unrelated_change_passes_every_step(self):

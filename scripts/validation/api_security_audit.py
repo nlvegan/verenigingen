@@ -10,22 +10,33 @@ modules import endpoints from there.) An endpoint without one of this app's secu
 Endpoints and decorators are found from the ``ast`` and matched by RESOLVED NAME, through the
 module's own imports and assignments: ``from frappe import whitelist as wl`` is a whitelist
 decorator, and a local ``standard_api_fake`` (or a local ``standard_api``) is not protection.
-When a name has several bindings the audit fails closed: any binding that is ``frappe.whitelist``
-makes an endpoint, and every binding must be a security decorator to count as protection.
+A name is looked up in the scopes visible from where it is used. When it has several bindings there
+the audit fails closed: any binding that is ``frappe.whitelist`` makes an endpoint, and every
+binding must be a security decorator to count as protection.
 
 Two shapes are findings because the audit cannot follow them: a decorator that does not resolve
-to a name (``@REGISTRY["x"]``), and ``frappe.whitelist`` mentioned anywhere but directly as a
-decorator (assigned, called on a function, put in a partial or a dict, wrapped in a helper, or
-read with ``getattr``), reported as ``<indirect whitelist>``.
+to a name (``@REGISTRY["x"]``, a loop variable, a parameter), and ``frappe.whitelist`` mentioned
+anywhere but directly as a decorator (assigned, called on a function, put in a partial or a dict,
+wrapped in a helper, or read with ``getattr``), reported as ``<indirect whitelist>``.
 
-Under a ``tests`` directory those two shapes, and functions defined inside another function, are
-not reported: tests build such probes, and a local function has no dotted path to be called by.
+Only the first shape has an opt-out, a comment on the decorator's own line(s), for a decorator that
+you have checked can never be ``frappe.whitelist``:
+
+    @REGISTRY["x"]  # whitelist-audit-ok: not-whitelist
+
+It has no effect on an endpoint, or on a decorator that is an attribute called ``whitelist``.
+
+Under a ``tests`` directory nothing inside a function is reported: tests build such probes, and a
+local function has no dotted path to be called by. Module and class level count there too.
 
 Findings that existed when the audit was widened are in ``api_security_audit_baseline.txt``, a
 per-key ratchet: a new key, or a higher count for a key, fails; the total may only shrink.
 
 Known to be missed (static analysis of one module at a time):
-  * whitelist imported under another name from a module other than ``frappe``;
+  * whitelist imported under another name from a module other than ``frappe``, or imported from
+    another app that re-exports it;
+  * an unknown object's attribute, unless it is called ``whitelist`` (``@self.register("x")``);
+  * a module-level test function decorated with a wrapper whose own body uses whitelist;
   * a direct write to ``frappe.whitelisted``, or whitelist reached through computed names;
   * files behind a symlinked directory;
   * protection replaced at run time (``globals()["critical_api"] = ...``, or an assignment to an
@@ -38,11 +49,14 @@ Modes:
   --update-baseline  rewrite the baseline from the tree
 """
 import ast
+import functools
+import io
 import json
 import os
 import re
 import sys
-from collections import Counter
+import tokenize
+from collections import Counter, namedtuple
 from datetime import datetime
 
 SCAN_ROOTS = ("verenigingen", "scripts")
@@ -83,53 +97,121 @@ HIGH_RISK_PATTERNS = [
 ]
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# Values that are not whitelist themselves; a whitelist inside one is an indirect mention.
+_LITERALS = (ast.Constant, ast.JoinedStr, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Lambda, *_COMPREHENSIONS)
+
+_UNKNOWN = "<unknown>"  # a value the audit cannot follow
+_LITERAL = "<literal>"
+_MAX_NAMES = 50  # a name that can stand for more than this is unknown
+
+_MARKER = re.compile(r"#\s*whitelist-audit-ok\s*:\s*not-whitelist\b")
+
+# kind: "endpoint", "indirect" (a mention of whitelist) or "unresolved" (a decorator)
+Endpoint = namedtuple("Endpoint", "name line has_security kind text")
+
+
+class _Scope:
+    def __init__(self, kind, parent=None, name=""):
+        self.kind = kind  # "module", "class", "function" or "expression" (comprehension, lambda)
+        self.parent = parent
+        self.path = f"{parent.path}{name}." if parent else ""
+        self.in_function = kind == "function" or bool(parent and parent.in_function)
+        self.bindings = {}  # name -> [dotted name | expression to resolve]
+        self.global_names = set()
+        self.nonlocal_names = set()
 
 
 class _ModuleNames:
     """Resolve an expression to the dotted name(s) it can stand for in one module.
 
-    Bindings are collected from every scope of the file, not only the visible one: a decorator
-    name that is rebound anywhere is ambiguous, and an ambiguous name is not protection.
+    Each name is looked up in the scopes visible from its use. The order of statements is not
+    considered: every binding in the scope counts, so a decorator name that is rebound is ambiguous.
     """
 
     def __init__(self, tree, module, is_package):
         self.module = module
         self.package = module if is_package else module.rpartition(".")[0]
-        self.bindings = {}  # name -> [dotted name | expression to resolve | None (unknown value)]
         self.star_modules = []
-        for node in ast.walk(tree):
-            self._collect(node)
+        self.scope_of = {}  # node -> the scope it is evaluated in
+        self._resolved = {}
+        self.top = _Scope("module")
+        self._visit(tree, self.top)
 
-    def _bind(self, name, value):
-        self.bindings.setdefault(name, []).append(value)
+    def _bind(self, scope, name, value):
+        if name in scope.global_names:
+            self.top.bindings.setdefault(name, []).append(value)
+        elif name in scope.nonlocal_names:
+            while scope := scope.parent:  # any enclosing function may own it
+                if scope.kind == "function":
+                    scope.bindings.setdefault(name, []).append(value)
+        else:
+            scope.bindings.setdefault(name, []).append(value)
 
-    def _collect(self, node):
+    def _visit(self, node, scope):
+        self.scope_of[node] = scope
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.Lambda)):
+            self._visit_definition(node, scope)
+            return
+        if isinstance(node, _COMPREHENSIONS):
+            scope = _Scope("expression", scope)
+        elif isinstance(node, ast.Global):
+            scope.global_names.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            scope.nonlocal_names.update(node.names)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [target for target in targets if isinstance(target, ast.Name)]
+            if node.value is not None:
+                owner = scope
+                while isinstance(node, ast.NamedExpr) and owner.kind == "expression":
+                    owner = owner.parent
+                for target in names:
+                    self._bind(owner, target.id, node.value)
+            for child in ast.iter_child_nodes(node):
+                if child not in names:
+                    self._visit(child, scope)
+            return
+        else:
+            self._collect(node, scope)
+        for child in ast.iter_child_nodes(node):
+            self._visit(child, scope)
+
+    def _visit_definition(self, node, scope):
+        """Only the body (and the parameter names) belong to the new scope."""
+        if isinstance(node, ast.Lambda):
+            inner = _Scope("expression", scope)
+        else:
+            self._bind(scope, node.name, f"{self.module}.{scope.path}{node.name}")
+            inner = _Scope("class" if isinstance(node, ast.ClassDef) else "function", scope, node.name)
+        body = set(node.body if isinstance(node.body, list) else [node.body])
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.arguments):
+                for part in ast.iter_child_nodes(child):
+                    if isinstance(part, ast.arg):
+                        self._bind(inner, part.arg, _UNKNOWN)
+                    self._visit(part, scope)
+            else:
+                self._visit(child, inner if child in body else scope)
+
+    def _collect(self, node, scope):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.partition(".")[0]
-                self._bind(alias.asname or top, alias.name if alias.asname else top)
+                self._bind(scope, alias.asname or top, alias.name if alias.asname else top)
         elif isinstance(node, ast.ImportFrom):
             source = self._import_source(node)
             for alias in node.names:
                 if alias.name == "*":
                     self.star_modules.append(source)
                 else:
-                    self._bind(alias.asname or alias.name, f"{source}.{alias.name}")
-        elif isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
-            self._bind(node.name, f"{self.module}.{node.name}")
-        elif isinstance(node, ast.arg):
-            self._bind(node.arg, None)
+                    self._bind(scope, alias.asname or alias.name, f"{source}.{alias.name}")
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-            self._bind(node.name, None)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                if isinstance(target, ast.Name) and node.value is not None:
-                    self._bind(target.id, node.value)
-                    target.is_resolved_binding = True
+            self._bind(scope, node.name, _UNKNOWN)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            self._bind(scope, node.rest, _UNKNOWN)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            # ast.walk is breadth-first, so an Assign is seen before its own target.
-            if not getattr(node, "is_resolved_binding", False):
-                self._bind(node.id, None)
+            self._bind(scope, node.id, _UNKNOWN)
 
     def _import_source(self, node):
         if not node.level:
@@ -138,82 +220,181 @@ class _ModuleNames:
         base = parts[: len(parts) - (node.level - 1)]
         return ".".join([*base, node.module] if node.module else base)
 
-    def resolve(self, node, _seen=()):
-        """Set of dotted names ``node`` can stand for; None in it is a value not resolved."""
+    def resolve(self, node):
+        """Set of dotted names ``node`` can stand for; an unknown value is ``_UNKNOWN``."""
+        if _is_getattr(node):
+            attribute = node.args[1]
+            if not isinstance(attribute, ast.Constant):
+                return {_UNKNOWN}
+            return {f"{base}.{attribute.value}" for base in self.resolve(node.args[0])}
         if isinstance(node, ast.Call):  # a decorator factory, or a name bound to its result
-            return self.resolve(node.func, _seen)
+            return self.resolve(node.func)
         if isinstance(node, ast.Attribute):
-            return {base and f"{base}.{node.attr}" for base in self.resolve(node.value, _seen)}
-        if not isinstance(node, ast.Name) or node.id in _seen:
-            return {None}
-        if node.id not in self.bindings:
-            return {f"{module}.{node.id}" for module in self.star_modules} or {node.id}
+            return {f"{base}.{node.attr}" for base in self.resolve(node.value)}
+        if isinstance(node, _LITERALS):
+            return {_LITERAL}
+        if isinstance(node, ast.NamedExpr):
+            return self.resolve(node.value)
+        if isinstance(node, (ast.IfExp, ast.BoolOp)):
+            options = node.values if isinstance(node, ast.BoolOp) else (node.body, node.orelse)
+            return set().union(*map(self.resolve, options))
+        if not isinstance(node, ast.Name):
+            return {_UNKNOWN}
+        return self.look_up(node.id, self.scope_of[node])
+
+    def look_up(self, name, scope):
+        if name in scope.global_names:
+            scope = self.top
+        key = (scope, name)
+        if key not in self._resolved:
+            self._resolved[key] = {_UNKNOWN}  # what a name defined through itself resolves to
+            names = self._look_up(name, scope)
+            self._resolved[key] = names if len(names) <= _MAX_NAMES else {_UNKNOWN}
+        return self._resolved[key]
+
+    def _look_up(self, name, scope):
         names = set()
-        for value in self.bindings[node.id]:
-            names |= self.resolve(value, (*_seen, node.id)) if isinstance(value, ast.AST) else {value}
-        return names
+        for value in scope.bindings.get(name, ()):
+            names |= self.resolve(value) if isinstance(value, ast.AST) else {value}
+        if scope is self.top:
+            # A star import can also replace a name bound elsewhere; that matters only for whitelist.
+            if not names or name == "whitelist":
+                names |= {f"{module}.{name}" for module in self.star_modules}
+            return names or {name}
+        if names and scope.kind != "class":
+            return names
+        outer = scope.parent
+        while outer.kind == "class" and scope.kind != "expression":  # not visible from a function in it
+            outer = outer.parent
+        if names and not self._is_bound(name, outer):
+            return names
+        # A class body reads the outer name until its own is bound.
+        return names | self.look_up(name, outer)
+
+    def _is_bound(self, name, scope):
+        while scope:
+            if name in scope.bindings:
+                return True
+            scope = scope.parent
+        return bool(self.star_modules)
 
 
-def _may_be_whitelist(name):
-    # None is a decorator the audit cannot resolve: it might be whitelist, so fail closed. The second form is frappe (or its
-    # whitelist) re-exported by a module of this app.
-    return name is None or bool(re.match(r"(frappe|(verenigingen|scripts)\..*)\.whitelist$", name))
+def _is_getattr(node):
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) >= 2
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _load_module(path):
+    """The names of the module (or package) at ``path``, or None if there is no readable one."""
+    for filename, is_package in ((f"{path}.py", False), (os.path.join(path, "__init__.py"), True)):
+        try:
+            with open(filename, "rb") as f:
+                module = os.path.relpath(path).replace(os.sep, ".")
+                return _ModuleNames(ast.parse(f.read()), module, is_package)
+        except (OSError, SyntaxError, ValueError):
+            continue
+    return None
+
+
+def _may_be_whitelist(name, if_unknown=True, _seen=()):
+    """Whether a dotted name can be ``frappe.whitelist``, also through a module of this app.
+    ``if_unknown`` is the answer for an unknown value, or the ``whitelist`` attribute of one."""
+    *owner, attribute = name.split(".")
+    if attribute != "whitelist" or name in _seen:  # seen: it is defined there, not imported
+        return False
+    if "frappe" in owner:
+        return True
+    if owner and owner[0] == _UNKNOWN:
+        return if_unknown
+    if not owner or owner[0] not in SCAN_ROOTS:
+        return False
+    for length in range(len(owner), 0, -1):
+        names = _load_module(os.path.abspath(os.path.join(*owner[:length])))
+        if names is None:
+            continue
+        first, *rest = [*owner[length:], attribute]
+        if not names._is_bound(first, names.top):
+            return bool(rest)  # rest: a submodule that cannot be read
+        found = {".".join([base, *rest]) for base in names.look_up(first, names.top)}
+        return any(
+            if_unknown if base == _UNKNOWN else _may_be_whitelist(base, if_unknown, (*_seen, name))
+            for base in found
+        )
+    return True  # nothing to read, so fail closed
 
 
 def _is_security_decorator(names):
     return all(name in SECURITY_DECORATORS or name in _UNBOUND_SECURITY_NAMES for name in names)
 
 
-def _indirect_whitelist_lines(tree, names):
-    """Lines that mention whitelist other than as the decorator itself."""
+def _decorated_function(node, names, exempt_lines):
+    """The finding or protected endpoint for a function, or None if it is neither."""
+    resolved = [(decorator, names.resolve(decorator)) for decorator in node.decorator_list]
+    has_security = any(_is_security_decorator(found) for _decorator, found in resolved)
+    unresolved = None
+    for decorator, found in resolved:
+        endpoint = Endpoint(
+            names.scope_of[node].path + node.name,
+            decorator.lineno,
+            has_security,
+            "endpoint",
+            f"@{ast.unparse(decorator)}",
+        )
+        if any(_may_be_whitelist(name) for name in found):
+            return endpoint
+        lines = range(decorator.lineno, decorator.end_lineno + 1)
+        if _UNKNOWN in found and not unresolved and exempt_lines.isdisjoint(lines):
+            unresolved = endpoint._replace(kind="unresolved")
+    return unresolved
+
+
+def _indirect_whitelists(names):
+    """Mentions of whitelist other than as the decorator itself."""
     direct = set()
-    for node in ast.walk(tree):
+    for node in names.scope_of:
         for decorator in getattr(node, "decorator_list", ()):
-            direct.add(id(decorator.func if isinstance(decorator, ast.Call) else decorator))
-    lines = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-            found = names.resolve(node) - {None}
-            if id(node) not in direct and any(_may_be_whitelist(name) for name in found):
-                lines.append(node.lineno)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
-            if any(isinstance(arg, ast.Constant) and arg.value == "whitelist" for arg in node.args):
-                lines.append(node.lineno)
-    return lines
+            is_factory = isinstance(decorator, ast.Call) and not _is_getattr(decorator)
+            direct.add(decorator.func if is_factory else decorator)
+    for node in names.scope_of:
+        is_read = isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+        if node not in direct and (is_read or _is_getattr(node)):
+            # An unknown object's "whitelist" can be any document's or config's attribute.
+            if any(_may_be_whitelist(name, if_unknown=False) for name in names.resolve(node)):
+                yield node
+
+
+def _marked_lines(source):
+    """Lines with an opt-out comment. Tokenized, so the text inside a string does not count."""
+    source = source.encode() if isinstance(source, str) else source
+    if b"whitelist-audit-ok" not in source:
+        return set()
+    tokens = tokenize.tokenize(io.BytesIO(source).readline)
+    return {t.start[0] for t in tokens if t.type == tokenize.COMMENT and _MARKER.match(t.string)}
 
 
 def find_api_endpoints(source, filepath="<module>.py"):
-    """Return [(qualified_name, lineno, has_security)] for every function carrying a
-    ``frappe.whitelist`` decorator. Text inside strings/comments is never a decorator, so it is
-    never returned. ``filepath`` gives the module's dotted name (local and relative names)."""
-    tree = ast.parse(source)
+    """Return an ``Endpoint`` for every function carrying a ``frappe.whitelist`` decorator, and for
+    the two shapes the audit cannot follow. Text inside strings/comments is never a decorator, so it
+    is never returned. ``filepath`` gives the module's dotted name (local and relative names)."""
     module = os.path.splitext(filepath)[0].replace(os.sep, ".")
     is_package = module.endswith(".__init__")
-    names = _ModuleNames(tree, module.removesuffix(".__init__"), is_package)
+    names = _ModuleNames(ast.parse(source), module.removesuffix(".__init__"), is_package)
     is_test_file = any(part in ("tests", "test") for part in module.lower().split(".")[:-1])
+    exempt_lines = _marked_lines(source)
+
     endpoints = []
-
-    def visit(node, prefix, in_function):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, _FUNCTIONS) and not (is_test_file and in_function):
-                resolved = [names.resolve(d) for d in child.decorator_list]
-                candidates = set().union(*resolved)
-                if is_test_file:
-                    candidates.discard(None)
-                if any(_may_be_whitelist(name) for name in candidates):
-                    has_security = any(_is_security_decorator(found) for found in resolved)
-                    endpoints.append((prefix + child.name, child.lineno, has_security))
-            scoped = isinstance(child, (*_FUNCTIONS, ast.ClassDef))
-            visit(
-                child,
-                f"{prefix}{child.name}." if scoped else prefix,
-                in_function or isinstance(child, _FUNCTIONS),
-            )
-
-    visit(tree, "", False)
-    if not is_test_file:
-        endpoints += [("<indirect whitelist>", line, False) for line in _indirect_whitelist_lines(tree, names)]
-    return endpoints
+    for node, scope in names.scope_of.items():
+        if isinstance(node, _FUNCTIONS) and not (is_test_file and scope.in_function):
+            endpoints.append(_decorated_function(node, names, exempt_lines))
+    for node in _indirect_whitelists(names):
+        if not (is_test_file and names.scope_of[node].in_function):
+            endpoints.append(Endpoint("<indirect whitelist>", node.lineno, False, "indirect", ast.unparse(node)))
+    return [endpoint for endpoint in endpoints if endpoint]
 
 
 _SKIPPED_DIR_NAMES = ("node_modules", "__pycache__")  # neither is in the repository
@@ -238,17 +419,20 @@ def _read_endpoints(filepath):
 
 
 def find_unprotected():
-    """Return (Counter of ``path::function`` without a security decorator, [unreadable paths])."""
-    found, unreadable = Counter(), []
+    """Return (Counter of ``path::function`` without a security decorator, [unreadable paths],
+    {the same key: its Endpoints})."""
+    found, unreadable, details = Counter(), [], {}
     for filepath in iter_audit_scan_files():
         endpoints = _read_endpoints(filepath)
         if endpoints is None:
             unreadable.append(filepath)
             continue
-        for name, _line, has_security in endpoints:
-            if not has_security:
-                found[f"{filepath}::{name}"] += 1
-    return found, unreadable
+        for endpoint in endpoints:
+            if not endpoint.has_security:
+                key = f"{filepath}::{endpoint.name}"
+                found[key] += 1
+                details.setdefault(key, []).append(endpoint)
+    return found, unreadable, details
 
 
 def _is_high_risk(key):
@@ -266,13 +450,32 @@ def load_audit_baseline():
     return baseline
 
 
+_KINDS = {
+    "endpoint": (
+        "UNPROTECTED ENDPOINT: frappe.whitelist without a security decorator",
+        "What to do: add a security decorator (@critical_api, @high_security_api, etc.), imported from\n"
+        "the module that defines it.",
+    ),
+    "indirect": (
+        "INDIRECT WHITELIST: frappe.whitelist used other than as a decorator",
+        "What to do: apply frappe.whitelist directly as a decorator, so the audit can see the endpoint.",
+    ),
+    "unresolved": (
+        "CANNOT RESOLVE THIS DECORATOR: it might be frappe.whitelist",
+        "What to do: apply the decorator by a name that is imported or defined in the module. If that is\n"
+        "not possible and it can never be frappe.whitelist, put this comment on its line, for the reviewer:\n"
+        "    # whitelist-audit-ok: not-whitelist",
+    ),
+}
+
+
 def run_audit():
     # A checkout missing BOTH scan roots must hard-fail rather than report
     # "0 endpoints scanned, audit passed" (#1078).
     if not any(os.path.isdir(r) for r in SCAN_ROOTS):
         print("❌ Neither scan root (verenigingen/, scripts/) was found.")
         return 1
-    found, unreadable = find_unprotected()
+    found, unreadable, details = find_unprotected()
     baseline = load_audit_baseline()
     new = sorted((found - baseline).items(), key=lambda item: (not _is_high_risk(item[0]), item[0]))
     if unreadable or new:
@@ -281,12 +484,18 @@ def run_audit():
         # Fail closed: a file the audit cannot parse must not read as "no endpoints".
         for path in unreadable:
             print(f"  UNREADABLE: {path}")
-        for key, extra in new:
-            print(f"  {'HIGH-RISK' if _is_high_risk(key) else 'UNPROTECTED'}: {key} (+{extra})")
-        print()
-        print("These endpoints must have security decorators (@critical_api, @high_security_api, etc.),")
-        print("imported from the module that defines them. Do not add them to the baseline.")
-        print("Apply frappe.whitelist directly as a decorator; a decorator the audit cannot resolve is a finding.")
+        for kind, (title, remedy) in _KINDS.items():
+            section = [(key, extra) for key, extra in new if any(e.kind == kind for e in details[key])]
+            if section:
+                print(f"\n{title}")
+            for key, extra in section:
+                print(f"  {'HIGH-RISK' if _is_high_risk(key) else 'NEW'}: {key} (+{extra})")
+                for endpoint in details[key]:
+                    if endpoint.kind == kind:
+                        print(f"    {key.partition('::')[0]}:{endpoint.line}: {endpoint.text}")
+            if section:
+                print(remedy)
+        print("\nDo not add new findings to the baseline.")
         return 1
     print("✅ API Security Audit Passed")
     print(f"No new endpoint without a security decorator; {found.total()} unreviewed one(s) are baselined.")
@@ -297,7 +506,7 @@ def run_audit():
 
 
 def run_update_baseline():
-    found, unreadable = find_unprotected()
+    found, unreadable, _details = find_unprotected()
     if unreadable:
         print("Refusing to write a baseline; these files cannot be read:", *unreadable, sep="\n  ")
         return 1
@@ -322,7 +531,7 @@ def run_report():
         endpoints = _read_endpoints(filepath)
         if not endpoints:
             continue
-        unprotected = sum(not has_security for _name, _line, has_security in endpoints)
+        unprotected = sum(not endpoint.has_security for endpoint in endpoints)
         report["endpoints_scanned"] += len(endpoints)
         report["protected_endpoints"] += len(endpoints) - unprotected
         report["unprotected_endpoints"] += unprotected
