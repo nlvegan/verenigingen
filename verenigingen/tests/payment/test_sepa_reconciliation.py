@@ -1378,6 +1378,7 @@ class TestSepaReturnParsing(ReconBase):
             for first, second in (
                 (column, column),
                 (column, f"{column} "),
+                (column, f"\u00a0{column}\t"),
                 (column, f' "{column}"'),
                 (column, column.lower()),
                 (f"\ufeff{column}", column),
