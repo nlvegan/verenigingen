@@ -461,7 +461,7 @@ verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_sched
 verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_schedule_hooks.py::update_member_current_dues_schedule::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_contribution_options::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_or_create_membership_item::1
-verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_related_records_via_services::6
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_related_records_via_services::5
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._finalize_import_results::2
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._link_tracker_atomically::2
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._process_single_member::3
