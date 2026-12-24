@@ -657,16 +657,6 @@ class MollieBaseClient:
         """Make DELETE request"""
         return self.request("DELETE", endpoint)
 
-    def get_metrics(self) -> Dict[str, Any]:
-        """Get client performance metrics"""
-        metrics = self.http_client.get_metrics()
-
-        # Add cache metrics if caching is enabled
-        if self.cache:
-            metrics["cache"] = self.cache.get_stats()
-
-        return metrics
-
     def get_cached(
         self,
         endpoint: str,

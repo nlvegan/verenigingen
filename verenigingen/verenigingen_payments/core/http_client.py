@@ -368,34 +368,6 @@ class ResilientHTTPClient:
         """Make PATCH request"""
         return self.request("PATCH", endpoint, **kwargs)
 
-    def get_metrics(self) -> Dict[str, Any]:
-        """
-        Get client performance metrics
-
-        Returns:
-            Dict with metrics
-        """
-        metrics = self.metrics.copy()
-
-        # Calculate averages
-        if metrics["total_requests"] > 0:
-            metrics["average_latency"] = metrics["total_latency"] / metrics["total_requests"]
-            metrics["success_rate"] = metrics["successful_requests"] / metrics["total_requests"]
-        else:
-            metrics["average_latency"] = 0
-            metrics["success_rate"] = 0
-
-        # Add circuit breaker state
-        metrics["circuit_breaker_state"] = self.circuit_breaker.state
-
-        # Add rate limiter info
-        metrics["rate_limiter"] = {
-            "current_rate": self.rate_limiter.rate,
-            "available_tokens": self.rate_limiter.available_tokens,
-        }
-
-        return metrics
-
     def reset_metrics(self):
         """Reset performance metrics"""
         self.metrics = {

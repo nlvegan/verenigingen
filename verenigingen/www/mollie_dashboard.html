@@ -15,6 +15,8 @@ title: Mollie Financial Dashboard
     </div>
 
     <div id="dashboard-content" style="display: none;">
+        <div id="dashboard-incomplete" class="alert alert-warning" style="display: none;"></div>
+
         <!-- Balance Overview -->
         <div class="row mb-4">
             <div class="col-md-6">
@@ -143,6 +145,29 @@ function esc(value) {
     return frappe.utils.escape_html(value == null ? '' : String(value));
 }
 
+// A figure the server could not fetch from Mollie is null; that is not a zero (#4797).
+const NOT_AVAILABLE = 'Not available';
+
+function euro(value) {
+    return value == null ? NOT_AVAILABLE : '€' + value.toFixed(2);
+}
+
+const PART_LABELS = {
+    balances: 'Balance',
+    revenue_metrics: 'Revenue',
+    recent_settlements: 'Recent settlements',
+    settlement_metrics: 'Next payout',
+    reconciliation_status: 'Payment success rate'
+};
+
+function showIncomplete(errors) {
+    const box = document.getElementById('dashboard-incomplete');
+    const parts = Object.keys(errors || {});
+    box.style.display = parts.length ? 'block' : 'none';
+    box.innerHTML = '<strong>Not everything could be fetched from Mollie.</strong><ul class="mb-0">' +
+        parts.map(part => `<li>${esc(PART_LABELS[part] || part)}: ${esc(errors[part])}</li>`).join('') + '</ul>';
+}
+
 // Helper to unwrap OperationResult format from security-decorated APIs
 function unwrapOperationResult(response) {
     if (!response) return null;
@@ -185,17 +210,20 @@ function displayDashboard(data) {
     document.getElementById('dashboard-content').style.display = 'block';
     document.getElementById('dashboard-error').style.display = 'none';
 
+    const errors = data.errors || {};
+    showIncomplete(errors);
+
     // Update balances
     if (data.balances) {
-        document.getElementById('current-balance').textContent = '€' + (data.balances.available || 0).toFixed(2);
-        document.getElementById('pending-balance').textContent = '€' + (data.balances.pending || 0).toFixed(2);
+        document.getElementById('current-balance').textContent = euro(data.balances.available);
+        document.getElementById('pending-balance').textContent = euro(data.balances.pending);
     }
 
     // Update revenue metrics
     if (data.revenue_metrics) {
-        document.getElementById('week-revenue').textContent = '€' + (data.revenue_metrics.this_week || 0).toFixed(2);
-        document.getElementById('month-revenue').textContent = '€' + (data.revenue_metrics.this_month || 0).toFixed(2);
-        document.getElementById('quarter-revenue').textContent = '€' + (data.revenue_metrics.this_quarter || 0).toFixed(2);
+        document.getElementById('week-revenue').textContent = euro(data.revenue_metrics.this_week);
+        document.getElementById('month-revenue').textContent = euro(data.revenue_metrics.this_month);
+        document.getElementById('quarter-revenue').textContent = euro(data.revenue_metrics.this_quarter);
     }
 
     // Update settlements table
@@ -213,26 +241,29 @@ function displayDashboard(data) {
         });
         document.getElementById('settlements-table').innerHTML = tableHTML;
     } else {
-        document.getElementById('settlements-table').innerHTML = '<tr><td colspan="4" class="text-center">No recent settlements</td></tr>';
+        const emptyText = data.recent_settlements ? 'No recent settlements' : NOT_AVAILABLE;
+        document.getElementById('settlements-table').innerHTML = `<tr><td colspan="4" class="text-center">${emptyText}</td></tr>`;
     }
 
     // Update reconciliation status
     if (data.reconciliation_status) {
-        const percentage = data.reconciliation_status.percentage || 0;
-        document.getElementById('reconciliation-progress').style.width = percentage + '%';
-        document.getElementById('reconciliation-progress').textContent = percentage + '%';
-        document.getElementById('reconciled-count').textContent = data.reconciliation_status.reconciled || 0;
-        document.getElementById('total-count').textContent = data.reconciliation_status.total || 0;
+        const { percentage, reconciled, total } = data.reconciliation_status;
+        // Without a figure the bar is full width, so the text is readable, but grey
+        const progress = document.getElementById('reconciliation-progress');
+        progress.style.width = (percentage == null ? 100 : percentage) + '%';
+        progress.textContent = percentage == null ? NOT_AVAILABLE : percentage + '%';
+        progress.classList.toggle('bg-secondary', percentage == null);
+        document.getElementById('reconciled-count').textContent = reconciled == null ? '?' : reconciled;
+        document.getElementById('total-count').textContent = total == null ? '?' : total;
     }
 
     // Update next payout information
     // For monthly payouts, show total balance (available + pending) as next payout amount
-    const availableBalance = data.balances.available || 0;
-    const pendingBalance = data.balances.pending || 0;
-    const totalBalance = availableBalance + pendingBalance;
+    const { available, pending } = data.balances;
+    const totalBalance = available == null || pending == null ? null : available + pending;
 
     // Update amount - use total balance as expected payout amount
-    document.getElementById('next-payout-amount').textContent = '€' + totalBalance.toFixed(2);
+    document.getElementById('next-payout-amount').textContent = euro(totalBalance);
 
     // Check if there's a scheduled next settlement
     if (data.settlement_metrics && data.settlement_metrics.next_settlement) {
@@ -261,11 +292,16 @@ function displayDashboard(data) {
             }
             dateElement.textContent = `Next payout: ${nextMonth.toLocaleDateString()} (first weekday)`;
         }
+    } else if (errors.settlement_metrics) {
+        document.getElementById('next-payout-status').innerHTML = `<span class="badge badge-secondary">${NOT_AVAILABLE}</span>`;
+        document.getElementById('next-payout-date').textContent = '-';
     } else {
         // No scheduled settlement - show estimated monthly payout
         const statusElement = document.getElementById('next-payout-status');
         if (totalBalance > 0) {
             statusElement.innerHTML = '<span class="badge badge-info">Accumulating</span>';
+        } else if (totalBalance == null) {
+            statusElement.innerHTML = `<span class="badge badge-secondary">${NOT_AVAILABLE}</span>`;
         } else {
             statusElement.innerHTML = '<span class="badge badge-secondary">No balance</span>';
         }

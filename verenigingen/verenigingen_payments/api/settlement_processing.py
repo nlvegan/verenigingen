@@ -12,6 +12,8 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.settlement_bank_transaction_processor import (
     SettlementBankTransactionProcessor,
 )
@@ -77,7 +79,10 @@ def process_settlement_deposit(
 
         return result
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"API Error processing settlement: {str(e)}", "Settlement Processing API Error")
         return {"status": "error", "error": str(e)}
 
@@ -142,7 +147,10 @@ def batch_process_recent_settlements(days: int = 7) -> Dict:
 
         return result
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(
             f"API Error in batch settlement processing: {str(e)}",
             "Settlement Batch Processing API Error",

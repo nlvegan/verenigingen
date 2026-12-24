@@ -334,8 +334,6 @@ verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::validate_member_el
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._create_bank_transaction_from_settlement::1
 verenigingen/verenigingen_payments/core/security/mollie_security_manager.py::MollieSecurityManager._test_api_connectivity::1
 verenigingen/verenigingen_payments/core/security/mollie_security_manager.py::MollieSecurityManager._validate_webhook_timestamp::1
-verenigingen/verenigingen_payments/dashboards/financial_dashboard.py::FinancialDashboard._get_payments_data::1
-verenigingen/verenigingen_payments/dashboards/financial_dashboard.py::FinancialDashboard._get_settlements_data::1
 verenigingen/verenigingen_payments/doctype/mollie_settings/mollie_settings.py::MollieSettings.get_subscription::1
 verenigingen/verenigingen_payments/doctype/payment_plan/payment_plan.py::process_overdue_installments::1
 verenigingen/verenigingen_payments/doctype/sepa_audit_log/sepa_audit_log.py::SEPAAuditLog.log_sepa_event::1

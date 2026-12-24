@@ -9,7 +9,7 @@ Targets paths NOT covered by core/test_response_parsing.py:
 - _request_paginated (multi-page cursor following, _embedded / data / single)
 - _filter_by_date (string + datetime dates, naive/aware, invalid skip)
 - _validate_financial_fields (strict raise vs non-strict warn)
-- caching helpers (get_cached hit/miss/force_refresh, invalidate, clear, metrics)
+- caching helpers (get_cached hit/miss/force_refresh, invalidate, clear)
 
 The ONLY mock boundary is the HTTP transport: self.client.http_client.request.
 Everything inside MollieBaseClient runs for real.
@@ -409,14 +409,6 @@ class TestMollieBaseClientSweep(unittest.TestCase):
         after = self.client.get_cached("balances/bal_1")
         self.assertEqual(after["id"], "v2")
         self.assertEqual(mock.call_count, 2)
-
-    def test_get_metrics_includes_cache_section(self):
-        # Patch the transport's get_metrics (its own internals are out of scope
-        # for this file); assert MollieBaseClient.get_metrics merges cache stats in.
-        with patch.object(self.client.http_client, "get_metrics", return_value={"total_requests": 0}):
-            metrics = self.client.get_metrics()
-        self.assertIn("cache", metrics)
-        self.assertIn("total_requests", metrics)
 
     def test_get_cached_disabled_bypasses_cache(self):
         no_cache = MollieBaseClient(use_backend_api=False, enable_cache=False)

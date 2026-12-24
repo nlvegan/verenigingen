@@ -25,7 +25,9 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 from verenigingen.verenigingen_payments.services.settlement_cache import get_settlement_cache
 from verenigingen.verenigingen_payments.utils.shared.invalid_amount_log import log_invalid_amount_once
@@ -198,7 +200,10 @@ class SettlementBankTransactionProcessor:
                 },
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             error_msg = str(e)
             frappe.log_error(
                 title="Settlement Bank Transaction Processing Error",
@@ -223,6 +228,9 @@ class SettlementBankTransactionProcessor:
 
         Returns:
             Settlement object or error dict
+
+        Raises:
+            frappe.ValidationError: If Mollie could not be asked; that is not "not found" (#4797)
         """
         if not settlement_id and not bank_reference:
             return {
@@ -231,9 +239,18 @@ class SettlementBankTransactionProcessor:
             }
 
         # Try to get settlement from cache
-        settlement = self.settlement_cache.get_settlement(
-            settlement_id=settlement_id, bank_reference=bank_reference
-        )
+        try:
+            settlement = self.settlement_cache.get_settlement(
+                settlement_id=settlement_id, bank_reference=bank_reference
+            )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
+            raise frappe.ValidationError(
+                f"Settlement {settlement_id or bank_reference} could not be looked up: "
+                f"the settlements could not be fetched from Mollie ({e})"
+            ) from e
 
         if not settlement:
             # Not found even after cache refresh

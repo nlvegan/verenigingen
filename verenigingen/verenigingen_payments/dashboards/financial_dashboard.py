@@ -8,10 +8,12 @@ from decimal import Decimal
 from typing import Dict, List, Optional
 
 import frappe
+import requests
 from frappe import _
 from frappe.utils import now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from ..clients.balances_client import BalancesClient
 from ..clients.chargebacks_client import ChargebacksClient
@@ -19,6 +21,7 @@ from ..clients.invoices_client import InvoicesClient
 from ..clients.payments_client import PaymentsClient
 from ..clients.settlements_client import SettlementsClient
 from ..core.models.settlement import Settlement
+from ..core.resilience.job_timeout import reraise_if_job_timeout
 from ..services.mollie_configuration_service import get_mollie_config
 from ..utils.financial_calculation_utils import (
     convert_decimal_dict_to_float,
@@ -38,9 +41,25 @@ from ..utils.timezone_utils import (
 from ..workflows.reconciliation_engine import ReconciliationEngine
 
 
+def _reraise_if_not_a_fetch_failure(exc: Exception) -> None:
+    """Call first in every ``except Exception`` below: a database lock error or a job timeout is not
+    "this part could not be fetched"."""
+    reraise_if_job_timeout(exc)
+    if isinstance(exc, NON_RESUMABLE_DB_ERRORS):
+        raise exc
+
+
+def _without_values(figures: Dict) -> Dict:
+    """The same keys, all None: "not known". A zero would be read as an amount (#4797)."""
+    return dict.fromkeys(figures)
+
+
 class FinancialDashboard:
     """
     Financial dashboard for Mollie backend operations
+
+    A section of the summary that could not be fetched holds the reason in ``error``, and None for
+    every figure that needs the missing data (#4797).
 
     Provides:
     - Real-time balance monitoring
@@ -58,6 +77,7 @@ class FinancialDashboard:
         try:
             self.payments_client = PaymentsClient()
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
             frappe.logger().error(f"Failed to initialize PaymentsClient: {e}")
             self.payments_client = None
         self.settlements_client = SettlementsClient()
@@ -71,23 +91,26 @@ class FinancialDashboard:
         self._payments_cache = None
         # A failed fetch is not cached as data, but each dashboard method calls these
         # getters several times per request: after one failure, stop calling the API
-        # and stop logging for the rest of this object's life (#733).
-        self._settlements_fetch_failed = False
-        self._payments_fetch_failed = False
+        # and stop logging for the rest of this object's life (#733). The error is kept
+        # to raise it again: [] would read as "Mollie has none" (#4797).
+        self._settlements_fetch_error = None
+        self._payments_fetch_error = None
 
     def _get_settlements_data(self) -> List[Dict]:
-        """Get settlements data with caching to prevent redundant API calls"""
-        if self._settlements_cache is None and not self._settlements_fetch_failed:
+        """Get settlements data with caching to prevent redundant API calls. Raises the fetch error."""
+        if self._settlements_fetch_error is not None:
+            raise self._settlements_fetch_error
+        if self._settlements_cache is None:
             try:
                 settlements = self.settlements_client.get("settlements", paginated=True)
             except Exception as e:
-                # [] is returned but never stored as the cached data (#733).
-                self._settlements_fetch_failed = True
+                _reraise_if_not_a_fetch_failure(e)
+                self._settlements_fetch_error = e
                 frappe.log_error(
                     title="Financial dashboard: settlements fetch failed",
                     message=f"Failed to fetch settlements data: {e}\n{frappe.get_traceback()}",
                 )
-                return []
+                raise
 
             self._settlements_cache = settlements
             frappe.logger().info(f"Cached settlements data: {len(self._settlements_cache)} items")
@@ -98,30 +121,31 @@ class FinancialDashboard:
                     f"Settlement {i}: ID={settlement.get('id')}, Status={settlement.get('status')}, Amount={settlement.get('amount')}, Created={settlement.get('createdAt')}, Settled={settlement.get('settledAt')}"
                 )
 
-        return self._settlements_cache or []
+        return self._settlements_cache
 
     def _get_payments_data(self) -> List[Dict]:
-        """Get payments data with caching to prevent redundant API calls"""
-        if (
-            self._payments_cache is None
-            and not self._payments_fetch_failed
-            and self.payments_client is not None
-        ):
+        """Get payments data with caching to prevent redundant API calls. Raises the fetch error."""
+        if self._payments_fetch_error is not None:
+            raise self._payments_fetch_error
+        if self._payments_cache is None:
+            if self.payments_client is None:
+                raise frappe.ValidationError("PaymentsClient not available")
             try:
                 # Fetch all payments once, without date filtering
                 payments = self.payments_client.get("payments", params={"limit": 250}, paginated=True)
             except Exception as e:
-                self._payments_fetch_failed = True
+                _reraise_if_not_a_fetch_failure(e)
+                self._payments_fetch_error = e
                 frappe.log_error(
                     title="Financial dashboard: payments fetch failed",
                     message=f"Failed to fetch payments data: {e}\n{frappe.get_traceback()}",
                 )
-                return []
+                raise
 
             self._payments_cache = payments
             frappe.logger().info(f"Cached payments data: {len(self._payments_cache)} items")
 
-        return self._payments_cache or []
+        return self._payments_cache
 
     def _calculate_revenue_from_payments(
         self, payments_data: List[Dict], start_date: datetime, end_date: datetime
@@ -237,6 +261,7 @@ class FinancialDashboard:
             )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
             frappe.logger().error(f"Settlement-period revenue calculation failed: {e}")
             # Fallback to individual payments calculation
             payments_data = self._get_payments_data()
@@ -313,6 +338,7 @@ class FinancialDashboard:
                 health = self.balances_client.check_balance_health()
                 overview["health_status"] = health["status"]
             except Exception as e:
+                _reraise_if_not_a_fetch_failure(e)
                 frappe.logger().warning(f"Balance health check failed: {e}")
                 overview["health_status"] = "unknown"
 
@@ -325,7 +351,9 @@ class FinancialDashboard:
             )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
             frappe.logger().error(f"FinancialDashboard._get_balance_overview failed: {e}")
+            overview.update(balances=[], total_available_eur=None, total_pending_eur=None)
             overview["error"] = str(e)
             overview["health_status"] = "error"
 
@@ -405,8 +433,22 @@ class FinancialDashboard:
             # The metrics above are already calculated from the cached data
             # metrics["last_30_days"] is already populated in the loop above
 
+            # Convert decimals for JSON serialization
+            convert_decimal_dict_to_float(metrics["current_month"], keys=["total_amount", "average_amount"])
+            convert_decimal_dict_to_float(metrics["last_30_days"], keys=["total_amount"])
+
+        except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
+            metrics = {
+                "current_month": _without_values(metrics["current_month"]),
+                "last_30_days": _without_values(metrics["last_30_days"]),
+                "recent_settlements": None,
+                "error": str(e),
+            }
+
+        try:
             # Get next and open settlements
-            next_settlement = self.settlements_client.get_next_settlement()
+            next_settlement = self._settlement_or_none(self.settlements_client.get_next_settlement)
             extractor = get_payment_data_extractor()
             if next_settlement:
                 metrics["next_settlement"] = {
@@ -426,7 +468,7 @@ class FinancialDashboard:
                     ),
                 }
 
-            open_settlement = self.settlements_client.get_open_settlement()
+            open_settlement = self._settlement_or_none(self.settlements_client.get_open_settlement)
             if open_settlement:
                 metrics["open_settlement"] = {
                     "id": open_settlement.id,
@@ -435,14 +477,21 @@ class FinancialDashboard:
                     ),
                 }
 
-            # Convert decimals for JSON serialization
-            convert_decimal_dict_to_float(metrics["current_month"], keys=["total_amount", "average_amount"])
-            convert_decimal_dict_to_float(metrics["last_30_days"], keys=["total_amount"])
-
         except Exception as e:
-            metrics["error"] = str(e)
+            _reraise_if_not_a_fetch_failure(e)
+            metrics["next_payout_error"] = str(e)
 
         return metrics
+
+    @staticmethod
+    def _settlement_or_none(fetch) -> Optional[Settlement]:
+        """The next or open settlement. A 404 on these fixed addresses is taken as "there is none"."""
+        try:
+            return fetch()
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return None
+            raise
 
     def _get_revenue_analysis(self) -> Dict:
         """Analyze revenue from all payments (including unsettled ones)"""
@@ -483,8 +532,12 @@ class FinancialDashboard:
             )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
+            analysis = {period: _without_values(figures) for period, figures in analysis.items()}
             analysis["error"] = str(e)
             frappe.logger().error(f"Revenue analysis failed: {e}")
+            if e is self._payments_fetch_error:  # already logged
+                return analysis
             frappe.log_error(f"Revenue analysis error: {str(e)}", "Mollie Revenue Analysis")
 
         return analysis
@@ -546,7 +599,10 @@ class FinancialDashboard:
 
             # Calculate cost rate
             revenue = self._get_revenue_analysis()
-            if revenue["current_month"]["total_revenue"] > 0:
+            if "error" in revenue:
+                breakdown["cost_rate"] = None
+                breakdown["error"] = revenue["error"]
+            elif revenue["current_month"]["total_revenue"] > 0:
                 breakdown["cost_rate"] = float(
                     (
                         breakdown["current_month"]["total_costs"]
@@ -562,6 +618,9 @@ class FinancialDashboard:
             )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
+            breakdown["current_month"] = _without_values(breakdown["current_month"])
+            breakdown["cost_rate"] = None
             breakdown["error"] = str(e)
 
         return breakdown
@@ -631,7 +690,12 @@ class FinancialDashboard:
             convert_decimal_dict_to_float(metrics["current_month"], keys=["total_amount", "net_loss"])
 
         except Exception as e:
-            metrics["error"] = str(e)
+            _reraise_if_not_a_fetch_failure(e)
+            metrics = {
+                **_without_values(metrics),
+                "current_month": _without_values(metrics["current_month"]),
+                "error": str(e),
+            }
 
         return metrics
 
@@ -647,12 +711,6 @@ class FinancialDashboard:
             # Get recent payments to calculate success rate
             now = datetime.now(timezone.utc)
             thirty_days_ago = now - timedelta(days=30)
-
-            # Check if payments client is available
-            if self.payments_client is None:
-                frappe.logger().warning("PaymentsClient is None, using default reconciliation status")
-                status["error"] = "PaymentsClient not available"
-                return status
 
             # Get payments for last 30 days from cached data
             all_payments = self._get_payments_data()
@@ -684,12 +742,9 @@ class FinancialDashboard:
             )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
             frappe.logger().error(f"Failed to calculate reconciliation status: {e}")
-            status["error"] = str(e)
-            # Default to reasonable values on error
-            status["success_rate_30d"] = 0
-            status["total_payments"] = 0
-            status["reconciled_payments"] = 0
+            status = {**_without_values(status), "error": str(e)}
 
         return status
 
@@ -748,6 +803,7 @@ class FinancialDashboard:
                 )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
             alerts.append(
                 {
                     "type": "system",
@@ -808,16 +864,22 @@ class FinancialDashboard:
                 report["summary"]["total_revenue"] - report["summary"]["total_costs"]
             )
 
-            # Add VAT summary
-            report["vat_summary"] = self.invoices_client.calculate_vat_summary(start_date, end_date)
-
             # Convert decimals for JSON serialization
             convert_decimal_dict_to_float(
                 report["summary"], keys=["total_revenue", "total_costs", "net_income"]
             )
 
         except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
+            report["summary"] = _without_values(report["summary"])
             report["error"] = str(e)
+
+        try:
+            # Add VAT summary
+            report["vat_summary"] = self.invoices_client.calculate_vat_summary(start_date, end_date)
+        except Exception as e:
+            _reraise_if_not_a_fetch_failure(e)
+            report.setdefault("error", str(e))
 
         return report
 
@@ -853,6 +915,15 @@ def get_dashboard_data():
         # Debug: Log what we got
         frappe.logger().info(f"Dashboard summary balance_overview: {summary.get('balance_overview', {})}")
 
+        # Part of "data" -> why it could not be fetched; its figures are then None (#4797)
+        errors = {
+            "balances": summary["balance_overview"].get("error"),
+            "revenue_metrics": summary["revenue_analysis"].get("error"),
+            "recent_settlements": summary["settlement_metrics"].get("error"),
+            "settlement_metrics": summary["settlement_metrics"].get("next_payout_error"),
+            "reconciliation_status": summary["reconciliation_status"].get("error"),
+        }
+
         # Transform the summary for the frontend
         return {
             "success": True,
@@ -866,23 +937,21 @@ def get_dashboard_data():
                     "this_month": summary["revenue_analysis"]["current_month"]["total_revenue"],
                     "this_quarter": summary["revenue_analysis"]["current_quarter"]["total_revenue"],
                 },
-                "recent_settlements": summary["settlement_metrics"].get("recent_settlements", []),
+                "recent_settlements": summary["settlement_metrics"]["recent_settlements"],
                 "settlement_metrics": {
                     "next_settlement": summary["settlement_metrics"].get("next_settlement"),
                     "open_settlement": summary["settlement_metrics"].get("open_settlement"),
                 },
                 "reconciliation_status": {
-                    "percentage": summary["reconciliation_status"].get("success_rate_30d", 100),
-                    "reconciled": summary["reconciliation_status"].get("reconciled_payments", 0),
-                    "total": summary["reconciliation_status"].get("total_payments", 0),
+                    "percentage": summary["reconciliation_status"]["success_rate_30d"],
+                    "reconciled": summary["reconciliation_status"]["reconciled_payments"],
+                    "total": summary["reconciliation_status"]["total_payments"],
                 },
-                "debug_info": {
-                    "revenue_errors": summary["revenue_analysis"].get("payments_client_error", None),
-                    "reconciliation_errors": summary["reconciliation_status"].get("error", None),
-                },
+                "errors": {part: reason for part, reason in errors.items() if reason is not None},
             },
         }
     except Exception as e:
+        _reraise_if_not_a_fetch_failure(e)
         frappe.log_error(f"Dashboard error: {str(e)}", "Mollie Dashboard")
         return {"success": False, "error": f"Failed to load dashboard: {str(e)}"}
 
