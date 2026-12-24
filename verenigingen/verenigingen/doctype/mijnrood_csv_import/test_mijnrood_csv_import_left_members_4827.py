@@ -16,6 +16,7 @@ from rq.timeouts import JobTimeoutException
 from verenigingen.services.csv_import.open_member_records import what_is_open
 from verenigingen.services.termination import TerminationAuditService, TerminationExecutionService
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
     MijnroodCSVImport,
     process_import_background,
@@ -105,6 +106,25 @@ class _LeftMembersCase(_BaseMijnroodPipelineTest):
         with patch("frappe.enqueue"):
             return self.create_test_team_member(self.create_test_team().name, volunteer)
 
+    def _name_of(self, row):
+        return frappe.db.get_value("Member", {"member_id": row["Lidnr."]})
+
+    def _employee_of(self, member):
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Jan",
+                "gender": "Other",
+                "date_of_birth": "1980-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+                "company": get_eur_test_company(),
+            }
+        )
+        employee.insert()
+        frappe.db.set_value("Member", member.name, "employee", employee.name)
+        return employee.name
+
     def _member_status(self, row):
         return frappe.db.get_value("Member", {"member_id": row["Lidnr."]}, "status")
 
@@ -154,7 +174,16 @@ class TestStatusOfLeftMembers4827(_LeftMembersCase):
                     self._known_member(row)
             doc = self._import_rows(*rows.values())
             self.assertEqual(doc.import_status, "Completed", msg=doc.error_log)
-            self.assertFalse(doc.error_log)
+            banned = [row for text, row in rows.items() if texts[text] == "Banned"]
+            for row in banned:
+                self.assertReported(
+                    doc,
+                    f"{len(banned)} member(s) set to Banned",
+                    banned[0],
+                    "set to Banned without an approved expulsion request here. Check that this is right",
+                )
+                self.assertIn(f"Lidnr {row['Lidnr.']}: set to Banned without", doc.error_log)
+            self.assertEqual(bool(doc.error_log), bool(banned))
             for text, status in texts.items():
                 with self.subTest(text, known_before=known_before):
                     self.assertEqual(self._member_status(rows[text]), status)
@@ -223,7 +252,8 @@ class TestStatusOfLeftMembers4827(_LeftMembersCase):
                 self.assertNotEqual(stored[1], "Vertrokken")
                 for row in (new_row, known_row):
                     self.assertIn(
-                        f"Lidnr {row['Lidnr.']}: Lidmaatschapstype '{text}' is not known", doc.error_log
+                        f"Lidnr {row['Lidnr.']}: Lidmaatschapstype '{text}' is not known: add it to the status table in MijnRood Sync Settings, or correct the file",
+                        doc.error_log,
                     )
 
     def test_the_summary_names_at_most_twenty_members(self):
@@ -284,7 +314,12 @@ class TestStatusOfLeftMembers4827(_LeftMembersCase):
             self._known_member(row, status=old)
         doc = self._import_rows(*rows)
         self.assertEqual([self._member_status(row) for row in rows], [new for _old, _text, new in cases])
-        self.assertFalse(doc.error_log)
+        self.assertReported(
+            doc,
+            "1 member(s) set to Banned",
+            rows[0],
+            "set to Banned without an approved expulsion request here. Check that this is right",
+        )
 
     def test_the_table_decides_who_is_an_aspirant(self):
         texts = {"Aspirant": 1, "Aspirant-lid": 1, "Donateur-lid": 0, "Lid": 0}
@@ -340,6 +375,8 @@ class TestStatusOfLeftMembers4827(_LeftMembersCase):
             voluntary,
             f"{old} says Voluntary, the file says Disciplinary Action",
         )
+        self.assertIn(f"Lidnr {voluntary['Lidnr.']}: set to Banned without an approved", doc.error_log)
+        self.assertIn(f"Lidnr {disciplinary['Lidnr.']}: set to Banned after TERM-REQ", doc.error_log)
 
 
 class TestSameEmailOtherNumber4827(_LeftMembersCase):
@@ -356,7 +393,7 @@ class TestSameEmailOtherNumber4827(_LeftMembersCase):
             doc,
             "1 row(s) not imported",
             row,
-            f"the e-mail address is that of Lidnr {other.member_id}",
+            f"the e-mail address is that of Lidnr {other.member_id}: check which member this is",
         )
 
     def test_two_rows_with_one_address_are_not_merged(self):
@@ -405,7 +442,8 @@ class TestSameEmailOtherNumber4827(_LeftMembersCase):
         self.assertEqual(frappe.db.count("Member", {"email": row["E-mailadres"]}), 1)
         self.assertIn("1 row(s) not imported: Row 2", doc.import_summary)
         self.assertIn(
-            f"Row 2: the row has no Lidnr, and its e-mail address is that of Lidnr {member.member_id}",
+            f"Row 2: the row has no Lidnr, and its e-mail address is that of Lidnr {member.member_id}: "
+            "check which member this is",
             doc.error_log,
         )
 
@@ -418,7 +456,10 @@ class TestSameEmailOtherNumber4827(_LeftMembersCase):
         self.assertEqual(
             frappe.get_all("Member", {"email": row["E-mailadres"]}, pluck="status"), ["Active", "Active"]
         )
-        self.assertIn("Row 2: the row has no Lidnr, and 2 members have its e-mail address", doc.error_log)
+        self.assertIn(
+            "Row 2: the row has no Lidnr, and 2 members have its e-mail address: check which member this is",
+            doc.error_log,
+        )
 
     def test_a_row_without_a_number_finds_the_one_member_without_a_number(self):
         row = self._file_row("Opgezegd")
@@ -446,7 +487,7 @@ class TestSameNumberTwice4827(_LeftMembersCase):
                 self.assertEqual(self._termination_requests_of(row), [])
                 self.assertIn(
                     f"Lidnr {row['Lidnr.']}: the file has this Lidnr more than once, with different "
-                    f"statuses ('{texts[0]}', '{texts[1]}')",
+                    f"statuses ('{texts[0]}', '{texts[1]}'): correct the file",
                     doc.error_log,
                 )
 
@@ -467,7 +508,9 @@ class TestSameNumberTwice4827(_LeftMembersCase):
         self.assertEqual((doc.members_updated, doc.members_skipped), (1, 1), msg=doc.error_log)
         self.assertEqual(self._member_status(row), "Quit")
         self.assertEqual(len(self._termination_requests_of(row)), 1)
-        self.assertIn("this Lidnr is in the file more than once; only row 2 counts", doc.error_log)
+        self.assertIn(
+            "this Lidnr is in the file more than once; only row 2 counts: correct the file", doc.error_log
+        )
 
 
 class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
@@ -604,7 +647,10 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         doc = self._import_rows(row)
         self.assertEqual(len(self._termination_requests_of(row)), 1)
         self.assertReported(
-            doc, "1 termination(s) to check", row, f"still open after {request.name}: {by_hand}"
+            doc,
+            "1 termination(s) to check",
+            row,
+            f"still open after {request.name}: {by_hand}. End these by hand",
         )
 
     def test_a_schedule_that_ends_with_its_membership_is_not_for_staff(self):
@@ -625,6 +671,71 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         doc = self._import_rows(row)
         self.assertEqual(len(self._termination_requests_of(row)), 1)
         self.assertIn(f"end them by hand: User {user}", doc.error_log)
+
+    def test_a_mandate_that_is_switched_off_is_for_staff_to_end(self):
+        row = self._file_row("Opgezegd")
+        mandate = self.create_test_sepa_mandate(self._known_member(row).name).name
+        frappe.db.set_value("SEPA Mandate", mandate, {"status": "Active", "is_active": 0})
+        doc = self._import_rows(row)
+        (request,) = self._termination_requests_of(row)
+        self.assertIn(f"end them by hand: SEPA Mandate {mandate}", doc.error_log)
+        TerminationExecutionService().execute(frappe.get_doc(MTR, request.name))
+        self.assertEqual([item.name for item in what_is_open(self._name_of(row))], [mandate])
+
+    def test_a_chapter_or_employee_record_alone_is_for_staff_to_end(self):
+        expected = {"Opgezegd": "Quit", "Overleden": "Deceased", "Geroyeerd": "Banned"}
+        chapter = self.create_test_chapter().name
+        rows, employees = {}, {}
+        for text, status in expected.items():
+            rows[text] = self._file_row(text)
+            member = self._known_member(rows[text], "Quit" if status == "Banned" else "Active")
+            self.add_member_to_test_chapter(member.name, chapter)
+            employees[text] = self._employee_of(member)
+        # An employee can also be known only by the account of the member
+        by_account = self._name_of(rows["Overleden"])
+        user = self._user_of(frappe.get_doc("Member", by_account), enabled=0)
+        frappe.db.set_value("Member", by_account, "employee", None)
+        frappe.db.set_value("Employee", employees["Overleden"], {"user_id": user, "status": "On Leave"})
+        doc = self._import_rows(*rows.values())
+        for text, status in expected.items():
+            with self.subTest(text):
+                self.assertEqual(self._member_status(rows[text]), status)
+                self.assertEqual(self._termination_requests_of(rows[text]), [])
+                self.assertIn(
+                    f"Lidnr {rows[text]['Lidnr.']}: {status}, but still there: Chapter membership in "
+                    f"{chapter}, Employee {employees[text]}. End these by hand",
+                    doc.error_log,
+                )
+        self.assertIn("3 member(s) who left with a chapter membership or employee record", doc.import_summary)
+
+    def test_a_request_that_ends_the_chapter_membership_leaves_nothing_for_staff(self):
+        row = self._file_row("Opgezegd")
+        member, _membership = self._known_member_with_membership(row)
+        self.add_member_to_test_chapter(member.name, self.create_test_chapter().name)
+        for _request in ("made now", "made before"):
+            doc = self._import_rows(row)
+            self.assertEqual(len(self._termination_requests_of(row)), 1)
+            self.assertNotIn("Chapter membership", doc.error_log)
+
+    def test_who_keeps_the_status_or_left_the_chapter_before_is_not_reported(self):
+        expelled, suspended, left = (self._file_row(t) for t in ("Geroyeerd", "Geschorst", "Opgezegd"))
+        chapter = self.create_test_chapter().name
+        for row in (expelled, suspended, left):
+            self.add_member_to_test_chapter(self._known_member(row, "Active").name, chapter)
+        frappe.db.set_value("Chapter Member", {"member": self._name_of(left)}, "enabled", 0)
+        doc = self._import_rows(expelled, suspended, left)
+        self.assertNotIn("Chapter membership", doc.error_log)
+
+    def test_who_has_left_is_not_put_in_the_chapter_of_the_file(self):
+        """Otherwise every import would undo what the report asks staff to do."""
+        chapter = self.create_test_chapter().name
+        new, known, current = (self._file_row(t, Groep=chapter) for t in ("Opgezegd", "Opgezegd", "Lid"))
+        self._known_member(known, "Quit")
+        doc = self._import_rows(new, known, current)
+        self.assertFalse(doc.error_log)
+        self.assertEqual(
+            frappe.get_all("Chapter Member", {"parent": chapter}, pluck="member"), [self._name_of(current)]
+        )
 
     def test_a_request_that_leaves_mandates_and_board_seats_alone_says_so(self):
         row = self._file_row("Opgezegd")
@@ -668,7 +779,11 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         doc = self._import_rows(row)
         self.assertEqual(self._member_status(row), "Banned")
         self.assertEqual(len(self._termination_requests_of(row)), 1)
-        self.assertFalse(doc.error_log)
+        self.assertReported(doc, "1 member(s) set to Banned", row, f"set to Banned after {request.name}")
+        self.assertNotIn("without an approved", doc.error_log)
+
+        doc = self._import_rows(row)
+        self.assertFalse(doc.error_log, "only an import that sets Banned reports it")
 
     def _approve_and_execute(self, name):
         request = frappe.get_doc(MTR, name)
@@ -892,6 +1007,17 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
             doc.error_log,
         )
 
+    def test_who_joined_again_gets_a_request_also_with_an_older_mandate_open(self):
+        row = self._file_row("Opgezegd")
+        member, _membership = self._known_member_with_membership(row)
+        mandate = self.create_test_sepa_mandate(member.name).name
+        minutes_ago = lambda minutes: add_to_date(now_datetime(), minutes=-minutes)  # noqa: E731
+        frappe.db.set_value("SEPA Mandate", mandate, {"status": "Suspended", "creation": minutes_ago(10)})
+        self._make_stored_request(member.name, "Voluntary", "Executed", execution_date=minutes_ago(5))
+        doc = self._import_rows(row)
+        self.assertEqual([r.status for r in self._termination_requests_of(row)], ["Executed", "Approved"])
+        self.assertIn(f"end them by hand: SEPA Mandate {mandate}", doc.error_log)
+
 
 class TestAFailedTerminationRequestIsReported4827(_LeftMembersCase):
     def _termination_fault(self, code, **kwargs):
@@ -969,11 +1095,11 @@ class TestAFailedTerminationRequestIsReported4827(_LeftMembersCase):
 
     def test_a_stop_after_the_request_keeps_both(self):
         # The rest of the row is not stored, but the status and the request belong together
-        chapter = self.create_test_chapter().name
-        row = self._file_row("Opgezegd", Groep=chapter)
+        row = self._file_row("Opgezegd", Adres="Straat 1", Plaats="Utrecht", Postcode="1234 AB")
+        row["Achternaam"] = f"Vertrokken{frappe.generate_hash(length=6)}"
         self._known_member_with_membership(row)
         with driver_fault(
-            1213, rollback_sql="ROLLBACK", frames={"_assign_member_to_chapter"}, match="`tabChapter`"
+            1213, rollback_sql="ROLLBACK", frames={"create_or_update_address"}, match="INTO `tabAddress`"
         ) as fired:
             doc = self._import_rows(row)
         self.assertTrue(fired, "the fault never fired")
@@ -1058,6 +1184,12 @@ class TestWhatStaffSees4827(_LeftMembersCase):
         for text in (doc.import_summary, doc.error_log, doc.notes):
             self.assertNotIn("<b>", text)
             self.assertNotIn("<i>", text)
+
+    def test_text_from_the_file_is_escaped_in_a_refused_file(self):
+        row = self._file_row("Lid", IBAN="<b>NL1</b>")
+        doc = self._import_rows(row)
+        self.assertEqual(doc.import_status, "Failed")
+        self.assertIn("Invalid IBAN format: &lt;B&gt;NL1&lt;/B&gt;", doc.error_log)
 
     def test_the_form_shows_the_error_log_without_user_accounts(self):
         # The file, not the meta: this must hold after a migrate, whatever this site has now

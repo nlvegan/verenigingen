@@ -7,6 +7,7 @@ birth dates, and other member data before import processing.
 Extracted from MijnroodCSVImport to improve testability and reusability.
 """
 
+import html
 import re
 from typing import Any, Dict, List, Tuple
 
@@ -201,9 +202,9 @@ class CSVDataValidator:
             row_num: Row number for error reporting
 
         Returns:
-            List of validation error messages (empty if valid)
+            List of validation error messages (empty if valid), as HTML: they quote the file (#4827)
         """
-        errors = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
+        errors = []
 
         # Required fields - be lenient, only check if they exist and are not empty
         if not row.get("first_name") or not str(row.get("first_name", "")).strip():
@@ -279,7 +280,9 @@ class CSVDataValidator:
             if mollie_sid and not mollie_sid.startswith("sub_"):
                 errors.append(f"Row {row_num}: Mollie Subscription ID should start with 'sub_': {mollie_sid}")
 
-        return errors
+        # The conflicts are HTML already
+        conflicts = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
+        return conflicts + [html.escape(error, quote=False) for error in errors]
 
     def validate_email(self, email: str) -> bool:
         """

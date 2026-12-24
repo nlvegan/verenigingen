@@ -5,7 +5,7 @@
 
 The list follows the operations of TerminationExecutionService, but it is wider on purpose: executing a request
 skips, for example, a suspended mandate, and staff must hear about that. A chapter membership or an employee record
-alone does not count as open.
+alone does not count as open: see left_in_chapter_or_employed().
 """
 
 from typing import Dict, List, Optional
@@ -68,6 +68,27 @@ def what_is_open(member_name: str) -> List[Dict]:
     return still_open
 
 
+def left_in_chapter_or_employed(member_name: str) -> List[Dict]:
+    """The chapter memberships and employee records of a member, for names_of(). Without a request nothing ends them."""
+    member = frappe.db.get_value("Member", member_name, ["user", "employee"], as_dict=True)
+    links = {field: value for field, value in (("name", member.employee), ("user_id", member.user)) if value}
+    employees = links and frappe.get_all(
+        "Employee",
+        filters={"status": ["in", ["Active", "On Leave"]]},
+        or_filters=links,
+        order_by="creation asc",
+    )
+    chapters = frappe.get_all(
+        "Chapter Member",
+        filters={"member": member_name, "enabled": 1},
+        fields=["name", "parent"],
+        order_by="creation asc",
+    )
+    return [frappe._dict(row, doctype="Chapter Member") for row in chapters] + [
+        frappe._dict(row, doctype="Employee") for row in employees
+    ]
+
+
 def left_for_staff(still_open: List[Dict], request: Optional[Dict] = None) -> List[Dict]:
     """What is still open after a termination request is executed.
 
@@ -83,5 +104,9 @@ def left_for_staff(still_open: List[Dict], request: Optional[Dict] = None) -> Li
 
 def names_of(items: List[Dict]) -> str:
     """The records as text for staff. A seat or team place is named after its chapter or team."""
-    labels = {"Chapter Board Member": "Board seat in", "Team Member": "Team place in"}
+    labels = {
+        "Chapter Board Member": "Board seat in",
+        "Team Member": "Team place in",
+        "Chapter Member": "Chapter membership in",
+    }
     return ", ".join(f"{labels.get(item.doctype, item.doctype)} {item.parent or item.name}" for item in items)

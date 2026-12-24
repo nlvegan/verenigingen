@@ -18,7 +18,12 @@ from frappe.utils import cint, cstr, flt, getdate, today
 
 from verenigingen.services.approval import TerminationApprovalService
 from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
-from verenigingen.services.csv_import.open_member_records import left_for_staff, names_of, what_is_open
+from verenigingen.services.csv_import.open_member_records import (
+    left_for_staff,
+    left_in_chapter_or_employed,
+    names_of,
+    what_is_open,
+)
 from verenigingen.services.member.member_lookup_service import get_member_lookup_service
 from verenigingen.utils.account_creation_manager import queue_bulk_account_creation_for_members
 from verenigingen.utils.csv.csv_data_validator import CSVDataValidator
@@ -351,6 +356,12 @@ class MijnroodCSVImport(Document):
                     self._report_to_staff(self.PHONE_PROBLEM, row, row["phone_problem"])
                 if row.get("joined_again"):
                     self._joined_again_members().append((row, member_name))
+                if (
+                    row.get("has_left")
+                    and not row.get("keep_status")
+                    and self.REQUEST_OPEN not in dict(to_report)
+                ):
+                    self._left_without_request().append((row, member_name))
                 related_failures = self._create_related_records_via_services(member_name, row)
                 if related_failures:
                     self._append_to_error_log(
@@ -1318,8 +1329,8 @@ class MijnroodCSVImport(Document):
                     "CSV Import - Volunteer Error",
                 )
 
-        # Chapter assignment
-        if row_data.get("chapter"):
+        # Chapter assignment, not for who has left: staff would have to end it again after every import
+        if row_data.get("chapter") and member_doc.status not in self.LEFT_STATUSES:
             chapter_raw = str(row_data["chapter"]).strip()
             chapter_name = chapter_raw.rstrip("*").strip()
             if chapter_name:
@@ -1409,10 +1420,13 @@ class MijnroodCSVImport(Document):
             if len({(text and service.read_status_text(text)) or text for text in texts}) > 1:
                 names = ", ".join(f"'{text[:100]}'" for text in dict.fromkeys(texts))
                 refused = same
-                refusal = f"the file has this Lidnr more than once, with different statuses ({names})"
+                refusal = f"the file has this Lidnr more than once, with different statuses ({names}): correct the file"
             else:
                 refused = same[1:]
-                refusal = f"this Lidnr is in the file more than once; only row {same[0]['row_number']} counts"
+                refusal = (
+                    f"this Lidnr is in the file more than once; only row {same[0]['row_number']} counts: "
+                    "correct the file"
+                )
             for row in refused:
                 row["refusal"] = refusal
 
@@ -1425,18 +1439,22 @@ class MijnroodCSVImport(Document):
             return row_data["refusal"]
         text = row_data.get("status_text")
         if text and not get_member_import_service().read_status_text(text):
-            return f"Lidmaatschapstype '{text[:100]}' is not known"
+            return (
+                f"Lidmaatschapstype '{text[:100]}' is not known: add it to the status table in "
+                "MijnRood Sync Settings, or correct the file"
+            )
 
         # As in the sync: the member number decides who somebody is, and an e-mail address can be shared
         number, email = row_data.get("member_id"), row_data.get("email")
+        check = "check which member this is"
         if not email:
             return None
         if not number:
             owners = frappe.get_all("Member", filters={"email": email}, pluck="member_id")
             if len(owners) > 1:
-                return f"the row has no Lidnr, and {len(owners)} members have its e-mail address"
+                return f"the row has no Lidnr, and {len(owners)} members have its e-mail address: {check}"
             if owners and owners[0]:
-                return f"the row has no Lidnr, and its e-mail address is that of Lidnr {owners[0]}"
+                return f"the row has no Lidnr, and its e-mail address is that of Lidnr {owners[0]}: {check}"
             return None
         stored = frappe.db.get_value("Member", {"member_id": number}, "email")
         if stored and stored.strip().lower() == email:
@@ -1444,7 +1462,7 @@ class MijnroodCSVImport(Document):
         other = frappe.db.get_value(
             "Member", {"email": email, "member_id": ["not in", ["", number]]}, "member_id"
         )
-        return f"the e-mail address is that of Lidnr {other}" if other else None
+        return f"the e-mail address is that of Lidnr {other}: {check}" if other else None
 
     # Statuses here that the file may not replace by a milder one. 'Lid' after Quit is somebody who joined again.
     KEPT_STATUSES = {
@@ -1464,13 +1482,15 @@ class MijnroodCSVImport(Document):
         from verenigingen.services.csv_import.member_import_service import get_member_import_service
 
         text = row_data.get("status_text")
-        lookup = get_member_lookup_service()
-        member = text and lookup.find_member(row_data, strategies=lookup.MIJNROOD_STRATEGIES)
-        if not member:
+        if not text:
             return []
-
         meaning = get_member_import_service().read_status_text(text)
         row_data["has_left"] = bool(meaning.termination_type)
+        lookup = get_member_lookup_service()
+        member = lookup.find_member(row_data, strategies=lookup.MIJNROOD_STRATEGIES)
+        if not member:
+            return [self._banned_without_approval()] if meaning.status == "Banned" else []
+
         requests = frappe.get_all(
             "Membership Termination Request",
             filters={"member": member.name, "status": ["in", ["Draft", "Pending", "Approved", "Executed"]]},
@@ -1555,6 +1575,13 @@ class MijnroodCSVImport(Document):
                         "is not finished",
                     )
                 )
+            if meaning.status == "Banned" and member.status != "Banned":
+                approved = executed and self._termination_kind(executed.termination_type) == "disciplinary"
+                to_report.append(
+                    (self.SET_TO_BANNED, f"set to Banned after {executed.name}")
+                    if approved
+                    else self._banned_without_approval()
+                )
             return to_report
 
         if unfinished:
@@ -1587,7 +1614,10 @@ class MijnroodCSVImport(Document):
                 also = f". The member stays {member.status}" if waits else ""
                 return [
                     *to_report,
-                    (self.TERMINATION_PROBLEM, f"still open after {executed.name}: {names}{also}"),
+                    (
+                        self.TERMINATION_PROBLEM,
+                        f"still open after {executed.name}: {names}. End these by hand{also}",
+                    ),
                 ]
         if waits and has_left_here:
             # A request for somebody who has left can be neither approved nor rejected, so none is made
@@ -1607,6 +1637,12 @@ class MijnroodCSVImport(Document):
         }
         row_data["left_for_staff"] = left_for_staff(still_open)
         return to_report
+
+    def _banned_without_approval(self) -> Tuple[str, str]:
+        return (
+            self.SET_TO_BANNED,
+            "set to Banned without an approved expulsion request here. Check that this is right",
+        )
 
     @staticmethod
     def _next_step(request: str, status: str, stays: Optional[str], by_hand: List[Dict]) -> str:
@@ -1682,6 +1718,8 @@ class MijnroodCSVImport(Document):
     STATUS_KEPT = "{0} member(s) whose status was not changed"
     REQUEST_OPEN = "{0} termination request(s) to finish"
     TERMINATION_PROBLEM = "{0} termination(s) to check"
+    SET_TO_BANNED = "{0} member(s) set to Banned"
+    LEFT_SOMETHING = "{0} member(s) who left with a chapter membership or employee record"
     JOINED_AGAIN = "{0} member(s) active again after leaving"
     PHONE_PROBLEM = "{0} phone number(s) to check"
 
@@ -1700,6 +1738,12 @@ class MijnroodCSVImport(Document):
         if not hasattr(self, "_joined_again"):
             self._joined_again = []
         return self._joined_again
+
+    def _left_without_request(self) -> List[Tuple[Dict, str]]:
+        """Rows of members who left, for whom no request ends the chapter membership and employee record."""
+        if not hasattr(self, "_left_members"):
+            self._left_members = []
+        return self._left_members
 
     @staticmethod
     def _what_to_check_after_joining_again(member_name: str) -> str:
@@ -1736,6 +1780,13 @@ class MijnroodCSVImport(Document):
                 self.JOINED_AGAIN, row, self._what_to_check_after_joining_again(member_name)
             )
         self._joined_again = []
+        for row, member_name in self._left_without_request():
+            status = frappe.db.get_value("Member", member_name, "status")
+            remaining = left_in_chapter_or_employed(member_name) if status in self.LEFT_STATUSES else []
+            if remaining:
+                text = f"{status}, but still there: {names_of(remaining)}. End these by hand"
+                self._report_to_staff(self.LEFT_SOMETHING, row, text)
+        self._left_members = []
 
         summary, details = "", []
         for problem, entries in getattr(self, "_staff_report", {}).items():
