@@ -227,7 +227,7 @@ class TestVerenigingenSettings(EnhancedTestCase):
             frappe.db.get_single_value("Verenigingen Settings", "creation_user"), valid_user.name
         )
 
-    def test_deprecation_warning_names_only_fields_an_admin_should_clear(self):
+    def test_deprecation_warning_leaves_out_the_two_switches_of_4658(self):
         """#4658: clearing send_chapter_assignment_notifications stops live board mails, and
         send_termination_notifications is hidden, so the warning must name neither."""
         settings = frappe.new_doc("Verenigingen Settings")
