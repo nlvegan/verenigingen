@@ -19,11 +19,14 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.security.constant_time import safe_compare_digest
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     release_savepoint_if_present,
     rollback_to_savepoint,
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class Membership(Document):
@@ -1011,9 +1014,14 @@ def process_membership_statuses():
 
     for membership_info in memberships:
         try:
-            _process_membership_status(membership_info.name, today_date)
+            with atomic_status_transition("membership_status"):
+                _process_membership_status(membership_info.name, today_date)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled back the memberships processed so far as well (#4783).
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Error processing membership status for {membership_info.name}: {str(e)}",
                 "Membership Status Update Error",

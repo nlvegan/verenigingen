@@ -6,7 +6,8 @@ from frappe.utils.background_jobs import enqueue
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 
@@ -129,24 +130,30 @@ def _process_expired_memberships_impl():
     count = 0
     for membership in memberships:
         try:
-            doc = frappe.get_doc("Membership", membership.name)
-            cancel_dues_schedule_if_end_of_period_cancelled(doc)
-            doc.status = "Expired"
-            # `status` is not allow_on_submit, so changing it on a submitted
-            # (docstatus 1) membership otherwise raises UpdateAfterSubmitError —
-            # which was being swallowed by the except below, leaving every
-            # expired membership stuck Active. Mirror process_membership_statuses()
-            # in membership.py, which sets this flag for the same status change.
-            doc.flags.ignore_validate_update_after_submit = True
-            doc.save()
+            # No commit per membership: the scheduler commits after the job, or rolls the whole run back.
+            with atomic_status_transition("expire_membership"):
+                doc = frappe.get_doc("Membership", membership.name)
+                cancel_dues_schedule_if_end_of_period_cancelled(doc)
+                doc.status = "Expired"
+                # `status` is not allow_on_submit, so changing it on a submitted
+                # (docstatus 1) membership otherwise raises UpdateAfterSubmitError —
+                # which was being swallowed by the except below, leaving every
+                # expired membership stuck Active. Mirror process_membership_statuses()
+                # in membership.py, which sets this flag for the same status change.
+                doc.flags.ignore_validate_update_after_submit = True
+                doc.save()
 
-            # Log the change
-            frappe.logger().info(f"Membership {doc.name} marked as Expired")
+                # Log the change
+                frappe.logger().info(f"Membership {doc.name} marked as Expired")
 
-            # Update member status
-            doc.update_member_status()
+                # Update member status
+                doc.update_member_status()
             count += 1
+        except NON_RESUMABLE_DB_ERRORS:
+            # 1213 rolled back the memberships expired so far as well (#4783): the run has failed.
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)  # RQ raises it once: it must end the job
             # frappe.logger() writes nowhere a person reads; a membership stuck Active must be visible.
             frappe.log_error(
                 title=f"Membership expiry failed: {membership.name}",
@@ -247,6 +254,7 @@ def _send_renewal_reminders_impl():
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error sending renewal reminder for {membership.name}: {str(e)}")
 
     if count:
