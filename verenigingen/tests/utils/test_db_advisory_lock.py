@@ -25,6 +25,7 @@ from verenigingen.utils.db_advisory_lock import (
     release_lock,
     release_lock_with_backend,
     _detect_backend,
+    _get_lock_token,
     _is_redis_available,
     _redis_lock_key,
 )
@@ -568,6 +569,29 @@ class TestLocksAreScopedToTheSite4631(EnhancedTestCase):
 
         with self.assertRaisesRegex(ValueError, "the original error"):
             _on_another_connection_4631(fails_after_destroy)
+
+    def test_a_token_left_by_a_failed_release_cannot_free_the_next_owners_lock(self):
+        lock_name = self._name_4631()
+        key = _redis_lock_key(lock_name)
+        self.addCleanup(frappe.cache.delete, key)  # the next owner never releases
+        self.assertTrue(get_lock_with_backend(lock_name, timeout=0, backend="redis", ttl=60))
+        with patch(
+            "verenigingen.utils.db_advisory_lock._get_redis_client", side_effect=ConnectionError("4631")
+        ):
+            self.assertFalse(release_lock_with_backend(lock_name, "redis"))
+        left_over = _get_lock_token(lock_name)
+        self.assertEqual(frappe.cache.get(key), left_over.encode(), "control: we still own the key")
+
+        frappe.cache.delete(key)  # stands in for the TTL
+        self.assertTrue(
+            _on_another_connection_4631(lambda: get_lock_with_backend(lock_name, 0, "redis", 60))
+        )
+        next_owner = frappe.cache.get(key)
+        self.assertNotEqual(next_owner, left_over.encode())
+
+        self.assertEqual(_get_lock_token(lock_name), left_over, "control: the release has a token to use")
+        self.assertFalse(release_lock_with_backend(lock_name, "redis"))
+        self.assertEqual(frappe.cache.get(key), next_owner)
 
     def test_the_same_site_is_still_excluded_until_release(self):
         for backend in self.BACKENDS:
