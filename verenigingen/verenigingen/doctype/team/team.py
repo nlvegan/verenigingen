@@ -92,7 +92,7 @@ class Team(Document):
             frappe.msgprint(
                 _(
                     "Team {0}: these responsibilities no longer have anyone assigned, "
-                    "because the assigned person is no longer in the team: {1}"
+                    "because the team row they were assigned to was removed: {1}"
                 ).format(self.name, ", ".join(released))
             )
 

@@ -577,6 +577,10 @@ class TeamValidationService(StatelessService):
             row.assigned_to = None
         if released:
             team_doc.flags.released_responsibilities = released
+            # Nobody sees the message in a sync. Lines below error level are not written by default.
+            self.logger.error(
+                f"Team {team_doc.name}: cleared assignments to removed member rows: {', '.join(released)}"
+            )
         return moved
 
     def validate_responsibility_assignments(self, team_doc):

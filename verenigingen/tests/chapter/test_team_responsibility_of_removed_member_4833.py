@@ -21,7 +21,7 @@ from verenigingen.services.termination.termination_integration import suspend_te
 from verenigingen.tests.chapter.test_team_member_reactivation_4812 import TeamRows4812Base
 from verenigingen.tests.support.wsgi_http_session import CommittedLoginUsersMixin, api_path, run_wsgi_cases
 
-MESSAGE = "no longer have anyone assigned"
+MESSAGE = "no longer have anyone assigned, because the team row they were assigned to was removed"
 
 
 def _as_a_new_request():
@@ -93,6 +93,16 @@ class TestMijnRoodSyncAfterARemoval(RemovedMember4833Base):
         self.assertEqual(self._state(self.stayer_row), (0, "Completed"))
         self.assertEqual(self._assigned(), [self.stayer_row, None], "an ended row keeps its assignment")
 
+    def test_the_log_names_the_team_and_the_responsibility(self):
+        """Nobody sees the message of a batch sync."""
+        self._delete_leaver_row_directly()
+        with self.assertLogs(frappe.logger("verenigingen.services"), level="ERROR") as log:
+            get_volunteer_sync_service()._end_team_membership(self.member.name, self.team.name)
+        lines = [line for line in log.output if "cleared assignments" in line]
+        self.assertEqual(len(lines), 1, log.output)
+        self.assertIn(self.team.name, lines[0])
+        self.assertIn("Keys & door", lines[0])
+
     def test_a_row_of_a_deleted_volunteer_is_pruned_with_its_assignment(self):
         """The sync itself removes rows whose volunteer does not exist."""
         frappe.db.set_value("Team Member", self.leaver_row, "volunteer", "VOL-4833-GONE")
@@ -117,6 +127,16 @@ class TestRemovalClearsTheAssignment(RemovedMember4833Base):
 
     def test_savedocs(self):
         savedocs(self._remove_leaver(self._load()).as_json(), "Save")
+        self._assert_cleared()
+
+    def test_one_of_two_rows_of_the_same_person(self):
+        """The person is still in the team; the message is about the row."""
+        self.create_test_team_member(self.team.name, self.leaver_volunteer.name, role="Second row")
+        _as_a_new_request()
+        team = self._load()
+        team.remove(next(row for row in team.team_members if row.name == self.leaver_row))
+        savedocs(team.as_json(), "Save")
+        self.assertIn(self.leaver_volunteer.name, [row.volunteer for row in self._load().team_members])
         self._assert_cleared()
 
     def test_client_save(self):
@@ -169,6 +189,10 @@ class TestRowsSentWithoutNames(RemovedMember4833Base):
     def _rows(self, table, *fields):
         return [{field: row.get(field) for field in fields} for row in self._load().get(table)]
 
+    def _members(self):
+        fields = ("volunteer", "team_role", "is_active", "status")
+        return [{**row, "from_date": today()} for row in self._rows("team_members", *fields)]
+
     def _send(self, members, **tables):
         """What REST does with a PUT: load, update with the data that was sent, save."""
         team = self._load()
@@ -176,9 +200,7 @@ class TestRowsSentWithoutNames(RemovedMember4833Base):
         team.save()
 
     def test_the_assignment_follows_the_person(self):
-        members = self._rows("team_members", "volunteer", "team_role", "is_active", "status")
-        for row in members:
-            row["from_date"] = today()
+        members = self._members()
         for sent_too in ((), ("key_responsibilities",)):
             with self.subTest(sent_too=sent_too):
                 tables = {table: self._rows(table, "responsibility", "assigned_to") for table in sent_too}
@@ -188,8 +210,24 @@ class TestRowsSentWithoutNames(RemovedMember4833Base):
                 self._assert_usable()
 
     def test_somebody_who_was_left_out_is_cleared(self):
-        members = self._rows("team_members", "volunteer", "team_role", "is_active", "status")[:1]
-        members[0]["from_date"] = today()
+        self._send(self._members()[:1])
+        self.assertEqual(self._assigned(), [self._load().team_members[0].name, None])
+        self.assertEqual(_messages().count(MESSAGE), 1)
+        self._assert_usable()
+
+    def test_another_order_and_a_new_member_first(self):
+        newcomer = self.create_test_volunteer(member_name=self.create_test_member().name)
+        members = self._members()
+        self._send([{**members[0], "volunteer": newcomer.name}, *reversed(members)])
+        row_of = {row.volunteer: row.name for row in self._load().team_members}
+        self.assertEqual(self._assigned(), [row_of[self.volunteer.name], row_of[self.leaver_volunteer.name]])
+        self.assertNotIn(MESSAGE, _messages())
+        self._assert_usable()
+
+    def test_the_same_person_in_another_role_is_another_membership(self):
+        role = self.ensure_team_role("Helper 4833")
+        members = self._members()
+        members[1]["team_role"] = role.name
         self._send(members)
         self.assertEqual(self._assigned(), [self._load().team_members[0].name, None])
         self.assertEqual(_messages().count(MESSAGE), 1)
