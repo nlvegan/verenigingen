@@ -378,16 +378,6 @@ verenigingen/utils/performance_event_handlers.py::PerformanceEventHandlers.on_se
 verenigingen/utils/post_migration_hooks.py::quick_workspace_health_check::1
 verenigingen/utils/post_migration_hooks.py::run_post_migration_workspace_health::2
 verenigingen/utils/retry_utilities.py::execute_with_deadlock_retry::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._apply_metadata_caching::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._batch_validate_links::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._is_valid_doctype::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_child_tables::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_fetch_fields::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_link_fields::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_child_table_meta_cached::3
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_link_field_options_cached::3
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_member_meta_cached::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.optimize_member_creation::2
 verenigingen/utils/secure_xml.py::parse_xml_safely::1
 verenigingen/utils/security/__init__.py::setup_all_security::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._check_alert_conditions::1

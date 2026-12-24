@@ -34,7 +34,6 @@ from verenigingen.services.member.member_lookup_service import get_member_lookup
 from verenigingen.utils.csv.data_transformers import clean_phone_number
 from verenigingen.utils.csv_import_processor import ensure_bulk_import_members_set
 from verenigingen.utils.member_import_provenance import mark_member_imported
-from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
