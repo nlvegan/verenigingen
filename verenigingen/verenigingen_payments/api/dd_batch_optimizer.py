@@ -193,7 +193,7 @@ def get_eligible_invoices_for_batching():
         SELECT
             si.name as invoice,
             si.customer,
-            si.grand_total as amount,
+            si.outstanding_amount as amount,
             si.currency,
             si.posting_date,
             mds.membership as membership,

@@ -213,7 +213,7 @@ class SEPAMandateService:
             SELECT
                 si.name,
                 si.customer,
-                si.grand_total as amount,
+                si.outstanding_amount as amount,
                 si.currency,
                 si.posting_date,
                 si.due_date,
