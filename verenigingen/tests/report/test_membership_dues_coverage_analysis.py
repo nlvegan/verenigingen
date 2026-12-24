@@ -69,16 +69,16 @@ class TestMembershipDuesCoverageAnalysisReport(VereningingenTestCase):
         self.assertIn("member", fieldnames)
         self.assertIn("coverage_percentage", fieldnames)
         self.assertIn("catchup_required", fieldnames)
-        self.assertEqual(len(columns), 18)
+        self.assertEqual(len(columns), 19)
 
     def test_execute_empty_filters_returns_columns_and_data(self):
         columns, data = report.execute({})
-        self.assertEqual(len(columns), 18)
+        self.assertEqual(len(columns), 19)
         self.assertIsInstance(data, list)
 
     def test_execute_none_filters(self):
         columns, data = report.execute(None)
-        self.assertEqual(len(columns), 18)
+        self.assertEqual(len(columns), 19)
 
     # ----------------------------------------------------------- seeded member
 
