@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 
 import frappe
 import requests
-from frappe.utils import add_days, today
+from frappe.client import insert as client_insert
+from frappe.utils import add_days, now_datetime, today
 from mollie.api.client import Client
 from requests.adapters import HTTPAdapter
 from rq.timeouts import JobTimeoutException
@@ -74,6 +75,47 @@ class _Mollie4861:
         }
 
 
+def _dues_metadata_4861(member, **more):
+    """What the gateway writes for a member's dues; an amendment adds the last two."""
+    return {
+        "member_id": member,
+        "subscription_type": "membership_dues",
+        "reference_doctype": "Member",
+        "reference_docname": member,
+        **more,
+    }
+
+
+# What the two donation flows in payment_gateways.py write. A direct one may have no Donation yet.
+DONATION_METADATA_4861 = {
+    "direct": {
+        "payment_id": "tr_1",
+        "donation_id": "DON-1",
+        "created_from": "direct_subscription",
+        "original_amount": "10.00",
+        "original_interval": "1 month",
+    },
+    "direct, no Donation": {
+        "payment_id": "tr_1",
+        "donation_id": None,
+        "created_from": "direct_subscription",
+        "original_amount": "10.00",
+        "original_interval": "1 month",
+    },
+    "agreement": {
+        "donation_id": "DON-1",
+        "donor_id": "DONOR-1",
+        "purpose": "General",
+        "created_from": "donation_agreement",
+        "payment_id": "tr_1",
+    },
+    "older version": {"subscription_type": "recurring_donation", "donor_id": None},
+    "only the Donation": {"donation_id": "DON-1"},
+    "only the Donor": {"donor_id": "DONOR-1"},
+    "owned by a Donor": {"reference_doctype": "Donor", "reference_docname": "DONOR-1"},
+}
+
+
 def _problem_4861(status, detail):
     return status, {"status": status, "title": "Problem", "detail": detail}
 
@@ -133,8 +175,8 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
         )
         return member.name
 
-    def _create_approved_request_4861(self, member):
-        request = frappe.get_doc(
+    def _create_approved_request_4861(self, member, insert=lambda doc: frappe.get_doc(doc).insert(), **values):
+        request = insert(
             {
                 "doctype": REQUEST,
                 "member": member,
@@ -142,8 +184,10 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
                 "termination_reason": "Test 4861",
                 "termination_date": today(),
                 "status": "Pending",
+                **values,
             }
-        ).insert()
+        )
+        request = frappe.get_doc(REQUEST, request.name)
         self.track_doc(REQUEST, request.name)
         request.approve_request("approved", "ok")
         request.reload()
@@ -319,6 +363,71 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
         self.assertEqual(event.action_status, "Open")
         self.assertNotIn("not seeded", event.outcome)
 
+    def test_a_later_success_closes_the_alert_after_the_commit_4861(self):
+        request = self._create_termination_4861()
+        self.addCleanup(self._cleanup_alert_events_4861, request)
+        self.mollie.faults["GET", self.customer] = _problem_4861(503, "Service is down")
+        with patch.object(job, "notify_administrators", notify_administrators):
+            self._run_queued()
+        event = {"reference_doctype": REQUEST, "reference_name": request}
+        self.mollie.faults.clear()
+        job.cancel_noted_subscription(request)
+        self.assertEqual(frappe.db.get_value("Staff Alert Event", event, "action_status"), "Open")
+        frappe.db.after_commit.run()
+        status, done_at = frappe.db.get_value("Staff Alert Event", event, ["action_status", "action_done_at"])
+        self.assertEqual(status, "Done")
+        self.assertTrue(done_at)
+
+    def test_closing_leaves_an_alert_that_staff_judged_4861(self):
+        request = self._create_termination_4861()
+        self.addCleanup(self._cleanup_alert_events_4861, request)
+        self.mollie.faults["GET", self.customer] = _problem_4861(503, "Service is down")
+        with patch.object(job, "notify_administrators", notify_administrators):
+            self._run_queued()
+        event = {"reference_doctype": REQUEST, "reference_name": request}
+        frappe.db.set_value("Staff Alert Event", event, "action_status", "Not needed")
+        self.mollie.faults.clear()
+        job.cancel_noted_subscription(request)
+        frappe.db.after_commit.run()
+        self.assertEqual(frappe.db.get_value("Staff Alert Event", event, "action_status"), "Not needed")
+
+    def test_a_lock_error_in_the_alert_keeps_its_type_4861(self):
+        request = self._create_termination_4861()
+        self.mollie.faults["GET", self.customer] = _problem_4861(503, "Service is down")
+        for error in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+            with self.subTest(type(error).__name__):
+                with patch.object(job, "notify_administrators", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        job.cancel_noted_subscription(request)
+                frappe.db.rollback()  # as the queue does; the next run is the first attempt again
+
+    def test_only_a_termination_that_was_carried_out_counts_4861(self):
+        request = self._create_termination_4861()
+        self.queue.jobs = []
+        frappe.db.set_value(REQUEST, request, "status", "Approved")
+        job.retry_open_cancellations()
+        self.assertNotIn({"request_name": request}, self.queue.jobs)
+        job.cancel_noted_subscription(request)
+        self.assertEqual(self.mollie.calls, [])
+
+    def test_a_form_opened_before_the_job_cannot_be_saved_over_it_4861(self):
+        request = self._create_termination_4861()
+        frappe.db.set_value(REQUEST, request, "modified", add_days(now_datetime(), -1), update_modified=False)
+        stale = frappe.get_doc(REQUEST, request)
+        self._run_queued()
+        with self.assertRaises(frappe.TimestampMismatchError):
+            stale.save()
+
+    def test_the_request_is_locked_before_it_is_changed_4861(self):
+        """Two runs at once: without the lock both would write a note and count an attempt."""
+        request = self._create_termination_4861()
+        with driver_fault(
+            1205, frames={"_lock_open_request"}, predicate=lambda text, _args: "for update" in text.lower()
+        ) as fired:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                job.cancel_noted_subscription(request)
+        self.assertTrue(fired)
+
     def test_an_alert_that_fails_does_not_lose_the_attempt_4861(self):
         self.expectErrorLog("Mollie subscription alert not sent")
         request = self._create_termination_4861()
@@ -340,13 +449,11 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
 
     # ---- what counts as done ---------------------------------------------------------------------
 
-    def test_ended_or_gone_at_mollie_counts_as_done_4861(self):
+    def test_ended_at_mollie_counts_as_done_4861(self):
         gone = _problem_4861(410, "The customer is no longer available")
-        for case in ("canceled", "completed", "no subscription", "customer deleted"):
+        for case in ("canceled", "completed", "customer deleted"):
             with self.subTest(case):
                 self.mollie = _Mollie4861({self.customer: {self.sub: case}})
-                if case == "no subscription":
-                    self.mollie.customers[self.customer] = {}
                 if case == "customer deleted":
                     self.mollie.faults["GET", self.customer] = gone
                 member = self._payer()
@@ -356,6 +463,50 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
                 self.assertEqual(self._member_row_4861(member).subscription_status, "canceled")
                 self.assertEqual(self.mollie.deleted(), [])
         self.assertEqual(self.alerts, [])
+
+    def test_a_subscription_that_is_not_under_the_customer_is_not_done_4861(self):
+        """The import can give a member a new customer id and keep the subscription id of the old one."""
+        other = f"cst_new{frappe.generate_hash(length=5)}"
+        deleted = f"cst_gone{frappe.generate_hash(length=5)}"
+        for customer_ids in (other, f"{deleted}, {other}"):
+            with self.subTest(customer_ids):
+                self.mollie = _Mollie4861({self.customer: {self.sub: "active"}, other: {}})
+                self.mollie.faults["GET", deleted] = _problem_4861(410, "The customer is no longer available")
+                self.alerts.clear()
+                member = self._payer(mollie_customer_id=customer_ids)
+                request = self._create_termination_4861(member)
+                self._run_queued()
+
+                self.assertEqual(self._state(request), "Not Cancelled")
+                self.assertEqual(len(self.alerts), 1)
+                self.assertIn(self.sub, self.alerts[0]["message"])
+                self.assertIn(other, self.alerts[0]["message"])
+                row = self._member_row_4861(member)
+                self.assertEqual((row.subscription_status, row.subscription_cancelled_date), ("active", None))
+
+    def test_blanks_around_the_ids_do_not_matter_4861(self):
+        member = self._payer(mollie_subscription_id=f" {self.sub} ", mollie_customer_id=f"{self.customer} ")
+        request = self._create_termination_4861(member)
+        self._run_queued()
+        self.assertEqual(self.mollie.deleted(), [self.sub])
+        self.assertEqual(self._state(request), "Cancelled")
+        self.assertEqual(self._member_row_4861(member).subscription_status, "canceled")
+
+    def test_a_status_that_can_collect_again_is_cancelled_4861(self):
+        for status in ("suspended", "pending"):
+            with self.subTest(status):
+                self.mollie = _Mollie4861({self.customer: {self.sub: status}})
+                self._create_termination_4861()
+                self._run_queued()
+                self.assertEqual(self.mollie.deleted(), [self.sub])
+
+    def test_no_customer_id_does_not_count_as_done_4861(self):
+        member = self._payer(mollie_customer_id=None)
+        request = self._create_termination_4861(member)
+        self._run_queued()
+        self.assertEqual(self._state(request), "Pending")
+        self.assertIn("no Mollie customer id", self.alerts[0]["message"])
+        self.assertEqual(self._member_row_4861(member).subscription_status, "active")
 
     def test_an_unknown_customer_does_not_count_as_done_4861(self):
         """With the API key of another account every customer is unknown: that proves nothing."""
@@ -432,14 +583,14 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
             donation = self.create_test_donation()
             frappe.db.set_value("Donation", donation.name, "mollie_subscription_id", self.sub)
 
-        def donation_according_to_mollie(_member):
-            self.mollie.metadata[self.sub] = {"subscription_type": "recurring_donation"}
+        def of_a_donor(_member):
+            frappe.db.set_value("Donor", self.create_test_donor().name, "mollie_subscription_id", self.sub)
 
         for arrange in (
             rejoined_with_the_same,
             shared_with_another_member,
             of_a_donation,
-            donation_according_to_mollie,
+            of_a_donor,
         ):
             with self.subTest(arrange.__name__):
                 self.sub = f"sub_{frappe.generate_hash(length=8)}"
@@ -455,6 +606,81 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
                 self.queue.jobs = []
                 job.retry_open_cancellations()
                 self.assertNotIn({"request_name": request}, self.queue.jobs)
+
+    def test_a_subscription_of_something_else_according_to_mollie_is_left_4861(self):
+        """Only the metadata at Mollie shows it: the records in the app look like normal dues."""
+        cases = dict(DONATION_METADATA_4861)
+        cases["another member"] = _dues_metadata_4861("Assoc-Member-other")
+        for case, metadata in cases.items():
+            with self.subTest(case):
+                self.mollie = _Mollie4861({self.customer: {self.sub: "active"}})
+                self.mollie.metadata[self.sub] = metadata
+                self.alerts.clear()
+                member = self._payer()
+                request = self._create_termination_4861(member)
+                self._run_queued()
+                self.assertEqual(self.mollie.deleted(), [])
+                self.assertEqual(self._state(request), "Not Cancelled")
+                self.assertEqual(len(self.alerts), 1)
+                self.assertEqual(self._member_row_4861(member).subscription_status, "active")
+                frappe.db.set_value("Member", member, "mollie_subscription_id", None)
+
+    def test_dues_and_unmarked_subscriptions_are_cancelled_4861(self):
+        """An imported or old subscription has no mark; then the member record decides."""
+        for case in ("dues", "amended dues", "made on the debug page", "text", "none"):
+            with self.subTest(case):
+                self.mollie = _Mollie4861({self.customer: {self.sub: "active"}})
+                member = self._payer()
+                self.mollie.metadata[self.sub] = {
+                    "dues": _dues_metadata_4861(member),
+                    "amended dues": _dues_metadata_4861(
+                        member, amendment_id="AMEND-1", previous_subscription_id="sub_old"
+                    ),
+                    "made on the debug page": {"created_via": "debug_page", "created_by": "a@example.com"},
+                    "text": "old system",
+                    "none": None,
+                }[case]
+                request = self._create_termination_4861(member)
+                self._run_queued()
+                self.assertEqual(self.mollie.deleted(), [self.sub])
+                self.assertEqual(self._state(request), "Cancelled")
+
+    def test_everybody_who_left_may_have_the_same_subscription_4861(self):
+        """A person who left does not use a subscription any more, whatever the reason."""
+        for status in ("Quit", "Banned", "Deceased"):
+            with self.subTest(status):
+                self.mollie = _Mollie4861({self.customer: {self.sub: "active"}})
+                other = self._payer()
+                frappe.db.set_value("Member", other, "status", status)
+                self._create_termination_4861()
+                self._run_queued()
+                self.assertEqual(self.mollie.deleted(), [self.sub])
+
+    def test_a_replacement_of_somebody_who_left_is_reported_4861(self):
+        """An amendment can replace the subscription between the termination and the job."""
+        member = self._payer()
+        request = self._create_termination_4861(member)
+        self.mollie.customers[self.customer] = {self.sub: "canceled", "sub_replacement": "active"}
+        frappe.db.set_value("Member", member, "mollie_subscription_id", "sub_replacement")
+        self._run_queued()
+
+        self.assertEqual(self.mollie.deleted(), [])
+        self.assertEqual(self._state(request), "Not Cancelled")
+        self.assertIn("sub_replacement", self._notes(request)[0])
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("sub_replacement", self.alerts[0]["message"])
+        self.assertEqual(self._member_row_4861(member).subscription_status, "active")
+
+    def test_a_replacement_that_a_later_termination_noted_is_not_reported_4861(self):
+        member = self._payer()
+        request = self._create_termination_4861(member)
+        frappe.db.set_value("Member", member, {"status": "Active", "mollie_subscription_id": "sub_second"})
+        self.mollie.customers[self.customer]["sub_second"] = "active"
+        self._create_termination_4861(member)
+        self._run_queued()
+        self.assertEqual(self._state(request), "Cancelled")
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(self.mollie.deleted(), [self.sub, "sub_second"])
 
     def test_a_donation_subscription_stays_and_is_named_4861(self):
         member = self._payer()
@@ -546,6 +772,21 @@ class TestTerminationStopsMollieSubscription4861(EnhancedTestCase):
         self.assertEqual(self._state(request), "Cancelled")
         self.assertEqual(self.mollie.deleted(), [self.sub])
         self.assertEqual(self._member_row_4861(member).subscription_status, "canceled")
+
+    # ---- the dialog ------------------------------------------------------------------------------------
+
+    def test_an_unticked_box_keeps_the_mandate_4861(self):
+        """As the dialog sends it: frappe.client.insert, then approval and execution."""
+        for ticked, status in ((0, "Active"), (1, "Cancelled")):
+            with self.subTest(ticked=ticked):
+                member = self._payer()
+                mandate = self.create_test_sepa_mandate(member_name=member)
+                self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), "Active")
+                request = self._create_approved_request_4861(
+                    member, cancel_sepa_mandates=ticked, insert=client_insert
+                )
+                request.execute_termination()
+                self.assertEqual(frappe.db.get_value("SEPA Mandate", mandate.name, "status"), status)
 
     # ---- wiring --------------------------------------------------------------------------------------
 

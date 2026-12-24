@@ -11,6 +11,9 @@ Mollie collects a subscription by itself, so without this it goes on after the m
 
 Only requests with a noted subscription are looked at, so terminations from before this change are
 never touched. Only the noted id is cancelled: a member who rejoined keeps the new subscription.
+
+"Cancelled" is only recorded when Mollie proves it: the subscription is canceled or completed, Mollie
+accepted the cancellation, or Mollie says that the customer was deleted.
 """
 
 from functools import partial
@@ -20,26 +23,36 @@ from frappe.utils import escape_html
 from rq.timeouts import BaseTimeoutException
 
 from verenigingen.utils.notification_helpers import notify_administrators
+from verenigingen.utils.staff_alert_events import close_event
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import exception_chain
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import split_mollie_customer_ids
 
 REQUEST = "Membership Termination Request"
+ALERT_KEY = "termination_subscription_not_cancelled"  # as in _alert
 
 PENDING = "Pending"
 CANCELLED = "Cancelled"
-NOT_CANCELLED = "Not Cancelled"  # on purpose: something else uses the subscription, staff must look
+NOT_CANCELLED = "Not Cancelled"  # trying again would not help: staff must look
 
 LEFT_STATUSES = ("Quit", "Banned", "Deceased")
 # Any other status, also "suspended", may still collect or start to collect again.
 ENDED_AT_MOLLIE = ("canceled", "completed")
 
+# Answers of _find_subscription, next to a subscription
+NOT_FOUND = "not found"
+CUSTOMER_DELETED = "customer deleted"
+
 # The job tries every day, but staff are only told at these attempts: now, after a week, after a month.
 ATTEMPTS_THAT_ALERT = (1, 7, 30)
 
 
-class SubscriptionInUse(Exception):
-    """The noted subscription is not (only) for the dues of the member who left."""
+# metadata.created_from of the two donation flows in payment_gateways.py
+DONATION_ORIGINS = ("direct_subscription", "donation_agreement")
+
+
+class StaffMustDecide(Exception):
+    """The job must not cancel the noted subscription, or cannot find it. Tomorrow will be no different."""
 
 
 # ---- at the termination ------------------------------------------------------------------------
@@ -54,12 +67,13 @@ def note_subscription(request):
     member = frappe.db.get_value(
         "Member", request.member, ["mollie_subscription_id", "mollie_customer_id"], as_dict=True
     )
-    if not member or not member.mollie_subscription_id:
+    subscription_id = (member and member.mollie_subscription_id or "").strip()
+    if not subscription_id:
         return
     # db_set, because these ids have permlevel 1: a save by staff would put the old values back.
     request.db_set(
         {
-            "mollie_subscription_id": member.mollie_subscription_id,
+            "mollie_subscription_id": subscription_id,
             "mollie_customer_id": member.mollie_customer_id,
             "mollie_cancellation_status": PENDING,
         },
@@ -101,8 +115,8 @@ def cancel_noted_subscription(request_name):
     try:
         _refuse_if_used_elsewhere(request)
         outcome = _cancel_at_mollie(request)
-    except SubscriptionInUse as in_use:
-        _record_not_cancelled(request, str(in_use))
+    except StaffMustDecide as reason:
+        _record_not_cancelled(request, str(reason))
     except Exception as error:  # non-resumable-ok: the next line re-raises them
         _reraise_lock_or_timeout(error)
         _record_failure(request, str(error))
@@ -125,7 +139,7 @@ def _reraise_lock_or_timeout(error):
 
 
 def _refuse_if_used_elsewhere(request):
-    """Raise SubscriptionInUse when the app knows that somebody still wants this subscription."""
+    """Raise StaffMustDecide when the app knows that somebody still wants this subscription."""
     subscription_id = request.mollie_subscription_id
     users = frappe.get_all(
         "Member",
@@ -133,13 +147,41 @@ def _refuse_if_used_elsewhere(request):
         pluck="name",
     )
     if request.member in users:
-        raise SubscriptionInUse("the member is active again and still has this subscription")
+        raise StaffMustDecide("the member is active again and still has this subscription")
     if users:
-        raise SubscriptionInUse(f"member {', '.join(users)} has the same subscription")
+        raise StaffMustDecide(f"member {', '.join(users)} has the same subscription")
     for doctype in ("Donation", "Donor"):
         name = frappe.db.get_value(doctype, {"mollie_subscription_id": subscription_id}, "name")
         if name:
-            raise SubscriptionInUse(f"it is the subscription of {doctype} {name}")
+            raise StaffMustDecide(f"it is the subscription of {doctype} {name}")
+
+
+def _refuse_if_not_dues(subscription, member):
+    """Raise StaffMustDecide when Mollie's metadata says that it is not for the dues of this member.
+
+    What the app writes when it creates a subscription:
+
+    - dues, also after an amendment: ``member_id``, ``subscription_type`` "membership_dues" and
+      ``reference_doctype``/``reference_docname``;
+    - donations: ``created_from`` "direct_subscription" or "donation_agreement", ``donation_id`` (empty
+      when there is no Donation yet), and for an agreement ``donor_id``;
+    - for a Donor: ``reference_docname`` is the Donor;
+    - the debug, bulk and recreation pages: only ``created_via``; the payment API: nothing.
+
+    The last group, and a subscription from before this app, do not say whose they are. Then the member
+    record decides: it has this id as the member's own, and no other record in the app has it.
+    """
+    metadata = subscription.metadata if isinstance(subscription.metadata, dict) else {}
+    if (
+        metadata.get("donation_id")
+        or metadata.get("donor_id")
+        or metadata.get("created_from") in DONATION_ORIGINS
+        or metadata.get("subscription_type") == "recurring_donation"  # what an older version wrote
+    ):
+        raise StaffMustDecide("according to Mollie it is a donation subscription")
+    for owner in (metadata.get("member_id"), metadata.get("reference_docname")):
+        if owner and owner != member:
+            raise StaffMustDecide(f"according to Mollie it belongs to {owner}")
 
 
 def _cancel_at_mollie(request):
@@ -153,6 +195,7 @@ def _cancel_at_mollie(request):
     service = SubscriptionService()
     # A member can have several customer ids; the subscription is under one of them.
     problem = None
+    searched = []
     for customer_id in customer_ids:
         try:
             subscription = _find_subscription(service, customer_id, request.mollie_subscription_id)
@@ -160,36 +203,43 @@ def _cancel_at_mollie(request):
             _reraise_lock_or_timeout(error)
             problem = problem or error
             continue
-        if not subscription:
+        if subscription == CUSTOMER_DELETED:
+            continue
+        if subscription == NOT_FOUND:
+            searched.append(customer_id)
             continue
         if subscription.status in ENDED_AT_MOLLIE:
             return f"had already ended at Mollie ({subscription.status})"
-        metadata = subscription.metadata if isinstance(subscription.metadata, dict) else {}
-        if metadata.get("subscription_type") == "recurring_donation":
-            raise SubscriptionInUse("according to Mollie it is a donation subscription")
+        _refuse_if_not_dues(subscription, request.member)
         return _cancel_live_subscription(service, customer_id, request)
     if problem:
         raise problem
-    return "no longer exists at Mollie"
+    if searched:
+        # The ids do not belong together: an import can replace the one and keep the other. So the
+        # subscription may go on under another customer. The noted ids do not change, so no retry.
+        raise StaffMustDecide(
+            f"Mollie does not have {request.mollie_subscription_id} under customer {', '.join(searched)}, "
+            f"so it may still collect under another customer"
+        )
+    return "ended when the customer was deleted at Mollie"
 
 
 def _find_subscription(service, customer_id, subscription_id):
-    """The subscription, or None when it is gone. Raises when Mollie does not say so for certain."""
+    """The subscription, NOT_FOUND under this customer, or CUSTOMER_DELETED. Raises on anything else."""
     from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 
     try:
         return service.client.get_subscription(customer_id, subscription_id)
     except MolliePaymentError as error:
-        if _http_status(error) not in (404, 410):
+        # 410: the customer was deleted, with its subscriptions.
+        if _http_status(error) == 410:
+            return CUSTOMER_DELETED
+        if _http_status(error) != 404:
             raise
-    try:
-        service.client.get_customer(customer_id)
-    except MolliePaymentError as error:
-        # 410: the customer was deleted, with its subscriptions. A 404 means that this Mollie account
-        # never had the customer: probably a wrong API key, so it proves nothing.
-        if _http_status(error) != 410:
-            raise
-    return None
+    # Raises when the 404 was about the customer. This Mollie account never had it: probably a wrong
+    # API key, and that can be repaired, so it is tried again.
+    service.client.get_customer(customer_id)
+    return NOT_FOUND
 
 
 def _http_status(error):
@@ -208,7 +258,8 @@ def _cancel_live_subscription(service, customer_id, request):
         _reraise_lock_or_timeout(error)
         # Only the answer may be lost, or somebody else cancelled it just now: ask again.
         subscription = _find_subscription(service, customer_id, subscription_id)
-        if subscription and subscription.status not in ENDED_AT_MOLLIE:
+        ended = subscription == CUSTOMER_DELETED or getattr(subscription, "status", None) in ENDED_AT_MOLLIE
+        if not ended:
             raise
     return "was cancelled at Mollie"
 
@@ -221,7 +272,7 @@ def _record_cancelled(request, outcome):
     member = frappe.db.get_value(
         "Member",
         request.member,
-        ["mollie_subscription_id", "subscription_status", "subscription_cancelled_date"],
+        ["status", "mollie_subscription_id", "subscription_status", "subscription_cancelled_date"],
         as_dict=True,
         for_update=True,
     )
@@ -233,7 +284,29 @@ def _record_cancelled(request, outcome):
     donations = _donation_subscriptions(request)
     if donations:
         note += f" The donation subscription of the same person was left as it is: {', '.join(donations)}."
+    replacement = _unhandled_replacement(request, member)
+    if replacement:
+        note += (
+            f" But the member record now has another subscription, {replacement}, for example after an "
+            f"amendment. It was not cancelled, so Mollie may still collect the dues."
+        )
+        _add_note(doc, "Mollie Subscription Not Cancelled", note, mollie_cancellation_status=NOT_CANCELLED)
+        _alert(request, note)
+        return
     _add_note(doc, "Mollie Subscription Cancelled", note, mollie_cancellation_status=CANCELLED)
+    # After the commit, because the event is stored at once and a rollback would not open it again.
+    frappe.db.after_commit.add(partial(close_event, ALERT_KEY, REQUEST, request.name))
+
+
+def _unhandled_replacement(request, member):
+    """The id of another subscription of a member who is still gone, when no termination noted it."""
+    if not member or member.status not in LEFT_STATUSES:
+        return None
+    current = (member.mollie_subscription_id or "").strip()
+    if not current or current == request.mollie_subscription_id:
+        return None
+    noted = frappe.db.exists(REQUEST, {"member": request.member, "mollie_subscription_id": current})
+    return None if noted else current
 
 
 def _record_not_cancelled(request, reason):
@@ -280,7 +353,7 @@ def _update_member(request, member):
     """Record the cancellation on the member, unless the member has another subscription by now."""
     from verenigingen.verenigingen_payments.mollie.services.subscription_service import SubscriptionService
 
-    if not member or member.mollie_subscription_id != request.mollie_subscription_id:
+    if not member or (member.mollie_subscription_id or "").strip() != request.mollie_subscription_id:
         return
     if member.subscription_status in ENDED_AT_MOLLIE and member.subscription_cancelled_date:
         return  # recorded when it was cancelled: keep that date
@@ -319,7 +392,7 @@ def _alert(request, note):
                 f"Mollie customer: {escape_html(request.mollie_customer_id or '-')}<br>"
                 f"Mollie subscription: {escape_html(request.mollie_subscription_id)}</p>"
             ),
-            notification_key="termination_subscription_not_cancelled",
+            notification_key="termination_subscription_not_cancelled",  # literal: a check looks for it
             document_type=REQUEST,
             document_name=request.name,
             exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator

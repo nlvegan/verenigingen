@@ -9,9 +9,20 @@ const vm = require('vm');
 const path = require('path');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../../public/js/member/js_modules/termination-utils.js'), 'utf8');
+const REQUEST_FIELDS = JSON.parse(
+	fs.readFileSync(
+		path.join(
+			__dirname,
+			'../../verenigingen/doctype/membership_termination_request/membership_termination_request.json'
+		),
+		'utf8'
+	)
+).fields.map((f) => f.fieldname);
 
 function openDialog4861(impact) {
 	let options = null;
+	let confirmation = null;
+	const inserted = [];
 	const ctx = {
 		window: {},
 		frappe: {
@@ -21,25 +32,43 @@ function openDialog4861(impact) {
 						options = opts;
 					}
 					show() {}
+					hide() {}
 				}
 			},
-			datetime: { get_today: () => '2026-12-24', add_days: (date) => date },
-			call: (opts) => opts.callback({ message: impact })
+			datetime: { get_today: () => '2026-12-24', add_days: (date) => date, str_to_user: (date) => date },
+			set_route() {},
+			show_alert() {},
+			confirm(message, yes) {
+				confirmation = message;
+				yes();
+			},
+			call(opts) {
+				if (opts.method === 'frappe.client.insert') {
+					inserted.push(opts.args.doc);
+					opts.callback({ message: { name: 'TERM-1' } });
+				} else {
+					opts.callback({ message: impact });
+				}
+			}
 		},
 		__: (text, args) => text.replace(/\{(\d)\}/g, (_match, index) => args[index])
 	};
 	vm.createContext(ctx);
 	vm.runInContext(SRC, ctx);
 	ctx.window.TerminationUtils.show_termination_dialog('MEM-1', 'Test Member');
-	const field = options.fields.find((f) => f.fieldname === 'deactivate_sepa_mandates');
-	return { field, html: options.fields.map((f) => f.options || '').join('') };
+	const field = options.fields.find((f) => f.fieldname === 'cancel_sepa_mandates');
+	const submit = (values) => {
+		options.primary_action(values);
+		return { doc: inserted.pop(), confirmation };
+	};
+	return { field, submit, options, html: options.fields.map((f) => f.options || '').join('') };
 }
 
 describe('termination dialog and the Mollie subscription (#4861)', () => {
 	test('a running subscription: cancelled whatever is ticked, mandate not revoked', () => {
 		const { field, html } = openDialog4861({ sepa_mandates: 0, mollie_mandates: 1, mollie_subscriptions: 1 });
 		expect(field.label).toBe('Cancel SEPA Mandates');
-		expect(field.default).toBe(0);
+		expect(field.default).toBe(1);
 		expect(field.description).toContain('No SEPA mandates found');
 		expect(field.description).toContain('always cancelled, shortly after the termination');
 		expect(field.description).toContain('Mollie mandate is not revoked');
@@ -50,6 +79,29 @@ describe('termination dialog and the Mollie subscription (#4861)', () => {
 	test('a mandate without a subscription: nothing is promised', () => {
 		const { field } = openDialog4861({ sepa_mandates: 0, mollie_mandates: 1, mollie_subscriptions: 0 });
 		expect(field.description).toBe('No SEPA mandates found<br>The Mollie mandate is not revoked.');
+	});
+
+	test('the box about SEPA mandates is sent under the name of the field on the request', () => {
+		const { submit } = openDialog4861({ sepa_mandates: 1 });
+		expect(REQUEST_FIELDS).toContain('cancel_sepa_mandates');
+		expect(submit({ cancel_sepa_mandates: 1 }).doc.cancel_sepa_mandates).toBe(1);
+		expect(submit({ cancel_sepa_mandates: 0 }).doc.cancel_sepa_mandates).toBe(0);
+		// left out would become 1: that is the default of the field
+		expect(submit({}).doc.cancel_sepa_mandates).toBe(0);
+	});
+
+	test('the confirmation names the Mollie subscription, whatever is ticked', () => {
+		const text = 'Cancel the Mollie subscription for the dues (always)';
+		expect(openDialog4861({ mollie_subscriptions: 1 }).submit({}).confirmation).toContain(text);
+		expect(openDialog4861({ mollie_subscriptions: 0 }).submit({}).confirmation).not.toContain(text);
+	});
+
+	test('the box about memberships does not claim the Mollie subscription', () => {
+		const { options, submit } = openDialog4861({ mollie_subscriptions: 1 });
+		const box = options.fields.find((f) => f.fieldname === 'cancel_memberships_and_subscriptions');
+		expect(`${box.label} ${box.description}`).not.toMatch(/subscription/i);
+		const { confirmation } = submit({ cancel_memberships_and_subscriptions: 1 });
+		expect(confirmation).toContain('Cancel memberships and dues schedules');
 	});
 
 	test('SEPA only: as before', () => {

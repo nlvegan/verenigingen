@@ -104,10 +104,10 @@ function show_termination_dialog(member_id, member_name) {
 					label: __('Actions to Take')
 				},
 				{
-					fieldname: 'deactivate_sepa_mandates',
+					fieldname: 'cancel_sepa_mandates',
 					fieldtype: 'Check',
 					label: __('Cancel SEPA Mandates'),
-					default: impact_data.sepa_mandates > 0 ? 1 : 0,
+					default: 1, // also for a mandate that is added before the termination is carried out
 					description: mandate_description(impact_data)
 				},
 				{
@@ -123,7 +123,7 @@ function show_termination_dialog(member_id, member_name) {
 				{
 					fieldname: 'cancel_memberships_and_subscriptions',
 					fieldtype: 'Check',
-					label: __('Cancel Memberships & Subscriptions'),
+					label: __('Cancel Memberships & Dues Schedules'),
 					default: impact_data.active_memberships > 0 || (impact_data.active_dues_schedules || 0) > 0 ? 1 : 0,
 					description: (() => {
 						const memberships = impact_data.active_memberships || 0;
@@ -139,7 +139,7 @@ function show_termination_dialog(member_id, member_name) {
 						} else if (schedules > 0) {
 							return __('Will cancel {0} dues schedule(s)', [schedules]);
 						} else {
-							return __('No active memberships or subscriptions found');
+							return __('No active memberships or dues schedules found');
 						}
 					})()
 				},
@@ -193,7 +193,7 @@ function show_termination_dialog(member_id, member_name) {
 			],
 			primary_action_label: __('Create Termination Request'),
 			primary_action(values) {
-				create_termination_request_v2(member_id, member_name, values, dialog);
+				create_termination_request_v2(member_id, member_name, values, dialog, impact_data);
 			}
 		});
 
@@ -228,7 +228,7 @@ function update_termination_dialog_fields(dialog) {
 	dialog.refresh();
 }
 
-function create_termination_request_v2(member_id, member_name, values, dialog) {
+function create_termination_request_v2(member_id, member_name, values, dialog, impact_data) {
 	const termination_data = {
 		doctype: 'Membership Termination Request',
 		member: member_id,
@@ -238,7 +238,7 @@ function create_termination_request_v2(member_id, member_name, values, dialog) {
 		termination_date: values.termination_date,
 		member_request_date: values.member_request_date,
 		apply_grace_period: values.apply_grace_period,
-		deactivate_sepa_mandates: values.deactivate_sepa_mandates,
+		cancel_sepa_mandates: values.cancel_sepa_mandates ? 1 : 0, // without a value the server fills in 1
 		end_board_positions: values.end_board_positions,
 		cancel_memberships: values.cancel_memberships_and_subscriptions,
 		process_invoices: values.process_invoices,
@@ -259,7 +259,7 @@ function create_termination_request_v2(member_id, member_name, values, dialog) {
 		}
 	}
 
-	const confirmation_msg = create_confirmation_message(values, termination_data);
+	const confirmation_msg = create_confirmation_message(values, impact_data);
 
 	frappe.confirm(confirmation_msg, () => {
 		frappe.call({
@@ -284,7 +284,7 @@ function create_termination_request_v2(member_id, member_name, values, dialog) {
 	});
 }
 
-function create_confirmation_message(values, termination_data) {
+function create_confirmation_message(values, impact_data) {
 	let msg = __('Are you sure you want to terminate membership for {0}?', [values.member_name || 'this member']);
 
 	msg += `<br><br><strong>${__('Termination Details:')}</strong><br>`;
@@ -298,14 +298,17 @@ function create_confirmation_message(values, termination_data) {
 	msg += `<br><strong>${__('Actions to be taken:')}</strong><br>`;
 
 	const actions = [];
-	if (values.deactivate_sepa_mandates) {
+	if (impact_data.mollie_subscriptions > 0) {
+		actions.push(__('Cancel the Mollie subscription for the dues (always)'));
+	}
+	if (values.cancel_sepa_mandates) {
 		actions.push(__('Cancel SEPA mandates'));
 	}
 	if (values.end_board_positions) {
 		actions.push(__('End board positions'));
 	}
 	if (values.cancel_memberships_and_subscriptions) {
-		actions.push(__('Cancel memberships and subscriptions'));
+		actions.push(__('Cancel memberships and dues schedules'));
 	}
 	if (values.process_invoices) {
 		actions.push(__('Annotate outstanding invoices'));

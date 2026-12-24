@@ -290,6 +290,7 @@
       "description": "The member's Mollie subscription is cancelled after the termination has been carried out. Pending is tried again every day; the audit trail says what happened.",
       "fieldname": "mollie_cancellation_status",
       "fieldtype": "Select",
+      "in_list_view": 1,
       "in_standard_filter": 1,
       "label": "Mollie Subscription",
       "no_copy": 1,
