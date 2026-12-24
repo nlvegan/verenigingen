@@ -18,6 +18,7 @@ from verenigingen.utils.status_transition_guard import (
     TERMINATION_REQUEST_PROTECTED,
     refuse_unowned_status_change,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class MembershipTerminationRequest(Document):
@@ -669,8 +670,9 @@ def initiate_disciplinary_termination(
         if termination_type not in DISCIPLINARY_TYPES:
             frappe.throw(_("Termination type {0} is not a disciplinary type").format(termination_type))
 
-        # Check if member exists and is active
-        member_doc = frappe.get_doc("Member", member)
+        # Check if member exists and is active. FOR UPDATE serialises this check-then-insert per member
+        # (#4630), in the order the termination execution uses: the Member row first.
+        member_doc = frappe.get_doc("Member", member, for_update=True)
         if member_doc.membership_status in ["Quit", "Suspended"]:
             frappe.throw(_("Member is already terminated or suspended"))
 
@@ -678,13 +680,19 @@ def initiate_disciplinary_termination(
         # Block a new disciplinary request if any not-yet-finished one exists.
         # Valid Select values are Draft/Pending/Approved/Rejected/Executed/Cancelled;
         # an Approved-but-not-yet-Executed request is still in progress and counts.
-        existing_request = frappe.db.exists(
+        # A locking read: under REPEATABLE READ a plain one misses what another session committed while
+        # this one waited for the Member lock (#4630). `member` is indexed; without that index this would
+        # lock the whole table.
+        existing_request = frappe.db.get_value(
             "Membership Termination Request",
             {
                 "member": member,
                 "termination_type": ["in", ["Policy Violation", "Disciplinary Action", "Expulsion"]],
                 "status": ["in", ["Draft", "Pending", "Approved"]],
             },
+            "name",
+            order_by=None,
+            for_update=True,
         )
 
         if existing_request:
@@ -733,6 +741,9 @@ def initiate_disciplinary_termination(
             ),
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Returning a dict would commit on a rolled-back or half-applied transaction.
+        raise
     except Exception as e:
         # Pass the detail as `message` with a short, fixed `title`. The first
         # positional arg of frappe.log_error is the title (capped at 140 chars);
