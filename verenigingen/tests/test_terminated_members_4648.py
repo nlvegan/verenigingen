@@ -429,6 +429,70 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
         self.assertIs(result["success"], False)
         self.assertEqual(result["error"]["code"], "RETRY_MEMBER_TERMINATED")
 
+    def retry_for_member_4648(self, who, **values):
+        return frappe.get_doc(
+            {
+                "doctype": "SEPA Payment Retry",
+                "invoice": who.invoice,
+                "member": who.member,
+                "membership": frappe.db.get_value("Membership", {"member": who.member}, "name"),
+                "original_amount": 25,
+                "retry_count": 1,
+                "status": "Scheduled",
+                "next_retry_date": add_days(today(), -1),
+                **values,
+            }
+        ).insert()
+
+    def test_only_a_retry_that_could_still_collect_is_refused_and_rewritten(self):
+        """Open (Pending: waiting to be scheduled; Scheduled: the sweep takes it; Error: can be re-armed) become
+        Failed. A finished retry (Retried: submitted; Failed; Escalated; Resolved: paid) keeps its status and gets
+        no comment. Every status is a non-success and collects nothing. ``status`` and ``last_retry_date`` are
+        written directly (shortcut) to put one retry into each state; the member is terminated through the real flow."""
+        from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+
+        who = self.member_with_dues_invoice_4648("Done")
+        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0, cancel_sepa_mandates=0)
+        retry = self.retry_for_member_4648(who)
+        comments = lambda: frappe.db.count(  # noqa: E731
+            "Comment", {"reference_doctype": "SEPA Payment Retry", "reference_name": retry.name}
+        )
+        batches = lambda: frappe.db.count("Direct Debit Batch Invoice", {"invoice": who.invoice})  # noqa: E731
+        expected = {"Pending": "Failed", "Scheduled": "Failed", "Error": "Failed"}
+        for status in ("Pending", "Scheduled", "Error", "Retried", "Failed", "Escalated", "Resolved"):
+            with self.subTest(status=status):
+                retry.db_set({"status": status, "last_retry_date": None})
+                before_comments, before_batches = comments(), batches()
+                with patch("frappe.db.commit"):
+                    result = execute_payment_retry(retry_record=retry.name)
+                self.assertIs(result["success"], False)
+                self.assertEqual(result["error"]["code"], "RETRY_MEMBER_TERMINATED")
+                self.assertEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), expected.get(status, status))
+                self.assertEqual(comments() - before_comments, 1 if status in expected else 0)
+                self.assertEqual(batches(), before_batches)
+
+    def test_a_terminated_members_retry_that_is_not_due_yet_is_refused_too(self):
+        """The refusal comes before the not-due return: a future date must not leave it Scheduled."""
+        from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+
+        who = self.member_with_dues_invoice_4648("Later")
+        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0, cancel_sepa_mandates=0)
+        retry = self.retry_for_member_4648(who, next_retry_date=add_days(today(), 3))
+        with patch("frappe.db.commit"):
+            result = execute_payment_retry(retry_record=retry.name)
+        self.assertEqual(result["error"]["code"], "RETRY_MEMBER_TERMINATED")
+        self.assertEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Failed")
+
+    def test_control_an_active_members_retry_that_is_not_due_stays_scheduled(self):
+        from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+
+        who = self.member_with_dues_invoice_4648("Active")
+        retry = self.retry_for_member_4648(who, next_retry_date=add_days(today(), 3))
+        with patch("frappe.db.commit"):
+            execute_payment_retry(retry_record=retry.name)
+        self.assertEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Scheduled")
+        self.assertEqual(frappe.db.count("Direct Debit Batch Invoice", {"invoice": who.invoice}), 0)
+
     def test_an_unexpected_failure_of_a_retry_is_reported_as_a_failure(self):
         """Control for the refusal above, and the reason it may return a value: once one path of
         ``execute_payment_retry`` returns a result, the handler that used to fall off the end would answer

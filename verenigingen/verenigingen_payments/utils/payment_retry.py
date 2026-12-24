@@ -438,8 +438,17 @@ def execute_payment_retry(retry_record=None):
     retry_doc = frappe.get_doc("SEPA Payment Retry", retry_record)
 
     # A member who has quit, died or been banned is not collected from, however the retry got
-    # scheduled (#4648). Same refusal shape as the no-mandate branch below.
+    # scheduled (#4648). Only a retry that could still collect is rewritten: Pending (waiting to be
+    # scheduled), Scheduled (the sweep takes it) and Error (can be re-armed). Retried, Failed,
+    # Escalated and Resolved are finished and keep their status.
     if is_terminated_member_status(frappe.db.get_value("Member", retry_doc.member, "status")):
+        if retry_doc.status not in ("Pending", "Scheduled", "Error"):
+            return OperationResult.fail(
+                _("Not retried: the member is terminated. This retry is {0} and was left as it is.").format(
+                    _(retry_doc.status)
+                ),
+                error_code="RETRY_MEMBER_TERMINATED",
+            )
         retry_doc.status = "Failed"
         retry_doc.add_comment(
             "Comment", "Member is terminated; the retry was not collected and no batch was created."
