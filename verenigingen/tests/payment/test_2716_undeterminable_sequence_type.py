@@ -174,6 +174,7 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
                 (self.ok_invoice, self.ok_mandate),
             )
         ]
+        self._s2716_release_factory_batch([self.victim_invoice, self.ok_invoice])
         with _s2716_fail_usage_lookup_for(self.victim_mandate.name):
             batch = dd_batch_optimizer.create_dd_batch_document(rows, today(), 1, {})
         batch.reload()
@@ -207,6 +208,7 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
             "mandate_reference": self.ok_mandate.mandate_id,
         }
         self.assertNotEqual(self.ok_mandate.member, self.victim_mandate.member)
+        self._s2716_release_factory_batch([self.victim_invoice, self.ok_invoice])
         batch = dd_batch_optimizer.create_dd_batch_document([row, ok], today(), 1, {})
         batch.reload()
         self.assertEqual([r.invoice for r in batch.invoices], [self.ok_invoice.name])
@@ -265,13 +267,20 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
         rec.insert()
         # The scenario factory parks every invoice in a Draft batch; the retry's
         # open-batch guard would answer before the code under test is reached.
+        self._s2716_release_factory_batch([self.victim_invoice])
+        return rec
+
+    def _s2716_release_factory_batch(self, invoices):
+        """Delete the factory's Draft batch holding these invoices. A new batch for the same
+        invoices is otherwise refused: an invoice is in at most one open batch (#1222)."""
         for parent in set(
             frappe.get_all(
-                "Direct Debit Batch Invoice", filters={"invoice": self.victim_invoice.name}, pluck="parent"
+                "Direct Debit Batch Invoice",
+                filters={"invoice": ["in", [inv.name for inv in invoices]]},
+                pluck="parent",
             )
         ):
             frappe.delete_doc("Direct Debit Batch", parent, force=1)
-        return rec
 
     def _s2716_batch_rows(self):
         return frappe.get_all(
