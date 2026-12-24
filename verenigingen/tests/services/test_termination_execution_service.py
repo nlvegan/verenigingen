@@ -6,7 +6,7 @@ Tests the execution service with focus on:
 - Concurrent execution prevention (race condition handling)
 - Transaction rollback on failure
 - Idempotency after retry
-- Error recovery with separate status revert transaction
+- A failed execution leaves the request Approved
 
 These tests validate the QCE critical fixes implemented on 2025-11-24.
 """
@@ -157,7 +157,7 @@ class TestTerminationExecutionService(EnhancedTestCase):
         QCE Critical Fix #2 Validation:
         - Execution fails mid-process
         - All changes are rolled back
-        - Status is reverted to Approved for retry
+        - Status is Approved again, so it can be executed again
         - Database in consistent state
         """
         request = self._create_approved_termination_request()
@@ -188,11 +188,11 @@ class TestTerminationExecutionService(EnhancedTestCase):
             "Executed_by should be None after rollback"
         )
 
-        # Verify status reverted to Approved for retry
+        # The status was rolled back with the rest
         self.assertEqual(
             request.status,
             "Approved",
-            "Status should be reverted to Approved for retry"
+            "Status should be Approved after the rollback"
         )
 
         frappe.logger().info("Transaction rollback test passed: no partial execution")
@@ -238,15 +238,9 @@ class TestTerminationExecutionService(EnhancedTestCase):
     # Critical Fix #3: Error Recovery Tests
     # ========================================================================
 
-    def test_status_revert_in_separate_transaction(self):
+    def test_a_failed_execution_leaves_the_request_approved(self):
         """
-        Test that status revert happens in NEW transaction after rollback.
-
-        QCE Critical Fix #3 Validation:
-        - Main transaction rolls back on error
-        - Status revert happens in separate transaction
-        - Document reloaded before status revert
-        - Audit trail preserved even if status revert fails
+        The rollback leaves the request as it was before the attempt: Approved, not executed (#4796).
         """
         request = self._create_approved_termination_request()
 
@@ -255,7 +249,7 @@ class TestTerminationExecutionService(EnhancedTestCase):
             with patch.object(
                 TerminationExecutionService,
                 'execute_system_updates',
-                side_effect=Exception("Test error for status revert")
+                side_effect=Exception("Test error 4796")
             ):
                 with self.assertRaises(Exception):
                     TerminationExecutionService().execute(request)
@@ -266,17 +260,11 @@ class TestTerminationExecutionService(EnhancedTestCase):
         # Verify main transaction was rolled back (no execution_date)
         self.assertIsNone(request.execution_date, "Main transaction should be rolled back")
 
-        # Verify status revert succeeded in separate transaction
         self.assertEqual(
             request.status,
             "Approved",
-            "Status should be reverted to Approved in separate transaction"
+            "Status should still be Approved"
         )
-
-        # Note: When mocking transactions, audit entries may not persist to database
-        # In production, audit entries are saved in separate transaction
-        # The key assertion is that status was reverted correctly
-        frappe.logger().info("Status revert test passed: separate transaction for status revert")
 
     def test_retry_after_failed_execution(self):
         """
@@ -285,7 +273,7 @@ class TestTerminationExecutionService(EnhancedTestCase):
         Validates complete error recovery flow:
         1. First execution fails
         2. Transaction rolls back
-        3. Status reverted to Approved
+        3. Status is Approved
         4. Retry succeeds from clean state
         """
         request = self._create_approved_termination_request()

@@ -287,9 +287,8 @@ class MembershipTerminationRequest(Document):
     def validate_one_open_disciplinary_request(self):
         """A member has at most one open disciplinary request, whatever route creates it (#4775).
 
-        Two writers skip it with `skip_termination_validation`, which a client cannot send: the MijnRood
-        sync, because a member who was expelled there has left whatever is open here, and the recovery of a
-        failed execution, which puts back what the request was.
+        One writer needs to skip it, with `skip_termination_validation`, which a client cannot send: the
+        MijnRood sync, because a member who was expelled there has left whatever is open here.
         Every lock here is taken without waiting, or is already held:
         - Member: before_insert() has it. A save of an existing request holds its own row (Frappe locks it
           first), while an execution of that request has the Member and waits for the row.

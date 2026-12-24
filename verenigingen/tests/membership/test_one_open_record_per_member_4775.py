@@ -241,16 +241,20 @@ class TestOneOpenDisciplinaryRequest4775(_OneOpenRecordCase4775):
         self._set_stored(name, termination_type="Expulsion", requires_secondary_approval=1)
         return name
 
-    def test_a_failed_execution_can_put_a_duplicate_back_to_approved(self):
-        """The recovery of a failed execution saves Executed -> Approved; refusing that would leave a
-        request that was never carried out as Executed."""
+    def test_a_failed_execution_of_a_duplicate_stays_approved_and_records_why(self):
+        """The recovery saves the request, and the open duplicate may not refuse that save."""
         _first, second = self._create_duplicates_4775()
-        request = frappe.get_doc(REQUEST, second)
-        request.add_audit_entry("Termination Executed", "of the attempt that failed")
-        request.save()
-        self._set_stored(second, status="Executed")
-        TerminationExecutionService()._record_failure_for_retry(request, "injected 4775", set())
+        self._set_stored(second, status="Approved")
+        with (
+            mock.patch.object(
+                TerminationExecutionService, "execute_system_updates", side_effect=ValueError("injected 4775")
+            ),
+            self.assertRaises(frappe.ValidationError),
+        ):
+            TerminationExecutionService().execute(frappe.get_doc(REQUEST, second))
         self.assertEqual(frappe.db.get_value(REQUEST, second, "status"), "Approved")
+        failures = {"parent": second, "action": "Execution Failed"}
+        self.assertEqual(frappe.db.count("Termination Audit Entry", failures), 1)
 
     def test_a_client_cannot_send_the_flag_that_skips_the_check(self):
         first = self._insert_request_4775().name

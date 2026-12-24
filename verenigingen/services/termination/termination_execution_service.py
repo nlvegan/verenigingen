@@ -8,7 +8,7 @@ This service handles the execution of membership terminations with:
 - Idempotency checking to prevent double-execution
 - Pre-execution validation for retry safety
 - Declarative system updates using operation pattern
-- Comprehensive error recovery with status revert
+- Error recovery that records the failure
 - Execution tracking and audit integration
 
 Extracted from membership_termination_request.py:
@@ -20,7 +20,7 @@ Total extraction: ~161 LOC
 Architecture:
 - Static methods for stateless operations
 - Idempotency via execution_date check
-- Error recovery via status revert
+- Error recovery via savepoint rollback
 - Integration with TerminationExecutor for system updates
 - Audit trail integration via document methods
 
@@ -34,7 +34,7 @@ Security:
 - Validates member existence before execution
 - Checks status is "Executed" before proceeding
 - Logs all operations for audit trail
-- Reverts status on failure for retry safety
+- Never changes the status after a failure (#4796)
 """
 
 import random
@@ -65,7 +65,7 @@ class TerminationExecutionService(StatelessService):
     - Pre-execution validation
     - System updates via declarative operations
     - Execution tracking (dates, users, counters)
-    - Error recovery with status revert
+    - Error recovery that records the failure
     """
 
     def __init__(self):
@@ -85,12 +85,12 @@ class TerminationExecutionService(StatelessService):
         3. Validates pre-execution conditions (member exists, status correct)
         4. Executes system updates using declarative operations within a transaction
         5. Updates execution tracking fields
-        6. Handles errors with proper rollback and status revert for retry
+        6. Handles errors with proper rollback, so that the request can be executed again
 
         CRITICAL FIXES (QCE Review 2025-11-24):
         - Added FOR UPDATE lock to prevent race conditions in concurrent execution
         - Wrapped all operations in explicit database transaction
-        - Proper rollback on failure before status revert
+        - Proper rollback on failure
 
         HIGH PRIORITY FIXES (QCE Review 2025-11-24):
         - Issue #7: Added runtime type validation for input document
@@ -104,7 +104,7 @@ class TerminationExecutionService(StatelessService):
         Raises:
             TypeError: If termination_request is not a Document instance
             frappe.ValidationError: If pre-execution validation fails
-            Exception: If execution fails (after rollback and status revert)
+            Exception: If execution fails (after rollback)
 
         Examples:
             >>> from verenigingen.services.termination import TerminationExecutionService
@@ -124,12 +124,6 @@ class TerminationExecutionService(StatelessService):
                 f"Expected DocType 'Membership Termination Request', got '{termination_request.doctype}'. "
                 f"This service only handles Membership Termination Request documents."
             )
-
-        # The success entries the request already had: they belong to an earlier execution, and the
-        # recovery after a failure must not take them for this attempt's own (#4781).
-        earlier_entries = {
-            entry.name for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
-        }
 
         # Manage savepoint manually rather than using frappe.database.savepoint(),
         # whose default catch=Exception silently swallows any exception inside the
@@ -208,20 +202,20 @@ class TerminationExecutionService(StatelessService):
         # error one level below it.
         #
         # The recovery is deliberately the SAME on both paths -- only the raise differs.
-        # Reverting the status to "Approved" is what enables the operator's retry, and a
-        # guard that re-raised before doing it would trade one defect for another.
+        # It records why the attempt failed, and a guard that re-raised before doing it would
+        # trade one defect for another.
         except NON_RESUMABLE_DB_ERRORS as e:
             self.logger.error(f"Savepoint rolled back for {termination_request.name} due to error: {str(e)}")
             self._rollback_savepoint(savepoint_name)
-            self._record_failure_for_retry(termination_request, str(e), earlier_entries)
+            self._record_failure_for_retry(termination_request, str(e))
             raise
 
         except Exception as e:  # non-resumable-ok: does not swallow -- _handle_error re-raises
             self.logger.error(f"Savepoint rolled back for {termination_request.name} due to error: {str(e)}")
             self._rollback_savepoint(savepoint_name)
 
-            # Error recovery - revert status and re-raise
-            self._handle_error(termination_request, e, earlier_entries)
+            # Error recovery - record the failure and re-raise
+            self._handle_error(termination_request, e)
 
     def _rollback_savepoint(self, savepoint_name: str) -> None:
         """Discard partial work, tolerating a savepoint a nested commit already consumed.
@@ -437,12 +431,15 @@ class TerminationExecutionService(StatelessService):
 
         Returns:
             True if already executed (skip duplicate), False if not executed yet
+
+        Raises:
+            frappe.ValidationError: If there is an execution date but the status is not "Executed"
         """
         # Acquire database-level lock and check execution_date atomically
         # This query locks the row until transaction commits/rollbacks
         locked_row = frappe.db.sql(
             """
-            SELECT execution_date, executed_by
+            SELECT status, execution_date, executed_by
             FROM `tabMembership Termination Request`
             WHERE name = %s
             FOR UPDATE
@@ -453,15 +450,22 @@ class TerminationExecutionService(StatelessService):
 
         # Check if already executed
         if locked_row and locked_row[0].execution_date:
+            executed_on = frappe.format(locked_row[0].execution_date, {"fieldtype": "Datetime"})
+            if locked_row[0].status != "Executed":
+                # Left behind by a failed attempt before #4796. Whether the work was done is unknown here.
+                frappe.throw(
+                    _(
+                        "This request has an execution date ({0}), but its status is {1}. Nothing was executed"
+                        " now. Check the member and the request: the termination may be done already, or partly."
+                    ).format(executed_on, _(locked_row[0].status))
+                )
             self.logger.info(
                 f"Termination {termination_request.name} already executed on "
                 f"{locked_row[0].execution_date} by {locked_row[0].executed_by} "
                 f"- skipping duplicate execution (detected with database lock)"
             )
             frappe.msgprint(
-                _("This termination was already executed on {0}").format(
-                    frappe.format(locked_row[0].execution_date, {"fieldtype": "Datetime"})
-                ),
+                _("This termination was already executed on {0}").format(executed_on),
                 indicator="blue",
             )
             return True  # Already executed
@@ -558,31 +562,12 @@ class TerminationExecutionService(StatelessService):
         termination_request.newsletters_updated = 1 if results.get("customer_updated") else 0
         termination_request.outstanding_invoices_cancelled = results.get("outstanding_invoices_cancelled", 0)
 
-    def _handle_error(self, termination_request: "Document", error: Exception, earlier_entries: set) -> None:
-        """Handle execution errors with proper rollback and status revert for retry.
-
-        QCE CRITICAL FIX #3 (2025-11-24):
-        Now operates in a NEW transaction after the main transaction has been rolled back.
-        This ensures:
-        1. All partial changes from failed execution are rolled back
-        2. Status revert to "Approved" happens in clean transaction
-        3. Audit trail entry is persisted separately from failed execution
-
-        When execution fails:
-        1. Main transaction already rolled back by caller
-        2. Logs error with full details
-        3. Starts new transaction for status revert
-        4. Adds audit trail entry
-        5. Reverts status to "Approved" (enables retry)
-        6. Commits the status revert transaction
-        7. Re-raises exception to caller
-
-        This enables safe retry after fixing issues WITHOUT persisting partial changes.
+    def _handle_error(self, termination_request: "Document", error: Exception) -> None:
+        """Record the failure and raise it as a ValidationError. The caller already rolled back.
 
         Args:
             termination_request: MembershipTerminationRequest document
             error: Exception that occurred
-            earlier_entries: Names of the success entries that existed before this attempt
 
         Raises:
             frappe.ValidationError: With formatted error message
@@ -590,15 +575,18 @@ class TerminationExecutionService(StatelessService):
         error_msg = str(error)
         self.logger.error(f"Termination execution failed for {termination_request.name}: {error_msg}")
 
-        self._record_failure_for_retry(termination_request, error_msg, earlier_entries)
+        self._record_failure_for_retry(termination_request, error_msg)
 
         # Re-raise original exception
         frappe.throw(_("Failed to execute termination: {0}").format(error_msg))
 
-    def _record_failure_for_retry(
-        self, termination_request: "Document", error_msg: str, earlier_entries: set
-    ) -> None:
-        """Audit the failure and revert the status so the operation can be retried.
+    def _record_failure_for_retry(self, termination_request: "Document", error_msg: str) -> None:
+        """Audit the failure. The status is left as the database has it (#4796).
+
+        "Executed" is saved after all steps, so a rollback of the steps takes the status and
+        `execution_date` along: the request then reads "Approved" and can be executed again. If it still
+        reads "Executed", something was committed or another session executed it. This attempt cannot
+        tell which, nor whether every step was kept, so it leaves the status alone.
 
         Split out of ``_handle_error`` for #475: the non-resumable branch of ``execute``
         needs this recovery WITHOUT ``_handle_error``'s closing ``frappe.throw``, which
@@ -610,13 +598,7 @@ class TerminationExecutionService(StatelessService):
         """
         self._keep_failure_after_rollback(termination_request.name, error_msg)
 
-        own_success_entries = [
-            entry.name
-            for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
-            if entry.name not in earlier_entries
-        ]
-
-        # Revert status in a savepoint so this works both standalone and
+        # Save in a savepoint so this works both standalone and
         # within an existing transaction (e.g. MijnRood sync event processor).
         try:
             with frappe.database.savepoint():
@@ -626,36 +608,15 @@ class TerminationExecutionService(StatelessService):
                 # Add audit trail entry for the failure
                 termination_request.add_audit_entry("Execution Failed", f"Error: {error_msg}")
 
-                # Revert status to enable retry, only if this attempt wrote "Executed": it adds its
-                # success entry just before that save. Otherwise another execution succeeded.
-                reverted = termination_request.status == "Executed" and bool(own_success_entries)
-                if reverted:
-                    # Still "Executed": the savepoint was already gone, so this attempt's success entry
-                    # survived too. Take out only that one, not one from an earlier execution (#4781).
-                    for entry in termination_request.get(
-                        "audit_trail", {"name": ["in", own_success_entries]}
-                    ):
-                        termination_request.remove(entry)
-                    mark_doc_in_status_flow(termination_request, "termination_approval")
-                    termination_request.status = "Approved"
-
-                # Save in both cases: the rollback above also discarded the request's own
-                # unsaved state, so a failure that struck before the request was marked
-                # Executed would otherwise leave no persisted reason (#4681).
                 termination_request.flags.ignore_validate_update_after_submit = True
                 termination_request.flags.skip_termination_validation = True
                 termination_request.save()
 
-                if reverted:
-                    self.logger.info(
-                        f"Status reverted to Approved for {termination_request.name} - retry enabled"
-                    )
-
         # Runs after the failure, in a transaction a 1213 has already replaced. Re-raising
-        # here would substitute the revert's own error for the real one, which is the
+        # here would substitute the recording's own error for the real one, which is the
         # opposite of what this method exists to do.
-        except Exception as revert_error:  # non-resumable-ok: recovery after the failure
-            self.logger.error(f"Failed to revert status for {termination_request.name}: {str(revert_error)}")
+        except Exception as record_error:  # non-resumable-ok: recovery after the failure
+            self.logger.error(f"Failure of {termination_request.name} not recorded: {record_error}")
 
     def _keep_failure_after_rollback(self, request_name: str, error_msg: str) -> None:
         """Store the "Execution Failed" entry again if the whole transaction is rolled back (#4795).
