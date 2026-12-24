@@ -6,10 +6,7 @@ from frappe.utils import flt
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.tests.sepa.test_pain002_matches_generator_4002 import status_report_4002
 from verenigingen.tests.support.invoice_payments import receive_against_invoice
-from verenigingen.verenigingen_payments.api.sepa_reconciliation import (
-    process_individual_return,
-    process_sepa_return_file,
-)
+from verenigingen.verenigingen_payments.api.sepa_reconciliation import process_sepa_return_file
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
 )
@@ -17,24 +14,6 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
 
 class TestReturnOfARemainder4741(SecondDebitBase4741):
     """The bank returns 15.00: only the invoice whose collected row was 15.00 is reopened."""
-
-    def _return_4741(self, chain, amount=15.0):
-        return process_individual_return(
-            {
-                "member_reference": frappe.db.get_value("Member", chain["member"].name, "member_id"),
-                "amount": amount,
-                "return_reason": "Insufficient funds",
-                "return_code": "AM04",
-            }
-        )
-
-    def _second_invoice_4741(self, chain, total, paid=0):
-        invoice = self.factory.create_test_sales_invoice(
-            customer=chain["invoice"].customer, member=chain["member"].name, grand_total=total, submit=True
-        )
-        if paid:
-            self._pay_4741(invoice.name, paid)
-        return invoice
 
     def _collected_remainder_4741(self, first_name):
         chain = self._chain_4741(first_name, paid=10)

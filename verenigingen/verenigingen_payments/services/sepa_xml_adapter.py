@@ -358,6 +358,27 @@ class SEPAXMLAdapter:
         frappe.throw(message)
 
     @staticmethod
+    def _refuse_an_incomplete_rebuild(batch_doc, reasons) -> None:
+        """The existing file may be at the bank, so a new one repeats all its rows or is not made (#4741).
+
+        Leaving a row out would free its invoice for another batch while the bank can still collect it, and
+        would give the batch the total of a file that the bank may never use. Refused, the batch still
+        describes the existing file: marking as paid, a return and the reconciliation keep working.
+        """
+        shown = "; ".join(reasons[:10])
+        more = f"; and {len(reasons) - 10} more" if len(reasons) > 10 else ""
+        frappe.throw(
+            _(
+                "The SEPA file of batch {0} cannot be made again. Its existing file already asks the bank for "
+                "these invoices, and they cannot be put in a new file: {1}. Do not collect them again until "
+                "you know at the bank that the existing file was not used. The batch and its existing file "
+                "stay as they are. Solve the reasons above and make the file again. Only if the bank "
+                "confirms that the existing file was not used, you can instead cancel batch {0} and collect "
+                "its invoices in a new batch."
+            ).format(batch_doc.name, shown + more)
+        )
+
+    @staticmethod
     def _stays_submitted_without_a_file(batch_doc) -> bool:
         """False during the submit itself: the refusal undoes that submit, and a draft cannot be cancelled."""
         if not isinstance(batch_doc, Document) or batch_doc.sepa_file_generated:
@@ -483,7 +504,11 @@ class SEPAXMLAdapter:
                 f"Sent SEPA validation alert for batch {batch_name} to {len(recipients)} recipients"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # A deadlock has undone the whole generation: the caller must not go on and make the file.
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA validation alert failed",
                 message=f"Batch {batch_name}: {e}\n{frappe.get_traceback(with_context=False)}",
@@ -519,7 +544,10 @@ class SEPAXMLAdapter:
         self._prefetch_mandate_data(batch_doc.invoices)
         self._asked_elsewhere = self._find_invoices_asked_elsewhere(batch_doc)
 
+        cannot_be_repeated = []
         for invoice_item in batch_doc.invoices:
+            # Asked before the release below, which already changes the row in memory when it fails.
+            in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
                 transaction = self._build_transaction(invoice_item)
@@ -541,12 +569,18 @@ class SEPAXMLAdapter:
                             f"Traceback: {frappe.get_traceback()}"
                         ),
                     )
+                if in_existing_file:
+                    cannot_be_repeated.append(f"{invoice_item.invoice}: {error_msg[:200]}")
+                    continue
                 # Track skipped transaction
                 if self._validation_summary:
                     self._validation_summary.add_skipped(
                         invoice_item.invoice, error_msg[:100]  # Truncate long error messages
                     )
                 self._record_row_left_out(invoice_item, error_msg)
+
+        if cannot_be_repeated:
+            self._refuse_an_incomplete_rebuild(batch_doc, cannot_be_repeated)
 
         original_totals = (batch_doc.entry_count, flt(batch_doc.total_amount))
         self._sync_batch_totals_to_file(batch_doc)

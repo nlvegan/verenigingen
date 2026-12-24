@@ -183,6 +183,10 @@ print(result)
    - Update member records for failed collections
    - Consider mandate status updates
 
+   - An invoice booked for less than the bank was asked for stays blocked for a new SEPA file. If the bank
+     did collect the whole debit, book the rest too: a Payment Entry on that invoice with the batch in the
+     field "SEPA Batch", filled in before submitting
+
 3. **Update Transaction Status**
    - Mark successful transactions as Processed
    - Mark failed transactions appropriately

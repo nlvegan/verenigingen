@@ -149,7 +149,7 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         self.assertIn(f"Cancel batch {batch.name}", message)
 
     def test_a_generation_that_stopped_halfway_counts_as_a_file(self):
-        """The alert mail commits in the middle of a generation, when only the message id is stored."""
+        """The message id is stored before the file, so a commit in between leaves only the id."""
         chain = self._chain_4741("Halfway")
         first = self._another_batch_4741(chain, 25, submit=False)
         first.db_set("sepa_message_id", "BATCH-4741-HALFWAY")
@@ -175,6 +175,9 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
             return conflict.suggested_action
 
         self.assertIn("or cancel that batch", advice(), "control: no file yet")
+        # A generation that stopped halfway: only the message id is stored.
+        batch.db_set("sepa_message_id", "BATCH-4741-HALFWAY")
+        self._assert_holder_stays_4741(advice(), batch)
         batch.submit()
         self._assert_holder_stays_4741(advice(), batch)
 
@@ -228,10 +231,26 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 10.0))
         self._assert_no_file_4741(self._another_batch_4741(chain, 10, submit=False), chain, first)
 
-        # The way out without a debit: the rest of what the bank collected is booked on the batch.
-        rest = self._bank_made_entry_4741(chain, 10)
-        frappe.db.set_value("Payment Entry", rest.name, "custom_sepa_batch", first.name)
+        # The way out in the runbook: the rest of what the bank collected is booked on the batch.
+        self._bank_made_entry_4741(chain, 10, custom_sepa_batch=first.name)
         self.assertEqual(SEPAXMLAdapter._other_files_asking([chain["invoice"].name], "none"), {})
+
+    def test_an_entry_over_two_invoices_counts_only_for_its_part(self):
+        """One entry of 25.00 for this batch: 15.00 on its invoice and 10.00 on another one."""
+        chain = self._chain_4741("SplitEntry")
+        first = self._sent_4741(chain)
+        other = self._second_invoice_4741(chain, 10)
+        parts = [
+            {"reference_doctype": "Sales Invoice", "reference_name": name, "allocated_amount": part}
+            for name, part in ((chain["invoice"].name, 15), (other.name, 10))
+        ]
+        entry = self._bank_made_entry_4741(chain, 25, custom_sepa_batch=first.name, references=parts)
+        self.assertEqual((entry.docstatus, entry.paid_amount), (1, 25))
+        self.assertEqual(self._invoice_state_4741(chain), ("Partly Paid", 10.0))
+        self.assertEqual(
+            SEPAXMLAdapter._other_files_asking([chain["invoice"].name], "none"),
+            {chain["invoice"].name: first.name},
+        )
 
     def test_a_collected_remainder_does_not_ask_for_the_part_that_came_back(self):
         """The bank was asked 15.00 and that is booked. The 10.00 of the member is owed again."""

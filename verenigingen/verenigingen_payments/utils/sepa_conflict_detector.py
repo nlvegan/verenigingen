@@ -851,7 +851,7 @@ def _generate_recommendations(conflicts: List[ConflictResult]) -> List[str]:
             recommendations.append("Remove duplicate invoices from the batch")
 
         if "cross_batch_conflict" in conflict_types:
-            recommendations.append("Check other batches and remove conflicting invoices")
+            recommendations.append("Leave invoices that another batch already asks for out of this batch")
 
         if "amount_mismatch" in conflict_types:
             recommendations.append("Refresh invoice data to get current amounts")

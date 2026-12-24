@@ -21,6 +21,7 @@ from verenigingen.tests.support.invoice_payments import receive_against_invoice
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account
 from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui
 from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import trigger_sepa_generation
+from verenigingen.verenigingen_payments.api.sepa_reconciliation import process_individual_return
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
 )
@@ -92,9 +93,29 @@ class SecondDebitBase4741(ConfiguredBase4741):
     def _rollback_4741(self, batch_name, scope="full_batch", invoices=None):
         return initiate_sepa_batch_rollback(batch_name, "technical_error", scope, affected_invoices=invoices)
 
-    def _bank_made_entry_4741(self, chain, amount):
-        """As the bank matcher books it: the bank's own reference, no batch, only the mode of payment."""
-        return receive_against_invoice(self, chain["invoice"].name, amount, "SEPA Direct Debit")[1]
+    def _return_4741(self, chain, amount=15.0):
+        return process_individual_return(
+            {
+                "member_reference": frappe.db.get_value("Member", chain["member"].name, "member_id"),
+                "amount": amount,
+                "return_reason": "Insufficient funds",
+                "return_code": "AM04",
+            }
+        )
+
+    def _second_invoice_4741(self, chain, total, paid=0):
+        invoice = self.factory.create_test_sales_invoice(
+            customer=chain["invoice"].customer, member=chain["member"].name, grand_total=total, submit=True
+        )
+        if paid:
+            self._pay_4741(invoice.name, paid)
+        return invoice
+
+    def _bank_made_entry_4741(self, chain, amount, **fields):
+        """As the bank matcher books it: the bank's own reference, no batch, only the mode of payment.
+
+        ``fields`` are filled in before the submit, as staff would."""
+        return receive_against_invoice(self, chain["invoice"].name, amount, "SEPA Direct Debit", **fields)[1]
 
     def _mark_collected_4741(self, batch):
         """Shortcut: the row status the bank reconciliation needs before it books an entry."""
@@ -141,6 +162,24 @@ class SecondDebitBase4741(ConfiguredBase4741):
         first = self._generate_4741(batch.name)
         self.assertEqual(first, ("25.00", {build_end_to_end_id(control["invoice"].name): "25.00"}))
         return stale, control, batch, first
+
+    def _stored_4741(self, batch_name):
+        """(total, {EndToEndId: amount}) of the rows that the stored batch says are in its file."""
+        batch = frappe.get_doc("Direct Debit Batch", batch_name)
+        rows = [r for r in batch.invoices if not row_left_out_of_file(r.status, r.result_code)]
+        self.assertEqual(batch.entry_count, len(rows))
+        return f"{batch.total_amount:.2f}", {
+            build_end_to_end_id(r.invoice): f"{r.amount:.2f}" for r in rows
+        }
+
+    def _rebuilt_4741(self, batch_name):
+        return self._instructed_and_recorded_4741(frappe.get_doc("Direct Debit Batch", batch_name))
+
+    def _instructed_and_recorded_4741(self, batch):
+        """As generate_sepa_xml() builds it. Not through the upload guard, which refuses an identical file."""
+        return self._amounts_in_4741(
+            SEPAXMLAdapter().generate_xml_for_batch(batch, batch.sepa_message_id, batch.sepa_payment_info_id)
+        )
 
 
 class TestRebuiltFile4741(SecondDebitBase4741):
@@ -206,15 +245,6 @@ class TestRebuiltFile4741(SecondDebitBase4741):
                 self.assertEqual(control_sum, "50.00")
                 self.assertIn(build_end_to_end_id(stale["invoice"].name), instructed)
 
-    def _stored_4741(self, batch_name):
-        """(total, {EndToEndId: amount}) of the rows that the stored batch says are in its file."""
-        batch = frappe.get_doc("Direct Debit Batch", batch_name)
-        rows = [r for r in batch.invoices if not row_left_out_of_file(r.status, r.result_code)]
-        self.assertEqual(batch.entry_count, len(rows))
-        return f"{batch.total_amount:.2f}", {
-            build_end_to_end_id(r.invoice): f"{r.amount:.2f}" for r in rows
-        }
-
     def test_the_end_of_the_job_while_a_row_returns_makes_no_file(self):
         """Swallowed, the file asked for the row while the row said that it was left out."""
         stale, _control, batch, first = self._left_out_4741()
@@ -262,15 +292,6 @@ class TestRebuiltFile4741(SecondDebitBase4741):
         # A submitted batch cannot be edited, so it must not be told to.
         for impossible in ("cannot be saved", "Change the amount", "before saving"):
             self.assertNotIn(impossible, message)
-
-    def _rebuilt_4741(self, batch_name):
-        return self._instructed_and_recorded_4741(frappe.get_doc("Direct Debit Batch", batch_name))
-
-    def _instructed_and_recorded_4741(self, batch):
-        """As generate_sepa_xml() builds it. Not through the upload guard, which refuses an identical file."""
-        return self._amounts_in_4741(
-            SEPAXMLAdapter().generate_xml_for_batch(batch, batch.sepa_message_id, batch.sepa_payment_info_id)
-        )
 
     def _cancel_own_payment_4741(self, chain):
         (entry,) = frappe.get_all("Payment Entry", {"party": chain["invoice"].customer, "docstatus": 1})
