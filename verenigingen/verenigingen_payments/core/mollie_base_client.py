@@ -434,6 +434,10 @@ class MollieBaseClient:
             elif "data" in response and isinstance(response["data"], list):
                 items_this_page = len(response["data"])
                 all_items.extend(response["data"])
+            elif page_count > 1 or "id" not in response:
+                raise IncompleteListError(
+                    _("Mollie did not answer with a list for {0} (page {1}).").format(endpoint, page_count)
+                )
             else:
                 # Single item response
                 items_this_page = 1

@@ -32,6 +32,10 @@ from verenigingen.verenigingen_payments.core.http_client import ResilientHTTPCli
 from verenigingen.verenigingen_payments.core.mollie_base_client import IncompleteListError
 from verenigingen.verenigingen_payments.utils import bank_transaction_status as bts
 
+# Mock justified: the outgoing staff mail.
+_ALERT_4776 = (
+    "verenigingen.verenigingen_payments.utils.payment_alert_service.PaymentAlertService.send_reconciliation_alert"
+)
 _NEXT = "https://api.mollie.com/v2/settlements?from=stl_page2&limit=250"
 
 
@@ -79,8 +83,10 @@ class TestBulkImportFetchFailure4776(_MollieFetchFailureMixin4776, _BulkImporter
             "401": _status_4776(401),
             "500": _status_4776(500),
             "200 that is not JSON": lambda request: (200, "<html>maintenance</html>"),
+            "200 without a list": lambda request: (200, {}),
             "page 2: 500": _two_pages_4776(page, _status_4776(500)),
             "page 2: not JSON": _two_pages_4776(page, lambda request: (200, "<html>maintenance</html>")),
+            "page 2: JSON without a list": _two_pages_4776(page, lambda request: (200, {"id": "stl_x"})),
             "page 2: no cursor in the link": _two_pages_4776(
                 page, _status_4776(500), next_href="https://api.mollie.com/v2/settlements?page=2"
             ),
@@ -100,7 +106,9 @@ class TestBulkImportFetchFailure4776(_MollieFetchFailureMixin4776, _BulkImporter
         return frappe.db.count("Bank Transaction", {"reference_number": self.settlement["id"]})
 
     def test_a_failed_fetch_is_not_reported_as_completed(self):
-        for name, answer in self.failures.items():
+        for number, (name, answer) in enumerate(self.failures.items()):
+            # Its own settlement each time: a row booked for one failure cannot redden the next.
+            self.settlement["id"] = f"stl_4776_{number}_{self.uid}"
             with self.subTest(failure=name):
                 requested = self._stub_4776(settlements=answer)
                 result, record = self._import_4776()
@@ -135,6 +143,8 @@ class TestBulkImportFetchFailure4776(_MollieFetchFailureMixin4776, _BulkImporter
         self.created_records.extend(("MT940 Import", name) for name in self._records_4776() - before)
         self.assertEqual(shown["import_status"], "Failed")
         self.assertIn("500 Server Error", shown["import_summary"])
+        stored = frappe.db.get_value("MT940 Import", created["import_doc_name"], "error_log")
+        self.assertIn("500 Server Error", stored)
 
     def test_the_estimate_says_it_failed_instead_of_zero(self):
         self._stub_4776(settlements=_status_4776(500))
@@ -183,6 +193,10 @@ class TestSettlementsClientFetchFailure4776(_MollieFetchFailureMixin4776, Enhanc
                 with self.assertRaises(requests.exceptions.InvalidHeader) as refused:
                     SettlementsClient(api_key=token).get_settlements_by_date_range(_FROM, _TO)
                 self.assertNotIn("secret4776", str(refused.exception))
+        logged = frappe.get_all("Error Log", filters={"method": ["like", "Mollie%"]}, pluck="error", limit=20)
+        self.assertTrue([row for row in logged if "cannot be sent" in row], "premise: it was logged")
+        # The traceback in the row prints a chained exception too.
+        self.assertEqual(frappe.db.count("Error Log", {"error": ["like", "%secret4776%"]}), 0)
 
 
 class TestReconciliationFetchFailure4776(_MollieFetchFailureMixin4776, NoWorkerDispatch, BTRBase):
@@ -257,3 +271,169 @@ class TestReconciliationFetchFailure4776(_MollieFetchFailureMixin4776, NoWorkerD
             retry = [c for c in comments if self.mgr.RETRY_COMMENT_MARKER in c]
             self.assertEqual(len(retry), 1, comments)
             self.assertIn("500 Server Error", retry[0])
+
+    def test_a_lock_error_during_a_fetch_is_not_taken_for_a_mollie_failure(self):
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
+            deposit = frappe.get_doc("Bank Transaction", self._deposit_4776(accounts, 27.5))
+            for method, call in (
+                ("get_settlements_by_date_range", lambda: self._run_pool_4776(accounts)),
+                (
+                    "get_payments_for_settlement",
+                    lambda: self.mgr.process_mollie_settlement(deposit, self.settlement_id_4776, {}),
+                ),
+            ):
+                # Mock justified: a database lock error inside the client's own logging.
+                with self.subTest(method=method), patch.object(
+                    SettlementsClient, method, side_effect=frappe.QueryDeadlockError("stubbed")
+                ):
+                    self.expectErrorLog("stubbed")
+                    with self.assertRaises(frappe.QueryDeadlockError):
+                        call()
+
+    # -- a settlement booked over several runs ---------------------------------------------
+
+    def _two_payment_settlement_4776(self, accounts):
+        """Payments of 30 and 20, costs 1.50, deposit 48.50. The second invoice is still a draft, so
+        a first run can book only the first payment."""
+        invoices = [
+            self._make_member_with_invoice(first_name=f"S4776{n}", grand_total=amount, submit=submit)["invoice"]
+            for n, (amount, submit) in enumerate(((30.0, True), (20.0, False)))
+        ]
+        settlement = {
+            "id": self.settlement_id_4776,
+            "reference": self.reference_4776,
+            "amount": {"value": "48.50", "currency": "EUR"},
+            "settledAt": f"{today()}T10:00:00+00:00",
+            "periods": {"2026": {"12": {"costs": [{"amountNet": {"value": "1.50"}}]}}},
+        }
+        payments = [
+            {
+                "id": f"tr_{n}_{self.settlement_id_4776}",
+                "metadata": {"invoice_id": invoice.name},
+                "amount": {"value": value, "currency": "EUR"},
+            }
+            for n, (invoice, value) in enumerate(zip(invoices, ("30.00", "20.00")))
+        ]
+        return settlement, payments, invoices, self._deposit_4776(accounts, 48.5)
+
+    def _pool_run_answered_4776(self, accounts, settlement, payments):
+        self._stub_4776(
+            settlements=[settlement],
+            payments=payments,
+            **{settlement["id"]: lambda request: (200, settlement)},
+        )
+        self.mgr = type(self.mgr)()  # every scheduled run builds a new manager
+        return self._run_pool_4776(accounts)
+
+    def _posted_4776(self):
+        stamped = {"custom_mollie_settlement_id": self.settlement_id_4776, "docstatus": ["<", 2]}
+        return (
+            sorted(frappe.get_all("Payment Entry", filters=stamped, pluck="received_amount")),
+            sorted(frappe.get_all("Journal Entry", filters=stamped, pluck="total_debit")),
+        )
+
+    def _comments_4776(self, deposit):
+        return frappe.get_all(
+            "Comment",
+            filters={"reference_doctype": "Bank Transaction", "reference_name": deposit},
+            pluck="content",
+            order_by="creation asc",
+        )
+
+    def test_an_outage_between_two_runs_does_not_end_a_partly_booked_settlement(self):
+        for code in (500, 429):
+            self.settlement_id_4776 = f"stl_4776_{code}_{frappe.generate_hash(length=6)}"
+            self.reference_4776 = f"4776{frappe.generate_hash(length=6)}.2612.01".upper()
+            with self.subTest(code=code), provisioned_mollie_settings(
+                company=self._company, commits=False
+            ) as accounts, patch(_ALERT_4776) as alert:
+                settlement, payments, invoices, deposit = self._two_payment_settlement_4776(accounts)
+
+                self._pool_run_answered_4776(accounts, settlement, payments)
+                self.assertEqual(self._posted_4776(), ([30.0], []), "premise: one of two booked")
+
+                self._pool_run_answered_4776(accounts, settlement, _status_4776(code))
+                self.assertEqual(self._posted_4776(), ([30.0], []))
+                self.assertEqual(
+                    frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.PARTIAL
+                )
+                self.assertIn(f"{code} ", self._comments_4776(deposit)[-1])
+                self.assertNotIn("re-queue", " ".join(self._comments_4776(deposit)))
+
+                invoices[1].submit()
+                self._pool_run_answered_4776(accounts, settlement, payments)
+                everything = ([20.0, 30.0], [1.5, 48.5])
+                self.assertEqual(self._posted_4776(), everything)
+                self.assertEqual(
+                    frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), "Mollie Settlement Processed"
+                )
+                self._pool_run_answered_4776(accounts, settlement, payments)
+                self.assertEqual(self._posted_4776(), everything, "booked once")
+                alert.assert_not_called()
+
+    def test_a_lasting_outage_ends_with_a_true_account_of_what_is_booked(self):
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts:
+            settlement, payments, _invoices, deposit = self._two_payment_settlement_4776(accounts)
+            self._pool_run_answered_4776(accounts, settlement, payments)
+            for _run in range(3):
+                self.assertNotEqual(
+                    frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.FAILED
+                )
+                self._pool_run_answered_4776(accounts, settlement, _status_4776(500))
+            self.assertEqual(frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.FAILED)
+            self.assertEqual(self._posted_4776(), ([30.0], []))
+
+            last = self._comments_4776(deposit)[-1]
+            entry = frappe.db.get_value(
+                "Payment Entry", {"custom_mollie_settlement_id": self.settlement_id_4776}, "name"
+            )
+            for text in ("giving up after 4 attempts", "500 Server Error", "this run booked nothing", entry):
+                self.assertIn(text, last)
+            self.assertIn("left at least one payment of the settlement open", last)
+            self.assertNotIn("re-queue", last)
+
+    def test_an_earlier_outage_does_not_excuse_a_later_failure_after_booking(self):
+        """The same manager: the payments cannot be read, then they can, the second payment is
+        booked and the payout fails. That is #4552's case, not "this run booked nothing"."""
+        with provisioned_mollie_settings(company=self._company, commits=False) as accounts, patch(
+            _ALERT_4776
+        ) as alert:
+            settlement, payments, invoices, deposit = self._two_payment_settlement_4776(accounts)
+            self._pool_run_answered_4776(accounts, settlement, payments)
+            self._pool_run_answered_4776(accounts, settlement, _status_4776(500))
+            invoices[1].submit()
+            self._stub_4776(payments=payments, **{settlement["id"]: lambda request: (200, settlement)})
+            # Injected fault: the payout entry cannot be booked.
+            with patch.object(self.mgr, "_book_settlement_payout", side_effect=RuntimeError("stubbed")):
+                self._run_pool_4776(accounts)
+            self.assertEqual(self._posted_4776(), ([20.0, 30.0], []), "premise: this run booked one")
+            self.assertEqual(frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.FAILED)
+            alert.assert_called_once()
+
+    def test_vouchers_the_deposit_does_not_know_about_stay_terminal(self):
+        """#4552: same outage, but the deposit has no record of a partial run of THIS settlement, or
+        the payout is already booked."""
+        for case in ("no partial label", "partial label of another settlement", "payout booked"):
+            self.settlement_id_4776 = f"stl_4776_{frappe.generate_hash(length=6)}"
+            self.reference_4776 = f"4776{frappe.generate_hash(length=6)}.2612.01".upper()
+            with self.subTest(case=case), provisioned_mollie_settings(
+                company=self._company, commits=False
+            ) as accounts, patch(_ALERT_4776) as alert:
+                settlement, payments, _invoices, deposit = self._two_payment_settlement_4776(accounts)
+                self._pool_run_answered_4776(accounts, settlement, payments)
+                if case == "no partial label":
+                    frappe.db.set_value("Bank Transaction", deposit, bts.FIELD, "")
+                elif case == "payout booked":
+                    self.mgr._book_settlement_payout(frappe.get_doc("Bank Transaction", deposit), settlement)
+                else:
+                    for name in frappe.get_all("Comment", filters={"reference_name": deposit}, pluck="name"):
+                        frappe.db.set_value(
+                            "Comment", name, "content", "Mollie settlement stl_other only partly allocated"
+                        )
+                posted = self._posted_4776()
+
+                self._pool_run_answered_4776(accounts, settlement, _status_4776(500))
+                self.assertEqual(frappe.db.get_value("Bank Transaction", deposit, bts.FIELD), bts.FAILED)
+                alert.assert_called_once()
+                self._pool_run_answered_4776(accounts, settlement, payments)
+                self.assertEqual(self._posted_4776(), posted, "out of the pool: nothing booked twice")
