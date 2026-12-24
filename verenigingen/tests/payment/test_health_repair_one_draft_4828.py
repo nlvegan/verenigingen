@@ -457,11 +457,12 @@ class TestHealthRepairLeavesTheDecisionToStaff4828(_HealthRepairCase4828):
         self.assertIs(frappe.flags.mute_messages, True)
 
     def _submit_and_cancel_4828(self, name):
-        """As the Cancel button of the form does: the status stays Active."""
+        """A cancelled membership whose status is still Active, as the Cancel button left it before #4855."""
         doc = frappe.get_doc("Membership", name)
         doc.submit()
         doc.reload()
         doc.cancel()
+        frappe.db.set_value("Membership", name, "status", "Active")
         self.assertEqual(frappe.db.get_value("Membership", name, ["status", "docstatus"]), ("Active", 2))
 
     def test_the_member_keeps_pointing_at_the_active_membership_and_not_at_a_cancelled_one(self):
