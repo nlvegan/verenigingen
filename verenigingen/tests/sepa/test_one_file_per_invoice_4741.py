@@ -191,7 +191,11 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
 
 
 class TestTwoSessions4741(SecondDebitBase4741):
-    """Two connections, both past their last check before either has a file."""
+    """Two connections, both past their last check before either has a file.
+
+    COMMIT is raw SQL on purpose, as in test_history_lock_before_read_4597: the sessions must see each
+    other's rows, and the committed release of these classes deletes them.
+    """
 
     @staticmethod
     def _submit_in_a_session_4741(site, batch_name, start, outcome):
@@ -201,7 +205,7 @@ class TestTwoSessions4741(SecondDebitBase4741):
             batch = frappe.get_doc("Direct Debit Batch", batch_name)
             start.wait(timeout=60)
             batch.submit()
-            frappe.db.commit()
+            frappe.db.sql("COMMIT")
             outcome[batch_name] = "file"
         except Exception as e:
             frappe.db.rollback()
@@ -215,7 +219,7 @@ class TestTwoSessions4741(SecondDebitBase4741):
         Both sessions stand at the check of their row at the same time, unless one waits for a lock. The
         outcome alone proves nothing: the upload log's name series can also stop one of two sessions.
         """
-        frappe.db.commit()  # the sessions have connections of their own
+        frappe.db.sql("COMMIT")
         both_inside = threading.Barrier(2)
         real = SEPAXMLAdapter._refuse_a_second_debit
 
