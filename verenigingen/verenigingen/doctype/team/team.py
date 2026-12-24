@@ -44,6 +44,19 @@ class Team(Document):
         self._validate_unique_roles()
         self._update_team_lead()
 
+    def _validate_links(self):
+        """Frappe checks links before it calls any hook, so assignments to a member row that is
+        gone have to be settled here (#4833)."""
+        from verenigingen.services.team_service import TeamValidationService
+
+        moved = TeamValidationService().release_assignments_to_gone_rows(self)
+        try:
+            super()._validate_links()
+        finally:
+            # The new rows are not stored yet, so the link check would not find them
+            for responsibility, member_row in moved:
+                responsibility.assigned_to = member_row
+
     def before_save(self):
         """Store document state before save for change tracking"""
         if not self.is_new():
@@ -54,6 +67,8 @@ class Team(Document):
         """Handle team member changes with event emission for background processing"""
         if hasattr(self, "_team_member_changes_processed"):
             return  # Prevent recursive calls
+
+        self._tell_which_responsibilities_are_free()
 
         try:
             self._team_member_changes_processed = True
@@ -69,6 +84,17 @@ class Team(Document):
             # NOTE: Do NOT delete _doc_before_save here. Frappe manages this attribute,
             # and doc_event hooks (on_team_lead_change, on_team_members_change) run AFTER
             # the controller's on_update() and need it for has_value_changed().
+
+    def _tell_which_responsibilities_are_free(self):
+        """One message, and only for a save that went through (#4833)."""
+        released = self.flags.pop("released_responsibilities", None)
+        if released:
+            frappe.msgprint(
+                _(
+                    "Team {0}: these responsibilities no longer have anyone assigned, "
+                    "because the assigned person is no longer in the team: {1}"
+                ).format(self.name, ", ".join(released))
+            )
 
     def _refresh_expense_approvers(self, old_doc):
         """A member leaving the team, or a new Team.chapter, can strand an approver (#2532)."""
