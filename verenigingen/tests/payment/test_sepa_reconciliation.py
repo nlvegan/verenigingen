@@ -1391,6 +1391,30 @@ class TestSepaReturnParsing(ReconBase):
                     self.assertIn(f"'{column}' column occurs more than once", str(refused.exception))
                     self.assertIn(f"(columns 1, {len(others) + 2})", str(refused.exception))
 
+    def test_parse_csv_recognises_member_id_in_another_case_or_with_spaces_4770(self):
+        """'Reference' was used without a word when the header was not exactly 'Member_ID'."""
+        for name in ("member_id", "MEMBER_ID", "Member_ID ", " Member_ID", "\ufeffMember_ID", "\u00a0member_id\t"):
+            for header, row in (
+                (f"{name},Reference,Amount", "MEM-1,MEM-2,42.00"),
+                (f"Reference,Amount,{name}", "MEM-2,42.00,MEM-1"),
+            ):
+                with self.subTest(header):
+                    rows = recon.parse_sepa_return_csv(f"{header}\n{row}\n")
+                    self.assertEqual(rows[0]["member_reference"], "MEM-1", msg=rows)
+                    self.assertFalse(rows[0].get("member_error"), msg=rows)
+
+    def test_parse_csv_refuses_two_member_columns_when_neither_is_spelled_exactly_4770(self):
+        with self.assertRaises(ValueError) as refused:
+            recon.parse_sepa_return_csv("member_id,Amount,Member_ID \nMEM-1,42.00,MEM-2\n")
+        self.assertIn("'Member_ID' column occurs more than once (columns 1, 3)", str(refused.exception))
+
+    def test_parse_csv_names_the_empty_column_in_a_file_with_only_reference_4770(self):
+        rows = recon.parse_sepa_return_csv("Reference,Amount\nMEM-1,42.00\n,42.00\n")
+        self.assertEqual(rows[0]["member_reference"], "MEM-1", msg=rows)
+        self.assertFalse(rows[0].get("member_error"), msg=rows)
+        self.assertIn("'Reference'", rows[1]["member_error"])
+        self.assertEqual(rows[1]["line"], 3)
+
     def test_a_return_file_without_an_amount_column_says_so_4720(self):
         self.expectErrorLog("SEPA Return File Processing Failed")
         for separator in (";", "\t"):
@@ -2048,6 +2072,77 @@ class TestReturnFailureIsNotReportedAsSuccess(ReconBase):
                 self.assertEqual(result.get("status_counts"), {"processed": 1}, msg=result)
                 bundle["payment_entry"].reload()
                 self.assertEqual(bundle["payment_entry"].docstatus, 2)
+
+    def test_a_row_without_a_member_id_never_reverses_the_payment_of_its_reference_4770(self):
+        """The row fell back to Reference, so the member named there lost their payment.
+
+        The file also holds a good row, which must still be processed: only the row is refused.
+        """
+        for i, (label, header, row) in enumerate(
+            (
+                ("cell omitted", "Reference,Amount,Return_Reason,Member_ID", "{other},42.00,x"),
+                ("cell empty", "Reference,Amount,Return_Reason,Member_ID", "{other},42.00,x,"),
+                ("cell blank", "Reference,Amount,Return_Reason,Member_ID", "{other},42.00,x,  "),
+                ("omitted, other case", "Reference,Amount,Return_Reason,member_id", "{other},42.00,x"),
+            )
+        ):
+            with self.subTest(label):
+                other = self._settled_return_fixture(f"RefOther{i}")
+                good = self._settled_return_fixture(f"RefGood{i}")
+                result = self._upload_return_file_as_the_dashboard_does(
+                    f"{header}\n{row.format(other=other['member_id'])}\n"
+                    f"{other['member_id']},42.00,x,{good['member_id']}\n"
+                )
+                self._assert_the_fixture_invoice_is_still_settled(other)
+                good["payment_entry"].reload()
+                self.assertEqual(good["payment_entry"].docstatus, 2, msg=result)
+                self.assertFalse(result["success"], msg=result)
+                self.assertEqual(result["status_counts"], {"missing_member": 1, "processed": 1}, msg=result)
+                self.assertIn("line 2: 'Member_ID' is empty or missing", result["message"])
+                self.assertIn("only the refused lines", result["message"])
+
+    def test_a_member_id_header_in_another_spelling_reverses_the_right_payment_4770(self):
+        for i, name in enumerate(("member_id", "Member_ID ")):
+            with self.subTest(name):
+                other = self._settled_return_fixture(f"SpellOther{i}")
+                right = self._settled_return_fixture(f"SpellRight{i}")
+                result = self._upload_return_file_as_the_dashboard_does(
+                    f"{name},Reference,Amount,Return_Reason\n{right['member_id']},{other['member_id']},42.00,x\n"
+                )
+                self._assert_the_fixture_invoice_is_still_settled(other)
+                right["payment_entry"].reload()
+                self.assertEqual(right["payment_entry"].docstatus, 2, msg=result)
+                self.assertEqual(result["status_counts"], {"processed": 1}, msg=result)
+
+    def test_a_header_that_only_resembles_member_id_refuses_the_file_4770(self):
+        """'Member ID' is the label of the field on the Member form, so it is a likely header."""
+        self.expectErrorLog("SEPA Return File Processing Failed")
+        for i, name in enumerate(("Member ID", "MemberID", "member-id")):
+            with self.subTest(name):
+                other = self._settled_return_fixture(f"ResembleOther{i}")
+                result = self._upload_return_file_as_the_dashboard_does(
+                    f"{name},Reference,Amount\nM-1,{other['member_id']},42.00\n"
+                )
+                self._assert_the_fixture_invoice_is_still_settled(other)
+                self.assertFalse(result["success"], msg=result)
+                self.assertNotIn("message", result)
+                self.assertIn("'Member_ID' column was not found", result["error"])
+                self.assertIn("No return was processed", result["error"])
+
+    def test_a_file_without_any_member_column_says_so_4770(self):
+        self.expectErrorLog("SEPA Return File Processing Failed")
+        result = self._upload_return_file_as_the_dashboard_does("Lid,Amount\nM-1,42.00\n")
+        self.assertFalse(result["success"], msg=result)
+        self.assertIn("'Member_ID' column was not found", result.get("error") or "", msg=result)
+
+    def test_a_file_with_only_a_reference_column_still_reverses_by_it_4770(self):
+        bundle = self._settled_return_fixture("OnlyReference")
+        result = self._upload_return_file_as_the_dashboard_does(
+            f"Reference,Amount,Reason\n{bundle['member_id']},42.00,x\n"
+        )
+        self.assertEqual(result["status_counts"], {"processed": 1}, msg=result)
+        bundle["payment_entry"].reload()
+        self.assertEqual(bundle["payment_entry"].docstatus, 2)
 
     def test_a_row_that_names_no_invoice_also_costs_the_file_its_success(self):
         """CONTROL that `success` means APPLIED, not merely "nothing threw".
