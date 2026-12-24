@@ -2,7 +2,8 @@
 
 ``frappe.sendmail`` leaves out unsubscribed and ``.invalid`` addresses without raising. With nobody left it
 returns ``[]`` and queues nothing. It returns the same ``[]`` when any address of the mail is invalid, then
-also for the valid recipients (EmailService leaves those out first, #4778; not an invalid sender). ``None`` is different: more than 100 recipients, a job queues the mails.
+also for the valid recipients (EmailService leaves those out first, #4778; not an invalid sender). ``None``
+is different: more than 100 recipients, a job queues the mails.
 
 Real sends and real Email Queue rows, never committed; the addresses are in the reserved ``.test`` TLD.
 """
@@ -124,8 +125,7 @@ class TestDroppedRecipients4752(VereningingenTestCase):
         for name, recipients, options in (
             ("sole recipient", ["not-an-address-4752"], {}),
             ("next to a dropped one", ["not-an-address-4752", "x@dropped-4752.invalid"], {}),
-            ("in cc", ["x@dropped-4752.invalid"], {"cc": ["not-an-address-4752"]}),
-            ("in bcc", ["x@dropped-4752.invalid"], {"bcc": ["not-an-address-4752"]}),
+            ("and a valid cc", ["not-an-address-4752", "x@dropped-4752.invalid"], {"cc": [self.valid]}),
             ("sender", [self.valid], {"sender": "not-a-sender-4752"}),
         ):
             with self.subTest(name):
@@ -137,6 +137,14 @@ class TestDroppedRecipients4752(VereningingenTestCase):
                 for recipient in recipients:
                     self.assertFalse(self._in_cooldown_4752(recipient), recipient)
         self.assertTrue(self._send_4752(self.valid).data.get("queued"), "control: the address itself works")
+
+    def test_invalid_copy_does_not_turn_a_skip_into_a_failure(self):
+        """The mail's own recipient is dropped on purpose; nobody lost a mail over the copy (#4778)."""
+        for field in ("cc", "bcc"):
+            with self.subTest(field):
+                self.expectErrorLog("Invalid email address")
+                address = self._address_4752("dropped-4752.invalid")
+                self._assert_skipped_4752(self._send_4752(address, **{field: ["not-an-address-4752"]}), address)
 
     # -- some dropped ------------------------------------------------------------------------
 

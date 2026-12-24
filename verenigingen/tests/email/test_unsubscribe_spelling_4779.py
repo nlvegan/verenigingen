@@ -138,7 +138,8 @@ class TestUnsubscribeSpelling4779(VereningingenTestCase):
         frappe.db.set_value("User", user.name, "unsubscribed", 1)
         keep = get_email_configuration_service().filter_recipients_by_preferences
         self._respect_preferences_4779(1)
-        self.assertEqual(keep([typed, self.other]), [self.other])
+        self.assertEqual(keep([typed, f"Jan <{typed}>", self.other]), [self.other])
+        self.assertTrue(self._send_4779(f"Jan <{typed}>").skip_reason)
 
     def test_own_filter_matches_another_spelling_by_itself(self):
         """The sends above would pass on the step before ``frappe.sendmail`` alone."""

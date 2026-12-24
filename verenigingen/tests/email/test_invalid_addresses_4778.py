@@ -6,6 +6,8 @@ address out, mails the rest, and shows the omission in the result and in one Err
 Real sends and real Email Queue rows, never committed; the addresses are in the reserved ``.test`` TLD.
 """
 
+import hashlib
+
 import frappe
 
 from verenigingen.services.communication.email_configuration_service import get_email_configuration_service
@@ -37,6 +39,20 @@ class TestInvalidAddresses4778(VereningingenTestCase):
     def _clear_cooldowns_4778(self):
         for address in self._addresses_4778:
             get_email_configuration_service().clear_cooldown(KEY, address)
+
+    def _opted_out_4778(self):
+        address = self._address_4778()
+        frappe.get_doc({"doctype": "Email Unsubscribe", "email": address, "global_unsubscribe": 1}).insert()
+        return address
+
+    def _for_both_filters_4778(self, check):
+        """``check()`` with our own filter dropping the opted-out address, and with that left to later."""
+        for respect in (1, 0):
+            with self.subTest(respect_user_preferences=respect):
+                frappe.db.set_single_value(
+                    "Verenigingen Email Configuration", "respect_user_preferences", respect
+                )
+                check()
 
     def _send_4778(self, *recipients, **options):
         options.setdefault("notification_key", KEY)
@@ -92,6 +108,29 @@ class TestInvalidAddresses4778(VereningingenTestCase):
         self.assertEqual(result.data["recipients_count"], 3)
         self.assertEqual(result.metadata["invalid_recipients"], [self.invalid])
 
+    def test_newlines_separate_addresses_too(self):
+        for separator in ("\n", "\r\n", "\r"):
+            with self.subTest(repr(separator)):
+                first, second = self._address_4778(), self._address_4778()
+                result = self._send_4778(separator.join([first, self.invalid, second]))
+                self._assert_mailed_4778(result, first, second)
+                self.assertEqual(result.metadata["invalid_recipients"], [self.invalid])
+
+    def test_entry_frappe_refuses_in_part_does_not_block_the_rest(self):
+        """Not split (the quote is open) and only partly valid, or nothing but a separator."""
+        for entry in (f'{self._address_4778()},"', ",", "\n"):
+            with self.subTest(repr(entry)):
+                valid = self._address_4778()
+                result = self._send_4778(valid, entry)
+                self._assert_mailed_4778(result, valid)
+                self.assertEqual(result.metadata["invalid_recipients"], [entry])
+
+    def test_frappes_standard_users_are_not_reported(self):
+        """Frappe does not refuse a mail over them, so there is nothing to correct."""
+        result = self._send_4778("Administrator", self.valid)
+        self._assert_mailed_4778(result, self.valid)
+        self.assertNotIn("invalid_recipients", result.metadata)
+
     def test_templated_send_passes_the_omission_on(self):
         template = {"subject": "Invalid 4778", "content": "<p>body</p>"}
         service = get_email_service()
@@ -131,6 +170,26 @@ class TestInvalidAddresses4778(VereningingenTestCase):
                 self.assertFalse(result.success, result.data)
                 self.assertEqual(queued_mail_count(self.valid), 0)
 
+    def test_copy_is_not_sent_without_the_mails_own_recipient(self):
+        def check():
+            opted_out, copy = self._opted_out_4778(), self._address_4778()
+            result = self._send_4778(opted_out, self.invalid, cc=[copy])
+            self.assertFalse(result.success, result.data)
+            self.assertEqual(result.metadata["invalid_recipients"], [self.invalid])
+            self.assertTrue(self._send_4778(opted_out, bcc=[copy]).skip_reason, "nobody invalid: a skip")
+            self.assertEqual(queued_mail_count(copy), 0)
+
+        self._for_both_filters_4778(check)
+
+    def test_invalid_copy_does_not_turn_an_opt_out_into_a_failure(self):
+        def check():
+            for field in ("cc", "bcc"):
+                result = self._send_4778(self._opted_out_4778(), **{field: [self.invalid]})
+                self.assertTrue(result.skip_reason, result.error_message)
+                self.assertEqual(result.metadata["invalid_recipients"], [self.invalid])
+
+        self._for_both_filters_4778(check)
+
     def test_repeat_within_the_cooldown_is_a_skip_not_a_failure(self):
         """The valid recipient has the mail already; an alert that fails on every repeat would flood."""
         self._assert_mailed_4778(self._send_4778(self.valid, self.invalid), self.valid)
@@ -160,6 +219,12 @@ class TestInvalidAddresses4778(VereningingenTestCase):
         # Another notification takes its recipients from elsewhere: a second place to correct.
         self._send_4778(self.valid, self.invalid, notification_key=None)
         self.assertEqual(len(self._log_rows_4778(self.invalid)), 2)
+
+    def test_address_is_reported_again_after_a_day(self):
+        self.assertFalse(self._send_4778(self.invalid).success)
+        digest = hashlib.sha256(self.invalid.lower().encode()).hexdigest()[:12]
+        ttl = frappe.cache.ttl(frappe.cache.make_key(f"invalid_email_address:{KEY}:{digest}"))
+        self.assertTrue(86400 - 600 < ttl <= 86400, ttl)
 
     def test_disabled_notification_reports_nothing(self):
         configure_notification_key(KEY, enabled=0, cooldown_minutes=60)
