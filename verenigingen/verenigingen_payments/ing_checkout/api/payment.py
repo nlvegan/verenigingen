@@ -179,7 +179,11 @@ def create_ideal_payment(
             "message": _("An unexpected error occurred"),
         }
 
-    return create_ideal_order(reference_doctype, reference_name, amount, description)
+    result = create_ideal_order(reference_doctype, reference_name, amount, description)
+    if result.get("success"):
+        # Pay.nl has the order: a later error must not undo our record of it (#4846)
+        frappe.db.commit()
+    return result
 
 
 def create_ideal_order(

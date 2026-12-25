@@ -6,6 +6,8 @@ from verenigingen.utils.email_utils import get_association_name, get_support_con
 from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 EXPIRY_NOTICE_MARKER = "SEPA mandate expiring-soon notice sent"
 
@@ -46,9 +48,8 @@ class SEPAMandateNotificationManager:
     def _deliver_single(self, failure_title, reference, **send_kwargs):
         """Single-path send that leaves a trace when the mail is refused (#4129).
 
-        send_sepa_email never raises; it returns a failed OperationResult, which the
-        callers used to drop, so a refused mail (missing template, no outgoing account)
-        was invisible.
+        send_sepa_email returns a failed OperationResult for a refused mail (missing template,
+        no outgoing account), which the callers used to drop, so it was invisible.
         """
         from verenigingen.services.communication.compatibility import send_sepa_email
 
@@ -146,7 +147,10 @@ class SEPAMandateNotificationManager:
                 context=context,
                 member=member.name,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA: mandate-created notification failed",
                 message=f"Mandate: {mandate.mandate_id}\nError: {e}",
@@ -194,7 +198,10 @@ class SEPAMandateNotificationManager:
                 context=context,
                 member=member.name,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA: mandate-cancelled notification failed",
                 message=f"Mandate: {mandate.mandate_id}\nError: {e}",

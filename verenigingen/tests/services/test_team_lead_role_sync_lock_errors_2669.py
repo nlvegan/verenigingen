@@ -7,8 +7,8 @@ rolled the transaction back (1213) or left it half-applied (1205). Any other err
 log-and-continue contract.
 
 The lock errors are injected, not provoked (a real deadlock needs a second connection). The
-injection is placed INSIDE _sync_team_lead_role (the Team Lead row being saved on the User, the
-direct Has Role insert, the Has Role delete), and each test asserts from the traceback that the
+injection is placed INSIDE _sync_team_lead_role (the Has Role insert, the call that makes it, the
+Has Role delete), and each test asserts from the traceback that the
 error escaped from that function, so a neighbour re-raising cannot make it pass.
 """
 
@@ -17,11 +17,11 @@ from unittest.mock import patch
 
 import frappe
 
+from verenigingen.tests.fixtures.driver_lock_fault import db_fault_below
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils import user_role_grant
 from verenigingen.utils.team_role_profile_hooks import _sync_team_lead_role
 
-USER_SAVE = "frappe.core.doctype.user.user.User.save"
 ROLE_SYNC_TITLE = "Team Lead Role Sync"
 LOCK_ERRORS = (frappe.QueryDeadlockError, frappe.QueryTimeoutError)
 
@@ -74,21 +74,6 @@ class TestTeamLeadRoleSyncLockErrors2669(VereningingenTestCase):
     def _has_team_lead_role(self, user):
         return bool(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
 
-    def _raising_on_team_lead_row(self, error):
-        """User.save that raises only when it is persisting the freshly appended Team Lead row.
-
-        The earlier saves of the same user (auto_sync_on_role_change) carry no such row, so the
-        injection lands inside _sync_team_lead_role and nowhere above it.
-        """
-        real_save = frappe.get_doc("User", "Administrator").__class__.save
-
-        def save(doc, *args, **kwargs):
-            if doc.doctype == "User" and any(r.role == "Team Lead" and not r.name for r in doc.roles):
-                raise error("injected in _sync_team_lead_role")
-            return real_save(doc, *args, **kwargs)
-
-        return patch(USER_SAVE, save)
-
     def _save_expecting(self, team, error):
         """Save and return the frame names of the escaping error, asserting it came out of
         _sync_team_lead_role. assertRaises strips ``__traceback__``, hence the manual catch."""
@@ -100,15 +85,16 @@ class TestTeamLeadRoleSyncLockErrors2669(VereningingenTestCase):
             return
         self.fail(f"{error.__name__} did not escape the Team save")
 
-    # --------------------------------------------------- user_doc.save() inside the sync
+    # --------------------------------------------------- the Has Role row itself
 
-    def test_team_save_aborts_when_the_team_lead_role_save_hits_a_lock_error(self):
-        for error in LOCK_ERRORS:
+    def test_team_save_aborts_when_writing_the_team_lead_role_hits_a_lock_error(self):
+        for code, error in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
             with self.subTest(error=error.__name__):
                 team, user, row = self._leader_team()
                 team.append("team_members", row)
-                with self._raising_on_team_lead_row(error):
+                with db_fault_below({"_sync_team_lead_role"}, code, match="Has Role") as fired:
                     self._save_expecting(team, error)
+                self.assertTrue(fired, "the fault never fired")
 
     # ------------------------------------------ ensure_role_survives_profile_resync inside it
 

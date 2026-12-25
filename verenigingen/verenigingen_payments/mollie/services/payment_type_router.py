@@ -94,7 +94,11 @@ class PaymentTypeRouter:
         return result
 
     def route_payment(
-        self, payment_id: str, payment: Optional[Any] = None, alert_staff: bool = False
+        self,
+        payment_id: str,
+        payment: Optional[Any] = None,
+        alert_staff: bool = False,
+        raise_errors: bool = False,
     ) -> Dict[str, Any]:
         """
         Route payment to appropriate processor based on type.
@@ -104,6 +108,8 @@ class PaymentTypeRouter:
             payment: Optional pre-fetched payment object
             alert_staff: True only from a delivery path (the webhook, #1497 (2)); handed to the
                 dues processor's member match (#2576)
+            raise_errors: True for a caller that owns the transaction and must see a deadlock, a lost
+                connection or a job timeout itself (#4935). The webhook needs the error as a result.
 
         Returns:
             Dict with processing result:
@@ -181,6 +187,8 @@ class PaymentTypeRouter:
             return result
 
         except Exception as e:
+            if raise_errors:
+                raise
             frappe.logger().error(f"❌ Payment routing failed for {payment_id}: {e}")
             frappe.log_error(
                 title="Payment Router Error", message=f"Payment routing error: {e}\n{frappe.get_traceback()}"

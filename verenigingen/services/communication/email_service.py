@@ -21,6 +21,7 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class BoundedLRUCache:
@@ -231,6 +232,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -641,6 +643,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(
                 f"Email queueing failed: {str(e)}\n"
                 f"Recipients: {recipients}\n"
