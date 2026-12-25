@@ -175,7 +175,7 @@ class TestReturnLineAllOrNothing4887(SecondDebitBase4741):
 
         def cancel_commit_fail_4887(*args):
             real(*args)
-            frappe.db.commit()
+            self._create_stored_rows_4887()
             raise RuntimeError("boom-4887")
 
         # Mock justified: no step commits today. Frappe ignores a commit in a hook of the payment; a change
@@ -192,7 +192,7 @@ class TestReturnLineAllOrNothing4887(SecondDebitBase4741):
 
         def cancel_and_commit_4887(*args):
             name = real(*args)
-            frappe.db.commit()
+            self._create_stored_rows_4887()
             return name
 
         with patch.object(recon, "reverse_failed_sepa_payment", side_effect=cancel_and_commit_4887):
@@ -304,7 +304,7 @@ class TestReturnLineAllOrNothing4887(SecondDebitBase4741):
 
     def test_a_connection_that_is_really_killed_stops_the_upload_with_the_sentence(self):
         first, second = self._debit_4887("Kill1"), self._debit_4887("Kill2")
-        frappe.db.commit()
+        self._create_stored_rows_4887()
         before = [self._state_4887(chain) for chain in (first, second)]
 
         def kill_4887():

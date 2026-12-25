@@ -88,7 +88,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
     def _store_then_fail_4789(self, *args):
         """Since #4887 a line that fails is undone, unless a step of it stored its changes."""
         self.expectErrorLog("Savepoint rollback skipped")
-        frappe.db.commit()
+        self._create_stored_rows_4887()
         raise RuntimeError("boom-4789")
 
     def _stopped_after_the_reversal_4789(self, member_id):

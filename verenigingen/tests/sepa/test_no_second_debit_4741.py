@@ -53,6 +53,10 @@ class SecondDebitBase4741(ConfiguredBase4741):
         alert.start()
         self.addCleanup(alert.stop)
 
+    def _create_stored_rows_4887(self):
+        """Store the rows made so far: for a second connection, or as a step of the upload that commits."""
+        frappe.db.commit()
+
     def _generate_4741(self, batch_name):
         """The real generation, file and all. Returns (control sum, {EndToEndId: InstdAmt})."""
         url = frappe.get_doc("Direct Debit Batch", batch_name).generate_sepa_xml()
