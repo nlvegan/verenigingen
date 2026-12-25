@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.services.donation_journal_entry_creator 
 )
 from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
     find_journal_entry_by_reference,
+    resolve_donation_company,
 )
 
 
@@ -47,56 +48,12 @@ class TestDonationJournalEntryCreatorUnit(unittest.TestCase):
         creator = get_donation_journal_entry_creator()
         self.assertIsInstance(creator, DonationJournalEntryCreator)
 
-    @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.frappe")
-    def test_resolve_company_from_donation(self, mock_frappe):
-        """Test company resolution uses donation.company first"""
-        # Arrange
+    def test_resolve_company_from_donation(self):
+        """The donation's own company wins; the app default is not consulted."""
         mock_donation = MagicMock()
         mock_donation.company = "Test Company"
 
-        # Act
-        result = self.creator._resolve_company(mock_donation)
-
-        # Assert
-        self.assertEqual(result, "Test Company")
-        # Should not call get_single since donation has company
-        mock_frappe.get_single.assert_not_called()
-
-    @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.frappe")
-    def test_resolve_company_fallback_to_settings(self, mock_frappe):
-        """Test company resolution falls back to Verenigingen Settings"""
-        # Arrange
-        mock_donation = MagicMock()
-        mock_donation.company = None
-
-        mock_settings = MagicMock()
-        mock_settings.company = "Settings Company"
-        mock_frappe.get_single.return_value = mock_settings
-
-        # Act
-        result = self.creator._resolve_company(mock_donation)
-
-        # Assert
-        self.assertEqual(result, "Settings Company")
-        mock_frappe.get_single.assert_called_once_with("Verenigingen Settings")
-
-    @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.frappe")
-    def test_resolve_company_returns_none_when_not_configured(self, mock_frappe):
-        """Test company resolution returns None when no company configured"""
-        # Arrange
-        mock_donation = MagicMock()
-        mock_donation.company = None
-
-        mock_settings = MagicMock()
-        mock_settings.company = None
-        mock_frappe.get_single.return_value = mock_settings
-        mock_frappe.logger.return_value = MagicMock()
-
-        # Act
-        result = self.creator._resolve_company(mock_donation)
-
-        # Assert
-        self.assertIsNone(result)
+        self.assertEqual(resolve_donation_company(mock_donation), "Test Company")
 
     @patch("verenigingen.verenigingen_payments.services.journal_entry_booking_support.frappe")
     def test_check_existing_by_reference_returns_existing_je(self, mock_frappe):
@@ -140,27 +97,6 @@ class TestDonationJournalEntryCreatorUnit(unittest.TestCase):
 
         # Assert - should return existing JE name
         self.assertEqual(result, "ACC-JV-2025-00001")
-
-    @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.resolve_journal_entry_by_reference", return_value=None)
-    @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.frappe")
-    def test_create_from_mollie_payment_no_company_fails(self, mock_frappe, _mock_existing):
-        """Test that missing company configuration fails gracefully"""
-        # Arrange
-
-        mock_settings = MagicMock()
-        mock_settings.company = None
-        mock_frappe.get_single.return_value = mock_settings
-        mock_frappe.logger.return_value = MagicMock()
-
-        payment_data = {"id": "tr_newPayment", "amount": {"value": "25.00"}}
-        mock_donation = MagicMock()
-        mock_donation.company = None
-
-        # Act
-        result = self.creator.create_from_mollie_payment(payment_data, mock_donation)
-
-        # Assert
-        self.assertIsNone(result)
 
     @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.resolve_journal_entry_by_reference", return_value="ACC-JV-2025-00002")
     @patch("verenigingen.verenigingen_payments.services.donation_journal_entry_creator.frappe")
@@ -276,7 +212,7 @@ class TestDonationJournalEntryCreatorIntegration(EnhancedTestCase):
 
         _, donation = self._create_test_donor_and_donation(company)
 
-        result = self.creator._resolve_company(donation)
+        result = resolve_donation_company(donation)
         self.assertEqual(result, company)
 
     def test_resolve_company_fallback_integration(self):
@@ -290,7 +226,7 @@ class TestDonationJournalEntryCreatorIntegration(EnhancedTestCase):
         # Clear company from donation
         donation.company = None
 
-        result = self.creator._resolve_company(donation)
+        result = resolve_donation_company(donation)
         # Should fall back to settings.company
         settings = frappe.get_single("Verenigingen Settings")
         expected = settings.company

@@ -4,6 +4,8 @@
 import frappe
 from frappe import _
 
+from verenigingen.utils.settings_utils import resolve_company
+
 # ANBI expense categories per Dutch tax regulations (ANBI jaarverslag format)
 # These account numbers map to the standard Dutch ANBI reporting structure:
 # - 61: Program expenses (besteed aan doelstellingen)
@@ -82,7 +84,7 @@ def get_data(filters):
     if not filters:
         filters = {}
 
-    company = filters.get("company") or get_default_company()
+    company = filters.get("company") or resolve_company(required=False)
     fiscal_year = filters.get("fiscal_year")
 
     if not fiscal_year:
@@ -217,14 +219,6 @@ def get_personnel_allocations(fiscal_year):
         totals["63"] += alloc.amount_beheer or 0
 
     return totals
-
-
-def get_default_company():
-    """Get company from Verenigingen Settings or Global Defaults."""
-    company = frappe.db.get_single_value("Verenigingen Settings", "company")
-    if not company:
-        company = frappe.db.get_single_value("Global Defaults", "default_company")
-    return company
 
 
 def get_chart(data):
