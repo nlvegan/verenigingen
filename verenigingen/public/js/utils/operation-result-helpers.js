@@ -40,6 +40,48 @@ verenigingen.utils.escapeHtml = function (str) {
 };
 
 /**
+ * Escape stored member text for HTML exactly once.
+ *
+ * Stored text is either raw (application and desk writes) or already entity-encoded (self-service
+ * writes pass through html.escape). Decode exactly the entities Python's html.escape and
+ * frappe.utils.escape_html (Python and JS) emit, in one pass, then escape. Text that only looks like
+ * an entity (&copy; &nbsp; &lt without a semicolon) is left as typed. Keep the set in step with
+ * verenigingen.utils.email_subject.decode_escaped_entities.
+ * @param {*} value - Stored text (handles null/undefined)
+ * @returns {string} HTML-escaped string
+ */
+verenigingen.utils.escapeTextOnce = function (value) {
+	const decoded_chars = {
+		'&amp;': '&',
+		'&lt;': '<',
+		'&gt;': '>',
+		'&quot;': '"',
+		'&apos;': "'",
+		'&#39;': "'",
+		'&#x27;': "'",
+		'&#x60;': '`',
+		'&#x3d;': '='
+	};
+	const decoded = String(value == null ? '' : value).replace(
+		/&(?:amp|lt|gt|quot|apos|#39|#x27|#x60|#x3d);/gi,
+		(entity) => decoded_chars[entity.toLowerCase()]
+	);
+	return frappe.utils.escape_html(decoded);
+};
+
+/**
+ * Show a Text Editor value as inert plain text: block ends and <br> become line breaks, the markup is
+ * parsed in a detached document (nothing loads or runs) and only its text is kept, then escaped.
+ * Render the result in an element with white-space: pre-wrap.
+ * @param {*} html - Text Editor value
+ * @returns {string} HTML-escaped text
+ */
+verenigingen.utils.editorTextAsEscapedText = function (html) {
+	const with_breaks = String(html == null ? '' : html).replace(/<\/(p|div)>|<br\s*\/?>/gi, '$&\n');
+	return frappe.utils.escape_html(frappe.utils.html2text(with_breaks).trim());
+};
+
+/**
  * Unwrap OperationResult format responses to get the data payload
  * @param {*} message - Response from frappe.call (r.message)
  * @returns {*} The data payload if success, null if failed, or original value if not OperationResult

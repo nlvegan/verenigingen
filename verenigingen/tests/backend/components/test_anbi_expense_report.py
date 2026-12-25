@@ -23,7 +23,6 @@ from verenigingen.verenigingen.report.anbi_expense_report.anbi_expense_report im
     get_data,
     get_gl_expenses_by_anbi_parent,
     get_personnel_allocations,
-    get_default_company,
     get_chart,
     get_summary,
 )
@@ -480,22 +479,6 @@ class TestANBIExpenseReportExecute(FrappeTestCase):
 
                     # Verify summary exists
                     self.assertGreater(len(summary), 0)
-
-
-class TestANBIExpenseReportDefaultCompany(FrappeTestCase):
-    """Test default company retrieval"""
-
-    def test_get_default_company_from_verenigingen_settings(self):
-        """Test that default company comes from Verenigingen Settings"""
-        with patch.object(frappe.db, "get_single_value", side_effect=["Test Company", None]):
-            company = get_default_company()
-            self.assertEqual(company, "Test Company")
-
-    def test_get_default_company_fallback_to_global_defaults(self):
-        """Test fallback to Global Defaults when Verenigingen Settings empty"""
-        with patch.object(frappe.db, "get_single_value", side_effect=[None, "Fallback Company"]):
-            company = get_default_company()
-            self.assertEqual(company, "Fallback Company")
 
 
 if __name__ == "__main__":
