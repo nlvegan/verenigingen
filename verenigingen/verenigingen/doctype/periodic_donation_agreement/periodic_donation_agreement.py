@@ -8,6 +8,7 @@ from frappe.model.workflow import apply_workflow
 from frappe.utils import add_months, add_years, date_diff, flt, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, utility_api
+from verenigingen.utils.stored_row import reload_from_stored_row
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 INSTALMENTS_PER_YEAR = {"Monthly": 12, "Quarterly": 4, "Annually": 1}
@@ -508,6 +509,7 @@ class PeriodicDonationAgreement(Document):
             reason: Reason for cancellation
             send_email: Whether to send cancellation confirmation email (default: False)
         """
+        reload_from_stored_row(self)
         if self.status == "Cancelled":
             frappe.throw(_("Agreement is already cancelled"))
 

@@ -9,7 +9,7 @@ the client's input.
 Covered: MijnRood Sync Event approve / reject / ignore_event / approve_and_apply, MijnRood Sync
 Settings populate_default_status_mapping / populate_default_role_mapping / first_time_setup,
 Expulsion Report Entry reverse_expulsion, Donation Campaign create_project and Ponto Settings
-refresh_user_info.
+refresh_user_info, and Periodic Donation Agreement cancel_agreement.
 
 PROBE SHORTCUTS: the closed event states come from the real actions (reject, ignore_event, approve,
 approve_and_apply on a reference-only table). The Ponto reply and the governance mail service are
@@ -33,6 +33,7 @@ MR_SETTINGS = "MijnRood Sync Settings"
 EXPULSION = "Expulsion Report Entry"
 CAMPAIGN = "Donation Campaign"
 PONTO = "Ponto Settings"
+AGREEMENT = "Periodic Donation Agreement"
 PONTO_CLIENT = "verenigingen.verenigingen_payments.ponto.core.ponto_client.PontoClient"
 EXPULSION_MAIL = (
     "verenigingen.verenigingen.doctype.expulsion_report_entry.expulsion_report_entry.get_email_service"
@@ -173,6 +174,17 @@ class TestSyncEventActionsUseStoredRow(_StoredRowBase):
                 _result, exc = self._post(self.staff, method, payload)
                 self.assertIsInstance(exc, frappe.DoesNotExistError, repr(exc))
                 self.assertEqual(frappe.db.count(EVENT), count)
+
+    def test_a_posted_new_flag_does_not_make_a_stored_event_actable(self):
+        """The helper's own refusal: a document that claims to be new is refused even though a row of
+        that name is stored (a load by name alone would have accepted it)."""
+        for method in self.ACTIONS:
+            with self.subTest(method=method):
+                name = self._make_pending_reference_event()
+                before = self._stored(EVENT, name, self.WATCHED)
+                _result, exc = self._post(self.staff, method, self._payload(name, __islocal=1))
+                self.assertIsInstance(exc, frappe.DoesNotExistError, repr(exc))
+                self.assertEqual(self._stored(EVENT, name, self.WATCHED), before)
 
     def test_apply_event_still_refuses_what_is_not_stored_as_approved(self):
         """Control: apply_event already re-reads the stored status in its service."""
@@ -416,3 +428,55 @@ class TestPontoUserInfoFallsBackToStoredOrganization(_StoredRowBase):
             self.assertEqual(frappe.db.get_single_value(PONTO, "organization_id"), "from-ponto")
             self.assertEqual(frappe.db.get_single_value(PONTO, "organization_name"), "Org")
             self.assertEqual(self.posted_docs[0].organization_name, "Org")
+
+
+class TestAgreementCancellationUsesStoredRow(_StoredRowBase):
+    """Run as Administrator: the shipped workflow lets only System Manager cancel from Draft."""
+
+    POSTED_DT = AGREEMENT
+    WATCHED = ("status", "workflow_state", "cancellation_date", "cancellation_reason", "annual_amount")
+
+    def _make_agreement(self):
+        agreement = frappe.new_doc(AGREEMENT)
+        agreement.donor = self.create_test_donor().name
+        agreement.agreement_type = "Private Written"
+        agreement.start_date = today()
+        agreement.annual_amount = 1200
+        agreement.payment_frequency = "Monthly"
+        agreement.payment_method = "Bank Transfer"
+        agreement.status = "Active"
+        agreement.agreement_duration_years = "5 Years (ANBI Minimum)"
+        agreement.insert()
+        self.track_doc(AGREEMENT, agreement.name)
+        return agreement.name
+
+    def test_a_cancelled_agreement_is_not_cancelled_again_by_a_posted_active_status(self):
+        name = self._make_agreement()
+        frappe.get_doc(AGREEMENT, name).cancel_agreement("stored reason")
+        before = self._stored(AGREEMENT, name, self.WATCHED)
+        self.assertEqual(before.status, "Cancelled")
+        posted = self._payload(name, status="Active", cancellation_reason=POSTED, annual_amount=9999)
+        _result, exc = self._post("Administrator", "cancel_agreement", posted, args={"reason": "again"})
+        self.assertIsInstance(exc, frappe.ValidationError, repr(exc))
+        self.assertIn("already cancelled", str(exc))
+        self.assertEqual(self._stored(AGREEMENT, name, self.WATCHED), before)
+
+    def test_an_active_agreement_is_cancelled_with_the_argument_and_its_stored_values(self):
+        name = self._make_agreement()
+        before = self._stored(AGREEMENT, name, self.WATCHED)
+        posted = self._payload(name, annual_amount=9999, cancellation_reason=POSTED)
+        result, exc = self._post("Administrator", "cancel_agreement", posted, args={"reason": "argument"})
+        self.assertIsNone(exc, repr(exc))
+        self.assertTrue(result)
+        after = self._stored(AGREEMENT, name, self.WATCHED)
+        self.assertEqual((after.status, after.cancellation_reason), ("Cancelled", "argument"))
+        self.assertEqual(after.annual_amount, before.annual_amount)
+        self.assertEqual(self.posted_docs[0].status, "Cancelled")
+        self.assertEqual(self.posted_docs[0].annual_amount, before.annual_amount)
+
+    def test_an_unsaved_agreement_is_refused_and_nothing_is_created(self):
+        count = frappe.db.count(AGREEMENT)
+        payload = self._unsaved_payload(AGREEMENT, status="Active", annual_amount=1)
+        _result, exc = self._post("Administrator", "cancel_agreement", payload)
+        self.assertIsInstance(exc, frappe.DoesNotExistError, repr(exc))
+        self.assertEqual(frappe.db.count(AGREEMENT), count)

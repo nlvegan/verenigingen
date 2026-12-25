@@ -285,6 +285,9 @@ function link_donation_dialog(frm) {
 }
 
 function cancel_agreement_dialog(frm) {
+	if (!verenigingen.utils.requireSavedForm(frm)) {
+		return;
+	}
 	const d = new frappe.ui.Dialog({
 		title: __('Cancel Periodic Donation Agreement'),
 		fields: [

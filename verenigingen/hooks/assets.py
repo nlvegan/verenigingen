@@ -44,6 +44,7 @@ app_include_css = [
 app_include_js = [
     # OperationResult helpers - must load first for API response handling
     "/assets/verenigingen/js/utils/operation-result-helpers.js",
+    "/assets/verenigingen/js/utils/saved-form-guard.js",
     "/assets/verenigingen/js/member_portal_redirect.js",
     "/assets/verenigingen/js/utils/iban-validator.js",
     "/assets/verenigingen/js/utils/iban-masking.js",

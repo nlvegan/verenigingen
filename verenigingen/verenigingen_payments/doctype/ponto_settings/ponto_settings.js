@@ -234,6 +234,9 @@ frappe.ui.form.on('Ponto Settings', {
 
 	refresh_status_button(frm) {
 		// Called when the "Refresh Status from Ponto" button is clicked
+		if (!verenigingen.utils.requireSavedForm(frm)) {
+			return;
+		}
 		frm.call({
 			method: 'refresh_user_info',
 			doc: frm.doc,

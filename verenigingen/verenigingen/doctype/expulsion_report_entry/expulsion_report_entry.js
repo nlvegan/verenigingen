@@ -151,6 +151,9 @@ function add_action_buttons(frm) {
 		frm.add_custom_button(
 			__('Reverse Expulsion'),
 			() => {
+				if (!verenigingen.utils.requireSavedForm(frm)) {
+					return;
+				}
 				frappe.prompt(
 					[
 						{

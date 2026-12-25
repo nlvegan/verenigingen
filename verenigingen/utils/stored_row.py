@@ -23,8 +23,10 @@ def reload_from_stored_row(doc, lock=True):
     ``lock`` takes a ``FOR UPDATE`` read: a second action on the same row waits for the first to
     commit and then reads its result, instead of deciding on the state it saw before. Pass
     ``lock=False`` for an action that calls an external service afterwards, so the row lock is not
-    held for the length of the call. Either way the later ``save()`` still compares ``modified``
-    with the value the form posted and refuses if the row changed in between.
+    held for the length of the call. The handler's ``check_if_latest`` already compared the posted
+    ``modified`` with the stored one when the request began; after this reload ``save()`` compares
+    the stored value with itself, so what protects the row against a change in between is the lock
+    (and, with ``lock=False``, nothing beyond that early check).
     """
     if not doc.name or doc.is_new():
         raise frappe.DoesNotExistError(_("{0} not found").format(_(doc.doctype)))
