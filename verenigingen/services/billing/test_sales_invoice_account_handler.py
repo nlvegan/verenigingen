@@ -411,20 +411,25 @@ class TestSalesInvoiceAccountHandler(EnhancedTestCase):
         self._tracked.append(("Sales Invoice", doc.name))
         self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE)
 
-    def test_blank_dues_keywords_never_match_everything(self):
+    def test_blank_dues_keywords_mean_the_default_word_not_everything(self):
         """A whitespace-only or ', ' dues_keywords must not turn into the empty keyword
-        (which is a substring of every text and would move every invoice). Whitespace-only
-        is truthy, so it does not fall back to the default either: nothing matches."""
+        (a substring of every text, which would move every invoice). Blank means the default
+        word (#4680, ruling r11) in every reader: the default word still matches, other
+        text does not."""
         self._set_dues_account(self.DUES_RECEIVABLE)
         cust = self._make_customer()
         for keywords in ("   ", ", "):
             self._set_dues_keywords(keywords)
-            doc = self._build_invoice(
+            other = self._build_invoice(cust.name, item_name="Generic Service", remarks="gift")
+            self._insert_doc(other)
+            self._tracked.append(("Sales Invoice", other.name))
+            self.assertEqual(other.debit_to, self.COMPANY_DEFAULT_RECEIVABLE, repr(keywords))
+            dues = self._build_invoice(
                 cust.name, item_name="Contributie 2027", item_group="Contributie", remarks="contributie"
             )
-            self._insert_doc(doc)
-            self._tracked.append(("Sales Invoice", doc.name))
-            self.assertEqual(doc.debit_to, self.COMPANY_DEFAULT_RECEIVABLE, repr(keywords))
+            self._insert_doc(dues)
+            self._tracked.append(("Sales Invoice", dues.name))
+            self.assertEqual(dues.debit_to, self.DUES_RECEIVABLE, repr(keywords))
 
     def test_return_made_from_dues_invoice_mirrors_dues_receivable(self):
         """Pins today's behaviour for a credit note made with ERPNext's make_return_doc

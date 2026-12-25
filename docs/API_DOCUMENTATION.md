@@ -411,7 +411,6 @@ Member-facing payment dashboard endpoints. All require login.
 | `get_donations_gl_accounts()` | Login | `@standard_api(REPORTING)` | Returns GL accounts used for donations |
 | `get_customer_groups()` | Login | `@standard_api(REPORTING)` | Returns available customer groups |
 | `simulate_auto_creation(customer_name, amount, donations_account)` | Login | `@high_security_api(MEMBER_DATA)` | Simulates auto-creation without persisting |
-| `get_recent_error_logs()` | Login | `@standard_api(UTILITY)` | Returns recent error logs for auto-creation |
 | `check_test_accounts()` | Login | -- | Checks test account configuration |
 | `bulk_process_pending_payments(...)` | Login | -- | Processes pending payments in bulk |
 

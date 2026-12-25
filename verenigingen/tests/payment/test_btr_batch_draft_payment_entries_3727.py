@@ -60,6 +60,11 @@ class TestBatchDraftPaymentEntries3727(BTRBase):
         meta = load_meta("Payment Entry")
         self.assertTrue(any(p.role == "Accounts User" for p in meta.permissions))
         self.assertFalse(any(p.get("submit") for p in meta.permissions), "no role may submit now")
+        # The grant is rolled back with the test, but the Meta cache is not: a Meta built while
+        # submit was cleared stays cached for every later class in the process (#4786: the Ponto
+        # end-to-end test then ran as a webhook user that "cannot submit"). Cleanups run after
+        # tearDown's rollback, so the rebuilt Meta reads the restored rows.
+        self.addCleanup(frappe.clear_cache, doctype="Payment Entry")
         real_get_meta = frappe.get_meta
         return patch(
             "frappe.get_meta",
@@ -103,6 +108,23 @@ class TestBatchDraftPaymentEntries3727(BTRBase):
                 fields=["content"],
             )
         ]
+
+    def test_releasing_the_grant_leaves_payment_entry_submittable_in_the_meta_cache_4786(self):
+        """After the grant is rolled back and its cleanups ran, the CACHED Meta (what every
+        later class's has_permission reads) must carry submit again."""
+        bt, match, user = self._batch_fixture_3727([30.0, 20.0])
+        with self._grant_pe_without_submit_3727():
+            self._reconcile_as_user_3727(user, bt, match)
+        # Every test reads Payment Entry back here, after the grant's patch ended: that read
+        # builds the real Meta from the still-uncommitted submit-less rows and caches it.
+        self._pes_3727(bt)
+        frappe.db.rollback()  # what tearDown does before the cleanups
+        self.doCleanups()
+        permissions = frappe.get_meta("Payment Entry").permissions
+        self.assertTrue(
+            any(p.get("submit") for p in permissions),
+            f"a cached Payment Entry Meta without submit leaks into later classes: {permissions}",
+        )
 
     def test_all_draft_batch_is_not_fully_reconciled(self):
         bt, match, user = self._batch_fixture_3727([30.0, 20.0])

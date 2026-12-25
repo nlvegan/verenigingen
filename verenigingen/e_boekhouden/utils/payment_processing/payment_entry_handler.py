@@ -29,6 +29,10 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_status import REC
 _floating_point_fix_lock = threading.Lock()
 
 
+class _NothingBooked(Exception):
+    """The internal booking returned None: raised inside the atomic block so that it rolls back."""
+
+
 class PaymentEntryHandler:
     """
     Handles creation of Payment Entries from E-Boekhouden mutations.
@@ -80,8 +84,17 @@ class PaymentEntryHandler:
         existing_payment = frappe.db.get_value(
             "Payment Entry",
             {"eboekhouden_mutation_nr": str(mutation_id)},
-            ["name", "payment_type", "party", "paid_amount"],
+            ["name", "payment_type", "party", "paid_amount", "docstatus"],
         )
+
+        if existing_payment and existing_payment[4] == 2:
+            # Returning a cancelled payment reported the mutation as imported while the invoice
+            # stayed unpaid (audit M1-03). Its mutation number is unique, so it cannot be booked
+            # again beside it either: say so instead.
+            frappe.throw(
+                f"Payment Entry {existing_payment[0]} for mutation {mutation_id} is cancelled, so the payment "
+                "is not booked. Re-import the mutation with 'Overwrite if exists' to replace it."
+            )
 
         if existing_payment:
             self._log(f"Payment Entry already exists for mutation {mutation_id}: {existing_payment[0]}")
@@ -98,7 +111,15 @@ class PaymentEntryHandler:
         # the migration aborts the batch and a rerun skips imported mutations.
         try:
             with atomic_migration_operation("payment_processing"):
-                return self._process_payment_mutation_internal(mutation)
+                payment_name = self._process_payment_mutation_internal(mutation)
+                if payment_name is None:
+                    # Leaving the block normally COMMITS (#4635, reviewer finding D1): whatever the
+                    # failed booking had written, a new party for instance, was persisted, and an
+                    # enclosing overwrite lost its savepoint. Raising makes the block roll back.
+                    raise _NothingBooked()
+                return payment_name
+        except _NothingBooked:
+            return None  # already logged by _process_payment_mutation_internal
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             error_str = str(e)
