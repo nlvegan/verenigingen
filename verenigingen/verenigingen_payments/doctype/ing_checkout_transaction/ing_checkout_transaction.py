@@ -123,10 +123,7 @@ class INGCheckoutTransaction(Document):
                         outstanding_amount=flt(ref_doc.outstanding_amount),
                     )
             elif result.get("error"):
-                # Log but don't fail - transaction is still paid
-                frappe.logger().warning(
-                    f"ING Checkout transaction {self.name} paid but Payment Entry not created: {result['error']}"
-                )
+                self._settle_without_payment_entry(service, result["error"])
 
         except NON_RESUMABLE_DB_ERRORS:
             # The db_set and add_comment below are writes, and on a 1205/1213 they land on
@@ -140,26 +137,45 @@ class INGCheckoutTransaction(Document):
         except Exception as e:
             rollback_to_savepoint(savepoint_name)
 
-            # Mark transaction with failure status for visibility
-            self.db_set("status", "Paid - Payment Entry Failed")
-            self.add_comment(
-                "Comment",
-                f"Payment Entry creation failed: {str(e)}\n\n"
-                "Manual intervention required to create Payment Entry.",
-            )
+            self._mark_payment_entry_failed(service, str(e))
 
-            frappe.log_error(
-                title="ING Checkout: Payment Entry creation failed",
-                message=f"Transaction: {self.name}\nError: {str(e)}",
-            )
+    def _settle_without_payment_entry(self, service, error: str):
+        """The service refused without raising (invoice already settled, draft, no bank account).
 
-            # Alert system managers about failed payment entry
-            service.send_payment_entry_failure_alert(
-                transaction_name=self.name,
-                reference_name=self.reference_name,
-                amount=flt(self.amount),
-                error_message=str(e),
-            )
+        A Payment Entry already booked for this order is adopted, not a failure: nobody is
+        alerted for a delivery that was in fact processed. Anything else is a paid order with
+        no entry, which is the same outcome as a raise and is treated the same way.
+        """
+        booked = frappe.db.get_value(
+            "Payment Entry", {"reference_no": self.transaction_id, "docstatus": 1}, "name"
+        )
+        if booked:
+            self.payment_entry = booked
+            self.db_set("payment_entry", booked)
+            return
+        self._mark_payment_entry_failed(service, error)
+
+    def _mark_payment_entry_failed(self, service, error: str):
+        """Make a paid order without a Payment Entry visible: status, comment, Error Log, alert."""
+        self.db_set("status", "Paid - Payment Entry Failed")
+        self.add_comment(
+            "Comment",
+            f"Payment Entry creation failed: {error}\n\n"
+            "Manual intervention required to create Payment Entry.",
+        )
+
+        frappe.log_error(
+            title="ING Checkout: Payment Entry creation failed",
+            message=f"Transaction: {self.name}\nError: {error}",
+        )
+
+        # Alert system managers about failed payment entry
+        service.send_payment_entry_failure_alert(
+            transaction_name=self.name,
+            reference_name=self.reference_name,
+            amount=flt(self.amount),
+            error_message=error,
+        )
 
 
 def get_or_create_transaction(

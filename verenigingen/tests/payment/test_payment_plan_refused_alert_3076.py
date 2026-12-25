@@ -19,6 +19,7 @@ import frappe
 import frappe.database
 from frappe.utils import flt
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.payment import test_ing_payment_plan_webhook as _hook_tests
 from verenigingen.tests.payment.test_payment_plan_pe_failure_alert_1330 import (
     _cleanup_committed,
@@ -53,6 +54,7 @@ class TestRefusedPaymentAlert3076(VereningingenTestCase):
 
     def setUp(self):
         super().setUp()
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
         self._orig_session_user = frappe.session.user
         frappe.set_user("Administrator")
         ensure_outgoing_email_account(self)

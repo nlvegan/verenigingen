@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.utils import flt
 
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
 from verenigingen.verenigingen_payments.ing_checkout.api import webhook as wh
 
 MODULE = "verenigingen.verenigingen_payments.ing_checkout.api.webhook"
@@ -24,6 +24,10 @@ SETTINGS = "Verenigingen Payments Settings"
 PROFILE = "Verenigingen Webhook User"
 COMPANY = "_Test Company"
 BANK_ACCOUNT = "_Test Bank - _TC"
+ALERT = (
+    "verenigingen.verenigingen_payments.ing_checkout.services.transaction_service."
+    "TransactionService.send_payment_entry_failure_alert"
+)
 PE_SERVICE = (
     "verenigingen.verenigingen_payments.services.payment.payment_entry_service."
     "create_payment_entry_from_invoice"
@@ -85,6 +89,30 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         self.track_doc("ING Checkout Mandate", mandate.name)
         return mandate
 
+    @shared_fixture
+    def _ensure_masters_4712(self):
+        """Own Customer Group, Territory and Item (leaf rows under the standard roots)."""
+        group, territory, item = "ING4712 Group", "ING4712 Territory", "ING4712 Item"
+        if not frappe.db.exists("Customer Group", group):
+            frappe.get_doc(
+                {"doctype": "Customer Group", "customer_group_name": group, "parent_customer_group": "All Customer Groups"}
+            ).insert(ignore_permissions=True)
+        if not frappe.db.exists("Territory", territory):
+            frappe.get_doc(
+                {"doctype": "Territory", "territory_name": territory, "parent_territory": "All Territories"}
+            ).insert(ignore_permissions=True)
+        if not frappe.db.exists("Item", item):
+            frappe.get_doc(
+                {
+                    "doctype": "Item",
+                    "item_code": item,
+                    "item_name": item,
+                    "item_group": "All Item Groups",
+                    "is_stock_item": 0,
+                }
+            ).insert(ignore_permissions=True)
+        return group, territory, item
+
     def _make_invoice(self):
         frappe.set_user("Administrator")  # fixtures as the test user; _deliver switches to Guest
         from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
@@ -92,17 +120,17 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         ensure_test_fiscal_year_for_all_companies()
         self.ensure_mode_of_payment("iDEAL")
         frappe.db.set_single_value(SETTINGS, "ing_checkout_bank_account", BANK_ACCOUNT)
+        group, territory, item = self._ensure_masters_4712()
         customer = frappe.get_doc(
             {
                 "doctype": "Customer",
                 "customer_name": f"ING4712 {self.suffix}",
                 "customer_type": "Individual",
-                "customer_group": frappe.db.get_value("Customer Group", {"is_group": 0}, "name"),
-                "territory": frappe.db.get_value("Territory", {"is_group": 0}, "name"),
+                "customer_group": group,
+                "territory": territory,
             }
         ).insert(ignore_permissions=True)
         self.track_doc("Customer", customer.name)
-        item = frappe.db.get_value("Item", {"is_stock_item": 0, "disabled": 0}, "name")
         invoice = frappe.get_doc(
             {
                 "doctype": "Sales Invoice",
@@ -187,8 +215,11 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         payload = self._payment_payload(invoice, order_id)
         self.assertGreater(flt(invoice.outstanding_amount), 0, "premise: the invoice is open")
 
-        self.assertEqual(self._deliver(wh.handle_payment, payload), 200)
-        self.assertEqual(self._deliver(wh.handle_payment, payload), 200)
+        with patch(ALERT) as alert:
+            self.assertEqual(self._deliver(wh.handle_payment, payload), 200)
+            self.assertEqual(self._deliver(wh.handle_payment, payload), 200)
+        alert.assert_not_called()
+        self.assertEqual(frappe.session.user, "Guest")
 
         entries = self._payment_entries(order_id)
         self.assertEqual(len(entries), 1, "booked once for two deliveries")
@@ -249,38 +280,150 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         self.track_doc("ING Checkout Transaction", frappe.db.get_value(
             "ING Checkout Transaction", {"transaction_id": order_id}, "name"))
 
-    # -- signature first ----------------------------------------------------------------------
+    # -- all three handlers, same contract ----------------------------------------------------
 
-    def test_an_unsigned_delivery_never_runs_as_the_webhook_user(self):
+    def _each_handler(self):
+        """(label, handler, payload) for the three handlers; a pending order, so nothing is booked."""
         mandate = self._make_mandate()
-        with patch(f"{MODULE}.authenticate_webhook", wraps=wh.authenticate_webhook) as switch:
-            status = self._deliver(wh.handle_mandate, self._mandate_payload(mandate), signature_ok=False)
-        self.assertEqual(status, 401)
-        switch.assert_not_called()
+        order = f"EX-4712P-{self.suffix}"
+        return [
+            ("mandate", wh.handle_mandate, self._mandate_payload(mandate)),
+            (
+                "payment",
+                wh.handle_payment,
+                {
+                    "id": order,
+                    "object": {
+                        "reference": "X",
+                        "status": {"code": 20},
+                        "amount": {"value": 100, "currency": "EUR"},
+                    },
+                },
+            ),
+            ("direct debit", wh.handle_direct_debit, {"id": f"DD-4712S-{self.suffix}", "object": {"status": {"code": 20}}}),
+        ]
+
+    def test_an_unsigned_delivery_never_runs_as_the_webhook_user_on_any_handler(self):
+        for label, handler, payload in self._each_handler():
+            with self.subTest(handler=label):
+                with patch(f"{MODULE}.authenticate_webhook", wraps=wh.authenticate_webhook) as switch:
+                    status = self._deliver(handler, payload, signature_ok=False)
+                self.assertEqual(status, 401)
+                switch.assert_not_called()
+                self.assertEqual(frappe.session.user, "Guest")
+
+                # control: the same delivery with a good signature does switch, and ends as the caller
+                with patch(f"{MODULE}.authenticate_webhook", wraps=wh.authenticate_webhook) as switch:
+                    self._deliver(handler, payload)
+                switch.assert_called_once()
+                self.assertEqual(frappe.session.user, "Guest")
+
+    def test_an_unsigned_mandate_delivery_leaves_the_mandate_alone(self):
+        mandate = self._make_mandate()
+        self._deliver(wh.handle_mandate, self._mandate_payload(mandate), signature_ok=False)
         self.assertEqual(frappe.db.get_value("ING Checkout Mandate", mandate.name, "status"), "Pending")
 
-        # control: the same delivery with a good signature does switch, and does update
-        with patch(f"{MODULE}.authenticate_webhook", wraps=wh.authenticate_webhook) as switch:
-            status = self._deliver(wh.handle_mandate, self._mandate_payload(mandate))
-        self.assertEqual(status, 200)
-        switch.assert_called_once()
-        self.assertEqual(frappe.db.get_value("ING Checkout Mandate", mandate.name, "status"), "Active")
-
-    # -- the caller's own user comes back on every exit ---------------------------------------
-
-    def test_the_callers_user_is_restored_when_the_handler_raises(self):
+    def test_the_callers_user_is_restored_when_any_handler_raises(self):
         """The log writer failing escapes both handler branches: the exception leaves the handler."""
-        seen = []
+        for label, handler, payload in self._each_handler():
+            with self.subTest(handler=label):
+                seen = []
 
-        def failing_log(**kwargs):
-            seen.append(frappe.session.user)
-            raise RuntimeError("log store down")
+                def failing_log(**kwargs):
+                    seen.append(frappe.session.user)
+                    raise RuntimeError("log store down")
 
-        mandate = self._make_mandate()
-        with patch(f"{MODULE}.log_webhook", side_effect=failing_log), self.assertRaises(RuntimeError):
-            self._deliver(wh.handle_mandate, self._mandate_payload(mandate))
-        self.assertEqual(seen[0], self.webhook_user, "premise: the failure happened as the webhook user")
-        self.assertEqual(frappe.session.user, "Guest")
+                with patch(f"{MODULE}.log_webhook", side_effect=failing_log), self.assertRaises(RuntimeError):
+                    self._deliver(handler, payload)
+                self.assertEqual(seen[0], self.webhook_user, "premise: the failure happened as the webhook user")
+                self.assertEqual(frappe.session.user, "Guest")
+
+    # -- a paid order the Payment Entry service refuses without raising ------------------------
+
+    def _settle_elsewhere(self, invoice):
+        """Pay the invoice in full with a Payment Entry that is not ING's (a manual booking)."""
+        from decimal import Decimal
+
+        from verenigingen.verenigingen_payments.services.payment import payment_entry_service
+
+        entry = payment_entry_service.create_payment_entry_from_invoice(
+            invoice_name=invoice.name,
+            amount=Decimal(str(invoice.outstanding_amount)),
+            posting_date=frappe.utils.getdate(frappe.utils.today()),
+            reference_no=f"MANUAL-{self.suffix}",
+            reference_date=frappe.utils.getdate(frappe.utils.today()),
+            mode_of_payment="iDEAL",
+            bank_account=BANK_ACCOUNT,
+            remarks="settled elsewhere",
+        )
+        self.track_doc("Payment Entry", entry.name)
+
+    def test_a_paid_order_for_a_settled_invoice_is_a_failed_payment_entry_with_an_alert(self):
+        invoice = self._make_invoice()
+        payload = self._payment_payload(invoice, f"EX-4712S-{self.suffix}")
+        self._settle_elsewhere(invoice)
+
+        with patch(ALERT) as alert:
+            self.assertEqual(self._deliver(wh.handle_payment, payload), 200)
+
+        alert.assert_called_once()
+        order_id = payload["id"]
+        txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
+        self.track_doc("ING Checkout Transaction", txn_name)
+        self.assertEqual(frappe.db.get_value("ING Checkout Transaction", txn_name, "status"), "Paid - Payment Entry Failed")
+        self.assertEqual([r.status for r in self._log_rows("ing_checkout_payment", order_id)], ["error"])
+        self.assertEqual(self._payment_entries(order_id), [])
+
+    def test_a_paid_direct_debit_for_a_settled_invoice_is_logged_as_an_error_with_an_alert(self):
+        invoice = self._make_invoice()
+        debit_id = f"DD-4712S-{self.suffix}"
+        txn = frappe.get_doc(
+            {
+                "doctype": "ING Checkout Transaction",
+                "transaction_id": debit_id,
+                "status": "Pending",
+                "amount": flt(invoice.outstanding_amount),
+                "currency": "EUR",
+                "reference_doctype": "Sales Invoice",
+                "reference_name": invoice.name,
+            }
+        ).insert(ignore_permissions=True)
+        self.track_doc("ING Checkout Transaction", txn.name)
+        self._settle_elsewhere(invoice)
+
+        with patch(ALERT) as alert:
+            status = self._deliver(
+                wh.handle_direct_debit, {"id": debit_id, "object": {"status": {"code": 100}}}
+            )
+
+        self.assertEqual(status, 200)
+        alert.assert_called_once()
+        self.assertEqual(frappe.db.get_value("ING Checkout Transaction", txn.name, "status"), "Paid - Payment Entry Failed")
+        self.assertEqual([r.status for r in self._log_rows("ing_checkout_direct_debit", debit_id)], ["error"])
+
+    def test_a_redelivery_of_an_already_booked_payment_is_adopted_without_an_alert(self):
+        invoice = self._make_invoice()
+        order_id = f"EX-4712R-{self.suffix}"
+        payload = self._payment_payload(invoice, order_id)
+        with patch(ALERT) as alert:
+            self._deliver(wh.handle_payment, payload)
+        booked = self._payment_entries(order_id)
+        self.assertEqual(len(booked), 1, "premise: the first delivery booked it")
+        txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
+        self.track_doc("ING Checkout Transaction", txn_name)
+        self.track_doc("Payment Entry", booked[0])
+        # DB shortcut standing in for a lost link: the entry exists, the transaction forgot it
+        frappe.db.set_value(
+            "ING Checkout Transaction", txn_name, {"status": "Pending", "payment_entry": None}
+        )
+        # a log row the retry does not match: the delivery is processed, not short-circuited
+        with patch(ALERT) as alert:
+            self._deliver(wh.handle_payment, {**payload, "retry": 1})
+
+        alert.assert_not_called()
+        txn = frappe.db.get_value("ING Checkout Transaction", txn_name, ["status", "payment_entry"], as_dict=True)
+        self.assertEqual((txn.status, txn.payment_entry), ("Paid", booked[0]))
+        self.assertEqual(self._payment_entries(order_id), booked, "still one entry")
 
     # -- no usable webhook user: refuse, retryable, never Administrator -----------------------
 

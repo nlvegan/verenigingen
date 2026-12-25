@@ -23,6 +23,7 @@ from frappe.utils import now_datetime
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen_payments.ing_checkout.api import webhook as ing_webhook
 from verenigingen.verenigingen_payments.ing_checkout.utils import webhook_security as ing_security
@@ -46,6 +47,7 @@ class _WebhookRequestCase(VereningingenTestCase):
 
     def setUp(self):
         super().setUp()
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
         reset_rate_limiter()
         self.addCleanup(reset_rate_limiter)
         self._orig_request = getattr(frappe.local, "request", None)

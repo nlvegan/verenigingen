@@ -84,7 +84,8 @@ def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
     installment and return True (webhook consumed). Otherwise return False.
 
     Runs at webhook TOP LEVEL (no enclosing savepoint) so the shared finalizer's
-    commit/rollback are safe.
+    commit/rollback are safe. The caller has already switched to the webhook user (after the
+    signature check, ``_switch_to_webhook_user``); this does not switch again.
     """
     order_object = payload.get("object", {}) or {}
     reference = order_object.get("reference", "")
@@ -129,6 +130,17 @@ def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
         # duplicate and never re-run). The finalizer already wrote an Error Log.
         frappe.local.response["http_status_code"] = 500
     return True
+
+
+def _log_outcome(result: dict) -> dict:
+    """The log status for a processed delivery.
+
+    A paid order whose Payment Entry failed is not a success: the row says so, and (only a
+    success row counts as a duplicate) a redelivery is processed again.
+    """
+    if result.get("status") == TransactionStatus.PAID_PE_FAILED.value:
+        return {"status": "error", "error_details": "Paid, but the Payment Entry was not created"}
+    return {"status": "success"}
 
 
 def _switch_to_webhook_user() -> bool:
@@ -286,16 +298,12 @@ def handle_payment():
             frappe.db.savepoint(savepoint_name)
             result = _process_payment_webhook(order_id, payload)
 
-            # A paid order whose Payment Entry failed is not a success: the row says so, and
-            # (only a success row counts as a duplicate) a redelivery is processed again.
-            entry_failed = result.get("status") == TransactionStatus.PAID_PE_FAILED.value
             log_webhook(
                 event_id=event_id,
                 webhook_type="ing_checkout_payment",
                 raw_payload=raw_payload_str,
-                status="error" if entry_failed else "success",
                 processing_result=json.dumps(result, default=str),
-                error_details="Paid, but the Payment Entry was not created" if entry_failed else None,
+                **_log_outcome(result),
             )
 
             error_handler.log_info(f"Payment webhook processed for order {order_id}", result)
@@ -553,8 +561,8 @@ def handle_direct_debit():
                 event_id=reference_id,
                 webhook_type="ing_checkout_direct_debit",
                 raw_payload=raw_payload_str,
-                status="success",
                 processing_result=json.dumps(result, default=str),
+                **_log_outcome(result),
             )
 
             error_handler.log_info(f"Direct debit webhook processed for {reference_id}", result)
