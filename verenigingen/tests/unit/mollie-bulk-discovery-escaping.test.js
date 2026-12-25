@@ -341,6 +341,44 @@ describe('render_bulk_results says what is booked, what failed and what was not 
 		expect(rows_of(box, '.bulk-payments')).toHaveLength(2);
 	});
 
+	test('messages of a payment are in its row, after the error', () => {
+		const { box } = show({
+			total: 2,
+			processed: 1,
+			errors: 1,
+			details: [
+				{ ...row('tr_1', 'success', true), messages: ['check this', SVG] },
+				{ ...row('tr_2', 'error', false, 'no'), messages: [IMG] }
+			]
+		});
+		expectNoInjection(box);
+		expect(rows_of(box, '.bulk-payments')).toEqual([
+			['Processed', 'Yes', 'tr_1', `check this ${SVG}`],
+			['Error', 'No', 'tr_2', `no ${IMG}`]
+		]);
+	});
+
+	test('a run without errors shows the list if a payment has a message', () => {
+		const { shown, box } = show({
+			total: 1,
+			processed: 1,
+			errors: 0,
+			details: [{ ...row('tr_1', 'success', true), messages: ['check this'] }]
+		});
+		expect(shown.title).toBe('Bulk Processing Completed Successfully');
+		expect(rows_of(box, '.bulk-payments')).toEqual([['Processed', 'Yes', 'tr_1', 'check this']]);
+	});
+
+	test('a run without errors and with empty messages shows no list', () => {
+		const { box } = show({
+			total: 1,
+			processed: 1,
+			errors: 0,
+			details: [{ ...row('tr_1', 'success', true), messages: [] }]
+		});
+		expect(box.querySelector('.bulk-payments')).toBeNull();
+	});
+
 	test('without an answer staff read that payments can be booked', () => {
 		const { fns, sinks } = load();
 		sinks.failure = 'no network';
@@ -385,6 +423,22 @@ describe('the answer for one payment (#4944)', () => {
 		expect(box.textContent).toBe('deadlock');
 		expect(shown.title).toBe('Processing Failed');
 		expect(shown.indicator).toBe('red');
+	});
+
+	test('messages of the payment are under the text, for each kind of answer', () => {
+		const messages = ['check this', SVG];
+		const text = `check this ${SVG}`;
+		const cases = [
+			[{ status: 'success', booked: true, messages }, true, `Payment processed successfully ${text}`],
+			[{ status: 'error', booked: false, error: 'no', messages }, false, `no ${text}`],
+			[{ status: 'error', booked: true, error: 'no', messages }, false, `This payment is booked.no ${text}`],
+			[{ status: 'already_processed', booked: true, messages }, false, `This payment is booked.${text}`]
+		];
+		cases.forEach(([data, success, expected]) => {
+			const { box } = process(data, success);
+			expectNoInjection(box);
+			expect(box.textContent).toBe(expected);
+		});
 	});
 
 	test('a success stays a success', () => {

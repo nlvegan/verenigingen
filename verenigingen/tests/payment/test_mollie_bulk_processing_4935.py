@@ -5,6 +5,7 @@ processed lost their booking. The errors are raised in the database driver; for 
 is really rolled back, and the lost connection is a real KILL. Only the Mollie transport is a stand-in.
 """
 
+import json
 import threading
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,8 @@ from unittest.mock import patch
 
 import frappe
 import MySQLdb
+from frappe.utils.response import build_response
+from werkzeug.test import EnvironBuilder
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.payment import test_bulk_payment_checker as _bulk
@@ -100,6 +103,17 @@ class _Bulk4935Mixin:
         self.asked_4935 = transport.asked
         self._create_end_of_request_4935()
         return answer
+
+    def _server_messages_4935(self, data):
+        """The messages in the real answer. Frappe shows them, and first closes the page's own dialog."""
+        request = EnvironBuilder(path="/api/method/x").get_request()
+        with (
+            patch.object(frappe.local, "request", request, create=True),
+            patch.object(frappe.local, "response", frappe._dict(message=data)),
+        ):
+            answer = json.loads(build_response("json").data)
+        self.assertEqual(answer["message"], data)
+        return [json.loads(m)["message"] for m in json.loads(answer.get("_server_messages") or "[]")]
 
     def _assert_counts_4935(self, data, **expected):
         names = ("processed", "errors", "already_processed", "skipped", "not_tried")
@@ -194,6 +208,66 @@ class TestBulkProcessing4935(_Bulk4935Mixin, _dues.DuesCreationTestBase):
         self.assertRaisesRegex(
             frappe.ValidationError, "could not be resolved", self._process_4935, self.dues
         )
+
+    def _create_open_invoice_4935(self):
+        """With an invoice the dues code makes a Payment Entry, and turns its errors into ``frappe.throw``."""
+        invoice = _dues._make_eur_invoice(
+            self.company,
+            self.member.customer,
+            self.income_account,
+            25.0,
+            selling_price_list=self._ensure_selling_price_list("EUR"),
+            coverage_start="2025-01-01",
+            coverage_end="2025-01-31",
+        )
+        frappe.db.set_value("Sales Invoice", invoice.name, {"member": self.member.name})
+        self._create_committed_4935()
+
+    def test_the_message_of_a_failed_payment_does_not_hide_the_results(self):
+        self._create_open_invoice_4935()
+        payments = [self.orders[0], self.dues[0], self.orders[1]]
+        for name, fault, rest in (
+            ("ordinary", ORDINARY_4935, {"processed": 2}),
+            ("deadlock", DEADLOCK_4935, {"processed": 1, "not_tried": 1}),
+        ):
+            with self.subTest(name):
+                run = [self._payment_4935(p.description, p.customer_id) for p in payments]
+                frappe.clear_messages()
+                frappe.msgprint("from before the run")
+                data = self._process_4935(run, self._at_second_4935(run, fault, table="Payment Entry"))
+                self._assert_counts_4935(data, errors=1, **rest)
+                failed = self._detail_4935(data, run[1])
+                self.assertIn("creating payment entry", failed["error"])
+                self.assertEqual(self._server_messages_4935(data), ["from before the run"])
+                self.assertEqual(failed["messages"], [], "the text is there once")
+
+    def test_a_message_of_a_payment_is_in_its_row(self):
+        """Also of a payment that succeeded: it is not lost, and does not hide the results."""
+
+        def tell():
+            frappe.msgprint("Check <b>this</b> & that")
+            frappe.msgprint(["one", "two"], as_list=True)
+            frappe.msgprint([["a", "b"], ["c", "d"]], as_table=True)
+
+        def tell_and_fail():
+            frappe.msgprint("the cause")
+            frappe.throw("<b>refused</b>")
+
+        frappe.clear_messages()
+        data = self._process_4935(self.dues, before={self.dues[0].id: tell, self.dues[1].id: tell_and_fail})
+        self._assert_counts_4935(data, processed=2, errors=1)
+        self.assertEqual(self._server_messages_4935(data), [])
+        self.assertEqual(
+            [self._detail_4935(data, p)["messages"] for p in self.dues],
+            [["Check this & that", "one two", "a b c d"], ["the cause"], []],
+        )
+
+    def test_a_message_from_before_the_run_stays(self):
+        frappe.clear_messages()
+        frappe.msgprint("from before the run")
+        data = self._process_4935(self.dues, before={self.dues[0].id: frappe.clear_messages})
+        self._assert_counts_4935(data, processed=3)
+        self.assertEqual(self._server_messages_4935(data), ["from before the run"])
 
     def test_a_job_timeout_stops_and_keeps_what_was_booked(self):
         for payments in (self.dues, self.orders):
