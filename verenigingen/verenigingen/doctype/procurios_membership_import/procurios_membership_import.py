@@ -376,12 +376,11 @@ class ProcuriosMembershipImport(BaseCSVImport):
                 f"member {member_name} would have no active dues schedule, so would never be invoiced. "
                 "Make the membership and its dues schedule by hand."
             )
-        same_amount = row.dues_rate is None or flt(schedule.dues_rate, 2) == flt(row.dues_rate, 2)
+        same_amount = flt(schedule.dues_rate, 2) == flt(row.dues_rate, 2)
         if schedule.billing_frequency == expected and same_amount:
             return
-        amount = "no amount" if row.dues_rate is None else f"{row.dues_rate:.2f}"
         raise frappe.ValidationError(
-            f"the file says {amount} ({expected}), but member {member_name} would be billed "
+            f"the file says {flt(row.dues_rate):.2f} ({expected}), but member {member_name} would be billed "
             f"{flt(schedule.dues_rate):.2f} ({schedule.billing_frequency}). Set a CSV dues schedule template of "
             "this membership type for this period in Verenigingen Settings, check the dues schedule that the "
             "member already has, or make the membership by hand."

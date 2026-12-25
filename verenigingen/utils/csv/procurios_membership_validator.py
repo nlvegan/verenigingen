@@ -48,6 +48,14 @@ _PERIOD_REMEDY = (
     "with the amount for that period, and import the row again; or make this membership by hand."
 )
 
+PRICE_COLUMNS = ("Normale prijs (type)", "Normale prijs (abonnement)")
+# "2,50", "2.50", "1.234,50". One mark before three digits ("1.234") is 1234 or 1.234, so it does not match.
+# No shared parser fits: they read "1.234" as 1.23, drop signs, or refuse 0 (SEPAInputValidator).
+_AMOUNT = re.compile(
+    r"(?:€|eur)? ?([0-9]+(?:[.,][0-9]{1,2})?|[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{1,2}"
+    r"|[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]{1,2}) ?(?:€|eur)?"
+)
+
 
 class ProcuriosMembershipValidator:
     def __init__(self, today: Optional[date] = None):
@@ -91,12 +99,12 @@ class ProcuriosMembershipValidator:
             debiteur_id=row["Debiteur Id"].strip(),
             debiteur_naam=(row.get("Debiteur Naam") or "").strip(),
             procurios_type=row["Type"].strip(),
-            # Only an active membership is billed; history is imported whatever its period was.
+            # Only an active membership is billed; history is imported whatever its period and amount were.
             payment_period=(
                 self._map_payment_period(row.get("Looptijd"), row_num) if status == "Active" else ""
             ),
             start_date=start_date,
-            dues_rate=self._parse_rate(row),
+            dues_rate=self._parse_rate(row, row_num) if status == "Active" else None,
             procurios_membership_id=row["Id"].strip(),
             status=status,
             cancellation_date=cancellation_date,
@@ -136,15 +144,35 @@ class ProcuriosMembershipValidator:
             )
         return word
 
-    def _parse_rate(self, row: Dict) -> Optional[float]:
-        for col in ("Normale prijs (type)", "Normale prijs (abonnement)"):
-            raw = (row.get(col) or "").strip().replace(",", ".")
-            if raw:
-                try:
-                    return float(raw)
-                except ValueError:
-                    continue
-        return None
+    def _parse_rate(self, row: Dict, row_num: int) -> float:
+        """The amount that this member pays; an unsure one is a row error, never the standard amount (#4934)."""
+        found = {}
+        for col in PRICE_COLUMNS:
+            shown = (row.get(col) or "").strip()
+            if not shown:
+                continue
+            match = _AMOUNT.fullmatch(" ".join(shown.lower().split()))
+            if not match:
+                raise ValueError(
+                    f"Row {row_num}: amount '{shown[:50]}' in column '{col}' cannot be read with certainty. "
+                    "Write it as 2,50 or 1234,50 and import the row again; or make this membership by hand."
+                )
+            # Only the last mark is the decimal one.
+            number = re.sub(r"[.,](?=.*[.,])", "", match[1]).replace(",", ".")
+            found[col] = (shown, float(number))
+        if not found:
+            raise ValueError(
+                f"Row {row_num}: the file has no amount ('{PRICE_COLUMNS[0]}' and '{PRICE_COLUMNS[1]}' are "
+                "empty). Fill in what this member pays per period and import the row again; or make this "
+                "membership by hand."
+            )
+        if len({amount for _shown, amount in found.values()}) > 1:
+            texts = " and ".join(f"'{shown[:50]}' in '{col}'" for col, (shown, _amount) in found.items())
+            raise ValueError(
+                f"Row {row_num}: the file has two different amounts: {texts}. Put what this member pays per "
+                "period in both columns and import the row again; or make this membership by hand."
+            )
+        return next(iter(found.values()))[1]
 
     def _parse_date(self, value: str, row_num: int, field: str) -> str:
         try:

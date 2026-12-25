@@ -141,3 +141,65 @@ class TestProcuriosMembershipValidator(unittest.TestCase):
         for text in ("", None, "onbekend"):
             self.assertIsNone(map_payment_period_to_billing_frequency(text, unknown=None))
             self.assertEqual(map_payment_period_to_billing_frequency(text), "Annual")  # MijnRood relies on it
+
+    TYPE_PRICE_4934 = "Normale prijs (type)"
+    OWN_PRICE_4934 = "Normale prijs (abonnement)"
+
+    def test_4934_amounts_that_can_be_read_in_one_way(self):
+        for text, amount in {
+            "2.5": 2.5, "2.50": 2.5, "2,50": 2.5, "20": 20.0, "0": 0.0, "0,00": 0.0, "1234,5": 1234.5,
+            "€ 2,50": 2.5, "€2.50": 2.5, "2,50 €": 2.5, "2,50 EUR": 2.5, "eur 2,50": 2.5,
+            "  2,50 ": 2.5, "\u00a02,50\u00a0": 2.5, "€\u00a02,50": 2.5, "\u20ac\u202f2,50": 2.5,
+            "1.234,50": 1234.5, "1,234.50": 1234.5, "1.234.567,89": 1234567.89,
+        }.items():  # fmt: skip
+            with self.subTest(amount=text):
+                rows, errors = self.v.validate_and_map([self._row(**{self.TYPE_PRICE_4934: text})])
+                self.assertEqual(errors, [])
+                self.assertEqual(rows[0].dues_rate, amount)
+
+    def test_4934_any_other_amount_is_a_row_error_with_the_text(self):
+        for text in [
+            "1.234", "1,234", "1.234.567", "1.23,50", "1.234,567", "-2,50", "€ -2,50", "2,50-", "\u22122,50",
+            "2 50", "2,", ",50", "2,50 USD", "2,50 per maand", "2,50/20", "nan", "inf", "1e3", "1_0", "gratis", "€",
+        ]:  # fmt: skip
+            with self.subTest(amount=text):
+                rows, errors = self.v.validate_and_map([self._row(**{self.TYPE_PRICE_4934: text})])
+                self.assertEqual(rows, [])
+                self.assertIn(f"Row 2: amount '{text}' in column '{self.TYPE_PRICE_4934}'", errors[0])
+                self.assertIn("make this membership by hand", errors[0])
+
+    def test_4934_an_unreadable_amount_is_not_replaced_by_the_other_column(self):
+        for column, other in (
+            (self.TYPE_PRICE_4934, self.OWN_PRICE_4934),
+            (self.OWN_PRICE_4934, self.TYPE_PRICE_4934),
+        ):
+            rows, errors = self.v.validate_and_map([self._row(**{column: "1.234", other: "20"})])
+            self.assertEqual(rows, [])
+            self.assertIn(f"amount '1.234' in column '{column}'", errors[0])
+
+    def test_4934_two_price_columns_must_agree(self):
+        same = {self.TYPE_PRICE_4934: "20", self.OWN_PRICE_4934: "€ 20,00"}
+        rows, errors = self.v.validate_and_map([self._row(**same)])
+        self.assertEqual((errors, rows[0].dues_rate), ([], 20.0))
+
+        for own in ("35", "0"):
+            rows, errors = self.v.validate_and_map([self._row(**{**same, self.OWN_PRICE_4934: own})])
+            self.assertEqual(rows, [])
+            self.assertIn("Row 2: the file has two different amounts", errors[0])
+            self.assertIn(f"'20' in '{self.TYPE_PRICE_4934}' and '{own}' in '{self.OWN_PRICE_4934}'", errors[0])
+
+    def test_4934_no_amount_at_all_is_a_row_error(self):
+        without_columns = self._row()
+        del without_columns[self.TYPE_PRICE_4934]
+        for row in (self._row(**{self.TYPE_PRICE_4934: " ", self.OWN_PRICE_4934: None}), without_columns):
+            rows, errors = self.v.validate_and_map([row])
+            self.assertEqual(rows, [])
+            self.assertIn("Row 2: the file has no amount", errors[0])
+
+    def test_4934_a_membership_that_ended_needs_no_amount(self):
+        for text in ("", "1.234"):
+            rows, errors = self.v.validate_and_map(
+                [self._row(**{"Opgezegd": "2023-05-01", self.TYPE_PRICE_4934: text})]
+            )
+            self.assertEqual(errors, [])
+            self.assertIsNone(rows[0].dues_rate)

@@ -415,7 +415,10 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
     # ---- the payment period (Looptijd), from the file to the first invoice (#4934) ----
 
     def _type_with_csv_templates_4934(self, own_frequency="Annual", csv_templates_of=None):
-        """A Membership Type billed `own_frequency`; the CSV templates belong to it, or to `csv_templates_of`."""
+        """A Membership Type billed `own_frequency`; the CSV templates belong to it, or to `csv_templates_of`.
+
+        Not committed here: _run_import() commits before the import starts.
+        """
         mtype = self.create_test_membership_type(f"Proc4934 {own_frequency}", amount=2.5)
         own = frappe.db.get_value("Membership Type", mtype.name, "dues_schedule_template")
         frappe.db.set_value("Membership Dues Schedule", own, "billing_frequency", own_frequency)
@@ -432,7 +435,6 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
                 },
             )
             frappe.db.set_single_value("Verenigingen Settings", field, template.name)
-        frappe.db.commit()
         return mtype
 
     def _live_schedules_4934(self, member):
@@ -546,7 +548,6 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
         )
         self.assertEqual(doc.memberships_created, 1, doc.error_log)
         frappe.db.set_value("Membership", {"member": member}, "status", "Expired")
-        frappe.db.commit()
         return member
 
     def test_4934_a_schedule_the_member_already_has_follows_the_file(self):
@@ -574,7 +575,6 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
         mtype = self._type_with_csv_templates_4934()
         member = self._member_with_an_old_schedule_4934(mtype, "493452")
         frappe.db.set_value("Membership Dues Schedule", {"member": member}, "status", "Cancelled")
-        frappe.db.commit()
         doc = self._run_import(
             [f"493452,Test S,Lid,1 Maand,{frappe.utils.today()},,,2.5,493452-new"], {"Lid": mtype.name}
         )
@@ -588,11 +588,34 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
         )
         self._assert_not_imported_4934(doc, member, "0.00 (Monthly)", "2.50 (Monthly)")
 
-    def test_4934_no_amount_in_the_file_gives_the_standard_amount_for_the_period(self):
+    def test_4934_an_amount_that_cannot_be_read_is_not_billed_as_the_standard_amount(self):
         mtype = self._type_with_csv_templates_4934()
-        member = self.create_test_member(procurios_id="493461").name
-        doc = self._run_import(
-            [f"493461,Test N,Lid,3 maanden,{frappe.utils.today()},,,,493461"], {"Lid": mtype.name}
-        )
+        amounts = ["1.234", "2,50 per maand", "-2,50", "", "€ 7,50"]  # only the last one can be read
+        members = [self.create_test_member(procurios_id=f"49347{i}").name for i in range(len(amounts))]
+        rows = [
+            f'49347{i},Test {i},Lid,1 Maand,{frappe.utils.today()},,,"{amount}",49347{i}'
+            for i, amount in enumerate(amounts)
+        ]
+        doc = self._run_import(rows, {"Lid": mtype.name})
+
         self.assertEqual(doc.memberships_created, 1, doc.error_log)
-        self.assertEqual(self._first_invoice_4934(member), (2.5, 3))
+        self.assertIn("error: 4", doc.skipped_summary)
+        for text in ("Row 2: amount '1.234'", "Row 3: amount '2,50 per maand'", "Row 4: amount '-2,50'"):
+            self.assertIn(text, doc.error_log)
+        self.assertIn("Row 5: the file has no amount", doc.error_log)
+        for member in members[:-1]:
+            self.assertFalse(frappe.db.exists("Membership", {"member": member}))
+            self.assertEqual(self._live_schedules_4934(member), [])
+        self.assertEqual(self._first_invoice_4934(members[-1]), (7.5, 1))
+
+    def test_4934_refused_rows_are_shown_after_the_check_of_the_file(self):
+        url = self._make_csv_file(
+            [f"49348{i},Test,Lid,{t},2022-11-27,,,5,49348{i}" for i, t in enumerate(("1 Maand", "2 jaar"))]
+        )
+        doc = self._make_import_doc(url)
+        self._created_imports.append(doc.name)
+        doc._validate_and_preview_csv()
+        doc.reload()
+        self.assertEqual(doc.import_status, "Ready for Import")
+        self.assertIn("'2 jaar'", doc.error_log)
+        self.assertIn(f"'{doc.import_status}'", doc.meta.get_field("error_section").depends_on)
