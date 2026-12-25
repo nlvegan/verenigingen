@@ -24,16 +24,19 @@ DONE_4789 = "The reversed returns are done. Do not upload the whole file again."
 BY_HAND_4789 = "reverse the payment by hand"
 MARK_FIRST_4789 = "mark the batch as processed first, and then upload these lines again"
 OWN_PAYMENT_4789 = (
-    "If that debit has no payment here, there is nothing to reverse: leave the member's own payment as it is."
+    "Then reverse only that debit's payment, never the member's own payment. If it has no payment here, or was "
+    "already reversed, there is nothing to reverse."
 )
 MARK_BEFORE_4789 = (
-    "Mark a batch as processed before you reverse a payment of it by hand, never after it: marking books a "
-    "payment for every open invoice in the batch. If this message does not ask for it, mark a batch with a "
-    "returned debit only while the invoices of all its returned debits are paid."
+    "look at the bank which debit came back. Mark its batch as processed first, if that was not done."
 )
+NOT_MARK_4789 = (
+    "Do not mark a batch as processed if a returned debit in it was already reversed: that books it again."
+)
+LEDGER_AGAIN_4789 = "After an earlier upload with an error, a system administrator must check the ledger."
 NO_BUTTON_4789 = (
-    'If a batch has no button "Mark as Processed", ask a system manager to set the batch to submitted. That '
-    'sends nothing to the bank. The button "Submit to Bank" cannot do this now.'
+    'Not sure, or no button "Mark as Processed" (the batch must then be set to submitted)? Ask a system '
+    "administrator."
 )
 
 
@@ -92,6 +95,12 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
             "Error Log", {"method": "SEPA Return Processing Failed", "creation": [">=", since]}, pluck="error"
         )
         return logged.split("Traceback")[0]
+
+    def _in_this_order_4789(self, message, *texts):
+        for text in texts:
+            self.assertIn(text, message)
+        places = [message.index(text) for text in texts]
+        self.assertEqual(places, sorted(places), message)
 
     def test_one_reversed_and_one_not_found(self):
         self.expectErrorLog("SEPA Return Not Matched")
@@ -154,8 +163,10 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         }
         for case, answer in answers.items():
             with self.subTest(case):
-                self.assertIn(OWN_PAYMENT_4789, answer["message"])
-                self.assertIn(MARK_BEFORE_4789, answer["message"])
+                by_hand = BY_HAND_4789[1:]  # one of the texts starts with a capital
+                self._in_this_order_4789(
+                    answer["message"], NOT_MARK_4789, MARK_BEFORE_4789, OWN_PAYMENT_4789, by_hand
+                )
 
     def test_the_same_file_again_does_not_ask_to_reverse_it_again(self):
         self.expectErrorLog("SEPA Return Not Matched")
@@ -225,8 +236,8 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         # It is the debit in that batch: mark it, upload the line again, and do what that answer says.
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
         again = self._upload_4789((member_id, 15))["message"]
-        self.assertIn("not certain which payment came back", again)
-        self.assertIn("Look at the bank which debit it is, and reverse the payment of that debit by hand", again)
+        self.assertIn("not certain which payment came back: line 2 (", again)
+        self._in_this_order_4789(again, MARK_BEFORE_4789, OWN_PAYMENT_4789, "Reverse the payment by hand")
         (entry,) = frappe.get_all("Payment Entry", {"reference_no": batch.name, "docstatus": 1}, pluck="name")
         self._cancel_entry_4741(entry)
         self.assertEqual(self._open_amount_4789(chain, later), 15.0)
@@ -243,7 +254,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         later = self._second_invoice_4741(chain, 15)
         batch = self._another_batch_4741(chain, 15, later.name)
         message = self._upload_4789((member_id, 15))["message"]
-        self.assertIn("If it is another debit, reverse the payment of that debit by hand", message)
+        self.assertIn("If it is another debit, reverse the payment by hand", message)
         self.assertIn(OWN_PAYMENT_4789, message)
         self._cancel_entry_4741(entry)
         # The debit in the open batch did not come back, so that batch is marked as always.
@@ -298,7 +309,8 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         entry = self._bank_made_entry_4741(chain, 15)
         message = self._upload_4789((member_id, 15))["message"]
         self.assertNotIn(batch.name, message)
-        self.assertIn("If that debit has a payment here, reverse that payment by hand", message)
+        self.assertIn(f"If it is paid, {BY_HAND_4789}", message)
+        self.assertIn(MARK_BEFORE_4789, message)
         self._cancel_entry_4741(entry.name)
         self.assertEqual(self._open_amount_4789(chain), 15.0)
 
@@ -348,7 +360,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         chain, other, batch, entry, member_id = self._open_batch_of_two_4789("UploadCollected")
         message = self._upload_4789((member_id, 21))["message"]
         self.assertNotIn(batch.name, message)
-        self.assertIn(MARK_BEFORE_4789, message)
+        self._in_this_order_4789(message, NOT_MARK_4789, MARK_BEFORE_4789, OWN_PAYMENT_4789, BY_HAND_4789)
         self.assertIn(NO_BUTTON_4789, message)
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
         self._cancel_entry_4741(entry.name)
@@ -356,6 +368,18 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertEqual(self._open_amount_4789(chain, other), 21.0)
         booked = frappe.get_all("Payment Entry", {"reference_no": batch.name, "docstatus": 1}, pluck="paid_amount")
         self.assertEqual(booked, [15.0])
+
+    def test_a_batch_is_not_marked_after_a_returned_debit_of_it_was_reversed_by_hand(self):
+        """The app cannot see that the reversed debit came back, so it still offers the batch."""
+        self.expectErrorLog("SEPA Return Not Reversed")
+        chain, other, batch, entry, member_id = self._open_batch_of_two_4789("UploadWrongOrder")
+        self._cancel_entry_4741(entry.name)
+        message = self._upload_4789((member_id, 15))["message"]
+        self.assertIn(batch.name, message)
+        self._in_this_order_4789(message, NOT_MARK_4789, MARK_FIRST_4789)
+        # Staff stop there, and the books are right: neither debit is paid.
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+        self.assertEqual(self._open_amount_4789(chain, other), 21.0)
 
     def test_the_button_submit_to_bank_does_not_help_and_the_server_step_does(self):
         """What the text says about a batch without the button "Mark as Processed" (#1207)."""
@@ -399,7 +423,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         batch = self._another_batch_4741(chain, 15, later.name)
         answer = self._upload_4789((member_id, 15))
         self.assertIn("Look at the bank which debit came back", answer["message"], answer)
-        self.assertIn("unless that was done before", answer["message"])
+        self.assertIn("or was already reversed, there is nothing to reverse", answer["message"])
         self.assertNotIn(MARK_FIRST_4789, answer["message"])
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
         self.assertTrue(self._upload_4789((member_id, 15))["success"])
@@ -534,7 +558,9 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
                 self.assertIn("while the payment was being cancelled", message)
                 self.assertIn("Refused: 0. Not found: 0. Stopped with an error: 1.", message)
                 self.assertIn("If the invoice is open, do not reverse it again", message)
-                self.assertIn("If it is still paid, reverse the payment of that debit by hand", message)
+                self.assertIn("If it is still paid, reverse the payment by hand", message)
+                self.assertIn(MARK_BEFORE_4789, message)
+                self.assertIn(OWN_PAYMENT_4789, message)
 
     def test_a_cancel_that_stops_halfway_asks_to_check_the_ledger(self):
         """The company froze its accounts after the debit: the payment is cancelled and the invoice is
@@ -556,9 +582,14 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertTrue(frappe.db.exists("GL Entry", {"voucher_no": entry.name, "is_cancelled": 0}))
         self.assertIn("while the payment was being cancelled", message)
         self.assertIn(
-            "Always ask a system manager to check that the ledger entries of that payment were reversed too",
+            "Always ask a system administrator to check that the ledger entries of that payment were reversed too",
             message,
         )
+        # The second upload finds nothing to reverse, but the ledger is still wrong.
+        self.expectErrorLog("SEPA Return Not Reversed")
+        again = self._upload_4789((member_id, 15))
+        self.assertEqual(again["status_counts"], {"not_reversed": 1})
+        self.assertIn(LEDGER_AGAIN_4789, again["message"])
 
     def test_a_job_timeout_while_the_message_is_made_is_not_swallowed(self):
         _chain, member_id = self._collected_4789("UploadTimeout")
@@ -582,7 +613,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         # Mocks justified: faults injected at two moments that no real input makes fail.
         for name, expected in (
             ("find_returned_debit", "was NOT reversed"),
-            ("reverse_failed_sepa_payment", "may be reversed or not"),
+            ("reverse_failed_sepa_payment", "and at their ledger entries, which can be left behind"),
         ):
             with self.subTest(name), patch.object(recon, name, side_effect=RuntimeError("boom-4789")):
                 since = frappe.utils.now()
@@ -620,7 +651,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertIn("line 21 (", answer["message"])
         self.assertNotIn("line 22 (", answer["message"])
         self.assertIn("and 5 more", answer["message"])
-        self.assertIn("ask a system manager", answer["message"])
+        self.assertIn("system administrator", answer["message"])
         self.assertEqual([r["line"] for r in answer["processed_returns"]], list(range(2, 27)))
 
     def test_a_file_without_returns(self):

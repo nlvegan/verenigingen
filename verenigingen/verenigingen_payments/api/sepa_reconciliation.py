@@ -1001,32 +1001,51 @@ def _return_file_message(return_items, results):
     if done:
         texts.append(_("The reversed returns are done. Do not upload the whole file again."))
 
+    # What to mark comes before what to reverse: the other way around books a returned payment again (#4717).
+    by_hand = {"batch_or_other_debit", "not_reversed", "ambiguous", "not_found", "already_returned"}
+    by_hand = places.keys() & (by_hand | {"rejected", "error_during"})
+    if by_hand or any(result.get("batches_to_mark") for result in results):
+        # The button "Submit to Bank" is refused (#1207). process_batch() only writes the status.
+        texts.append(
+            _(
+                "Do not mark a batch as processed if a returned debit in it was already reversed: that books it "
+                'again. Not sure, or no button "Mark as Processed" (the batch must then be set to submitted)? '
+                "Ask a system administrator."
+            )
+        )
+    if by_hand:
+        texts.append(
+            _(
+                "To reverse by hand: look at the bank which debit came back. Mark its batch as processed first, "
+                "if that was not done. Then reverse only that debit's payment, never the member's own payment. "
+                "If it has no payment here, or was already reversed, there is nothing to reverse."
+            )
+        )
+
     advice = {
         "batch_open": _(
             "Refused, because the batch is not marked as processed yet: {0}. When the bank has collected the "
-            "batch, mark the batch as processed first, and then upload these lines again. Do not skip the "
-            "second step: without it the invoice stays paid."
+            "batch, mark the batch as processed first, and then upload these lines again. Without that "
+            "second step the invoice stays paid."
         ),
         "batch_or_other_debit": _(
             "Refused, because a batch with a debit of the same amount is not marked as processed yet, and "
             "another debit fits too: {0}. Look at the bank which debit came back. If it is the debit in that "
             "batch, mark the batch as processed and then upload the line again. If it is another debit, "
-            "reverse the payment of that debit by hand, unless that was done before."
+            "reverse the payment by hand."
         ),
         "not_reversed": _(
             "Refused, because the app found no direct debit payment to reverse: {0}. If the invoice is "
-            "open, there is nothing left to reverse. If it is paid, look at the bank which debit came back. "
-            "If that debit has a payment here, reverse that payment by hand."
+            "open, there is nothing left to reverse. If it is paid, reverse the payment by hand. After an "
+            "earlier upload with an error, a system administrator must check the ledger."
         ),
         "ambiguous": _(
-            "Refused, because it is not certain which payment came back: {0}. Look at the bank which debit "
-            "it is, and reverse the payment of that debit by hand, unless that was done before."
+            "Refused, because it is not certain which payment came back: {0}. Reverse the payment by hand."
         ),
         "not_found": _(
             "Not found, because no collected direct debit matches: {0}. Check the member number and the "
             "amount, and that the file is separated by commas. If something is wrong, correct it and upload "
-            "only these lines, with the header line. If all is right, reverse the payment by hand, unless "
-            "that was done before."
+            "only these lines, with the header line. If all is right, reverse the payment by hand."
         ),
         "already_returned": _(
             "Not found, but a debit of the same amount is already marked as returned: {0}. If it is the same "
@@ -1037,8 +1056,7 @@ def _return_file_message(return_items, results):
         "rejected": _(
             "Rejected by the bank, but not reversed. An XML file reverses nothing in this app: {0}. Upload "
             "these returns here in a CSV file, separated by commas, with the columns Member_ID, Amount (for "
-            "example 15.00), Return_Reason and Return_Code, or reverse the payment by hand, unless that was "
-            "done before."
+            "example 15.00), Return_Reason and Return_Code, or reverse the payment by hand."
         ),
         "unknown": _(
             "The bank gave a status that is not a rejection that this app knows: {0}. Look at the bank what "
@@ -1047,14 +1065,13 @@ def _return_file_message(return_items, results):
         "error_before": _(
             "Stopped with an error before a payment was cancelled: {0}. If a batch is named here, mark it as "
             "processed first, when the bank has collected it. Then upload only these lines again, with the "
-            "header line. If they stop with an error again, ask a system manager."
+            "header line. If they stop with an error again, ask a system administrator."
         ),
         "error_during": _(
-            "Stopped with an error while the payment was being cancelled: {0}. Always ask a system manager to "
-            "check that the ledger entries of that payment were reversed too: a payment can be cancelled "
+            "Stopped with an error while the payment was being cancelled: {0}. Always ask a system administrator "
+            "to check that the ledger entries of that payment were reversed too: a payment can be cancelled "
             "without that. If the invoice is open, do not reverse it again, but check that the comment and the "
-            "task for the follow-up are on the member. If it is still paid, reverse the payment of that debit "
-            "by hand."
+            "task for the follow-up are on the member. If it is still paid, reverse the payment by hand."
         ),
         "error_after": _(
             "Stopped with an error after the payment was cancelled: {0}. Do not reverse them again. Only "
@@ -1068,26 +1085,6 @@ def _return_file_message(return_items, results):
             if len(places[outcome]) > shown:
                 listed += " " + _("and {0} more").format(len(places[outcome]) - shown)
             texts.append(text.format(listed))
-    not_by_hand = ("batch_open", "unknown", "error_before", "error_after")
-    by_hand = any(outcome in places for outcome in advice if outcome not in not_by_hand)
-    if by_hand:
-        texts.append(
-            _(
-                "Reverse by hand only the payment of the debit that came back. If that debit has no payment "
-                "here, there is nothing to reverse: leave the member's own payment as it is. Mark a batch as "
-                "processed before you reverse a payment of it by hand, never after it: marking books a payment "
-                "for every open invoice in the batch. If this message does not ask for it, mark a batch with a "
-                "returned debit only while the invoices of all its returned debits are paid."
-            )
-        )
-    if by_hand or any(result.get("batches_to_mark") for result in results):
-        # process_batch() only writes the status. The form calls it in a way that is refused (#1207).
-        texts.append(
-            _(
-                'If a batch has no button "Mark as Processed", ask a system manager to set the batch to '
-                'submitted. That sends nothing to the bank. The button "Submit to Bank" cannot do this now.'
-            )
-        )
     if "accepted" in places:
         texts.append(_("Accepted by the bank, nothing to do: {0}.").format(count("accepted")))
     if "pending" in places:
@@ -1095,7 +1092,7 @@ def _return_file_message(return_items, results):
     if any(outcome in places for outcome in advice) or any(
         result.get("dunning_failed") or result.get("row_update_failed") for result in results
     ):
-        texts.append(_("The Error Log has the details of every line: ask a system manager."))
+        texts.append(_("A system administrator can see the details in the Error Log."))
     return " ".join(texts)
 
 
