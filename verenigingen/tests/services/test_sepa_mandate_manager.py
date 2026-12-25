@@ -222,9 +222,8 @@ class TestSEPAMandateManager(EnhancedTestCase):
     def test_discrepancy_check_reports_a_donation_only_member_as_missing(self):
         """The scheduled discrepancy check must agree with the sweep that fixes it.
 
-        `missing_mandates` is the bucket an operator acts on by creating a
-        mandate, and both flows that create one -- `create_missing_sepa_mandates`
-        and the `members_without_payment_info` report -- are membership-scoped.
+        `missing_mandates` is the bucket an operator acts on by asking for a
+        mandate, and the `members_without_payment_info` report is membership-scoped.
         This bucket fired only when the member had NO Active mandate of any
         purpose, so a member holding a donation mandate and no membership mandate
         was reported as an IBAN mismatch instead (#605).

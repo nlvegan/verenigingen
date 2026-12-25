@@ -206,9 +206,7 @@ class SEPAMandateMemberIntegrationService:
                 # sepa_mandate is a Dynamic Link whose target doctype is read from
                 # sepa_mandate_doctype; it must be set explicitly or link validation
                 # throws "SEPA Mandate DocType must be set first" on the next
-                # Member.save() (the same note sits on the append in
-                # verenigingen_payments/api/sepa_mandate_management.py). The raw
-                # INSERT this replaces omitted the column entirely and so inherited
+                # Member.save(). The raw INSERT this replaces omitted the column entirely and so inherited
                 # the table's DB-level DEFAULT 'SEPA Mandate'; an ORM append writes
                 # NULL there instead, because init_valid_columns() fills missing
                 # columns with None rather than the DocField default.

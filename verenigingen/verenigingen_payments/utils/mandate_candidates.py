@@ -33,6 +33,7 @@ from typing import Optional
 import frappe
 
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
+from verenigingen.utils.error_handling import mask_iban
 
 MANDATE_FIELDS = ["name", "mandate_id", "iban", "bic", "sign_date", "expiry_date", "status"]
 
@@ -255,7 +256,9 @@ def log_ambiguous_mandate_refusal(member: str, rows, purpose, refusal_title: str
     # the common positional `log_error(f"...long...", "Title")` puts the message in
     # `Error Log.method` (Data, truncated at 140 chars) and no title reaches the title
     # column -- see `invoice_candidates.log_ambiguous_refusal` for the measurement.
-    listed = ", ".join(f"{getattr(r, 'mandate_id', None)} ({getattr(r, 'iban', None)})" for r in rows)
+    listed = ", ".join(
+        f"{getattr(r, 'mandate_id', None)} ({mask_iban(getattr(r, 'iban', None))})" for r in rows
+    )
     scope = PURPOSE_LABELS.get(purpose, "any purpose")
     frappe.log_error(
         title=refusal_title,

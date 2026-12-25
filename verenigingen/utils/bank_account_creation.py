@@ -16,6 +16,7 @@ from typing import Optional
 
 import frappe
 
+from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -162,7 +163,8 @@ def create_party_bank_account(
         raise
     except Exception as e:
         raise BankAccountCreationError(
-            f"Error creating party Bank Account for {party_type} {party} (IBAN {iban}): {e}", details
+            f"Error creating party Bank Account for {party_type} {party} (IBAN {mask_iban(iban)}): {e}",
+            details,
         ) from e
     return bank_account.name
 

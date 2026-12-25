@@ -27,6 +27,14 @@ function sepa_diag_by_hand(issue_type) {
 	return ['sepa_selected_no_mandate', 'mandate_member_data_mismatch'].includes(issue_type);
 }
 
+// Frappe shows what the server said, if it said anything.
+function sepa_diag_fix_stopped() {
+	frappe.show_alert({
+		message: __('The fix stopped with an error. Refresh the page to see what is left.'),
+		indicator: 'red'
+	});
+}
+
 function load_diagnostics(page) {
 	// Show loading indicator
 	$(page.body).html(
@@ -239,9 +247,10 @@ function fix_single_member(member_id) {
 	frappe.call({
 		method: 'verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics.fix_member_mandate_issues',
 		args: { member_id },
+		// Not in callback: that does not run after a server error (#4878)
+		always: () => frappe.hide_progress(),
+		error: sepa_diag_fix_stopped,
 		callback(r) {
-			frappe.hide_progress();
-
 			if (r.message && r.message.success) {
 				frappe.show_alert({
 					message: __('Successfully fixed issues for {0}', [sepa_diag_esc(r.message.member_name)]),
@@ -271,19 +280,27 @@ function fix_all_for_issue(issue_type) {
 		frappe.call({
 			method: 'verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics.bulk_fix_mandate_issues',
 			args: { issue_type },
+			always: () => frappe.hide_progress(),
+			error: sepa_diag_fix_stopped,
 			callback(r) {
-				frappe.hide_progress();
-
 				if (r.message) {
-					const msg = __('Fixed {0} of {1} members. {2} failures.', [
+					const { by_hand } = r.message;
+					let msg = __('Fixed {0} of {1} members. {2} failures.', [
 						r.message.success,
 						r.message.total,
 						r.message.failed
 					]);
+					if (by_hand.length) {
+						const names = by_hand.slice(0, 10).map((row) => sepa_diag_esc(row.member_name || row.member));
+						msg += ` ${__('{0} members have a problem that only a person can solve: {1}', [
+							by_hand.length,
+							names.join(', ') + (by_hand.length > names.length ? ', ...' : '')
+						])}`;
+					}
 
 					frappe.show_alert({
 						message: msg,
-						indicator: r.message.failed > 0 ? 'orange' : 'green'
+						indicator: r.message.failed > 0 || by_hand.length ? 'orange' : 'green'
 					});
 
 					// Reload diagnostics

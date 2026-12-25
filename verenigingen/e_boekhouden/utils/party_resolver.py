@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Tuple
 
 import frappe
 
+from verenigingen.e_boekhouden.utils.data_integrity import mask_pii_in_mutation
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.services.supplier_group_resolver import resolve_non_group_supplier_group
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -266,7 +267,7 @@ class EBoekhoudenPartyResolver:
                     debug_info.append(f"WARNING: Relation {relation_id} has no name fields!")
                     frappe.log_error(
                         title="E-Boekhouden Empty Relation",
-                        message=f"Empty relation data for {relation_id}: {json.dumps(relation_data, indent=2)}",
+                        message=f"Empty relation data for {relation_id}: {json.dumps(mask_pii_in_mutation(relation_data), indent=2)}",
                     )
 
                 return relation_data

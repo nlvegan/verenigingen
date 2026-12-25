@@ -39,6 +39,10 @@ _FIXED_BY_REFRESH = (
     "multiple_current_mandates",
 )
 
+# What only a person can solve: a mandate needs the member's consent, and somebody has to say which bank
+# account is right (#4858). The page has the same list in sepa_diag_by_hand().
+_BY_HAND = ("sepa_selected_no_mandate", "mandate_member_data_mismatch")
+
 
 def _ensure_role_access(allowed_roles):
     if not set(frappe.get_roles()) & allowed_roles:
@@ -439,32 +443,42 @@ def bulk_fix_mandate_issues(issue_type=None, member_ids: str | list | None = Non
         member_ids: List of member IDs (optional, defaults to all with issues)
 
     Returns:
-        dict: Batch operation results
+        dict: Batch operation results. ``by_hand`` lists the members with a problem that only a person can
+        solve; they count as a success only if there was also something that Fix could repair (#4878).
     """
-    results = {"total": 0, "success": 0, "failed": 0, "errors": []}
+    results = {"total": 0, "success": 0, "failed": 0, "errors": [], "by_hand": []}
 
-    # If no member IDs provided, get all members with issues
-    if not member_ids:
-        issues = get_mandate_issues()
+    if member_ids:
+        listed = ", ".join(frappe.db.escape(member_id) for member_id in member_ids)
+        issues = _collect_mandate_issues(f"AND m.name IN ({listed})")["issues"]
+    else:
+        # If no member IDs provided, get all members with issues
+        issues = get_mandate_issues()["issues"]
+        # Fix specific issue type, or all issues
+        chosen = [issues[issue_type]] if issue_type in issues else issues.values()
+        member_ids = [m["member_id"] for issue in chosen for m in issue["members"]]
 
-        if issue_type and issue_type in issues["issues"]:
-            # Fix specific issue type
-            member_ids = [m["member_id"] for m in issues["issues"][issue_type]["members"]]
-        else:
-            # Fix all issues
-            all_members = set()
-            for issue_data in issues["issues"].values():
-                all_members.update(m["member_id"] for m in issue_data["members"])
-            member_ids = list(all_members)
-
+    member_ids = list(dict.fromkeys(member_ids))  # a member can have several lines
     results["total"] = len(member_ids)
+
+    repairable = {m["member_id"] for key in _FIXED_BY_REFRESH for m in issues[key]["members"]}
+    by_hand = {}
+    for key in _BY_HAND:
+        for m in issues[key]["members"]:
+            left = by_hand.setdefault(
+                m["member_id"], {"member": m["member_id"], "member_name": m["full_name"], "issues": []}
+            )
+            if issues[key]["title"] not in left["issues"]:
+                left["issues"].append(issues[key]["title"])
+    results["by_hand"] = [by_hand[member_id] for member_id in member_ids if member_id in by_hand]
 
     # Process each member
     for member_id in member_ids:
         fix_result = fix_member_mandate_issues(member_id)
 
         if fix_result["success"]:
-            results["success"] += 1
+            if member_id in repairable or member_id not in by_hand:
+                results["success"] += 1
         else:
             results["failed"] += 1
             results["errors"].append({"member": member_id, "error": fix_result.get("error", "Unknown error")})
