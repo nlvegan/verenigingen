@@ -382,6 +382,51 @@ class TestContactListScopePersonas(EnhancedTestCase):
                 self.assertNotIn(self.foreign_contact, self._names_seen(persona.user, "get_list"))
                 self.assertEqual(frappe.db.get_value("Contact", self.foreign_contact, "user"), None)
 
+    def _contact_with_login_email(self, label, login, user=None):
+        """A Contact whose primary e-mail is `login`; `user` stays what the caller passes."""
+        doc = frappe.get_doc(
+            {
+                "doctype": "Contact",
+                "first_name": f"{self.token}{label}",
+                "user": user,
+                "email_ids": [{"email_id": login, "is_primary": 1}],
+            }
+        )
+        doc.insert()
+        self.factory.track_document("Contact", doc.name, priority=2)
+        return doc.name
+
+    def test_a_contact_sharing_only_the_login_email_is_not_the_users_own(self):
+        """Ownership is `Contact.user`, never the e-mail address. One Contact has the persona's
+        login as primary e-mail and no user; another has it and belongs to somebody else. Neither
+        is listed, counted, readable or writable. Control: the persona's own Contact (user set) is."""
+        for label in ("volunteer", "lead", "board"):
+            persona = getattr(self, label)
+            unowned = self._contact_with_login_email(f"NoUser{label}", persona.user)
+            owned_by_other = self._contact_with_login_email(f"Other{label}", persona.user, user=self.staff.user)
+            with self.subTest(persona=label):
+                for route in ("get_list", "client.get_list", "reportview", "search_link"):
+                    seen = self._names_seen(persona.user, route)
+                    self.assertIn(persona.own_contact, seen, route)
+                    self.assertNotIn(unowned, seen, route)
+                    self.assertNotIn(owned_by_other, seen, route)
+                with self.as_user(persona.user):
+                    frappe.clear_cache(user=persona.user)
+                    counted = frappe.client.get_count(
+                        "Contact", filters={"first_name": ["like", f"{self.token}%"]}
+                    )
+                    for contact in (unowned, owned_by_other):
+                        for ptype in ("read", "write"):
+                            self.assertFalse(
+                                frappe.has_permission("Contact", ptype, doc=contact, user=persona.user),
+                                (contact, ptype),
+                            )
+                self.assertEqual(
+                    counted,
+                    len(self._names_seen(persona.user, "get_list")),
+                    "the count must match the listed rows and so leave out both look-alikes",
+                )
+
     def test_linking_own_contact_to_an_unreadable_member_exposes_nothing_else(self):
         """The board persona may write its own Contact. A link row to a Member of another chapter
         does not make that member's Contact readable."""
