@@ -145,6 +145,7 @@ class TestNewMembersAndTrend4914(AnalyticsFigures4914):
         weeks = analytics.get_growth_trend(year, "quarter", {"chapter": chapter})
         self.assertEqual([w["new_members"] for w in weeks], [2, 2, *[0] * (len(weeks) - 3), 1])
         self.assertIn(len(weeks), (14, 15))
+        self.assertTrue(weeks[-1]["period"].endswith(f"{end.day} {end:%b}"), weeks[-1])
         self.assertEqual(weeks[1]["period"].split(" ")[0].split("-")[0], str(monday.day))
 
     def test_the_label_of_a_week_names_its_first_and_last_day(self):
@@ -216,6 +217,28 @@ class TestChapterGrowth4914(AnalyticsFigures4914):
                     if second:
                         self.assertEqual(str(points[1]), second)
                 self.assertEqual(str(points[-1]), end)
+
+    def test_a_young_chapter_starts_later_than_an_old_one(self):
+        old, young = self._chapter_4914("Old"), self._chapter_4914("Young")
+        self._member_4914([old], member_since=add_months(getdate(), -30))
+        joined = add_months(getdate(), -5)
+        self._member_4914([young], member_since=joined)
+        points = self._growth_4914(young)
+        self.assertGreaterEqual(points[0][0], joined)
+        self.assertEqual({count for _, count in points}, {1})
+        self.assertGreater(len(self._growth_4914(old)), len(points))
+
+    def test_a_suspended_member_with_an_end_date_counts_until_that_day(self):
+        chapter = self._chapter_4914()
+        self._member_4914([chapter], member_since=add_months(getdate(), -30))
+        self._member_4914(
+            [chapter],
+            member_since=add_months(getdate(), -30),
+            member_end_date=add_months(getdate(), -10),
+            status="Suspended",
+        )
+        points = self._growth_4914(chapter)
+        self.assertEqual((points[0][1], points[-1][1]), (2, 1))
 
     def test_a_member_counts_once_in_each_chapter(self):
         one, other = self._chapter_4914("One"), self._chapter_4914("Other")
@@ -456,6 +479,9 @@ class TestFilters4914(AnalyticsFigures4914):
     def test_growth_rate_and_retention_follow_the_filter(self):
         chapter = self._chapter_4914()
         last_year = f"{getdate().year - 1}-03-10"
+        for _ in range(3):  # outside the chapter
+            self._leave_4914(self._member_4914(member_since=last_year))
+            self._member_4914(member_since=last_year)
         for _ in range(4):
             self._member_4914([chapter], member_since=last_year)
         self._member_4914([chapter])
@@ -469,6 +495,9 @@ class TestFilters4914(AnalyticsFigures4914):
     def test_the_insight_about_retention_follows_the_filter(self):
         chapter = self._chapter_4914()
         year = getdate().year
+        for left in (f"{year - 1}-06-01", f"{year}-01-01"):  # outside the chapter
+            self._member_4914(member_since=f"{year - 3}-03-10")
+            self._leave_4914(self._member_4914(member_since=f"{year - 3}-03-10"), on=left)
         for _ in range(4):
             self._member_4914([chapter], member_since=f"{year - 3}-03-10")
         self._leave_4914(
@@ -476,6 +505,32 @@ class TestFilters4914(AnalyticsFigures4914):
         )
         insights = str(analytics.get_top_insights(year, {"chapter": chapter}))
         self.assertIn("retention improved by 25.0%", insights)
+
+    def test_one_chosen_chapter_is_not_compared_with_others(self):
+        chapter, other = self._chapter_4914(), self._chapter_4914("Other")
+        self._member_4914([chapter, other])
+        for _ in range(3):
+            self._member_4914([chapter])
+        self.assertNotIn("growing", str(analytics.get_top_insights(getdate().year, {"chapter": chapter})))
+
+    def test_who_leaves_on_the_first_day_was_there_at_the_end_of_the_period_before(self):
+        chapter = self._chapter_4914()
+        year = getdate().year
+        gone = self._member_4914([chapter], member_since=f"{year - 2}-11-05")
+        self._leave_4914(gone, on=f"{year - 1}-01-01")
+        for interval, counts in (("yearly", [1, 0]), ("quarterly", [1, 0]), ("monthly", [1, 1, 0])):
+            with self.subTest(interval=interval):
+                [cohort] = analytics.get_cohort_analysis(cohort_interval=interval, filters={"chapter": chapter})
+                self.assertEqual([r["count"] for r in cohort["retention"]][: len(counts)], counts)
+
+    def test_a_member_without_an_active_membership_has_no_type(self):
+        membership_type = self.create_test_membership_type().name
+        member = self._member_4914()
+        self.create_test_membership(member, membership_type, skip_dues_schedule_creation=True)
+        filters = {"membership_type": membership_type}
+        self.assertEqual(analytics.get_summary_metrics(getdate().year, filters=filters)["total_members"], 1)
+        frappe.db.set_value("Membership", {"member": member}, "status", "Cancelled")
+        self.assertEqual(analytics.get_summary_metrics(getdate().year, filters=filters)["total_members"], 0)
 
     def test_every_cohort_interval_follows_the_filter(self):
         chapter = self._chapter_4914()
