@@ -96,6 +96,15 @@ def execute_safe_termination(
             else:
                 results["errors"].append(f"Failed to cancel membership {membership.name}")
 
+        # 1b. Cancel the dues schedules that did not go with a membership (#4864)
+        from verenigingen.services.termination.termination_integration import (
+            cancel_member_dues_schedules_safe,
+        )
+
+        cancelled, failed = cancel_member_dues_schedules_safe(member_name)
+        results["actions_taken"].extend(f"Cancelled dues schedule {name}" for name in cancelled)
+        results["errors"].extend(f"Failed to cancel dues schedule {name}" for name in failed)
+
         # 2. Cancel SEPA mandates
         active_mandates = frappe.get_all(
             "SEPA Mandate",

@@ -187,10 +187,8 @@ class TestFormCancel4855(_FormCancelCase4855):
         frappe.db.set_value("Membership", first, "status", "Expired")  # PROBE SHORTCUT
         second = self._submitted()
         self.assertEqual(self._schedules(), ["Active"], "precondition: one schedule, taken over")
-        self.assertTrue(
-            frappe.db.exists("Membership Dues Schedule", {"membership": first, "status": "Active"}),
-            "precondition",
-        )
+        # PROBE SHORTCUT: a schedule that was taken over before #4864 still names the first one.
+        frappe.db.set_value("Membership Dues Schedule", {"member": self.member.name}, "membership", first)
 
         cancel_membership(second)
 

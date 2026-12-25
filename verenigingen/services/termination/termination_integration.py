@@ -181,6 +181,24 @@ def cancel_dues_schedule_safe(dues_schedule_name):
         return False
 
 
+def cancel_member_dues_schedules_safe(member_name):
+    """Cancel every live schedule of a member who leaves, whatever membership it names (#4864).
+
+    Returns the names that were cancelled and the names that were not.
+    """
+    from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
+
+    cancelled, failed = [], []
+    for name in frappe.get_all(
+        "Membership Dues Schedule",
+        filters={"member": member_name, "is_template": 0, "status": ["in", LIVE_SCHEDULE_STATUSES]},
+        pluck="name",
+        order_by="status asc",  # Active first: while one is Active, no other of the member can be saved
+    ):
+        (cancelled if cancel_dues_schedule_safe(name) else failed).append(name)
+    return cancelled, failed
+
+
 def cancel_sepa_mandate_safe(mandate_id, reason=None, cancellation_date=None):
     """
     Cancel SEPA mandate safely
