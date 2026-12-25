@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe.utils import now
 
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
@@ -180,7 +181,10 @@ class DuesScheduleCreationService(StatelessService):
 
         except Exception as e:
             error_str = str(e)
-            error_category = self._categorize_error(error_str)
+            # Staff must decide about the amount (#4903): trying again gives the same answer
+            error_category = (
+                "validation" if isinstance(e, AgreedDuesUnclear) else self._categorize_error(error_str)
+            )
 
             self.logger.warning(
                 f"[DUES SCHEDULE] Creation failed for {member_name} (attempt {retry_count + 1}): {error_str}"

@@ -234,8 +234,15 @@ class DuesScheduleHealthManager:
             # Create dues schedule
             from verenigingen.services.billing.dues_schedule_auto_creator import (
                 _calculate_next_invoice_date,
+                _new_schedule_terms,
             )
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
+
+            # The same rule as the daily job (#4903): the agreed amount, and never in another frequency
+            terms = _new_schedule_terms(member_name, frappe.get_doc("Membership Type", membership_type))
+            dues_data["dues_rate"] = terms.dues_rate
+            if dues_data["source"] == "membership_type_minimum":
+                dues_data["source"] = "membership_type_standard"
 
             member_doc = frappe.get_doc("Member", member_name)
             dues_schedule = frappe.new_doc("Membership Dues Schedule")
@@ -248,7 +255,7 @@ class DuesScheduleHealthManager:
             dues_schedule.status = "Active"
 
             # Set billing frequency
-            billing_frequency = dues_data.get("billing_frequency", "Monthly")
+            billing_frequency = terms.billing_frequency
             dues_schedule.billing_frequency = billing_frequency
 
             # Set dues rate

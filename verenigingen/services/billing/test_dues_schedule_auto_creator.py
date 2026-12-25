@@ -598,7 +598,11 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         mine = [s for s in result["created_schedules"] if s["member"] == member.name]
         self.assertEqual(len(mine), 1)
         self.assertEqual(mine[0]["dues_rate"], 33.0)
-        self.assertEqual(mine[0]["billing_frequency"], "Monthly")
+        # The frequency the real run uses: the amount belongs to it (#4903)
+        self.assertEqual(
+            mine[0]["billing_frequency"],
+            frappe.db.get_value("Membership Dues Schedule", mt.dues_schedule_template, "billing_frequency"),
+        )
 
     # ==================================================================
     # auto_create_missing_dues_schedules_enhanced - real creation
