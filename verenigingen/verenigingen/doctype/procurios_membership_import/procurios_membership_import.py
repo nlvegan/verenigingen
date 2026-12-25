@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 import frappe
+from frappe.utils import flt
 
 from verenigingen.services.csv_import.membership_import_service import (
     get_membership_import_service,
@@ -29,6 +30,7 @@ from verenigingen.utils.csv.base_csv_import import (
     prepare_background_import,
     run_csv_validation,
 )
+from verenigingen.utils.csv.data_transformers import map_payment_period_to_billing_frequency
 from verenigingen.utils.csv.procurios_membership_validator import (
     ProcuriosMembershipRow,
     ProcuriosMembershipValidator,
@@ -320,6 +322,8 @@ class ProcuriosMembershipImport(BaseCSVImport):
                     f"membership creation returned no result for member {member_name}"
                 )
 
+            self._refuse_billing_that_differs_from_the_row(row, member_name)
+
             # Invariant: Step 4 (already_active skip) prevents reaching this for a
             # member who already holds an active Membership, so create_membership_from_csv's
             # advisory-lock double-check should not return a *pre-existing* membership
@@ -351,6 +355,37 @@ class ProcuriosMembershipImport(BaseCSVImport):
             caches.existing_membership_ids.add(row.procurios_membership_id)
             caches.members_with_active_membership.add(member_name)
             return ("created", membership_name)
+
+    def _refuse_billing_that_differs_from_the_row(
+        self, row: ProcuriosMembershipRow, member_name: str
+    ) -> None:
+        """What the member will be billed must be the amount and period of the file (#4934).
+
+        The shared service falls back to the membership type's own template, or keeps a schedule or amount
+        that the member already had, without an error. The caller rolls the row back.
+        """
+        expected = map_payment_period_to_billing_frequency(row.payment_period, unknown=None)
+        schedule = frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            ["billing_frequency", "dues_rate"],
+            as_dict=True,
+        )
+        if not schedule:
+            raise frappe.ValidationError(
+                f"member {member_name} would have no active dues schedule, so would never be invoiced. "
+                "Make the membership and its dues schedule by hand."
+            )
+        same_amount = row.dues_rate is None or flt(schedule.dues_rate, 2) == flt(row.dues_rate, 2)
+        if schedule.billing_frequency == expected and same_amount:
+            return
+        amount = "no amount" if row.dues_rate is None else f"{row.dues_rate:.2f}"
+        raise frappe.ValidationError(
+            f"the file says {amount} ({expected}), but member {member_name} would be billed "
+            f"{flt(schedule.dues_rate):.2f} ({schedule.billing_frequency}). Set a CSV dues schedule template of "
+            "this membership type for this period in Verenigingen Settings, check the dues schedule that the "
+            "member already has, or make the membership by hand."
+        )
 
     def _create_historical_membership(
         self,

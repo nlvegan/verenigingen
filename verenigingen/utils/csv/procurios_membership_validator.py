@@ -9,11 +9,14 @@ business rules (member match, dedup, active-conflict) live in the controller.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Dict, List, Optional, Tuple
 
 from frappe.utils import getdate
+
+from verenigingen.utils.csv.data_transformers import map_payment_period_to_billing_frequency
 
 REQUIRED_COLUMNS = ["Debiteur Id", "Type", "Ingangsdatum", "Id"]
 
@@ -30,6 +33,20 @@ class ProcuriosMembershipRow:
     procurios_membership_id: str
     status: str  # Active | Cancelled | Expired
     cancellation_date: Optional[str]
+
+
+# "1 Maand", "per 3 maanden", "kwartaal". Without a number only the singular counts as one.
+_COUNTED_PERIOD = re.compile(
+    r"(?:per )?(?:(?P<count>\d+) ?(?P<unit>maand(?:en)?|kwarta(?:al|len)|ja(?:ar|ren))"
+    r"|(?P<single>maand|kwartaal|jaar))"
+)
+_MONTHS_PER_UNIT = {"maand": 1, "kwart": 3, "jaar": 12, "jaren": 12}
+# The words that get_dues_schedule_template_from_payment_period() reads.
+_PERIOD_WORD_BY_MONTHS = {1: "Maandelijks", 3: "Kwartaal", 6: "Halfjaar", 12: "Jaarlijks"}
+_PERIOD_REMEDY = (
+    "Use '1 Maand', '3 maanden', '1 Jaar' or, for a membership type that is billed per half year, '6 maanden', "
+    "with the amount for that period, and import the row again; or make this membership by hand."
+)
 
 
 class ProcuriosMembershipValidator:
@@ -74,7 +91,10 @@ class ProcuriosMembershipValidator:
             debiteur_id=row["Debiteur Id"].strip(),
             debiteur_naam=(row.get("Debiteur Naam") or "").strip(),
             procurios_type=row["Type"].strip(),
-            payment_period=self._map_payment_period(row.get("Looptijd", "")),
+            # Only an active membership is billed; history is imported whatever its period was.
+            payment_period=(
+                self._map_payment_period(row.get("Looptijd"), row_num) if status == "Active" else ""
+            ),
             start_date=start_date,
             dues_rate=self._parse_rate(row),
             procurios_membership_id=row["Id"].strip(),
@@ -94,15 +114,27 @@ class ProcuriosMembershipValidator:
                 return "Expired", end
         return "Active", None
 
-    def _map_payment_period(self, looptijd: str) -> str:
-        t = (looptijd or "").strip().lower()
-        if "maand" in t:
-            return "Maandelijks"
-        if "kwartaal" in t:
-            return "Kwartaal"
-        if "jaar" in t:
-            return "Jaarlijks"
-        return ""
+    def _map_payment_period(self, looptijd: Optional[str], row_num: int) -> str:
+        """The payment period as a word that the shared import code knows; an unsure one is a row error (#4934)."""
+        shown = (looptijd or "").strip()
+        if not shown:
+            raise ValueError(
+                f"Row {row_num}: column 'Looptijd' (payment period) is empty, so it is not known how often "
+                f"the amount is due. {_PERIOD_REMEDY}"
+            )
+        text = " ".join(shown.lower().split())
+        counted = _COUNTED_PERIOD.fullmatch(text)
+        if counted:
+            unit = counted["unit"] or counted["single"]
+            word = _PERIOD_WORD_BY_MONTHS.get(int(counted["count"] or 1) * _MONTHS_PER_UNIT[unit[:5]])
+        else:
+            word = text.replace("half jaar", "halfjaar")
+        if not word or not map_payment_period_to_billing_frequency(word, unknown=None):
+            raise ValueError(
+                f"Row {row_num}: payment period '{shown[:50]}' in column 'Looptijd' cannot be imported. "
+                f"{_PERIOD_REMEDY}"
+            )
+        return word
 
     def _parse_rate(self, row: Dict) -> Optional[float]:
         for col in ("Normale prijs (type)", "Normale prijs (abonnement)"):
