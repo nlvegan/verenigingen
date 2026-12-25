@@ -564,4 +564,112 @@ describe('OperationResult helpers', () => {
 			expect(utils.csvCell(0)).toBe('"0"');
 		});
 	});
+
+	// frappe.utils.escape_html / html2text, copied from frappe/public/js/frappe/utils/utils.js: the
+	// helpers under test delegate the final escape to them, so the stubs must behave like the real ones.
+	describe('frappe-backed text helpers', () => {
+		let saved;
+		beforeAll(() => {
+			saved = global.frappe.utils;
+			const mapping = {
+				'&': '&amp;',
+				'<': '&lt;',
+				'>': '&gt;',
+				'"': '&quot;',
+				"'": '&#39;',
+				'`': '&#x60;',
+				'=': '&#x3D;'
+			};
+			global.frappe.utils = {
+				escape_html: (txt) => (txt == null ? '' : String(txt).replace(/[&<>"'`=]/g, (c) => mapping[c] || c)),
+				html2text: (html) => new DOMParser().parseFromString(html, 'text/html').body.textContent
+			};
+		});
+		afterAll(() => {
+			global.frappe.utils = saved;
+		});
+
+		describe('escapeTextOnce', () => {
+			test('raw markup is escaped', () => {
+				expect(utils.escapeTextOnce('<b>x</b> & "y"')).toBe('&lt;b&gt;x&lt;/b&gt; &amp; &quot;y&quot;');
+			});
+
+			test('already-encoded text is decoded once, then escaped once (not double-encoded, not double-decoded)', () => {
+				expect(utils.escapeTextOnce('&lt;b&gt; &amp; co')).toBe('&lt;b&gt; &amp; co');
+				// &amp;lt; is the literal text "&lt;": one decode gives "&lt;", which escapes to "&amp;lt;".
+				expect(utils.escapeTextOnce('&amp;lt;')).toBe('&amp;lt;');
+			});
+
+			test.each([
+				['&amp;', '&amp;'],
+				['&lt;', '&lt;'],
+				['&gt;', '&gt;'],
+				['&quot;', '&quot;'],
+				['&apos;', '&#39;'],
+				['&#39;', '&#39;'],
+				['&#x27;', '&#39;'],
+				['&#x60;', '&#x60;'],
+				['&#x3d;', '&#x3D;'],
+				['&AMP;', '&amp;']
+			])('decodes the known entity %p once and re-escapes it to %p', (entity, expected) => {
+				expect(utils.escapeTextOnce(entity)).toBe(expected);
+			});
+
+			test('a decoded entity cannot become live markup', () => {
+				expect(utils.escapeTextOnce('&lt;script&gt;alert(1)&lt;/script&gt;')).not.toContain('<');
+			});
+
+			test.each(['&copy;', '&nbsp;', '&lt', '&#169;', '&unknown;'])(
+				'text that only looks like an entity (%p) is kept as typed, with its ampersand escaped',
+				(text) => {
+					expect(utils.escapeTextOnce(text)).toBe(text.replace('&', '&amp;'));
+				}
+			);
+
+			test('null, undefined and the empty string give the empty string', () => {
+				expect(utils.escapeTextOnce(null)).toBe('');
+				expect(utils.escapeTextOnce(undefined)).toBe('');
+				expect(utils.escapeTextOnce('')).toBe('');
+			});
+
+			test('numbers (including 0) are stringified', () => {
+				expect(utils.escapeTextOnce(42)).toBe('42');
+				expect(utils.escapeTextOnce(0)).toBe('0');
+			});
+		});
+
+		describe('editorTextAsEscapedText', () => {
+			test('block ends and <br> become line breaks and the tags are dropped', () => {
+				expect(utils.editorTextAsEscapedText('<p>one</p><div>two</div>three<br>four<br/>five')).toBe(
+					'one\ntwo\nthree\nfour\nfive'
+				);
+			});
+
+			test('markup is kept as inert text only: scripts and handlers do not survive as tags', () => {
+				const out = utils.editorTextAsEscapedText(
+					'<p>hi</p><img src=x onerror=alert(1)><script>alert(2)</script>'
+				);
+				expect(out).not.toContain('<');
+				expect(out).toContain('hi');
+			});
+
+			test('encoded markup in the editor value is shown as text, escaped', () => {
+				expect(utils.editorTextAsEscapedText('<p>a &lt;b&gt; c</p>')).toBe('a &lt;b&gt; c');
+			});
+
+			test('null, undefined and the empty string give the empty string; numbers are text', () => {
+				expect(utils.editorTextAsEscapedText(null)).toBe('');
+				expect(utils.editorTextAsEscapedText(undefined)).toBe('');
+				expect(utils.editorTextAsEscapedText('')).toBe('');
+				expect(utils.editorTextAsEscapedText(7)).toBe('7');
+			});
+		});
+	});
+
+	describe('getHttpErrorMessage: a _server_messages entry that is not JSON', () => {
+		test('is used as the message text', () => {
+			const body = { _server_messages: JSON.stringify(['Plain refusal text']) };
+			expect(utils.getHttpErrorMessage(body, 'Failed')).toBe('Plain refusal text');
+		});
+	});
 });
