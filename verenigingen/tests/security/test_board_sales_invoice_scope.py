@@ -237,7 +237,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
             row(role="Employee", read=1, permlevel=0, if_owner=0),  # every seat holds it
             row(role="Verenigingen Auditor", read=1, permlevel=0, if_owner=1),  # owner only
             row(role="Projects Manager", read=1, permlevel=1, if_owner=0),  # another permlevel
-            row(role="Sales User", read=0, permlevel=0, if_owner=0),  # select only
+            row(role="Sales User", read=0, permlevel=0, if_owner=0),  # no read
         ]
         self.assertEqual(_unrestricted_reader_roles(rows, {"All", "Employee"}), {"Accounts User"})
 
@@ -345,6 +345,10 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
             "setup: the lookup still returns roles",
         )
         self._assert_the_seat_reads_its_own_invoice_only(self.seats["Admin"])
+
+    def test_administrator_is_never_limited_even_when_the_profile_lookup_returns_nothing(self):
+        frappe.db.delete("Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE})
+        self.assertLessEqual({self.inv_a, self.inv_b, self.inv_unlinked}, self._listed("Administrator"))
 
     def test_the_limit_holds_when_the_profile_lookup_raises(self):
         self._make_row_for_a_role_every_seat_holds()
