@@ -680,6 +680,78 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
         self.assertIn("Created new Customer", text)
         self._assert_no_bank_text(text)
 
+    def test_a_party_with_a_former_name_and_a_number_as_id(self):
+        party = self._party("Customer", self.NAME, f"{self.NAME} - 1")
+        frappe.db.set_value("Customer", party, "customer_name", "Other")
+        self._existing(48780048, party_type="Customer", party=party)
+        text = self._steps(48780048)
+        self.assertIn("Party: Customer whose ID can be a name (mutation 48780048)", text)
+        self._assert_no_bank_text(text, 48780048)
+
+    def test_a_bank_transaction_that_cannot_be_linked_to_the_entry(self):
+        error = ValueError(f"refused: {self.TEXT}")
+        for number, there_already in ((48780049, True), (48780050, False)):
+            with self.subTest(there_already=there_already):
+                if there_already:
+                    self._existing(number)
+                steps = []
+                self.expectErrorLog("E-Boekhouden Journal Entry Bank Transaction Creation")
+                with patch(f"{self.PROCESSOR}.record_pool_outcome", side_effect=error):
+                    row = self._logged(
+                        "E-Boekhouden Bank Transaction JE Linking", lambda n=number: steps.append(self._steps(n))
+                    )
+                for text in (row, steps[0]):
+                    self.assertIn("refused:", text)
+                    self._assert_no_bank_text(text, number)
+
+    def test_a_bank_transaction_that_cannot_be_linked_to_a_payment(self):
+        processor = self._processor()
+        mutation = self._mutation(48780051)
+
+        def call():
+            with self.assertRaises(ValueError):
+                processor._link_bank_transaction_to_payment("BT", "PE", mutation)
+
+        get_doc = frappe.get_doc
+
+        def refuse(*args, **kwargs):
+            if args[:1] == ("Bank Transaction",):
+                raise ValueError(f"refused: {self.TEXT}")
+            return get_doc(*args, **kwargs)
+
+        with patch(f"{self.PROCESSOR}.frappe.get_doc", refuse):
+            row = self._logged("E-Boekhouden Bank Transaction Linking", call)
+        for text in (row, "".join(processor.debug_info)):
+            self.assertIn("refused:", text)
+            self._assert_no_bank_text(text, 48780051)
+
+    def test_a_bank_transaction_that_cannot_be_replaced(self):
+        self._existing(48780052)
+        processor = self._processor()
+        processor.overwrite_existing = True
+        with (
+            patch.object(self, "_processor", return_value=processor),
+            patch(f"{self.PROCESSOR}.frappe.delete_doc", side_effect=ValueError(f"refused: {self.TEXT}")),
+        ):
+            text = self._steps(48780052)
+        self.assertIn("Error deleting Bank Transaction", text)
+        self.assertIn("refused:", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_gateway_amount_that_cannot_be_adjusted(self):
+        processor = self._processor()
+        mutation = {**self._mutation(48780053, 4), "ledgerId": "4878", "invoiceNumber": "4878-1"}
+        with (
+            patch(f"{self.PROCESSOR}.frappe.get_single") as settings,
+            patch(f"{self.PROCESSOR}.frappe.db.get_value", return_value="4878"),
+            patch(f"{self.PROCESSOR}.frappe.get_all", side_effect=ValueError(f"refused: {self.TEXT}")),
+        ):
+            settings.return_value.get.return_value = "4878"
+            self.assertEqual(processor._adjust_payment_gateway_amount(mutation), mutation)
+        text = "\n".join(processor.debug_info)
+        self.assertIn("Error adjusting amount: refused:", text)
+        self._assert_no_bank_text(text, 48780053)
+
     def test_a_bank_transaction_that_has_a_party(self):
         party = self._party("Customer", self.NAME)
         self._existing(48780045, party_type="Customer", party=party)

@@ -55,8 +55,8 @@ def _party_label(party_type: Optional[str], party: Optional[str], mutation_id: A
     title = frappe.get_meta(party_type).get_title_field() if party_type else None
     name = title and frappe.db.get_value(party_type, party, title)
     words = re.findall(r"\w{2,}", str(name or party).casefold())
-    # A former name can still be the ID, so an ID without a digit is never shown
-    if re.search(r"\d", party) and not any(word in party.casefold() for word in words):
+    # A former name can still be the ID, so only an ID in the form of a naming series is shown
+    if re.fullmatch(r"([A-Z]+-)+[\d-]*\d", party) and not any(word in party.casefold() for word in words):
         return f"{party_type} {party}"
     return f"{party_type} whose ID can be a name (mutation {mutation_id})"
 
@@ -788,13 +788,15 @@ class PaymentProcessor(BaseTransactionProcessor):
 
         except Exception as e:
             # Gateway amount adjustment errors are not critical - log and continue with original
-            self.debug_info.append(f"⚠️ Gateway payment {mutation_id}: Error adjusting amount: {str(e)}")
+            self.debug_info.append(f"⚠️ Gateway payment {mutation_id}: Error adjusting amount: {redact_error_text(e, mutation)}")
             self.debug_info.append("⚠️ Continuing with original mutation amount")
 
         # If adjustment failed or not applicable, return original
         return mutation
 
-    def _link_bank_transaction_to_payment(self, bank_transaction_name: str, payment_entry_name: str):
+    def _link_bank_transaction_to_payment(
+        self, bank_transaction_name: str, payment_entry_name: str, mutation: Optional[Dict[str, Any]] = None
+    ):
         """
         Link Bank Transaction to Payment Entry for proper reconciliation.
 
@@ -840,7 +842,10 @@ class PaymentProcessor(BaseTransactionProcessor):
             )
 
         except Exception as e:
-            error_msg = f"Failed to link Bank Transaction to Payment Entry: {str(e)}"
+            error_msg = (
+                f"Failed to link Bank Transaction to Payment Entry (mutation {(mutation or {}).get('id')}): "
+                f"{redact_error_text(e, mutation)}"
+            )
             self.debug_info.append(f"ERROR: {error_msg}")
             frappe.log_error(
                 title="E-Boekhouden Bank Transaction Linking",
@@ -935,7 +940,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                         except NON_RESUMABLE_DB_ERRORS:
                             raise  # #3061: a lock error is not a "could not delete" to carry on past
                         except Exception as e:
-                            self.debug_info.append(f"Error deleting Bank Transaction {bt_name}: {str(e)}")
+                            self.debug_info.append(f"Error deleting Bank Transaction {bt_name}: {redact_error_text(e, mutation)}")
                 else:
                     # Update mode: Only update party if BT has no party or has generic party
                     existing_party = existing_bt.get("party")
@@ -947,7 +952,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                 # Link to Journal Entry if BT still exists and not already reconciled
                 if existing_bt:  # Check if BT wasn't deleted above
                     if not self._bank_transaction_is_reconciled(existing_bt):
-                        self._link_bank_transaction_to_journal_entry(bt_name, journal_entry.name, abs(amount))
+                        self._link_bank_transaction_to_journal_entry(
+                            bt_name, journal_entry.name, abs(amount), mutation
+                        )
                     else:
                         self.debug_info.append(f"Bank Transaction {bt_name} already reconciled")
 
@@ -1126,7 +1133,7 @@ class PaymentProcessor(BaseTransactionProcessor):
 
                 # Link Bank Transaction to Journal Entry
                 self._link_bank_transaction_to_journal_entry(
-                    bank_transaction_name, journal_entry.name, abs(amount)
+                    bank_transaction_name, journal_entry.name, abs(amount), mutation
                 )
 
             return bank_transaction_name
@@ -1184,7 +1191,11 @@ class PaymentProcessor(BaseTransactionProcessor):
         return None
 
     def _link_bank_transaction_to_journal_entry(
-        self, bank_transaction_name: str, journal_entry_name: str, allocated_amount: float
+        self,
+        bank_transaction_name: str,
+        journal_entry_name: str,
+        allocated_amount: float,
+        mutation: Optional[Dict[str, Any]] = None,
     ):
         """
         Link Bank Transaction to Journal Entry for proper reconciliation.
@@ -1232,7 +1243,10 @@ class PaymentProcessor(BaseTransactionProcessor):
             )
 
         except Exception as e:
-            error_msg = f"Failed to link Bank Transaction to Journal Entry: {str(e)}"
+            error_msg = (
+                f"Failed to link Bank Transaction to Journal Entry (mutation {(mutation or {}).get('id')}): "
+                f"{redact_error_text(e, mutation)}"
+            )
             self.debug_info.append(f"ERROR: {error_msg}")
             frappe.log_error(
                 title="E-Boekhouden Bank Transaction JE Linking",
