@@ -881,6 +881,7 @@ class PaymentProcessor(BaseTransactionProcessor):
 
         party_type = None
         party_name = None
+        existing_party = None
         try:
             mutation_id = mutation.get("id")
             mutation_type = mutation.get("type", 0)
@@ -910,6 +911,7 @@ class PaymentProcessor(BaseTransactionProcessor):
 
             if existing_bt:
                 bt_name = existing_bt.get("name")
+                existing_party = existing_bt.party
                 self.debug_info.append(
                     f"Bank Transaction {bt_name} already exists "
                     f"(Status: {existing_bt.get('status')}, "
@@ -934,12 +936,11 @@ class PaymentProcessor(BaseTransactionProcessor):
                             raise  # #3061: a lock error is not a "could not delete" to carry on past
                         except Exception as e:
                             error_text = redact_error_text(
-                                e, mutation, party_info.get("party_name"), existing_bt.party
+                                e, mutation, party_info.get("party_name"), existing_party
                             )
                             self.debug_info.append(f"Error deleting Bank Transaction {bt_name}: {error_text}")
                 else:
                     # Update mode: Only update party if BT has no party or has generic party
-                    existing_party = existing_bt.get("party")
                     is_generic_party = existing_party and "Bank Transfer" in existing_party
 
                     if party_info and (not existing_party or is_generic_party):
@@ -1138,7 +1139,9 @@ class PaymentProcessor(BaseTransactionProcessor):
             # #3061: returning None here let the caller submit the Journal Entry anyway
             raise
         except Exception as e:
-            error_text = redact_error_text(e, mutation, (party_info or {}).get("party_name"), party_name)
+            error_text = redact_error_text(
+                e, mutation, (party_info or {}).get("party_name"), party_name, existing_party
+            )
             self.debug_info.append(f"ERROR creating Bank Transaction: {error_text}")
             frappe.log_error(
                 title="E-Boekhouden Journal Entry Bank Transaction Creation",
