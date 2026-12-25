@@ -112,7 +112,7 @@ class TestOnTeamLeadChange(EnhancedTestCase):
         doc = self._make_doc(old_lead="old@example.com", new_lead="new@example.com")
         on_team_lead_change(doc, "on_update")
 
-        mock_withdraw.assert_called_once_with("old@example.com")
+        mock_withdraw.assert_called_once_with("old@example.com", team=doc.name)
         mock_auto_sync.assert_called_once_with("new@example.com")
         mock_role_sync.assert_any_call("old@example.com")
         mock_role_sync.assert_any_call("new@example.com")
@@ -198,7 +198,7 @@ class TestOnTeamMembersChange(EnhancedTestCase):
         )
         on_team_members_change(doc, "on_update")
 
-        mock_withdraw.assert_called_once_with("user@example.com")
+        mock_withdraw.assert_called_once_with("user@example.com", team=doc.name)
         mock_sync.assert_not_called()
 
     @patch("verenigingen.utils.team_role_profile_hooks.frappe")

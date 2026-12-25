@@ -10,6 +10,10 @@ Last Updated: 2025-10-09
 
 import frappe
 
+from verenigingen.services.member.account.user_role_profile_calculator import (
+    RoleProfileWithdrawalError,
+    refuse_withdrawal,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -53,7 +57,7 @@ def on_team_lead_change(doc, method):
 
     # Recalculate for old team lead (may lose Team Leader profile and role)
     if old_lead:
-        withdraw_access_sync(old_lead)
+        withdraw_access_sync(old_lead, team=doc.name)
         _sync_team_lead_role(old_lead)
 
     # Recalculate for new team lead (may gain Team Leader profile and role)
@@ -86,15 +90,25 @@ def _sync_team_lead_role(user):
             ensure_role_survives_profile_resync(user, "Team Lead")
             frappe.logger().info(f"Assigned Team Lead role to {user}")
         elif not is_still_leading and has_role:
-            frappe.delete_doc("Has Role", has_role, ignore_permissions=True)
-            frappe.logger().info(f"Removed Team Lead role from {user}")
-    except NON_RESUMABLE_DB_ERRORS:
+            _remove_team_lead_role(user, has_role)
+    except (*NON_RESUMABLE_DB_ERRORS, RoleProfileWithdrawalError):
         raise  # #2669: a 1213/1205 here leaves the Team save on a dead/half-applied transaction
     except Exception as e:
         frappe.log_error(
             f"Failed to sync Team Lead role for {user}: {e}",
             "Team Lead Role Sync",
         )
+
+
+def _remove_team_lead_role(user, has_role):
+    """Take the "Team Lead" role away; if that fails the save is refused, as for the profile."""
+    try:
+        frappe.delete_doc("Has Role", has_role, ignore_permissions=True)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        refuse_withdrawal(user, e)
+    frappe.logger().info(f"Removed Team Lead role from {user}")
 
 
 def on_team_members_change(doc, method):
@@ -112,10 +126,7 @@ def on_team_members_change(doc, method):
     if not doc.has_value_changed("team_members"):
         return
 
-    from verenigingen.utils.user_role_profile_calculator import (
-        auto_sync_on_role_change,
-        withdraw_access_sync,
-    )
+    from verenigingen.utils.user_role_profile_calculator import auto_sync_on_role_change
 
     # Get old active team member identifiers
     old_active_members = set()
@@ -136,16 +147,9 @@ def on_team_members_change(doc, method):
     # Detect members who GAINED active status (added OR status changed to Active)
     members_gained_active = current_active_members - old_active_members
 
-    # Recalculate for members who lost active status. A failure refuses the save: the user
+    # Recalculate for members who lost active status. A failure refuses the whole save: the user
     # would otherwise keep the roles of the seat (withdraw_access_sync).
-    for volunteer_name in members_lost_active:
-        member = frappe.db.get_value("Volunteer", volunteer_name, "member")
-        user = frappe.db.get_value("Member", member, "user") if member else None
-        if user:
-            frappe.logger().info(
-                f"Recalculating role profile for inactive/removed team member: {volunteer_name} (user: {user})"
-            )
-            withdraw_access_sync(user)
+    _withdraw_lost_seats(doc, sorted(members_lost_active))
 
     # Recalculate for members who gained active status
     if members_gained_active:
@@ -176,3 +180,15 @@ def on_team_members_change(doc, method):
                 )
                 # Continue processing other members
                 continue
+
+
+def _withdraw_lost_seats(doc, volunteer_names):
+    """Withdraw each volunteer's seat. One that cannot be withdrawn refuses the whole save, which
+    rolls the others back; the cached roles of those already done stay right (measured)."""
+    from verenigingen.utils.user_role_profile_calculator import withdraw_access_sync
+
+    for volunteer_name in volunteer_names:
+        member = frappe.db.get_value("Volunteer", volunteer_name, "member")
+        user = frappe.db.get_value("Member", member, "user") if member else None
+        if user:
+            withdraw_access_sync(user, team=doc.name)

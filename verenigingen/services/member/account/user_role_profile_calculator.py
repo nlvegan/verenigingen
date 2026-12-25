@@ -1059,6 +1059,8 @@ def sync_user_role_profile(
                 "success": False,
                 "error": "User is not a member",
                 "user": user,
+                # nothing can be derived, so a withdrawal cannot be confirmed (withdraw_access_sync)
+                "failed": True,
                 "old_profile": old_profile,
             }
 
@@ -1449,48 +1451,70 @@ class RoleProfileWithdrawalError(frappe.ValidationError):
     """A user's roles could not be recalculated after they lost a seat."""
 
 
-def withdraw_access_sync(user: str) -> dict:
+def withdraw_access_sync(user: str, team: str = None) -> dict:
     """Recalculate a user's profiles after they LOST a seat (team, lead, active volunteer).
 
     Unlike ``auto_sync_on_role_change`` this does not log and carry on: if the recalculation
     fails the user would keep the roles of the seat, so the caller's save is refused (it rolls
-    back, and the same save can be repeated) and staff get a System Alert. A 1213/1205 still
-    propagates untouched (#1888).
+    back, and the same save can be repeated). A disabled user is recalculated too, so that
+    re-enabling the account does not bring the old rights back. A 1213/1205 still propagates
+    untouched (#1888). The refusal is built in ``refuse_withdrawal``.
     """
     try:
-        result = sync_user_role_profile(user, dry_run=False)
+        result = sync_user_role_profile(user, dry_run=False, allow_disabled=True)
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
         result = _sync_failed(user, e)
     if result.get("failed"):
-        _alert_staff_after_rollback(user, result.get("error"))
-        frappe.throw(
-            _(
-                "The access of {0} could not be withdrawn, so nothing was saved. Staff have been alerted."
-            ).format(user),
-            RoleProfileWithdrawalError,
-        )
+        refuse_withdrawal(user, result.get("error"), team)
     return result
 
 
-def _alert_staff_after_rollback(user: str, error) -> None:
-    """One System Alert per user, written after the refused save's rollback (a write made before it
-    would be rolled back too). SystemAlert.create_alert re-fires the unresolved alert of the same type
-    instead of adding a row, so repeated attempts do not repeat the alert."""
+def refuse_withdrawal(user: str, error, team: str = None) -> None:
+    """The ONE place that refuses a save because a seat could not be taken away: alert staff, then throw."""
+    _alert_staff_of_failed_withdrawal(user, error)
+    person = frappe.db.get_value("User", user, "full_name") or user
+    if team:
+        message = _("{0} could not be taken off {1}. Nothing was changed.").format(person, team)
+    else:
+        message = _("The access of {0} could not be taken away. Nothing was changed.").format(person)
+    message += " " + _("An administrator must repair the account of {0} first.").format(person)
+    frappe.throw(message, RoleProfileWithdrawalError)
 
-    def send():
-        from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
 
-        SystemAlert.create_alert(
-            f"role_profile_withdrawal_failed:{user}",
-            "HIGH",
-            _("The roles of {0} could not be recalculated after a seat was removed.").format(user),
-            {"user": user, "error": str(error)[:500]},
+def _alert_staff_of_failed_withdrawal(user: str, error) -> None:
+    """Queue the staff alert on a worker, which has its own transaction.
+
+    Written in the caller's transaction it would be lost whenever the caller rolls back, and a
+    savepoint rollback never runs ``after_rollback``; committing here would commit the caller's work.
+    The queue entry is not tied to the caller's transaction, so it survives every way the caller ends.
+    """
+    try:
+        frappe.enqueue(
+            "verenigingen.services.member.account.user_role_profile_calculator.record_withdrawal_failure_alert",
+            queue="short",
+            enqueue_after_commit=False,
+            job_id=f"role_profile_withdrawal_failed:{user}",
+            deduplicate=True,
+            user=user,
+            error=str(error)[:500],
         )
-        frappe.db.commit()  # the re-raise that follows ends in a rollback that would take the alert back
+    except Exception:
+        frappe.log_error(title="Role profile withdrawal alert not queued", message=frappe.get_traceback())
 
-    frappe.db.after_rollback.add(send)
+
+def record_withdrawal_failure_alert(user: str, error: str = "") -> None:
+    """Worker side: one System Alert per user. create_alert re-fires the unresolved alert of the same
+    type instead of adding a row, so repeated failures do not repeat the alert."""
+    from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
+
+    SystemAlert.create_alert(
+        f"role_profile_withdrawal_failed:{user}",
+        "HIGH",
+        _("The roles of {0} could not be recalculated after a seat was removed.").format(user),
+        {"user": user, "error": error},
+    )
 
 
 @frappe.whitelist()

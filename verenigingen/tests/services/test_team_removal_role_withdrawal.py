@@ -1,29 +1,41 @@
-"""Taking a seat away (leaving a Team, losing the Team lead seat) must not
-succeed silently when the user's roles could not be recalculated.
+"""Taking a seat away (leaving a Team, losing the Team lead seat) must not succeed silently when the
+user's roles could not be recalculated.
 
 Before: the hooks and ``auto_sync_on_role_change`` swallowed an ordinary failure, so the save completed
-and the user kept the roles of the seat. Now such a failure refuses the save (it rolls back, so the same
-save can be repeated) and staff get one System Alert per user that survives the rollback.
+and the user kept the roles of the seat. Now such a failure refuses the whole save (it rolls back, so the
+same save can be repeated) and queues one staff alert on a worker, which does not depend on how the
+caller's transaction ends.
 
 The failure is injected at the MySQLdb driver (``driver_fault``), below every layer that could swallow it;
 no business method is mocked. Granting a seat keeps the older log-and-continue behaviour.
 """
 
-import frappe
+from unittest.mock import patch
 
+import frappe
+import MySQLdb
+
+from verenigingen.services.member.account.user_role_profile_calculator import (
+    get_user_role_profiles,
+    record_withdrawal_failure_alert,
+)
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
-from verenigingen.services.member.account.user_role_profile_calculator import _alert_staff_after_rollback
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 SYNC_FRAME = {"sync_user_role_profile"}
 ORDINARY_DRIVER_ERROR = 1064  # not a 1205/1213: those already propagate (#1888)
+ALERT_JOB = "verenigingen.services.member.account.user_role_profile_calculator.record_withdrawal_failure_alert"
 
 
-def _ordinary_fault():
-    """First statement the user-role-profile recalculation issues fails with an ordinary driver error."""
-    import MySQLdb
-
-    return driver_fault(ORDINARY_DRIVER_ERROR, frames=SYNC_FRAME, error_class=MySQLdb.ProgrammingError)
+def _fault_in_recalculation(of_user=None):
+    """The first statement the recalculation issues (for ``of_user``, if given) fails with an ordinary error."""
+    predicate = (lambda text, args: of_user in str(args)) if of_user else None
+    return driver_fault(
+        ORDINARY_DRIVER_ERROR,
+        frames=SYNC_FRAME,
+        predicate=predicate,
+        error_class=MySQLdb.ProgrammingError,
+    )
 
 
 class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
@@ -37,35 +49,21 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
             fields=["name", "status", "occurrence_count"],
         )
 
-    def _cleanup_withdrawal_alerts_of(self, user):
-        # The alert is committed after the rollback, so no rollback cleans it up.
-        alert_type = self._withdrawal_alert_type(user)
-        self.addCleanup(lambda: frappe.db.delete("System Alert", {"alert_type": alert_type}))
-
-    def _team_with_one_seat(self, lead=False):
-        """A saved Team holding one active seat for a user-bearing volunteer: (team, user, volunteer)."""
-        member = self.create_test_member(
-            first_name="Seat",
-            last_name="Holder",
-            email=f"seat.{frappe.generate_hash(length=6)}@test.invalid",
-            status="Active",
-        )
-        user = self.create_test_user(member.email)
-        self.track_doc("User", user.name)
-        member.db_set("user", user.name, update_modified=False)
-        volunteer = self.create_test_volunteer(member=member.name)
+    def _seat_profile(self):
+        """A Role Profile that only a seat on the Team below grants."""
         suffix = frappe.generate_hash(length=6)
-        role = frappe.get_doc(
-            {
-                "doctype": "Team Role",
-                "role_name": f"Seat Role {suffix}",
-                "permissions_level": "Basic",
-                "is_team_leader": 1 if lead else 0,
-                "is_unique": 0,
-                "is_active": 1,
-            }
+        name = f"Seat Profile {suffix}"
+        self.seat_role = f"Seat Access {suffix}"
+        frappe.get_doc({"doctype": "Role", "role_name": self.seat_role, "desk_access": 1}).insert()
+        self.track_doc("Role", self.seat_role)
+        frappe.get_doc(
+            {"doctype": "Role Profile", "role_profile": name, "roles": [{"role": self.seat_role}]}
         ).insert()
-        self.track_doc("Team Role", role.name)
+        self.track_doc("Role Profile", name)
+        return name
+
+    def _new_team(self, profile=None):
+        suffix = frappe.generate_hash(length=6)
         team = frappe.get_doc(
             {
                 "doctype": "Team",
@@ -74,115 +72,198 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
                 "team_type": "Project Team",
                 "start_date": frappe.utils.today(),
                 "description": "seat withdrawal",
+                "default_role_profile": profile,
             }
         ).insert()
         self.track_doc("Team", team.name)
-        team.append(
-            "team_members",
+        return team
+
+    def _team_role(self, lead=False):
+        role = frappe.get_doc(
             {
-                "volunteer": volunteer.name,
-                "team_role": role.name,
-                "from_date": frappe.utils.today(),
+                "doctype": "Team Role",
+                "role_name": f"Seat Role {frappe.generate_hash(length=6)}",
+                "permissions_level": "Basic",
+                "is_team_leader": 1 if lead else 0,
+                "is_unique": 0,
                 "is_active": 1,
-                "status": "Active",
-            },
+            }
+        ).insert()
+        self.track_doc("Team Role", role.name)
+        return role.name
+
+    def _person(self, label):
+        """A user-bearing volunteer: (user, volunteer)."""
+        member = self.create_test_member(
+            first_name=label,
+            last_name="Holder",
+            email=f"{label.lower()}.{frappe.generate_hash(length=6)}@test.invalid",
+            status="Active",
         )
+        user = self.create_test_user(member.email)
+        self.track_doc("User", user.name)
+        member.db_set("user", user.name, update_modified=False)
+        return user.name, self.create_test_volunteer(member=member.name).name
+
+    def _seat_row(self, volunteer, role):
+        return {
+            "volunteer": volunteer,
+            "team_role": role,
+            "from_date": frappe.utils.today(),
+            "is_active": 1,
+            "status": "Active",
+        }
+
+    def _team_with_seats(self, count=1, lead=False, profile=None):
+        """A saved Team holding ``count`` active seats: (team, [(user, volunteer), ...])."""
+        team = self._new_team(profile)
+        role = self._team_role(lead=lead)
+        people = [self._person(f"Seat{i}") for i in range(count)]
+        for _user, volunteer in people:
+            team.append("team_members", self._seat_row(volunteer, role))
         team.save()
-        self._cleanup_withdrawal_alerts_of(user.name)
-        return frappe.get_doc("Team", team.name), user.name, volunteer.name
+        return frappe.get_doc("Team", team.name), people
 
     def _empty_the_team(self, team):
         team.set("team_members", [])
         team.save()
 
+    def _alert_jobs(self, queued):
+        """The staff-alert jobs among everything the save enqueued (a Team save enqueues other jobs too)."""
+        return [call for call in queued.call_args_list if call.args and call.args[0] == ALERT_JOB]
+
+    def _refused_removal(self, team, of_user=None):
+        """Empty ``team`` under the fault; return the raised error, asserting the fault fired."""
+        with _fault_in_recalculation(of_user) as fired:
+            with self.assertRaises(frappe.ValidationError) as caught:
+                self._empty_the_team(team)
+        self.assertTrue(fired, "the driver fault never fired inside the recalculation")
+        return caught.exception
+
     # ------------------------------------------------------------ leaving a team
 
     def test_removal_is_refused_when_the_recalculation_fails(self):
-        team, _user, _volunteer = self._team_with_one_seat()
-        with _ordinary_fault() as fired:
-            with self.assertRaises(frappe.ValidationError):
-                self._empty_the_team(team)
-        self.assertTrue(fired, "the driver fault never fired inside the recalculation")
+        team, _people = self._team_with_seats()
+        self._refused_removal(team)
 
     def test_an_inactive_seat_is_refused_the_same_way(self):
-        team, _user, _volunteer = self._team_with_one_seat()
+        team, _people = self._team_with_seats()
         team.team_members[0].is_active = 0
         team.team_members[0].status = "Inactive"
-        with _ordinary_fault() as fired:
+        with _fault_in_recalculation() as fired:
             with self.assertRaises(frappe.ValidationError):
                 team.save()
         self.assertTrue(fired)
 
-    def test_a_refused_removal_alerts_staff_after_the_rollback(self):
-        team, user, _volunteer = self._team_with_one_seat()
-        with _ordinary_fault() as fired:
-            with self.assertRaises(frappe.ValidationError):
-                self._empty_the_team(team)
-        self.assertTrue(fired)
-        self.assertEqual(self._withdrawal_alerts_for(user), [], "no alert before the rollback: it would be rolled back too")
-        frappe.db.rollback()  # what the request does with the refused save
-        alerts = self._withdrawal_alerts_for(user)
-        self.assertEqual(len(alerts), 1, alerts)
-        self.assertEqual(alerts[0].status, "Active")
+    def test_the_message_names_the_person_and_the_team_and_promises_nothing_it_cannot_keep(self):
+        team, [(user, _volunteer)] = self._team_with_seats()
+        message = str(self._refused_removal(team))
+        self.assertIn(frappe.db.get_value("User", user, "full_name") or user, message)
+        self.assertIn(team.name, message)
+        self.assertIn("Nothing was changed", message)
+        self.assertIn("administrator", message)
+        self.assertNotIn("alert", message.lower())
 
-    def test_repeated_failures_for_one_user_alert_once_and_other_users_separately(self):
-        first, second = f"a.{frappe.generate_hash(length=6)}@test.invalid", f"b.{frappe.generate_hash(length=6)}@test.invalid"
-        for user in (first, second):
-            self._cleanup_withdrawal_alerts_of(user)
-        for _attempt in range(3):
-            _alert_staff_after_rollback(first, "boom")
-            frappe.db.rollback()
-        _alert_staff_after_rollback(second, "boom")
-        frappe.db.rollback()
-        self.assertEqual([(a.status, a.occurrence_count) for a in self._withdrawal_alerts_for(first)], [("Active", 3)])
-        self.assertEqual(len(self._withdrawal_alerts_for(second)), 1)
-
-    def test_removal_succeeds_without_a_fault_and_raises_no_alert(self):
-        team, user, _volunteer = self._team_with_one_seat()
+    def test_removal_succeeds_without_a_fault(self):
+        team, _people = self._team_with_seats()
         self._empty_the_team(team)
         self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 0)
-        self.assertEqual(self._withdrawal_alerts_for(user), [])
+
+    def test_when_the_last_of_two_removals_fails_nobody_is_changed(self):
+        profile = self._seat_profile()
+        team, people = self._team_with_seats(count=2, profile=profile)
+        ordered = sorted(people, key=lambda person: person[1])  # the hook works in volunteer order
+        (first_user, _first), (last_user, _last) = ordered
+        for user, _volunteer in people:
+            self.assertIn(profile, get_user_role_profiles(user), "the seat did not grant its profile")
+        self.assertIn(self.seat_role, frappe.get_roles(first_user))
+        frappe.db.savepoint("before_removal")
+        self._refused_removal(team, of_user=last_user)
+        frappe.db.rollback(save_point="before_removal")  # what a refused save leaves behind
+        self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 2)
+        self.assertIn(profile, get_user_role_profiles(first_user))
+        self.assertIn(self.seat_role, frappe.get_roles(first_user), "cached roles of the first person went stale")
+
+    def test_a_disabled_user_loses_the_profile_of_the_seat_too(self):
+        profile = self._seat_profile()
+        team, [(user, _volunteer)] = self._team_with_seats(profile=profile)
+        self.assertIn(profile, get_user_role_profiles(user))
+        frappe.db.set_value("User", user, "enabled", 0)
+        self._empty_the_team(team)
+        self.assertNotIn(profile, get_user_role_profiles(user))
+
+    # ----------------------------------------------------------------------- the alert
+
+    def test_a_refusal_queues_the_alert_job_whatever_happens_to_the_transaction_afterwards(self):
+        team, [(user, _volunteer)] = self._team_with_seats()
+        frappe.db.savepoint("before_refusal")
+        with patch("frappe.enqueue") as queued:
+            self._refused_removal(team)
+            frappe.db.rollback(save_point="before_refusal")
+        [job] = self._alert_jobs(queued)
+        self.assertEqual(job.kwargs["user"], user)
+        self.assertFalse(job.kwargs["enqueue_after_commit"])
+        self.assertEqual(job.kwargs["job_id"], self._withdrawal_alert_type(user))
+
+    def test_two_refusals_in_one_transaction_queue_one_job_each(self):
+        first_team, [(first_user, _a)] = self._team_with_seats()
+        second_team, [(second_user, _b)] = self._team_with_seats()
+        with patch("frappe.enqueue") as queued:
+            self._refused_removal(first_team)
+            self._refused_removal(second_team)
+        self.assertEqual(
+            sorted(call.kwargs["user"] for call in self._alert_jobs(queued)), sorted([first_user, second_user])
+        )
+
+    def test_the_alert_job_writes_one_alert_per_user_however_often_it_runs(self):
+        first, second = (f"{n}.{frappe.generate_hash(length=6)}@test.invalid" for n in ("a", "b"))
+        for _attempt in range(3):
+            record_withdrawal_failure_alert(first, "boom")
+        record_withdrawal_failure_alert(second, "boom")
+        self.assertEqual(
+            [(a.status, a.occurrence_count) for a in self._withdrawal_alerts_for(first)], [("Active", 3)]
+        )
+        self.assertEqual(len(self._withdrawal_alerts_for(second)), 1)
+
+    def test_nothing_is_queued_when_the_recalculation_works(self):
+        team, _people = self._team_with_seats()
+        with patch("frappe.enqueue") as queued:
+            self._empty_the_team(team)
+        self.assertEqual(self._alert_jobs(queued), [])
 
     # ---------------------------------------------------------- granting stays as it was
 
     def test_adding_a_seat_still_logs_and_continues_when_the_recalculation_fails(self):
-        team, user, _volunteer = self._team_with_one_seat()
-        self._empty_the_team(team)
-        member = self.create_test_member(
-            first_name="Grant",
-            last_name="Seat",
-            email=f"grant.{frappe.generate_hash(length=6)}@test.invalid",
-            status="Active",
-        )
-        grantee = self.create_test_user(member.email)
-        self.track_doc("User", grantee.name)
-        member.db_set("user", grantee.name, update_modified=False)
-        volunteer = self.create_test_volunteer(member=member.name)
-        role = frappe.db.get_value("Team Role", {"is_active": 1, "is_team_leader": 0}, "name")
-        self.assertTrue(role, "no non-leader Team Role to build the grant with")
-        team = frappe.get_doc("Team", team.name)
-        team.append(
-            "team_members",
-            {
-                "volunteer": volunteer.name,
-                "team_role": role,
-                "from_date": frappe.utils.today(),
-                "is_active": 1,
-                "status": "Active",
-            },
-        )
-        with _ordinary_fault() as fired:
+        team, _people = self._team_with_seats()
+        user, volunteer = self._person("Grant")
+        team.append("team_members", self._seat_row(volunteer, self._team_role()))
+        with _fault_in_recalculation(user) as fired:
             team.save()
         self.assertTrue(fired)
-        self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 1)
-        self.assertEqual(self._withdrawal_alerts_for(grantee.name), [])
+        self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 2)
 
     # ----------------------------------------------------------- other revocation steps
 
     def test_losing_the_team_lead_seat_is_refused_when_the_recalculation_fails(self):
-        team, user, _volunteer = self._team_with_one_seat(lead=True)
+        team, [(user, _volunteer)] = self._team_with_seats(lead=True)
         self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user)
-        with _ordinary_fault() as fired:
-            with self.assertRaises(frappe.ValidationError):
-                self._empty_the_team(team)
-        self.assertTrue(fired)
+        self._refused_removal(team)
+
+    def test_the_team_lead_role_that_cannot_be_removed_refuses_the_save(self):
+        """The user no longer leads any Team but still holds the role, and deleting the row fails.
+
+        The lead's User is disabled first only so that the profile sync leaves the Has Role row in
+        place and the removal branch of ``_sync_team_lead_role`` runs (as in the #2669 test)."""
+        team, [(user, _volunteer)] = self._team_with_seats(lead=True)
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+        frappe.db.set_value("User", user, "enabled", 0)
+        with patch("frappe.enqueue"):
+            with driver_fault(
+                ORDINARY_DRIVER_ERROR,
+                frames={"_remove_team_lead_role"},
+                write_only=True,
+                error_class=MySQLdb.ProgrammingError,
+            ) as fired:
+                with self.assertRaises(frappe.ValidationError):
+                    self._empty_the_team(team)
+        self.assertTrue(fired, "the Team Lead role was never removed by this save")
