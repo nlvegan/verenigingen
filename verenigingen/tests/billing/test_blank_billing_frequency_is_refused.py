@@ -251,9 +251,9 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
         for template in templates:
             frappe.db.set_value("Membership Dues Schedule", template, dict.fromkeys(rate_fields, minimum_amount))
         frappe.clear_document_cache("Membership Type", self.TYPE_NAME)
-        self.addCleanup(self._restore, saved)
+        self.addCleanup(self._restore_type_terms, saved)
 
-    def _restore(self, saved):
+    def _restore_type_terms(self, saved):
         for doctype, name, values in saved:
             frappe.db.set_value(doctype, name, dict(values))
         frappe.clear_document_cache("Membership Type", self.TYPE_NAME)
