@@ -77,7 +77,7 @@ class _Case4023r(ReportCase):
 class TestFutureAnchor4023r(_Case4023r):
     """A member whose anchor is still ahead is not billed before it, by ANY route, and the past is listed."""
 
-    def _waiting(self, days_ahead=40, start_back=WINDOW_BACK - 5):
+    def _waiting_4023n(self, days_ahead=40, start_back=WINDOW_BACK - 5):
         start = add_days(self.today, -start_back)
         member, _ms, schedule = self._import_member(SIGN, start)
         anchor = add_days(self.today, days_ahead)
@@ -85,7 +85,7 @@ class TestFutureAnchor4023r(_Case4023r):
         return start, member, schedule, anchor
 
     def test_the_button_bills_nothing_before_a_future_anchor(self):
-        start, member, _schedule, anchor = self._waiting()
+        start, member, _schedule, anchor = self._waiting_4023n()
 
         report.generate_catchup_invoices([{"member": member.name}], start, today())
 
@@ -94,7 +94,7 @@ class TestFutureAnchor4023r(_Case4023r):
         self.assertEqual(before, [], "nothing may be billed before the anchor")
 
     def test_the_list_shows_the_past_periods_not_the_wait_until_the_anchor(self):
-        start, member, _schedule, anchor = self._waiting()
+        start, member, _schedule, anchor = self._waiting_4023n()
         expected = len(_starts_before_4023r(start, self.today))
         self.assertGreater(expected, 10, "precondition: the past is a year back")
 
@@ -119,7 +119,7 @@ class TestFutureAnchor4023r(_Case4023r):
         self.assertEqual(self._row(member, add_days(self.today, -1), show_only_not_billed=1), [])
 
     def test_a_future_anchor_with_an_own_invoice_still_stops_the_button(self):
-        start, member, schedule, anchor = self._waiting()
+        start, member, schedule, anchor = self._waiting_4023n()
         first_end = calculate_coverage_end(SIGN, start)
         self._bill_4023r(schedule, member, start, first_end)
 
@@ -131,7 +131,7 @@ class TestFutureAnchor4023r(_Case4023r):
         self.assertEqual(self._row(member, start, show_only_not_billed=1), [], "an invoiced member is not listed")
 
     def test_the_daily_run_bills_nothing_before_a_future_anchor(self):
-        _start, member, schedule, anchor = self._waiting()
+        _start_4023n, member, schedule, anchor = self._waiting_4023n()
         schedule.reload()
 
         try:
@@ -144,7 +144,7 @@ class TestFutureAnchor4023r(_Case4023r):
 
     def test_a_reached_anchor_is_unchanged(self):
         """Control: with the anchor today the old behaviour stays (clamp from the anchor, list the rest)."""
-        start, member, schedule, _anchor = self._waiting(days_ahead=0)
+        start, member, schedule, _anchor_4023n = self._waiting_4023n(days_ahead=0)
         expected = len(_starts_before_4023r(start, self.today))
 
         rows = self._row(member, start, show_only_not_billed=1)
@@ -155,7 +155,7 @@ class TestFutureAnchor4023r(_Case4023r):
 class TestSharedCustomerNotAttributable4023r(_Case4023r):
     """Invoices that name no member, on a customer two members share: both stay listed, with a TRUE row."""
 
-    def _household(self):
+    def _household_4023n(self):
         start = add_days(self.today, -IMPORT_DAYS_BACK[SIGN])
         member_a, _msa, schedule_a = self._import_member(SIGN, start)
         member_b, _msb, schedule_b = self._import_member(SIGN, start, customer=member_a.customer)
@@ -169,17 +169,17 @@ class TestSharedCustomerNotAttributable4023r(_Case4023r):
             billed.append((first, getdate(end)))
         return start, member_a, member_b, billed
 
-    def _expected(self, start, schedule_name, last_end):
+    def _expected_4023n(self, start, schedule_name, last_end):
         anchor = getdate(frappe.db.get_value("Membership Dues Schedule", schedule_name, "coverage_anchor_date"))
         return len(_starts_before_4023r(start, anchor, after=last_end))
 
     def test_both_rows_count_only_the_periods_after_the_unattributed_invoices(self):
-        start, member_a, member_b, billed = self._household()
+        start, member_a, member_b, billed = self._household_4023n()
         last_end = billed[-1][1]
 
         for member in (member_a, member_b):
             schedule = frappe.db.get_value("Membership Dues Schedule", {"member": member.name, "is_template": 0})
-            expected = self._expected(start, schedule, last_end)
+            expected = self._expected_4023n(start, schedule, last_end)
             rows = self._row(member, self._window_4023r(), show_only_not_billed=1)
             self.assertEqual(len(rows), 1, f"{member.name} must stay on the list")
             self.assertEqual(rows[0]["periods_not_billed"], expected, member.name)
@@ -187,7 +187,7 @@ class TestSharedCustomerNotAttributable4023r(_Case4023r):
             self.assertEqual(rows[0]["not_billed_amount"], rate * expected)
 
     def test_the_row_says_that_invoices_without_a_member_name_need_checking(self):
-        start, _a, member_b, billed = self._household()
+        start, _a, member_b, billed = self._household_4023n()
 
         row = self._row(member_b, self._window_4023r(), show_only_not_billed=1)[0]
 
@@ -198,7 +198,7 @@ class TestSharedCustomerNotAttributable4023r(_Case4023r):
 
     def test_a_member_with_nothing_left_to_count_stays_listed(self):
         """Control for 'nothing may be silently missed': the unattributed invoices cover EVERY past period."""
-        start, _a, member_b, _billed = self._household()
+        start, _a, member_b, _billed = self._household_4023n()
         schedule = frappe.db.get_value("Membership Dues Schedule", {"member": member_b.name, "is_template": 0})
         anchor = getdate(frappe.db.get_value("Membership Dues Schedule", schedule, "coverage_anchor_date"))
         invoices = frappe.get_all("Sales Invoice", {"customer": member_b.customer, "docstatus": 1}, pluck="name")
@@ -214,7 +214,7 @@ class TestSharedCustomerNotAttributable4023r(_Case4023r):
 class TestDraftFirstInvoice4023r(_Case4023r):
     """A draft is not a bill: the member is anchored AND listed, and submitting the draft later is safe."""
 
-    def _draft_member(self, start_back=WINDOW_BACK - 5):
+    def _draft_member_4023n(self, start_back=WINDOW_BACK - 5):
         start = add_days(self.today, -start_back)
         member, _ms, schedule = self._approved_member(SIGN, start)
         with pinned_setting("auto_submit_membership_invoices", 0):
@@ -222,25 +222,25 @@ class TestDraftFirstInvoice4023r(_Case4023r):
         self.assertEqual(draft.docstatus, 0, "precondition: the first invoice is a draft")
         return start, member, schedule, draft
 
-    def _anchor(self, schedule):
+    def _anchor_4023n(self, schedule):
         value = frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
         return getdate(value) if value else None
 
     def test_a_draft_only_member_is_anchored_and_listed(self):
-        start, member, schedule, _draft = self._draft_member()
+        start, member, schedule, _draft = self._draft_member_4023n()
 
         patch.execute()
 
-        anchor = self._anchor(schedule)
+        anchor = self._anchor_4023n(schedule)
         self.assertIsNotNone(anchor)
         rows = self._row(member, start, show_only_not_billed=1)
         self.assertEqual(len(rows), 1, "anchored by the patch, so it must be on the list")
         self.assertEqual(rows[0]["periods_not_billed"], len(_starts_before_4023r(start, anchor)))
 
     def test_draft_then_button_then_submit_double_bills_nothing_and_loses_nothing(self):
-        start, member, schedule, draft = self._draft_member()
+        start, member, schedule, draft = self._draft_member_4023n()
         patch.execute()
-        anchor = self._anchor(schedule)
+        anchor = self._anchor_4023n(schedule)
         customer = frappe.db.get_value("Member", member.name, "customer")
         anchor_end = calculate_coverage_end(SIGN, anchor)
         with pinned_setting("auto_submit_membership_invoices", 0):
@@ -265,16 +265,16 @@ class TestPatchWriteErrors4023r(_Case4023r):
 
     LOG = "Dues schedules left unanchored by the 4023 patch"
 
-    def _legacy(self):
+    def _legacy_4023n(self):
         return self._approved_member(SIGN, add_days(self.today, -WINDOW_BACK))
 
-    def _anchor(self, schedule):
+    def _anchor_4023n(self, schedule):
         return frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
 
     def test_an_ordinary_write_error_leaves_the_row_unanchored_and_in_the_log(self):
         self.expectErrorLog(self.LOG)
-        _m, _ms, bad = self._legacy()
-        _m, _ms, good = self._legacy()
+        _m, _ms, bad = self._legacy_4023n()
+        _m, _ms, good = self._legacy_4023n()
 
         with self.assertErrorLog(self.LOG):
             with driver_fault(
@@ -287,8 +287,8 @@ class TestPatchWriteErrors4023r(_Case4023r):
                 patch.execute()
 
         self.assertTrue(fired, "the write error never fired")
-        self.assertIsNone(self._anchor(bad), "a write error must not move the member's period grid")
-        self.assertIsNotNone(self._anchor(good), "the other row is still anchored")
+        self.assertIsNone(self._anchor_4023n(bad), "a write error must not move the member's period grid")
+        self.assertIsNotNone(self._anchor_4023n(good), "the other row is still anchored")
         logged = frappe.get_all(
             "Error Log",
             {"method": ["like", f"{self.LOG}%"], "error": ["like", f"%{bad.name}%"]},
@@ -298,14 +298,14 @@ class TestPatchWriteErrors4023r(_Case4023r):
         self.assertIn("left unanchored", logged[0])
 
     def test_a_deadlock_on_the_write_stops_the_run(self):
-        _m, _ms, bad = self._legacy()
+        _m, _ms, bad = self._legacy_4023n()
         with driver_fault(1213, match=bad.name, write_only=True) as fired:
             with self.assertRaises(frappe.QueryDeadlockError):
                 patch.execute()
         self.assertTrue(fired)
 
     def test_a_lock_timeout_on_the_write_stops_the_run(self):
-        _m, _ms, bad = self._legacy()
+        _m, _ms, bad = self._legacy_4023n()
         with driver_fault(1205, match=bad.name, write_only=True) as fired:
             with self.assertRaises(frappe.QueryTimeoutError):
                 patch.execute()
@@ -315,62 +315,62 @@ class TestPatchWriteErrors4023r(_Case4023r):
 class TestOneRuleForPatchAndReport4023r(_Case4023r):
     """The patch and the report are run over ONE table of cases and must agree with it."""
 
-    def _invoice(self, schedule, member, name_on_invoice):
+    def _invoice_4023n(self, schedule, member, name_on_invoice):
         start = getdate(frappe.db.get_value("Membership", {"member": member.name}, "start_date"))
         invoice = self._bill_4023r(schedule, member, start, calculate_coverage_end(SIGN, start))
         frappe.db.set_value("Sales Invoice", invoice.name, "member", name_on_invoice)
         return invoice
 
-    def _co_holder(self, member, status="Active"):
+    def _co_holder_4023n(self, member, status="Active"):
         other = self.create_test_member(auto_create_customer=True)
         frappe.db.set_value("Member", other.name, {"customer": member.customer, "status": status})
         return other
 
-    def _cases(self):
+    def _cases_4023n(self):
         """name -> (setup(member, schedule), is the member never invoiced?)"""
 
         def none(m, s):
             pass
 
         def own(m, s):
-            self._invoice(s, m, m.name)
+            self._invoice_4023n(s, m, m.name)
 
         def draft(m, s):
             with pinned_setting("auto_submit_membership_invoices", 0):
-                self._invoice(s, m, m.name)
+                self._invoice_4023n(s, m, m.name)
 
         def cancelled(m, s):
-            frappe.get_doc("Sales Invoice", self._invoice(s, m, m.name).name).cancel()
+            frappe.get_doc("Sales Invoice", self._invoice_4023n(s, m, m.name).name).cancel()
 
         def returned(m, s):
             from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
 
-            credit_note = make_sales_return(self._invoice(s, m, m.name).name)
+            credit_note = make_sales_return(self._invoice_4023n(s, m, m.name).name)
             credit_note.insert()
             credit_note.submit()
 
         def shared_blank(m, s):
-            self._co_holder(m)
-            self._invoice(s, m, None)
+            self._co_holder_4023n(m)
+            self._invoice_4023n(s, m, None)
 
         def shared_other(m, s):
-            other = self._co_holder(m)
-            self._invoice(s, m, other.name)
+            other = self._co_holder_4023n(m)
+            self._invoice_4023n(s, m, other.name)
 
         def shared_named(m, s):
-            self._co_holder(m)
-            self._invoice(s, m, m.name)
+            self._co_holder_4023n(m)
+            self._invoice_4023n(s, m, m.name)
 
         def alone_blank(m, s):
-            self._invoice(s, m, None)
+            self._invoice_4023n(s, m, None)
 
         def inactive_co_holder_blank(m, s):
-            self._co_holder(m, status="Suspended")
-            self._invoice(s, m, None)
+            self._co_holder_4023n(m, status="Suspended")
+            self._invoice_4023n(s, m, None)
 
         def inactive_co_holder_named(m, s):
-            self._co_holder(m, status="Suspended")
-            self._invoice(s, m, m.name)
+            self._co_holder_4023n(m, status="Suspended")
+            self._invoice_4023n(s, m, m.name)
 
         return {
             "never invoiced": (none, True),
@@ -389,7 +389,7 @@ class TestOneRuleForPatchAndReport4023r(_Case4023r):
     def test_the_patch_and_the_report_agree_with_the_table(self):
         start = add_days(self.today, -WINDOW_BACK)
         built = {}
-        for name, (setup, never) in self._cases().items():
+        for name, (setup, never) in self._cases_4023n().items():
             member, _ms, schedule = self._approved_member(SIGN, start)
             setup(member, schedule)
             built[name] = (member, schedule, never)
