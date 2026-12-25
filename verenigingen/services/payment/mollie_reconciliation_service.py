@@ -14,7 +14,11 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 
-from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
+from verenigingen.utils.settings_utils import (
+    get_payments_settings,
+    parse_dues_keywords,
+    payments_settings_unavailable_message,
+)
 from verenigingen.verenigingen_payments.core.mollie_base_client import MollieBaseClient
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     split_mollie_customer_ids,
@@ -47,9 +51,7 @@ class MollieReconciliationService:
                 # Which subscriptions count as dues decides what is reconciled; do not
                 # guess (and do not cache a guess) when settings are unreadable (#4165).
                 frappe.throw(payments_settings_unavailable_message())
-            self._dues_keywords = [
-                k.strip().lower() for k in (settings.dues_keywords or "contributie").split(",")
-            ]
+            self._dues_keywords = parse_dues_keywords(settings.dues_keywords)
         return self._dues_keywords
 
     def get_reconciliation_data(
@@ -180,13 +182,45 @@ class MollieReconciliationService:
         self,
         all_subscriptions: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
-        """Filter subscriptions for membership dues only."""
+        """Filter subscriptions for membership dues only.
+
+        A subscription the app created is classified by what the app stored about it,
+        not by its text (the default description "Contribution payment ..." does not
+        contain the default keyword). Only a subscription the app did not create is
+        matched by the dues keywords (#4680).
+        """
+        member_subscription_ids = self._stored_subscription_ids("Member")
+        other_app_subscription_ids = self._stored_subscription_ids("Donor")
         dues_subscriptions = []
         for sub in all_subscriptions:
-            description = (sub.get("description") or "").lower()
-            if any(keyword in description for keyword in self.dues_keywords):
+            subscription_id = sub.get("id")
+            metadata = sub.get("metadata")
+            if not isinstance(metadata, dict):
+                # Mollie allows a string, a list or null here: that is no usable metadata
+                metadata = {}
+            subscription_type = metadata.get("subscription_type")
+            if subscription_id in member_subscription_ids:
                 dues_subscriptions.append(sub)
+            elif subscription_type or subscription_id in other_app_subscription_ids:
+                # Created by the app: dues only when it was stamped as membership dues.
+                if subscription_type == "membership_dues":
+                    dues_subscriptions.append(sub)
+            else:
+                description = (sub.get("description") or "").lower()
+                if any(keyword in description for keyword in self.dues_keywords):
+                    dues_subscriptions.append(sub)
         return dues_subscriptions
+
+    @staticmethod
+    def _stored_subscription_ids(doctype: str) -> set:
+        """Mollie subscription ids the app has stored on its own records of `doctype`."""
+        return {
+            value
+            for value in frappe.get_all(
+                doctype, filters={"mollie_subscription_id": ["is", "set"]}, pluck="mollie_subscription_id"
+            )
+            if value
+        }
 
     def _get_members_with_mollie_data(self) -> List[Dict[str, Any]]:
         """Fetch all members with Mollie customer IDs."""

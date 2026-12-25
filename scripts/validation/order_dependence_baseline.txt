@@ -359,6 +359,8 @@ COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_parsing.py::2  # order-dep-exe
 COMMIT_EXEMPT tests/e_boekhouden/test_cost_center_ui_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_create_custom_fields_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_import_failures_partial_4487_4521.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_import_single_mutation_overwrite_payments.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_import_single_mutation_rebook_payments_4635.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_config_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_guards_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_sweep.py::1  # order-dep-exempt
@@ -425,6 +427,7 @@ COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/sepa/test_dd_batch_cross_batch_invoice_1222.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_pipeline_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_bank_reconciliation_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_batch_processor_returns_coverage.py::1  # order-dep-exempt

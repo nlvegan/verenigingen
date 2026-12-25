@@ -41,6 +41,45 @@ from verenigingen.utils.transaction_errors import (
 _REPLACEMENT_DOCTYPES = ("Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry")
 
 
+def settling_vouchers(existing_docs):
+    """``(voucher_type, name)`` of the payments (Payment Entry or Journal Entry, submitted or draft)
+    that reference an invoice in ``existing_docs``, sorted. Cancelled ones do not count."""
+    vouchers = []
+    for doctype, name in existing_docs:
+        if not name or doctype not in ("Sales Invoice", "Purchase Invoice"):
+            continue
+        payment_names = frappe.get_all(
+            "Payment Entry Reference",
+            filters={"reference_doctype": doctype, "reference_name": name},
+            pluck="parent",
+        )
+        journal_names = frappe.get_all(
+            "Journal Entry Account",
+            filters={"reference_type": doctype, "reference_name": name},
+            pluck="parent",
+        )
+        for voucher_type, names in (("Payment Entry", payment_names), ("Journal Entry", journal_names)):
+            for voucher in sorted(set(names)):
+                if frappe.db.get_value(voucher_type, voucher, "docstatus") in (0, 1):
+                    vouchers.append((voucher_type, voucher))
+    return vouchers
+
+
+def payments_booked_by_other_mutations(existing_docs):
+    """Names ("Payment Entry X") of the payments that reference an invoice in ``existing_docs``.
+
+    Replacing an invoice cancels it. The overwrite in ``import_single_mutation`` used to cancel
+    its payments outright, and the dedupe then still counted the cancelled payment as imported
+    and refused to book it again (audit M1-03); ``update_existing_imports`` cancels only the
+    invoice, which unlinks the payment (measured: it stays submitted, loses its reference row)
+    and leaves the invoice unpaid. A draft payment loses its allocation the same way. No payment
+    is exempt: the importer books an invoice and the payment that settles it under different
+    mutation numbers (one document per mutation, grep of every writer of eboekhouden_mutation_nr),
+    so any payment here belongs to someone else. Cancelled payments do not count.
+    """
+    return [f"{voucher_type} {name}" for voucher_type, name in settling_vouchers(existing_docs)]
+
+
 class EBoekhoudenImportManager:
     """Manages E-Boekhouden imports with clean slate and update capabilities"""
 
@@ -397,6 +436,15 @@ class EBoekhoudenImportManager:
         release_savepoint_if_present(savepoint)
 
     def _cancel_delete_and_reimport(self, doc_info, mutation_detail):
+        blocking = payments_booked_by_other_mutations([(doc_info["doctype"], doc_info["name"])])
+        if blocking:
+            # Cancelling the invoice unlinks its payments: it would silently go back to unpaid.
+            frappe.throw(
+                f"{doc_info['doctype']} {doc_info['name']} was not updated: payments are "
+                f"allocated to it ({', '.join(blocking)}). Replace it with 'Import single mutation' and "
+                "'Overwrite if exists' instead, which cancels and books those payments again."
+            )
+
         doc = frappe.get_doc(doc_info["doctype"], doc_info["name"])
 
         # Cancel existing document
