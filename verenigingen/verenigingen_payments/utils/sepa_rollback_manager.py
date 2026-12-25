@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, escape_html, getdate, now, today
+from frappe.utils import add_days, escape_html, flt, getdate, now, today
 
 from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.utils.constants import Roles
@@ -26,7 +26,11 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
-from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTED_ROW_STATUSES,
+    row_left_out_of_file,
+    row_returned_by_bank,
+)
 from verenigingen.verenigingen_payments.utils.shared.db_helpers import insert_audit_row
 
 
@@ -261,6 +265,8 @@ class SEPARollbackManager:
                 attempts=2,
             )
 
+            work = _work_for_reader(operation.work_by_hand)
+
             # Send notifications
             self._send_rollback_notifications(operation, rollback_result)
 
@@ -272,12 +278,12 @@ class SEPARollbackManager:
                 "total_amount": float(total_amount),
                 "rollback_details": rollback_result,
                 "missing_records": operation.missing_records,
-                "work_by_hand": operation.work_by_hand,
+                "work_by_hand": work,
                 "message": ". ".join(
                     [
                         f"Rollback {'completed' if rollback_result['success'] else 'failed'} for batch {batch_name}",
                         *self._missing_records_remark(operation, rollback_result),
-                        *self._work_by_hand_remark(operation.work_by_hand),
+                        *self._work_by_hand_remark(work),
                     ]
                 ),
             }
@@ -344,38 +350,61 @@ class SEPARollbackManager:
         return ["\n- ".join([_work_by_hand_heading(), *(entry["text"] for entry in work)])]
 
     @staticmethod
-    def _cancelled_payments_in_books(
-        invoice: str, batch_name: str, cancelled_now: List[str]
-    ) -> List[Dict[str, Any]]:
-        """The cancelled Payment Entries of this batch on the invoice.
+    def _payments_in_books(invoice: str, batch_name: str, cancelled_now: List[str]) -> List[Dict[str, Any]]:
+        """The Payment Entries on the invoice that are of this batch (``certain``) or can be.
 
         ``cancelled_now`` holds those this rollback cancelled: an entry of the bank matcher does not name
-        the batch.
+        the batch. When staff cancelled such an entry earlier, nothing tells which batch it was of.
         """
         rows = frappe.db.sql(
             """
-            SELECT pe.name, SUM(per.allocated_amount) AS amount
-            FROM `tabPayment Entry` pe
-            JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
-            WHERE per.reference_doctype = 'Sales Invoice'
-              AND per.reference_name = %s
-              AND pe.docstatus = 2
-              AND (pe.name IN %s OR pe.reference_no = %s OR pe.custom_sepa_batch = %s)
-            GROUP BY pe.name
-            ORDER BY pe.name
+            SELECT name, docstatus, amount, certain
+            FROM (
+                SELECT pe.name, pe.docstatus, SUM(per.allocated_amount) AS amount,
+                    (pe.name IN %(now)s OR %(batch)s IN (pe.reference_no, pe.custom_sepa_batch)) IS TRUE AS certain,
+                    (pe.docstatus = 2 AND pe.mode_of_payment = 'SEPA Direct Debit'
+                        AND IFNULL(pe.custom_sepa_batch, '') = ''
+                        AND NOT EXISTS (SELECT 1 FROM `tabDirect Debit Batch` b WHERE b.name = pe.reference_no)
+                    ) IS TRUE AS possible
+                FROM `tabPayment Entry` pe
+                JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
+                WHERE per.reference_doctype = 'Sales Invoice'
+                  AND per.reference_name = %(invoice)s
+                  AND pe.docstatus IN (1, 2)
+                GROUP BY pe.name
+            ) entries
+            WHERE certain OR possible
+            ORDER BY name
             """,
-            (invoice, tuple(cancelled_now) or ("",), batch_name, batch_name),
+            {"invoice": invoice, "batch": batch_name, "now": tuple(cancelled_now) or ("",)},
             as_dict=True,
         )
-        return [{"name": row.name, "amount": float(row.amount)} for row in rows]
+        return [
+            {
+                "name": row.name,
+                "amount": float(row.amount),
+                "cancelled": row.docstatus == 2,
+                "certain": bool(row.certain),
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def _invoice_in_books(invoice: str) -> Dict[str, Any]:
-        """What the books say about the invoice now."""
-        state = frappe.db.get_value("Sales Invoice", invoice, ["status", "outstanding_amount"], as_dict=True)
-        if not state:
-            return {}
-        return {"invoice_status": state.status, "outstanding": float(state.outstanding_amount)}
+        """What the books say about the invoice now; no open amount for one that is cancelled or gone."""
+        state = frappe.db.get_value(
+            "Sales Invoice",
+            invoice,
+            ["docstatus", "outstanding_amount", "rounded_total", "grand_total"],
+            as_dict=True,
+        )
+        if not state or state.docstatus == 2:
+            return {"invoice_state": "cancelled" if state else "gone", "outstanding": None}
+        return {
+            "invoice_state": "live",
+            "outstanding": flt(state.outstanding_amount, 2),
+            "invoice_total": flt(state.rounded_total or state.grand_total, 2),
+        }
 
     def _get_batch_info(self, batch_name: str) -> Optional[Dict[str, Any]]:
         """Get comprehensive batch information"""
@@ -861,20 +890,27 @@ class SEPARollbackManager:
             "invoice": invoice,
             "member": invoice_details.member,
             "member_name": invoice_details.member_name,
-            "amount": float(compensation.compensation_amount),
+            "batch_amount": float(compensation.compensation_amount),
+            "collection": _collection_of_row(invoice_details),
         }
 
         def read_books():
-            payments = self._cancelled_payments_in_books(
-                invoice, operation.batch_name, operation.cancelled_payments
-            )
-            work.update(self._invoice_in_books(invoice), cancelled_payments=payments)
+            payments = self._payments_in_books(invoice, operation.batch_name, operation.cancelled_payments)
+            work.update(self._invoice_in_books(invoice), payments=payments)
 
         self._keep_record(
             operation, _("state of invoice {0} in the books").format(invoice), read_books, attempts=2
         )
         work["text"] = _work_in_words(work)
         operation.work_by_hand.append(work)
+
+        # What the status call cannot find in the books later: the row of the batch goes back to Pending,
+        # and a payment does not always name its batch.
+        cancelled = operation.cancelled_payments
+        if "payments" in work:
+            on_invoice = {payment["name"] for payment in work["payments"]}
+            cancelled = [name for name in cancelled if name in on_invoice]
+        metadata = {"cancelled_payments": cancelled, "collection": work["collection"]}
 
         def store_row():
             # A commit that reports an error can have stored the row: never insert it twice.
@@ -902,7 +938,7 @@ class SEPARollbackManager:
                     "reason": compensation.reason,
                     "status": compensation.status,
                     "created_at": compensation.created_at,
-                    "metadata": frappe.as_json({"cancelled_payments": work.get("cancelled_payments")}),
+                    "metadata": frappe.as_json(metadata),
                 },
             )
 
@@ -1106,14 +1142,10 @@ class SEPARollbackManager:
                 as_dict=True,
             )
 
-            work = self._work_of_operation(operation_data, compensation_transactions)
+            work = _work_for_reader(self._work_of_operation(operation_data, compensation_transactions))
             message = f"Rollback {operation_data.status} for batch {operation_data.batch_name}"
             if work:
                 message += ". " + _("Corrections that staff must judge by hand: {0}").format(len(work))
-            # This call is open to more roles than the batch itself: they get the number only.
-            if not (_may_roll_back() or frappe.has_permission("Direct Debit Batch", "read")):
-                work = []
-
             return {
                 "success": True,
                 "message": ". ".join([message, *self._work_by_hand_remark(work)]),
@@ -1171,7 +1203,7 @@ class SEPARollbackManager:
             for row in frappe.get_all(
                 "Direct Debit Batch Invoice",
                 filters={"parent": operation.batch_name},
-                fields=["invoice", "member", "member_name", "amount"],
+                fields=["invoice", "member", "member_name", "amount", "status", "result_code"],
             )
         }
         work = []
@@ -1180,19 +1212,23 @@ class SEPARollbackManager:
             if not row and operation.status != "completed":
                 continue
             batch_row = batch_rows.get(invoice) or frappe._dict()
-            payments = (frappe.parse_json(row.metadata) if row and row.metadata else {}).get(
-                "cancelled_payments"
+            metadata = frappe.parse_json(row.metadata) if row and row.metadata else {}
+            payments = self._payments_in_books(
+                invoice, operation.batch_name, metadata.get("cancelled_payments") or []
             )
-            if payments is None:
-                # Not stored with the row. Finding none proves nothing: not every entry names its batch.
-                payments = self._cancelled_payments_in_books(invoice, operation.batch_name, []) or None
+            collection = metadata.get("collection")
+            if not collection and row_returned_by_bank(batch_row.status, batch_row.result_code):
+                collection = "returned"
+            elif not collection and any(payment["certain"] for payment in payments):
+                collection = "collected"
             entry = {
                 "correction": action.value,
                 "invoice": invoice,
                 "member": batch_row.member,
                 "member_name": batch_row.member_name,
-                "amount": float((row.compensation_amount if row else batch_row.amount) or 0),
-                "cancelled_payments": payments,
+                "batch_amount": float((row.compensation_amount if row else batch_row.amount) or 0),
+                "collection": collection,
+                "payments": payments,
                 **self._invoice_in_books(invoice),
             }
             entry["text"] = _work_in_words(entry)
@@ -1207,50 +1243,131 @@ class SEPARollbackManager:
         return [(invoice, action) for invoice in invoices for action in actions]
 
 
-def _may_roll_back() -> bool:
-    return bool({Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN}.intersection(frappe.get_roles()))
-
-
 def _work_by_hand_heading() -> str:
     return _("The app has booked no correction. Judge each line, and book by hand only what is still needed:")
 
 
+def _collection_of_row(row: Any) -> str:
+    """What became of the debit of a batch row, before the rollback resets the row."""
+    if row_returned_by_bank(row.status, row.result_code):
+        return "returned"
+    return "collected" if row.status in COLLECTED_ROW_STATUSES else "asked"
+
+
+def _work_for_reader(work: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The corrections as the user may see them: the books only with the right to read them."""
+    return [entry if _may_read_books(entry) else _work_without_books(entry) for entry in work]
+
+
+def _may_read_books(entry: Dict[str, Any]) -> bool:
+    documents = [("Sales Invoice", entry["invoice"] if entry.get("invoice_state") != "gone" else None)]
+    documents += [("Payment Entry", payment["name"]) for payment in entry.get("payments") or [{"name": None}]]
+    try:
+        return all(frappe.has_permission(doctype, "read", doc=name) for doctype, name in documents)
+    # A finished rollback keeps its result; the text then leaves the books out.
+    except Exception as e:  # swallow-ok: caller-checks  # non-resumable-ok: see above
+        reraise_if_job_timeout(e)
+        frappe.logger().error(f"Right to read invoice {entry['invoice']} not checked: {e}")
+        return False
+
+
+def _work_without_books(entry: Dict[str, Any]) -> Dict[str, Any]:
+    text = _("Invoice {0}: {1}, only if it is still needed. Ask the treasurer what the books show.").format(
+        entry["invoice"], _correction_name(entry["correction"])
+    )
+    return {"correction": entry["correction"], "invoice": entry["invoice"], "text": text}
+
+
+def _correction_name(correction: str) -> str:
+    return {
+        CompensationAction.CREDIT_NOTE.value: _("credit note"),
+        CompensationAction.INVOICE_CANCELLATION.value: _("cancellation of the invoice"),
+        CompensationAction.ACCOUNT_ADJUSTMENT.value: _("journal entry"),
+        CompensationAction.MANUAL_CORRECTION.value: _("correction"),
+    }[correction]
+
+
 def _work_in_words(work: Dict[str, Any]) -> str:
-    """One correction for staff: what it is, and what the rollback already did for this invoice."""
-    corrections = {
-        CompensationAction.CREDIT_NOTE.value: _("credit note, if the member does not have to pay this"),
-        CompensationAction.INVOICE_CANCELLATION.value: _(
-            "cancellation of the invoice, if the invoice itself is wrong"
-        ),
-        CompensationAction.ACCOUNT_ADJUSTMENT.value: _(
-            "journal entry, if an account is still wrong after the rollback"
-        ),
-        CompensationAction.MANUAL_CORRECTION.value: _("check whether anything is still wrong"),
-    }
+    """One correction for staff. It follows what is open now, not the amount of the batch (#4885)."""
     member = " ".join(filter(None, [work["member_name"], f"({work['member']})" if work["member"] else ""]))
+    collection = {
+        "collected": _("The batch collected {0}"),
+        "returned": _("The batch asked for {0}, and the bank returned it"),
+        "asked": _("The batch asked for {0}, and it is not marked as collected"),
+    }.get(work["collection"], _("The batch row says {0}"))
     sentences = [
-        _("Invoice {0}, member {1}, {2}: {3}").format(
-            work["invoice"], member or "?", _euro(work["amount"]), corrections[work["correction"]]
-        )
+        _("Invoice {0}, member {1}: {2}").format(work["invoice"], member or "?", _advice_in_words(work)),
+        collection.format(_euro(work["batch_amount"])),
+        *_payments_in_words(work.get("payments")),
     ]
-    payments = work.get("cancelled_payments")
-    if payments is None:
-        sentences.append(_("Check first whether the payment of this batch is cancelled"))
-    elif payments:
+    if work.get("outstanding") is not None:
         sentences.append(
-            _("Already cancelled, do not reverse it again: payment {0}").format(
-                ", ".join(f"{payment['name']} ({_euro(payment['amount'])})" for payment in payments)
-            )
-        )
-    else:
-        sentences.append(_("No payment of this batch was cancelled for this invoice"))
-    if work.get("invoice_status"):
-        sentences.append(
-            _("The invoice is now {0}, with {1} open").format(
-                work["invoice_status"], _euro(work["outstanding"])
-            )
+            _("Open now: {0} of {1}").format(_euro(work["outstanding"]), _euro(work["invoice_total"]))
         )
     return ". ".join(sentences) + "."
+
+
+def _advice_in_words(work: Dict[str, Any]) -> str:
+    """What to correct, never for more than the books leave open."""
+    name = _correction_name(work["correction"])
+    state = work.get("invoice_state")
+    if not state:
+        return _(
+            "{0}, only if it is still needed; "
+            "book nothing before you have looked at the invoice and the payment of this batch"
+        ).format(name)
+    if state == "gone":
+        return _("no {0} is needed, because the invoice does not exist any more").format(name)
+    if state == "cancelled":
+        return _("no {0} is needed, because the invoice is cancelled").format(name)
+    if work["outstanding"] <= 0:
+        return _(
+            "no {0} seems needed, because nothing is open on the invoice. "
+            "Check that the payments and credit notes on it are right"
+        ).format(name)
+
+    if work["correction"] == CompensationAction.CREDIT_NOTE.value:
+        return _("credit note for at most {0}, if the member does not have to pay that").format(
+            _euro(work["outstanding"])
+        )
+    if work["correction"] == CompensationAction.ACCOUNT_ADJUSTMENT.value:
+        return _("journal entry for at most {0}, if an account is still wrong").format(
+            _euro(work["outstanding"])
+        )
+    if work["correction"] == CompensationAction.INVOICE_CANCELLATION.value:
+        advice = _("cancellation of the whole invoice of {0}, if the invoice itself is wrong").format(
+            _euro(work["invoice_total"])
+        )
+        settled = flt(work["invoice_total"] - work["outstanding"], 2)
+        if settled > 0:
+            advice += ". " + _(
+                "Decide first what happens with the {0} that is already paid or credited"
+            ).format(_euro(settled))
+        return advice
+    return _("check whether anything is still wrong")
+
+
+def _payments_in_words(payments: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """What the books show about the payments of the batch; nothing when they could not be read."""
+    if payments is None:
+        return []
+    sentences = []
+    for heading, chosen in (
+        (_("Booked, and not cancelled: payment {0}"), [p for p in payments if not p["cancelled"]]),
+        (
+            _("Already cancelled, do not reverse it again: payment {0}"),
+            [p for p in payments if p["cancelled"] and p["certain"]],
+        ),
+        (
+            _("Cancelled, and possibly of this batch: payment {0}"),
+            [p for p in payments if p["cancelled"] and not p["certain"]],
+        ),
+    ):
+        if chosen:
+            sentences.append(heading.format(", ".join(f"{p['name']} ({_euro(p['amount'])})" for p in chosen)))
+    if not any(p["certain"] for p in payments):
+        sentences.insert(0, _("The books show no payment of this batch on this invoice"))
+    return sentences
 
 
 def _euro(amount: float) -> str:
@@ -1279,7 +1396,8 @@ def initiate_sepa_batch_rollback(
     Returns:
         Rollback operation result
     """
-    if not _may_roll_back():
+    user_roles = frappe.get_roles()
+    if Roles.SYSTEM_MANAGER not in user_roles and Roles.VERENIGINGEN_ADMIN not in user_roles:
         raise SEPAError(_("Insufficient permissions for batch rollback"))
 
     try:
@@ -1338,8 +1456,10 @@ def list_rollback_operations(batch_name: str = None, days_back: int = 30) -> Dic
         # Use safer approach with pre-built WHERE clauses
         base_sql = """
             SELECT operation_id, batch_name, reason, scope, initiated_by, initiated_at,
-                   total_amount, status, completed_at, affected_invoices
-            FROM `tabSEPA_Rollback_Operation`
+                   total_amount, status, completed_at, affected_invoices,
+                   (SELECT COUNT(*) FROM `tabSEPA_Compensation_Transaction` c
+                    WHERE c.operation_id = o.operation_id) AS stored_corrections
+            FROM `tabSEPA_Rollback_Operation` o
             WHERE initiated_at >= %s
         """
 
@@ -1368,9 +1488,12 @@ def list_rollback_operations(batch_name: str = None, days_back: int = 30) -> Dic
                     "initiated_at": str(op.initiated_at),
                     "total_amount": float(op.total_amount),
                     "status": op.status,
-                    # The rollback is completed, its corrections are not: staff judge them (#4885)
+                    # The rollback is completed, its corrections are not: staff judge them (#4885). A row can
+                    # be missing, and so can the status "completed".
                     "corrections_by_hand": (
-                        len(manager._corrections_expected(op)) if op.status == "completed" else 0
+                        len(manager._corrections_expected(op))
+                        if op.status == "completed"
+                        else op.stored_corrections
                     ),
                     "completed_at": str(op.completed_at) if op.completed_at else None,
                 }
