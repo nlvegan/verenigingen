@@ -22,13 +22,13 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
     COMPANY,
     _RefundFixtureMixin,
 )
+from verenigingen.tests.support.mollie_refund_entry import book_refund_pe_4469
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
     pin_verenigingen_settings,
 )
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
-    create_refund_payment_entry,
     create_unified_payment_entry,
 )
 
@@ -73,7 +73,7 @@ class TestMollieAuditRemarksSurviveValidate(_RefundFixtureMixin, EnhancedTestCas
 
     def test_unified_refund_entry_keeps_its_remark(self):
         refund_id = f"re_rmk_{frappe.generate_hash(length=8)}"
-        pe = create_refund_payment_entry(
+        pe = book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=refund_id,

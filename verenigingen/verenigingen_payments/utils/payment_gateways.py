@@ -18,6 +18,7 @@ from verenigingen.services.payment.sepa_mandate_consent import (
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import save_as_system_user, secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -276,6 +277,14 @@ class MollieGateway(PaymentGateway):
                 },
             }
 
+            # A recurring charge is created by the subscription flows, which resolve the
+            # customer server-side. This endpoint only takes one-off and first payments.
+            if form_data.get("recurring_payment"):
+                return {
+                    "status": "error",
+                    "message": _("Recurring charges cannot be created through this page."),
+                }
+
             # Add billing address if email available
             email = self._get_email_from_form_or_doc(donation, form_data)
             if email:
@@ -314,16 +323,13 @@ class MollieGateway(PaymentGateway):
                 )
                 frappe.logger().info(f"📋 Added subscription metadata: interval={subscription_interval}")
 
-                # Add customerId if available for recurring payments
-                if form_data.get("customer_id"):
-                    payment_data["customerId"] = form_data.get("customer_id")
-                    payment_data["metadata"]["customer_id"] = form_data.get("customer_id")
-                    frappe.logger().info(f"👤 Added customerId: {form_data.get('customer_id')}")
-            elif form_data.get("recurring_payment"):
-                # For subsequent payments in subscription flow
-                payment_data["sequenceType"] = "recurring"
-                payment_data["customerId"] = form_data.get("customer_id")  # Required for recurring
-                frappe.logger().info("🔄 Added sequenceType: 'recurring' for recurring payment")
+                # The Mollie customer comes from the document being paid, never from the
+                # request: it decides whose payment method the payment is attached to.
+                customer_id = self._stored_mollie_customer_id(donation)
+                if customer_id:
+                    payment_data["customerId"] = customer_id
+                    payment_data["metadata"]["customer_id"] = customer_id
+                    frappe.logger().info(f"👤 Added customerId: {customer_id}")
 
             frappe.logger().info(
                 f"📋 Payment data prepared: amount={payment_data['amount']}, description='{payment_data['description']}'"
@@ -634,6 +640,13 @@ class MollieGateway(PaymentGateway):
         if getattr(doc, "doctype", None) != "Sales Invoice":
             return doc.amount
         return charge_amount.sales_invoice_charge_amount(doc)
+
+    @classmethod
+    def _stored_mollie_customer_id(cls, doc):
+        """The Mollie customer recorded on ``doc`` itself (a Donation), or None."""
+        if not cls._has_field(doc, "mollie_customer_id"):
+            return None
+        return getattr(doc, "mollie_customer_id", None) or None
 
     @staticmethod
     def _has_field(doc, fieldname):
@@ -2920,8 +2933,9 @@ def get_payment_status(donation_id):
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def create_member_subscription(member_id: str, amount, interval="1 month", description=None, start_date=None):
     """Create Mollie subscription for a member with optional start date"""
-    if not frappe.has_permission("Member", "write"):
-        frappe.throw(_("Insufficient permissions"))
+    # Write on THIS member (#965): the doctype-level form is a blanket grant any board member holds.
+    # Unknown and foreign ids are refused alike; the check precedes every read of the member.
+    require_record_permission("Member", member_id, "write", _("Insufficient permissions"))
 
     try:
         member = frappe.get_doc("Member", member_id)

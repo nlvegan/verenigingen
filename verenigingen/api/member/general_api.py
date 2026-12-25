@@ -23,6 +23,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 
 
 @frappe.whitelist()
@@ -140,6 +141,7 @@ def get_linked_donations(member: str | None = None):
 
     from verenigingen.services.member.donor.donor_member_reconciliation import find_donors_by_field
 
+    require_record_permission("Member", member)  # #965: tier is not ownership
     member_doc = frappe.get_doc("Member", member)
 
     matches = find_donors_by_field("member", member_doc.name)

@@ -384,7 +384,8 @@ def get_members_with_chapter_info(
     if filters:
         base_filters.update(_sanitize_member_filters(filters))
 
-    members = frappe.get_all(
+    # get_list, not get_all: only the members this caller may read (permissions.py), #965.
+    members = frappe.get_list(
         "Member",
         filters=base_filters,
         fields=["name", "full_name", "email", "status", "member_since", "current_membership_type", "age"],

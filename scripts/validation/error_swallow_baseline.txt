@@ -349,7 +349,6 @@ verenigingen/verenigingen_payments/mollie/services/complete_payment_service.py::
 verenigingen/verenigingen_payments/mollie/services/dues_payment_processor.py::DuesPaymentProcessor._create_simple_invoice::1
 verenigingen/verenigingen_payments/mollie/services/dues_payment_processor.py::DuesPaymentProcessor._get_or_create_historical_invoice::1
 verenigingen/verenigingen_payments/mollie/services/dues_payment_processor.py::DuesPaymentProcessor._reconcile_bank_transaction_with_payment_entry::1
-verenigingen/verenigingen_payments/mollie/services/handlers/refund_handler.py::RefundHandler._fetch_refunds::1
 verenigingen/verenigingen_payments/mollie/services/order_payment_processor.py::OrderPaymentProcessor.create_bank_transaction::1
 verenigingen/verenigingen_payments/mollie/services/payment_processors.py::DonationPaymentProcessor._create_bank_transaction_for_donation::1
 verenigingen/verenigingen_payments/mollie/services/shared/payment_entry_factory.py::PaymentEntryFactory._create_customer_for_donor::1

@@ -32,7 +32,10 @@ from verenigingen.utils.security.api_security_framework import (
     OperationType,
     high_security_api,
 )
-from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
+from verenigingen.utils.security.permission_existence_guard import (
+    permission_allowed_without_oracle,
+    scope_condition_for_alias,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 
@@ -231,6 +234,11 @@ class MemberPerformanceOptimizer:
         # Build dynamic WHERE clause
         where_conditions = ["m.docstatus < 2"]  # Not cancelled
         values = {}
+
+        # Raw SQL bypasses permission_query_conditions: scope it to the members this caller may read (#965).
+        member_scope = scope_condition_for_alias("Member", "m")
+        if member_scope:
+            where_conditions.append(member_scope)
 
         if filters:
             if filters.get("status"):

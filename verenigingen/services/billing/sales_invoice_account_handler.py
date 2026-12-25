@@ -12,7 +12,9 @@ The issue:
 
 The solution:
 - Hook into Sales Invoice validation to set the correct debit_to account
-- Check if the invoice is for membership (based on item or customer type)
+- Check that the invoice is a dues invoice: the app's own is_membership_invoice
+  marker, or (hand-made/imported invoices) a Payments Settings dues_keywords match
+  on item name, item group or remarks. The customer being a Member is not enough.
 - Use Verenigingen Payments Settings dues_payments_receivable_account if applicable
 """
 
@@ -34,6 +36,12 @@ def set_membership_receivable_account(doc, method=None):
     """
     # Skip if debit_to is already manually set to something other than company default
     if not doc.debit_to:
+        return
+
+    # A return keeps the account ERPNext gave it: make_return_doc copies the original's
+    # debit_to and submit refuses any other. Moving it would break a credit note of an
+    # invoice booked before the dues account was configured (#4667 review N1).
+    if getattr(doc, "is_return", 0):
         return
 
     # Get Verenigingen Payments Settings
@@ -75,35 +83,10 @@ def set_membership_receivable_account(doc, method=None):
     if doc.debit_to != company_default:
         return
 
-    # Check if this is a membership-related invoice
-    is_membership_invoice = False
-
-    # Method 1: Check if any items are membership-related
-    membership_item_groups = ["Membership", "Contributie", "Lidmaatschap"]
-    for item in doc.items:
-        if item.item_group in membership_item_groups:
-            is_membership_invoice = True
-            break
-
-        # Check item name patterns
-        item_name_lower = (item.item_name or "").lower()
-        if any(
-            keyword in item_name_lower for keyword in ["membership", "contributie", "lidmaatschap", "dues"]
-        ):
-            is_membership_invoice = True
-            break
-
-    # Method 2: Check if customer is a Member (has associated Member record)
-    if not is_membership_invoice and doc.customer:
-        member_exists = frappe.db.exists("Member", {"customer": doc.customer})
-        if member_exists:
-            is_membership_invoice = True
-
-    # Method 3: Check if invoice remarks mention membership
-    if not is_membership_invoice and doc.remarks:
-        remarks_lower = doc.remarks.lower()
-        if any(keyword in remarks_lower for keyword in ["membership", "contributie", "lidmaatschap", "dues"]):
-            is_membership_invoice = True
+    # Only dues invoices move (maintainer ruling 2026-12-22, #4667). Being a Member's
+    # customer is deliberately NOT a signal: a donation or consulting invoice to a
+    # member stays on the company default receivable account.
+    is_membership_invoice = _is_dues_invoice(doc, settings)
 
     # Set the correct account if this is a membership invoice
     if is_membership_invoice:
@@ -123,3 +106,24 @@ def set_membership_receivable_account(doc, method=None):
         frappe.logger().info(
             f"Using membership dues receivable account: {settings.dues_payments_receivable_account}"
         )
+
+
+def _is_dues_invoice(doc, settings) -> bool:
+    """True when the invoice is a membership dues invoice.
+
+    Primary signal: ``is_membership_invoice``, which every app path that bills dues
+    sets (dues invoice generator, application approval, Mollie dues processor).
+    Fallback for invoices the app did not generate (hand-made, imported): one of the
+    configured ``dues_keywords`` (default "contributie", as the other readers of
+    that setting) appears in an item name, an item group name or the remarks.
+    """
+    if doc.get("is_membership_invoice"):
+        return True
+
+    from verenigingen.utils.settings_utils import parse_dues_keywords
+
+    keywords = parse_dues_keywords(settings.dues_keywords)
+    texts = [(item.item_name or "").lower() for item in doc.items]
+    texts += [(item.item_group or "").lower() for item in doc.items]
+    texts.append((doc.remarks or "").lower())
+    return any(keyword in text for keyword in keywords for text in texts)

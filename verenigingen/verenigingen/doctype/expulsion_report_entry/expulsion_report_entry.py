@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -517,6 +518,7 @@ def reverse_expulsion_entry(expulsion_entry_name: str, reversal_reason):
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
 def get_member_expulsion_history(member_id: str):
     """Get expulsion history for a specific member"""
+    require_record_permission("Member", member_id)  # #965: tier is not ownership
 
     history = frappe.get_all(
         "Expulsion Report Entry",

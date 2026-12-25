@@ -598,13 +598,19 @@ class TerminationExecutionService(StatelessService):
                 termination_request.add_audit_entry("Execution Failed", f"Error: {error_msg}")
 
                 # Revert status to enable retry (only if currently "Executed")
-                if termination_request.status == "Executed":
+                reverted = termination_request.status == "Executed"
+                if reverted:
                     mark_doc_in_status_flow(termination_request, "termination_approval")
                     termination_request.status = "Approved"
-                    termination_request.flags.ignore_validate_update_after_submit = True
-                    termination_request.flags.skip_termination_validation = True
-                    termination_request.save()
 
+                # Save in both cases: the rollback above also discarded the request's own
+                # unsaved state, so a failure that struck before the request was marked
+                # Executed would otherwise leave no persisted reason (#4681).
+                termination_request.flags.ignore_validate_update_after_submit = True
+                termination_request.flags.skip_termination_validation = True
+                termination_request.save()
+
+                if reverted:
                     self.logger.info(
                         f"Status reverted to Approved for {termination_request.name} - retry enabled"
                     )

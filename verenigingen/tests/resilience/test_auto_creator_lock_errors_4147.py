@@ -155,19 +155,26 @@ class _AutoCreatorFixture4147(EnhancedTestCase):
         return victim, bystander
 
     def _set_template_4147(self):
-        template = frappe.get_all(
-            "Membership Dues Schedule", filters={"is_template": 1}, pluck="name", limit=1
-        )
-        self.assertTrue(template, "fixture: no template schedule on the site")
-        for member in self.members:
-            membership_type = frappe.db.get_value(
-                "Membership", {"member": member, "docstatus": 1}, "membership_type"
-            )
-            frappe.db.set_value("Membership Type", membership_type, "dues_schedule_template", template[0])
-            # The shared template's rate is below this type's minimum, which would fail every member in
-            # `_validate_final_dues_rate` and leave no bystander to continue to.
+        """Point the members' Membership Type(s) at a template THIS test owns.
+
+        It used to pick an arbitrary ``is_template=1`` row off the site (#4715). A schedule's
+        ``minimum_amount`` is copied from its TEMPLATE row, not from the type, so a leftover template with
+        minimum 75 failed the bystander even with the type's minimum zeroed. The type's minimum is zeroed
+        BEFORE the template is built, so the template's own minimum syncs to 0 and its rate satisfies it.
+        The factory tracks the template, so the harness drain removes it."""
+        membership_types = {
+            frappe.db.get_value("Membership", {"member": member, "docstatus": 1}, "membership_type")
+            for member in self.members
+        }
+        for membership_type in membership_types:
             frappe.db.set_value("Membership Type", membership_type, "minimum_amount", 0)
-        return template[0]
+        template = self.ensure_dues_schedule_template(
+            f"Lock4147 Template {frappe.generate_hash(length=8)}",
+            {"membership_type": sorted(membership_types)[0], "dues_rate": 25.0, "minimum_amount": 0},
+        )
+        for membership_type in membership_types:
+            frappe.db.set_value("Membership Type", membership_type, "dues_schedule_template", template.name)
+        return template.name
 
     # faults
     def _member_save_fault_4147(self, code):

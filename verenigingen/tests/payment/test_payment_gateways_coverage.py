@@ -205,6 +205,9 @@ class TestMollieProcessPayment(EnhancedTestCase):
 
     def test_process_payment_subscription_setup_metadata(self):
         donation = self._donation(amount=20.0)
+        # The customer comes from the donation's own record, not from the request.
+        frappe.db.set_value("Donation", donation.name, "mollie_customer_id", "cst_99")
+        donation.reload()
         created = _StubPayment(id="tr_sub")
         # Mock justified: outbound Mollie payment-create HTTP call.
         gw = _bare_gateway(client=_StubClient(payments=_CreatePayments(created=created)))
@@ -214,7 +217,7 @@ class TestMollieProcessPayment(EnhancedTestCase):
             {
                 "subscription_setup": True,
                 "subscription_interval": "3 months",
-                "customer_id": "cst_99",
+                "customer_id": "cst_from_request",
             },
         )
         sent = gw.client.payments.last_create_data

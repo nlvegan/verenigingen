@@ -17,6 +17,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.security.constant_time import safe_compare_digest
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
@@ -1094,6 +1095,7 @@ def show_all_invoices(membership_name: str):
     Get all invoices related to a membership through direct links or the
     member's customer record.
     """
+    require_record_permission("Membership", membership_name)  # #965: tier is not ownership
     membership = frappe.get_doc("Membership", membership_name)
     invoices = []
 

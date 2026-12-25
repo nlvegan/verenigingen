@@ -11,6 +11,7 @@ from frappe.utils import cint, flt, getdate
 
 from verenigingen.utils.base_history_manager import BaseHistoryManager
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 
 
 class DonationHistoryManager(BaseHistoryManager):
@@ -362,6 +363,7 @@ def sync_donor_history(donor_name: str):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_donor_summary(donor_name: str):
     """Get donation summary for a donor."""
+    require_record_permission("Donor", donor_name)  # #965: tier is not ownership
     return DonationHistoryManager.get_donation_summary(donor_name)
 
 

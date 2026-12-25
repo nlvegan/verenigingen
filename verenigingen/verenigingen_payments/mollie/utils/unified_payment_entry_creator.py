@@ -13,6 +13,7 @@ from typing import Any, Optional
 import frappe
 from frappe.utils import flt, getdate
 
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     FIELDNAME as IDEMPOTENCY_KEY_FIELD,
@@ -239,7 +240,7 @@ def _accounts_from_current_settings():
     """(company, donation receivable, Mollie bank) resolved from the configuration as it is NOW."""
     # Get company and accounts (reuse logic from main payment processing)
     settings = frappe.get_single("Verenigingen Settings")
-    company = settings.company or frappe.defaults.get_global_default("company")
+    company = resolve_company()
 
     # Get donation receivable account
     donation_account = settings.donation_receivable_account
@@ -392,27 +393,3 @@ def _discard_unposted_payment_entry(payment_entry_name: str, error_message: str)
             f"docstatus={docstatus} and still claims its reference. Redeliveries will report it as "
             f"already booked. Cancel or delete it by hand.",
         )
-
-
-def create_refund_payment_entry(
-    donation_doc,
-    mollie_payment_id: str,
-    refund_id: str,
-    refund_amount: float,
-    refund_date: Optional[str] = None,
-) -> Optional[Any]:
-    """
-    Create a refund Payment Entry using unified logic.
-
-    This is a convenience wrapper around create_unified_payment_entry
-    specifically for refunds.
-    """
-    return create_unified_payment_entry(
-        donation_doc=donation_doc,
-        mollie_payment_id=mollie_payment_id,
-        amount=refund_amount,
-        payment_type="Pay",
-        reference_suffix=f"_refund_{refund_id}",
-        refund_date=refund_date,
-        description=f"Refund {refund_id} of €{refund_amount:.2f}",
-    )

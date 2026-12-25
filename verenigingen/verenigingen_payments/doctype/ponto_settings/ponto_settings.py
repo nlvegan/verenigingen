@@ -58,10 +58,32 @@ class PontoSettings(Document):
         """Validate settings before save."""
         keep_stored_single_fields(self, BACKGROUND_OWNED_FIELDS)
         self._keep_background_mapping_state()
+        self.warn_mtls_without_client_key()
         self.validate_credentials_configured()
         self.validate_no_test_credentials()
         self.validate_sync_interval()
         self.update_webhook_url()
+
+    def warn_mtls_without_client_key(self):
+        """Say so when mTLS is ticked but the certificate or private key is missing.
+
+        Every Ponto connection is REFUSED in that state (PontoMTLSConfigurationError, raised
+        before any request): the client never falls back to the plain endpoint. A warning, not
+        an error, on purpose: this document is also saved by code that must keep working while
+        the key is being fixed (``PontoOAuth2Service.revoke_tokens`` is the one that does). The
+        key itself is never read here, only whether the field is set (a stored key reads back as
+        a mask); a key that is set but unusable is reported when a connection is attempted.
+        """
+        if not self.use_ibanity_mtls or (self.ibanity_certificate and self.ibanity_private_key):
+            return
+        frappe.msgprint(
+            _(
+                "mTLS is enabled but the client certificate or private key is not set. Ponto "
+                "connections are REFUSED until both are set, or mTLS is switched off."
+            ),
+            title=_("mTLS key missing"),
+            indicator="orange",
+        )
 
     def _keep_background_mapping_state(self):
         """Never write a stale copy of the mapping rows' sync state back (#2792).

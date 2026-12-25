@@ -387,6 +387,11 @@ def test_ponto_connection():
         return {"success": False, "error": str(e)}
 
 
+def _ponto_secret(ponto_settings, fieldname):
+    """A Password field's value, or None when unset (get_password raises on an empty one)."""
+    return ponto_settings.get_password(fieldname, raise_exception=False)
+
+
 @frappe.whitelist(allow_guest=False)
 @standard_api(operation_type=OperationType.FINANCIAL)
 def test_mtls_connection():
@@ -412,10 +417,10 @@ def test_mtls_connection():
         results = {
             "mtls_enabled": ponto_settings.use_ibanity_mtls,
             "certificate_configured": bool(ponto_settings.ibanity_certificate),
-            "private_key_configured": bool(ponto_settings.ibanity_private_key),
-            "passphrase_configured": bool(ponto_settings.get_password("ibanity_key_passphrase")),
+            "private_key_configured": bool(_ponto_secret(ponto_settings, "ibanity_private_key")),
+            "passphrase_configured": bool(_ponto_secret(ponto_settings, "ibanity_key_passphrase")),
             "signature_cert_configured": bool(ponto_settings.signature_certificate),
-            "signature_key_configured": bool(ponto_settings.signature_private_key),
+            "signature_key_configured": bool(_ponto_secret(ponto_settings, "signature_private_key")),
             "api_url": ponto_settings.ibanity_api_url or "https://api.ibanity.com",
         }
 
@@ -425,7 +430,7 @@ def test_mtls_connection():
             ] = "mTLS is not enabled. Enable 'Use Ibanity mTLS Authentication' in Ponto Settings."
             return {"success": False, **results}
 
-        if not ponto_settings.ibanity_certificate or not ponto_settings.ibanity_private_key:
+        if not ponto_settings.ibanity_certificate or not results["private_key_configured"]:
             results["message"] = "Certificate and/or private key not configured."
             return {"success": False, **results}
 

@@ -26,6 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     self_service_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
@@ -66,6 +67,9 @@ def get_active_sepa_mandate(member: str, iban: str = None):
     import warnings
 
     from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
+
+    # #965: the tier is not an ownership check; this hands out a member's IBAN.
+    require_record_permission("Member", member)
 
     warnings.warn(
         "get_active_sepa_mandate() is deprecated. Use SEPAMandateManager.get_active_mandates() instead.",

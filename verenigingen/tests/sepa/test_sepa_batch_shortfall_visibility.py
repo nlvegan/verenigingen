@@ -240,7 +240,7 @@ class TestSEPABatchShortfallVisibility(EnhancedTestCase):
         a site before this status can ever be saved there -- documented as a
         deployment requirement, not assumed away here."""
         scenario = self.sepa_factory.create_sepa_test_scenario(
-            scenario_name="shortfall_real_save", member_count=2
+            scenario_name="shortfall_real_save", member_count=2, create_batch=False
         )
         invoices = [{"name": inv.name} for inv in scenario["invoices"]]
         invoices.append({"name": "NONEXISTENT-INVOICE-774-REALSAVE"})

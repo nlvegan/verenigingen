@@ -485,6 +485,22 @@ def _has_admin_access(user_roles, admin_role_set=None):
     return any(role in user_roles for role in admin_role_set)
 
 
+def can_view_chapter_roster(chapter, user=None):
+    """May ``user`` see who belongs to / applies to ``chapter``? Staff, or a board seat ON that chapter (#965).
+
+    The chapter-keyed twin of ``has_member_permission``'s board rule: any active seat counts, only
+    the seats of the chapter asked about. A chapter name that does not exist is simply "not a
+    chapter this user sits on", so an unknown and a foreign chapter answer alike.
+    """
+    user = user or frappe.session.user
+    user_roles = frappe.get_roles(user)
+    if _has_admin_access(user_roles):
+        return True
+    if Roles.CHAPTER_BOARD_MEMBER not in user_roles:
+        return False
+    return chapter in get_user_chapter_memberships_cached(user, get_cache_key())
+
+
 def _check_chapter_board_access(user, target_member_name, include_pending=False):
     """Check if user has chapter board access to the target member.
 

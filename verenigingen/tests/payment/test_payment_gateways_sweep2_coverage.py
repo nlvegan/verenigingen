@@ -261,14 +261,15 @@ class TestProcessPaymentBranches(EnhancedTestCase):
     def _donation(self, amount=15.0):
         return self.create_test_donation(amount=amount, mode_of_payment="Mollie", paid=0)
 
-    def test_recurring_payment_sets_recurring_sequence(self):
+    def test_recurring_payment_request_is_refused_before_mollie(self):
+        # The recurring branch took its customer from the request; it is gone (see
+        # test_mollie_gateway_customer_source). A recurring request is refused, no payment made.
         donation = self._donation()
         created = _ProcessPayment(id="tr_rec")
         gw = _bare_gateway(client=_Client(payments=_Payments(created=created)))
-        gw.process_payment(donation, {"recurring_payment": True, "customer_id": "cst_rec"})
-        sent = gw.client.payments.last_create_data
-        self.assertEqual(sent["sequenceType"], "recurring")
-        self.assertEqual(sent["customerId"], "cst_rec")
+        result = gw.process_payment(donation, {"recurring_payment": True, "customer_id": "cst_rec"})
+        self.assertEqual(result["status"], "error")
+        self.assertIsNone(gw.client.payments.last_create_data)
 
     def test_billing_email_from_form_data(self):
         donation = self._donation()

@@ -81,6 +81,17 @@ def mark_doc_in_status_flow(doc, name):
     doc.flags[_FLAGS_KEY] = (*(doc.flags.get(_FLAGS_KEY) or ()), name)
 
 
+def flow_is_running(name):
+    """True only inside a server-side ``with status_flow(name):`` block.
+
+    Reads ``frappe.flags`` alone, never the document: ``frappe.get_doc(dict)`` and ``doc.update()``
+    put any key a request sends (underscore keys, ``flags``) on the document, so a document
+    attribute or ``doc.flags`` entry can be forged by a caller. ``frappe.flags`` is assigned only
+    by code; the request layer sets fixed keys and never copies the payload into it.
+    """
+    return name in (frappe.flags.get(_FLAGS_KEY) or ())
+
+
 def _in_flow(doc, name):
     return name in (frappe.flags.get(_FLAGS_KEY) or ()) or name in (doc.flags.get(_FLAGS_KEY) or ())
 

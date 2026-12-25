@@ -15,6 +15,10 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import (
+    require_record_permission,
+    scope_condition_for_alias,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.utils.validation_utilities import DateRangeValidator, validate_document_exists
 
@@ -194,6 +198,11 @@ def get_data(filters):
 
     # Build conditions based on filters
     conditions, params = build_conditions(filters)
+
+    # Raw SQL bypasses permission_query_conditions: only the members this caller may read (#965).
+    member_scope = scope_condition_for_alias("Member", "m")
+    if member_scope:
+        conditions = f"({conditions}) AND {member_scope}"
 
     # Get active members with their membership information
     # Note: DISTINCT is used because members can belong to multiple chapters
@@ -1725,9 +1734,10 @@ def debug_coverage_fields():
 def get_coverage_timeline_data(member: str, from_date=None, to_date=None):
     """Get detailed coverage timeline data for visualization"""
 
-    # Check permissions
+    # Check permissions: the record, not only the doctype (#965)
     if not frappe.has_permission("Member", "read"):
         frappe.throw(_("Insufficient permissions to access member data"))
+    require_record_permission("Member", member)
 
     coverage_analysis = calculate_coverage_timeline(member, from_date, to_date)
 

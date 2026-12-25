@@ -149,13 +149,13 @@ Ibanity Client Secret: [Your Ibanity client secret]
 
 mTLS Certificates (paste PEM content):
   Client Certificate (PEM): [Paste full certificate PEM text]
-  Private Key (PEM): [Paste full private key PEM text]
+  Private Key (PEM): [Use the "Set Private Key" button in the toolbar and paste the full PEM text; stored encrypted]
   Private Key Passphrase: [If applicable]
 
 Signature Certificate (for payment initiation):
   Signature Certificate ID: [From Ibanity portal]
   Signature Certificate (PEM): [Paste signature certificate PEM text]
-  Signature Private Key (PEM): [Paste signature private key PEM text]
+  Signature Private Key (PEM): [Use the "Set Signature Private Key" button; stored encrypted]
   Signature Key Passphrase: [If applicable]
 ```
 
@@ -414,6 +414,10 @@ Check the Error Log for detailed error messages:
 - Check certificate is not expired
 - Ensure private key matches certificate
 - Verify certificate is registered with Ibanity
+- With **Use Ibanity mTLS Authentication** ticked, Ponto connections are *refused* (no request is sent) when the
+  certificate or private key is missing, cannot be read, does not match, or an encrypted key has no or a wrong
+  passphrase. The error names the problem; the Error Log title starts with "Ponto". Fix the certificate and key, or
+  untick the setting. There is no fallback to a connection without certificates.
 
 **Signature Verification Failed**
 
@@ -465,11 +469,11 @@ ibanity_api_url: Ibanity API base URL (default: https://api.ibanity.com)
 ibanity_client_id: Ibanity OAuth2 Client ID for mTLS
 ibanity_client_secret: Ibanity OAuth2 Client Secret for mTLS (encrypted)
 ibanity_certificate: Client certificate - inline PEM content (Code field)
-ibanity_private_key: Private key - inline PEM content (Code field)
+ibanity_private_key: Private key - inline PEM content (Password field, set via the toolbar button)
 ibanity_key_passphrase: Private key passphrase (encrypted)
 signature_certificate_id: Signature certificate ID from Ibanity portal
 signature_certificate: Signature certificate - inline PEM content (Code field)
-signature_private_key: Signature private key - inline PEM content (Code field)
+signature_private_key: Signature private key - inline PEM content (Password field, set via the toolbar button)
 signature_key_passphrase: Signature key passphrase (encrypted)
 bank_account_mappings: Table of Ponto Bank Account Mapping records
 auto_sync_enabled: Enable automatic transaction import (boolean)
