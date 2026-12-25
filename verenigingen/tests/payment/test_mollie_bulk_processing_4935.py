@@ -72,7 +72,15 @@ class _Bulk4935Mixin:
         frappe.db.commit()
 
     def _process_4935(self, payments, *faults, before=None):
-        """The real endpoint. Each fault must fire."""
+        """The real endpoint for several payments."""
+        answer = self._call_page_4935(
+            lambda: page.process_bulk_payments([p.id for p in payments]), payments, *faults, before=before
+        )
+        self.assertTrue(answer["success"], answer)
+        return answer["data"]
+
+    def _call_page_4935(self, call, payments, *faults, before=None):
+        """Call an endpoint of the page while Mollie has these payments. Each fault must fire."""
         transport = _Transport4935({p.id: p for p in payments}, before or {})
         client = SimpleNamespace(sdk_client=transport, _get_mollie_client=lambda: transport)
         with ExitStack() as stack:
@@ -87,12 +95,11 @@ class _Bulk4935Mixin:
             stack.enter_context(patch(f"{SETTINGS_4935}.get_api_key", return_value="test_4935"))
             stack.enter_context(patch("mollie.api.client.Client", return_value=transport))
             fired = [stack.enter_context(driver_fault(**fault)) for fault in faults]
-            answer = page.process_bulk_payments([p.id for p in payments])
+            answer = call()
         self.assertTrue(all(fired), "a fault never fired")
         self.asked_4935 = transport.asked
         self._create_end_of_request_4935()
-        self.assertTrue(answer["success"], answer)
-        return answer["data"]
+        return answer
 
     def _assert_counts_4935(self, data, **expected):
         names = ("processed", "errors", "already_processed", "skipped", "not_tried")

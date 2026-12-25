@@ -77,20 +77,19 @@ def process_payment(payment_id: str):
         payment_id: Mollie payment ID to process
 
     Returns:
-        dict: Processing result
+        dict: Processing result, checked against what is stored (see ``book_payments``)
     """
-    from verenigingen.verenigingen_payments.mollie.services.payment_type_router import get_payment_router
-
-    router = get_payment_router()
+    from verenigingen.verenigingen_payments.mollie.services.bulk_payment_booking import book_payments
 
     try:
-        result = router.route_payment(payment_id)
+        (result,) = book_payments([payment_id])["details"]
         return {
-            "success": result.get("status") == "success",
+            "success": result["status"] == "success",
             "data": result,
         }
     except Exception as e:
-        frappe.log_error(f"Payment Processing Error: {e}", "Mollie Bulk Payment Discovery")
+        # Nothing is open here: the payment is already stored or undone
+        frappe.log_error(title="Mollie Bulk Payment Discovery", message=f"Payment Processing Error: {e}")
         return {
             "success": False,
             "error": str(e),
