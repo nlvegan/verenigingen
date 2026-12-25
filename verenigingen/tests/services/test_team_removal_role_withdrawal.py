@@ -62,7 +62,7 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
         self.track_doc("Role Profile", name)
         return name
 
-    def _new_team(self, profile=None):
+    def _new_team_for_withdrawal(self, profile=None):
         suffix = frappe.generate_hash(length=6)
         team = frappe.get_doc(
             {
@@ -78,7 +78,7 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
         self.track_doc("Team", team.name)
         return team
 
-    def _team_role(self, lead=False):
+    def _team_role_for_seat(self, lead=False):
         role = frappe.get_doc(
             {
                 "doctype": "Team Role",
@@ -92,7 +92,7 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
         self.track_doc("Team Role", role.name)
         return role.name
 
-    def _person(self, label):
+    def _person_with_user_account(self, label):
         """A user-bearing volunteer: (user, volunteer)."""
         member = self.create_test_member(
             first_name=label,
@@ -116,9 +116,9 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
 
     def _team_with_seats(self, count=1, lead=False, profile=None):
         """A saved Team holding ``count`` active seats: (team, [(user, volunteer), ...])."""
-        team = self._new_team(profile)
-        role = self._team_role(lead=lead)
-        people = [self._person(f"Seat{i}") for i in range(count)]
+        team = self._new_team_for_withdrawal(profile)
+        role = self._team_role_for_seat(lead=lead)
+        people = [self._person_with_user_account(f"Seat{i}") for i in range(count)]
         for _user, volunteer in people:
             team.append("team_members", self._seat_row(volunteer, role))
         team.save()
@@ -235,8 +235,8 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
 
     def test_adding_a_seat_still_logs_and_continues_when_the_recalculation_fails(self):
         team, _people = self._team_with_seats()
-        user, volunteer = self._person("Grant")
-        team.append("team_members", self._seat_row(volunteer, self._team_role()))
+        user, volunteer = self._person_with_user_account("Grant")
+        team.append("team_members", self._seat_row(volunteer, self._team_role_for_seat()))
         with _fault_in_recalculation(user) as fired:
             team.save()
         self.assertTrue(fired)
