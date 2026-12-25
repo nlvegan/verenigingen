@@ -2757,42 +2757,78 @@ def has_application_permission(doc, user=None, ptype=None):
 
 # Sales Invoice scope ----------------------------------------------------------------------------
 # A chapter board seat reads (and runs the Overdue Member Payments report and the dues charts over)
-# the invoices of the members it may already read, nothing else. The grant is `read` and `report` on
-# the board role (CORE_GRANTS); this pair narrows it. It binds only a user whose Sales Invoice read
-# comes from the board role alone: anyone with another role that reads Sales Invoice (accounts,
-# staff, treasurer, webhook, administrators) keeps what that role gives, and so does every user
-# without the board role.
+# the invoices of the chapters where it holds an ACTIVE seat, plus its own member's, nothing else.
+# The grant is `read` and `report` on the board role (CORE_GRANTS); this pair narrows it. It binds a
+# user whose Sales Invoice read comes from the board role alone, also when that user holds Staff (a
+# national seat): Staff has no Sales Invoice row of its own. Fail closed: only another role whose
+# row gives UNRESTRICTED read lifts the limit (accounts, treasurer, webhook, administrators). A row
+# restricted to the owner, and a row for a role every seat holds anyway, do not.
+BOARD_PROFILE = "Verenigingen Chapter Board Member"
+_ROLES_EVERY_USER_HOLDS = frozenset({"All", "Guest", "Desk User"})
+
+
+def _sales_invoice_unrestricted_readers():
+    every_seat_holds = set(_ROLES_EVERY_USER_HOLDS)
+    every_seat_holds.update(
+        frappe.get_all("Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE}, pluck="role")
+    )
+    return _unrestricted_reader_roles(frappe.get_meta("Sales Invoice").permissions, every_seat_holds)
+
+
+def _unrestricted_reader_roles(permission_rows, every_seat_holds):
+    """Roles, other than the board role, whose permission row gives plain unrestricted read."""
+    return {
+        perm.role
+        for perm in permission_rows
+        if cint(perm.read)
+        and not cint(perm.permlevel)
+        and not cint(perm.if_owner)
+        and perm.role != Roles.CHAPTER_BOARD_MEMBER
+        and perm.role not in every_seat_holds
+    }
+
+
 def _sales_invoice_access_is_board_scoped(user):
     roles = set(frappe.get_roles(user))
     if Roles.CHAPTER_BOARD_MEMBER not in roles:
         return False
-    other_readers = {
-        perm.role
-        for perm in frappe.get_meta("Sales Invoice").permissions
-        if cint(perm.read) and not cint(perm.permlevel) and perm.role != Roles.CHAPTER_BOARD_MEMBER
-    }
-    return not roles & other_readers
+    return not roles & _sales_invoice_unrestricted_readers()
+
+
+def _board_invoice_member_condition(user, member_column):
+    """(sql, params): `member_column` IN the members of the user's ACTIVE seat chapters, or the user's own
+    Member (Member.user only, #1546). Placeholders only; the caller binds or escapes the params."""
+    seat_member = get_member_name_for_board_access(user)
+    chapters = _get_board_chapters_for_member(seat_member) if seat_member else []
+    condition, params = "m.`user` = %s", [user]
+    if chapters:
+        marks = ", ".join(["%s"] * len(chapters))
+        condition += (
+            " OR m.`name` IN (SELECT cm.`member` FROM `tabChapter Member` cm"
+            " JOIN `tabMember` mm ON mm.`name` = cm.`member`"
+            f" WHERE cm.`parent` IN ({marks}) AND cm.`enabled` = 1"
+            " AND (cm.`status` = 'Active' OR (cm.`status` = 'Pending' AND mm.`application_status` = 'Pending'))"
+            " AND mm.`status` NOT IN ('Quit', 'Banned', 'Deceased'))"
+        )
+        params += chapters
+    return f"{member_column} IN (SELECT m.`name` FROM `tabMember` m WHERE {condition})", params
 
 
 def get_sales_invoice_permission_query(user):
-    """List scope for Sales Invoice: unchanged except for a user limited to the board grant, who lists
-    the invoices carrying a Member link to a Member the app's Member list rule shows them (identity is
-    Member.user only, #1546). An invoice with no Member link is not listed."""
+    """List scope for Sales Invoice: unchanged except for a user limited to the board grant. An invoice
+    without a Member link is not listed."""
     if not user:
         user = frappe.session.user
     if not _sales_invoice_access_is_board_scoped(user):
         return ""
-    member_scope = get_member_permission_query(user)
-    if not member_scope:
-        return ""
-    return (
-        "`tabSales Invoice`.`member` IN " f"(SELECT `tabMember`.`name` FROM `tabMember` WHERE {member_scope})"
-    )
+    sql, params = _board_invoice_member_condition(user, "`tabSales Invoice`.`member`")
+    return sql % tuple(frappe.db.escape(param) for param in params)
 
 
 def has_sales_invoice_permission(doc, user=None, ptype=None):
     """Document scope for Sales Invoice; agrees with get_sales_invoice_permission_query. It can only
-    refuse: a limited user reads (never writes) an invoice of a member in scope."""
+    refuse: a limited user reads (never writes) an invoice in scope. The member is read from the stored
+    row, never from the document the client sent."""
     if not user:
         user = frappe.session.user
     if not _sales_invoice_access_is_board_scoped(user):
@@ -2801,15 +2837,10 @@ def has_sales_invoice_permission(doc, user=None, ptype=None):
         return True  # nothing stored yet: the doctype's own create rule decides
     if ptype not in ("read", "select", "report"):
         return False
-    member = doc.get("member")
-    if not member:
-        return False
-    member_scope = get_member_permission_query(user)
-    if not member_scope:
-        return True
+    sql, params = _board_invoice_member_condition(user, "si.`member`")
     return bool(
         frappe.db.sql(
-            f"SELECT 1 FROM `tabMember` WHERE `tabMember`.`name` = %s AND ({member_scope}) LIMIT 1",
-            member,
+            f"SELECT 1 FROM `tabSales Invoice` si WHERE si.`name` = %s AND {sql} LIMIT 1",
+            [doc.name, *params],
         )
     )

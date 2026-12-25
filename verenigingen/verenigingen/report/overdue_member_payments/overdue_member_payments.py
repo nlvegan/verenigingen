@@ -246,7 +246,17 @@ def get_data(filters):
     data = []
     # Every active seat (Basic, Financial, Admin) sees its own chapters' members, read only;
     # the default levels would give a Basic seat an empty report.
-    user_chapters = get_user_accessible_chapters(required_permission_levels=["Basic", "Financial", "Admin"])
+    # A user whose Sales Invoice read comes from the board role alone sees the chapters of their own
+    # seats even when they hold Staff (a national seat); everyone else keeps Staff as "all chapters".
+    from verenigingen.permissions import _sales_invoice_access_is_board_scoped
+    from verenigingen.utils.constants import Roles
+
+    admin_roles = None
+    if _sales_invoice_access_is_board_scoped(frappe.session.user):
+        admin_roles = Roles.ADMIN_ROLES - {Roles.VERENIGINGEN_STAFF}
+    user_chapters = get_user_accessible_chapters(
+        required_permission_levels=["Basic", "Financial", "Admin"], admin_roles=admin_roles
+    )
 
     for customer, agg_data in customer_data.items():
         # Get pre-loaded member info

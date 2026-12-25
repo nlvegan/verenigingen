@@ -30,12 +30,12 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         self.add_member_to_test_chapter(self.member_a.name, self.chapter_a.name)
         self.member_b = self.create_test_member(first_name="SiScopeB")
         self.add_member_to_test_chapter(self.member_b.name, self.chapter_b.name)
-        self.inv_a = self._invoice(self.member_a.name, member=self.member_a.name, amount=111)
-        self.inv_b = self._invoice(self.member_b.name, member=self.member_b.name, amount=222)
-        self.inv_unlinked = self._invoice(self.member_a.name, member=None, amount=333)
-        self.seats = {level: self._seat(level) for level in LEVELS}
+        self.inv_a = self._si_for_member(self.member_a.name, member=self.member_a.name, amount=111)
+        self.inv_b = self._si_for_member(self.member_b.name, member=self.member_b.name, amount=222)
+        self.inv_unlinked = self._si_for_member(self.member_a.name, member=None, amount=333)
+        self.seats = {level: self._si_seat(level) for level in LEVELS}
 
-    def _invoice(self, customer_ref, member, amount):
+    def _si_for_member(self, customer_ref, member, amount):
         invoice = self.create_test_sales_invoice(
             customer_ref,
             is_membership_invoice=1,
@@ -46,7 +46,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         frappe.db.set_value("Sales Invoice", invoice.name, "member", member, update_modified=False)
         return invoice.name
 
-    def _seat(self, level, chapter=None):
+    def _si_seat(self, level, chapter=None):
         board = self.create_test_board_member(chapter or self.chapter_a.name, permissions_level=level)
         return self._without_erpnext_roles(board.user)
 
@@ -83,7 +83,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
     def _grand_total(self, invoice):
         return frappe.db.get_value("Sales Invoice", invoice, "grand_total")
 
-    def _outstanding(self, invoice):
+    def _si_outstanding(self, invoice):
         return frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount")
 
     # -- every seat level: own chapter in, everything else out ------------------------------------
@@ -100,7 +100,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
                 self.assertFalse(self._can_read(user, self.inv_unlinked))
 
     def test_a_seat_of_the_other_chapter_sees_the_other_member_only(self):
-        user = self._seat("Admin", chapter=self.chapter_b.name)
+        user = self._si_seat("Admin", chapter=self.chapter_b.name)
         self.assertEqual(self._listed(user) & {self.inv_a, self.inv_b, self.inv_unlinked}, {self.inv_b})
 
     def test_a_former_seat_reads_no_invoice_of_the_chapter(self):
@@ -149,7 +149,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
             "Dues Revenue by Payment Status": self._grand_total(self.inv_a),
             "Monthly Dues Revenue": self._grand_total(self.inv_a),
             "Dues Revenue by Quarter": self._grand_total(self.inv_a),
-            "Outstanding Dues Invoices by Month": self._outstanding(self.inv_a),
+            "Outstanding Dues Invoices by Month": self._si_outstanding(self.inv_a),
         }
         for chart, total in expected.items():
             for level, user in self.seats.items():
@@ -178,10 +178,94 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
 
     def test_a_user_with_accounts_user_and_the_board_role_keeps_the_accounts_view(self):
         board = self.create_test_board_member(self.chapter_a.name, permissions_level="Admin")
-        user = board.user  # still holds Accounts User from the profile today
-        frappe.get_doc("User", user).add_roles("Accounts User")
-        frappe.clear_cache(user=user)
+        user = board.user
+        # The profile no longer supplies Accounts User, and a User save would drop a role it does not
+        # supply, so the role goes in as a Has Role row, as a hand-given one would be.
+        self._give_role(user, "Accounts User")
+        self.assertIn("Accounts User", frappe.get_roles(user), "setup")
         self.assertTrue({self.inv_a, self.inv_b, self.inv_unlinked} <= self._listed(user))
+
+    def _give_role(self, user, role):
+        frappe.get_doc(
+            {"doctype": "Has Role", "parent": user, "parenttype": "User", "parentfield": "roles", "role": role}
+        ).insert()
+        frappe.clear_cache(user=user)
+
+    # -- national seats: Staff does not widen a board-only reader ---------------------------------
+
+    def _national_seat(self):
+        user = self._si_seat("Admin")
+        self._give_role(user, "Verenigingen Staff")
+        roles = set(frappe.get_roles(user))
+        self.assertTrue({"Verenigingen Staff", "Verenigingen Chapter Board Member"} <= roles, "setup")
+        self.assertFalse(roles & set(ERPNEXT_ROLES), "setup: still holds an accounting role")
+        return user
+
+    def test_a_seat_that_also_holds_staff_is_still_limited_to_its_own_seats(self):
+        user = self._national_seat()
+        listed = self._listed(user) & {self.inv_a, self.inv_b, self.inv_unlinked}
+        self.assertEqual(listed, {self.inv_a})
+        self.assertFalse(self._can_read(user, self.inv_b))
+        self.assertFalse(self._can_read(user, self.inv_unlinked))
+        with self.as_user(user):
+            counted = frappe.get_list("Sales Invoice", fields=["count(name) as n"], filters={"name": ["in", [self.inv_a, self.inv_b, self.inv_unlinked]]})
+        self.assertEqual(counted[0].n, 1)
+
+    def test_a_seat_that_also_holds_staff_charts_and_reports_its_own_chapter_only(self):
+        user = self._national_seat()
+        self.assertEqual(
+            self._chart_total(user, "Dues Revenue by Payment Status"), self._grand_total(self.inv_a)
+        )
+        names = self._report_member_names(user)
+        self.assertIn(self.member_a.name, names)
+        self.assertNotIn(self.member_b.name, names)
+
+    # -- who lifts the limit: only a row of unrestricted read -------------------------------------
+
+    def test_only_an_unrestricted_row_of_a_role_not_every_seat_holds_lifts_the_limit(self):
+        from verenigingen.permissions import _unrestricted_reader_roles
+
+        row = frappe._dict
+        rows = [
+            row(role="Accounts User", read=1, permlevel=0, if_owner=0),
+            row(role="Verenigingen Chapter Board Member", read=1, permlevel=0, if_owner=0),
+            row(role="Employee", read=1, permlevel=0, if_owner=0),  # every seat holds it
+            row(role="Verenigingen Auditor", read=1, permlevel=0, if_owner=1),  # owner only
+            row(role="Projects Manager", read=1, permlevel=1, if_owner=0),  # another permlevel
+            row(role="Sales User", read=0, permlevel=0, if_owner=0),  # select only
+        ]
+        self.assertEqual(_unrestricted_reader_roles(rows, {"All", "Employee"}), {"Accounts User"})
+
+    def test_the_shipped_board_profile_roles_do_not_lift_the_limit(self):
+        from verenigingen.permissions import _sales_invoice_unrestricted_readers
+
+        profile_roles = set(
+            frappe.get_all(
+                "Has Role", {"parenttype": "Role Profile", "parent": "Verenigingen Chapter Board Member"}, pluck="role"
+            )
+        )
+        self.assertFalse(_sales_invoice_unrestricted_readers() & profile_roles)
+
+    # -- the seat's own member, and a chapter name that holds a percent sign ----------------------
+
+    def test_a_seat_reads_the_invoices_of_its_own_member(self):
+        board = self.create_test_board_member(self.chapter_a.name, permissions_level="Admin")
+        user = self._without_erpnext_roles(board.user)
+        own = self._si_for_member(board.member, member=board.member, amount=44)
+        self.assertIn(own, self._listed(user))
+        self.assertTrue(self._can_read(user, own))
+
+    def test_a_chapter_name_with_a_percent_sign_is_read_literally(self):
+        chapter = self.factory.ensure_test_chapter(
+            f"Pct 5% {frappe.generate_hash(length=6)}", {"short_name": "PCT", "country": "Netherlands"}
+        )
+        member = self.create_test_member(first_name="SiScopePct")
+        self.add_member_to_test_chapter(member.name, chapter.name)
+        invoice = self._si_for_member(member.name, member=member.name, amount=55)
+        user = self._si_seat("Admin", chapter=chapter.name)
+        self.assertIn(invoice, self._listed(user))
+        self.assertTrue(self._can_read(user, invoice))
+        self.assertFalse(self._can_read(user, self.inv_a))
 
     def test_the_list_costs_no_more_than_a_handful_of_extra_queries(self):
         staff = self._staff_user("SiStaff", role="Verenigingen Staff")

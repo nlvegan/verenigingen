@@ -82,6 +82,40 @@ class TestBoardProfileWithoutErpnextRolesPatch(EnhancedTestCase):
         self.assertEqual(self._profile_roles(), before - set(ROLES))
         self.assertIn("Verenigingen Chapter Board Member", self._profile_roles())
 
+    def _notes(self, user):
+        return frappe.get_all(
+            "Comment", {"reference_doctype": "User", "reference_name": user, "comment_type": "Info"}, pluck="content"
+        )
+
+    def test_a_user_who_loses_roles_gets_a_note_naming_them(self):
+        execute()
+        notes = [note for note in self._notes(self.board_only) if "accounting roles" in note]
+        self.assertEqual(len(notes), 1)
+        for role in ROLES:
+            self.assertIn(role, notes[0])
+
+    def test_a_user_who_loses_nothing_gets_no_note(self):
+        execute()
+        self.assertEqual([n for n in self._notes(self.board_and_staff) if "accounting roles" in n], [])
+        self.assertEqual([n for n in self._notes(self.other) if "accounting roles" in n], [])
+
+    def test_a_role_given_by_hand_goes_and_is_noted(self):
+        """A treasurer on the board profile who was given Accounts User by hand: the patch removes it,
+        and the note is how an administrator finds out."""
+        treasurer = self._user_with_profiles("PatchTreasurer", PROFILE)
+        frappe.db.delete("Has Role", {"parent": treasurer, "parenttype": "User", "role": ["in", ROLES]})
+        self._give(treasurer, "User", ["Accounts User"])
+        execute()
+        self.assertEqual(self._held(treasurer), set())
+        self.assertIn("Accounts User", " ".join(self._notes(treasurer)))
+
+    def test_a_disabled_user_is_treated_the_same(self):
+        disabled = self._user_with_profiles("PatchDisabled", PROFILE)
+        self._give(disabled, "User", ROLES)
+        frappe.db.set_value("User", disabled, "enabled", 0)
+        execute()
+        self.assertEqual(self._held(disabled), set())
+
     def test_a_second_run_changes_nothing(self):
         execute()
         snapshot = {
@@ -89,7 +123,9 @@ class TestBoardProfileWithoutErpnextRolesPatch(EnhancedTestCase):
             for user in (self.board_only, self.board_and_staff, self.other)
         }
         modified = frappe.db.get_value("User", self.board_only, "modified")
+        notes = self._notes(self.board_only)
         execute()
+        self.assertEqual(self._notes(self.board_only), notes, "no second note")
         for user, roles in snapshot.items():
             self.assertEqual(
                 sorted(frappe.get_all("Has Role", {"parent": user, "parenttype": "User"}, pluck="role")), roles

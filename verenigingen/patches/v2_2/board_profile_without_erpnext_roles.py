@@ -9,7 +9,8 @@ fixture writes the same list afterwards).
 
 A role is removed from a holder of the board profile only when no OTHER profile of that user supplies it:
 a user who is also on the Staff profile keeps what Staff gives. A role given by hand is not protected: the
-next User save drops it anyway, because Frappe rebuilds a profile user's roles from its profiles. Direct
+next User save drops it anyway, because Frappe rebuilds a profile user's roles from its profiles. Each
+user who loses a role gets a comment on the User naming the roles (names stay in the site, not the repo). Direct
 writes, no User save, so no hooks and no `modified` rewrite. Idempotent: a second run finds nothing.
 """
 
@@ -40,11 +41,25 @@ def _users_on_the_profile():
 
 def _drop_unsupplied_roles(user):
     supplied = _roles_of_other_profiles(user)
-    stale = [role for role in ROLES if role not in supplied]
+    held = set(frappe.get_all("Has Role", {"parenttype": "User", "parent": user, "role": ["in", ROLES]}, pluck="role"))
+    stale = [role for role in ROLES if role in held and role not in supplied]
     if not stale:
         return
     frappe.db.delete("Has Role", {"parenttype": "User", "parent": user, "role": ["in", stale]})
     frappe.clear_cache(user=user)
+    _leave_note(user, stale)
+
+
+def _leave_note(user, roles):
+    """A role given by hand (a treasurer who keeps the books, say) goes here as well, and would go at the
+    next save anyway. Say so on the User, where an administrator sees who lost what and can grant the role
+    through a profile that is meant to carry it."""
+    frappe.get_doc("User", user).add_comment(
+        "Info",
+        "The chapter board profile no longer carries the ERPNext accounting roles, so these were removed: "
+        + ", ".join(roles)
+        + ". If this person needs one of them, give it through a role profile that carries it.",
+    )
 
 
 def _roles_of_other_profiles(user):
