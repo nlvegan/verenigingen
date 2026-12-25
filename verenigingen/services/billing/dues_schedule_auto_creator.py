@@ -31,8 +31,12 @@ LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
 
 
 def _creation_frequency(membership_type_doc):
-    """(frequency, custom number, custom unit) for a schedule created for this Membership Type:
-    the template's, else the type's billing_period, else Monthly."""
+    """(frequency, custom number, custom unit) for a schedule created for this Membership Type.
+
+    The rate and its period come from the same source. A type with a template takes the template's
+    rate, so the template's frequency (Monthly when it names none, as before); a type with no
+    template takes its own minimum amount, priced for the type's billing_period, else Monthly.
+    """
     template_terms = None
     if membership_type_doc.dues_schedule_template:
         template_terms = frappe.db.get_value(
@@ -41,8 +45,14 @@ def _creation_frequency(membership_type_doc):
             ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
             as_dict=True,
         )
+    if template_terms:
+        return (
+            frequency_for_new_schedule(template_terms)
+            if (template_terms.billing_frequency or "").strip()
+            else ("Monthly", None, None)
+        )
     return frequency_for_new_schedule(
-        template_terms,
+        None,
         getattr(membership_type_doc, "billing_period", None),
         getattr(membership_type_doc, "billing_period_in_months", None),
     )
