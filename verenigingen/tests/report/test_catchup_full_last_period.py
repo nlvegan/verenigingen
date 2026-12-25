@@ -306,6 +306,7 @@ class TestCatchupAgainstRealInvoices(ScheduleFrequencyFixtureMixin, Vereninginge
         self.assertIn("Not billed", row["catchup_periods"])
         self.assertIn("uncovered", row["catchup_periods"])
         self.assertIn("would overlap the coverage that starts", row["catchup_periods"])
+        self.assertNotIn("None required", row["catchup_periods"])
 
     def test_the_held_back_period_names_the_uncovered_dates_and_shows_on_every_later_run(self):
         start = add_days(today(), -100)
@@ -516,6 +517,41 @@ class TestCatchupAgainstRealInvoices(ScheduleFrequencyFixtureMixin, Vereninginge
         never billed."""
         chain, billed, _before, _after = self._billed_with(lambda c: add_days(c[0][0], -40))
         self.assertEqual(billed, chain)
+
+    def test_an_end_date_equal_to_the_start_of_the_membership_is_stale(self):
+        """A same-day re-join: the end date was written on the day the new membership starts.
+        Red before: it counted as a live bound and every period after the first went unbilled."""
+        chain, billed, _before, _after = self._billed_with(lambda c: c[0][0])
+        self.assertEqual(billed, chain)
+
+    def test_an_end_date_one_day_after_the_start_of_the_membership_still_bounds_billing(self):
+        """Control with a real row for an 'always stale' wrong fix to find."""
+        chain, billed, _before, _after = self._billed_with(lambda c: add_days(c[0][0], 1))
+        self.assertEqual(billed, chain[:1])
+
+    def test_a_cancelled_newer_membership_does_not_make_the_end_date_stale(self):
+        """Only a submitted membership counts as the member's current one. A newer membership that
+        was submitted and then cancelled (docstatus 2) never started."""
+        start = add_days(today(), -100)
+        member, _schedule = self._monthly_member_since(start)
+        chain = self._running_chain_from(start)
+        end_date = add_days(chain[1][0], 3)
+        frappe.db.set_value("Member", member.name, "member_end_date", end_date)
+        older = frappe.db.get_value("Membership", {"member": member.name, "docstatus": 1}, "name")
+        # Only one membership can be Active at a time, so the older one is set aside while the
+        # newer one is submitted, and put back before the newer one is cancelled.
+        frappe.db.set_value("Membership", older, "status", "Cancelled")
+        newer = self._submit_membership_via_template(
+            member, "Monthly", "Monthly", start_date=add_days(end_date, 20), skip_schedule=True
+        )
+        frappe.db.set_value("Membership", older, "status", "Active")
+        newer.cancel()  # with the older one live again, the member's schedule is kept
+        self.assertEqual(frappe.db.get_value("Membership", newer.name, "docstatus"), 2)
+        self.assertEqual(frappe.db.get_value("Membership", older, "status"), "Active")
+
+        report.generate_catchup_invoices([{"member": member.name}])
+
+        self.assertEqual(self._coverage_chain(member), chain[:2])
 
     def test_a_suspended_member_with_an_end_date_is_still_billed(self):
         """The regular generator bills Suspended members; the end date written for them must not stop it."""

@@ -925,8 +925,9 @@ def get_billing_end_bound(member_name):
     the end date is owed. The report and the generator share this bound (the generator takes its periods
     from the report's analysis). It does not apply to:
       * a Suspended member, who is still billed (as the eligibility checker decides), or
-      * an end date that is older than the start of the member's current membership: the member
-        re-joined and the date is stale.
+      * an end date that is not after the start of the member's current membership: the member
+        re-joined (a same-day re-join included) and the date is stale. Member validation clears
+        the date on the same test (<=), so the two agree.
     """
     member = frappe.db.get_value("Member", member_name, ["member_end_date", "status"], as_dict=True)
     if not member or not member.member_end_date or member.status == "Suspended":
@@ -937,7 +938,7 @@ def get_billing_end_bound(member_name):
         "start_date",
         order_by="start_date desc",
     )
-    if latest_start and getdate(member.member_end_date) < getdate(latest_start):
+    if latest_start and getdate(member.member_end_date) <= getdate(latest_start):
         return None
     return getdate(member.member_end_date)
 
