@@ -499,6 +499,10 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
                 raise  # the rate can be written already: only the end of the transaction undoes it
             except Exception as e:
                 reraise_if_job_timeout(e)
+                if not frappe.db.exists(amendment.doctype, amendment.name):
+                    # A deadlock deeper down: the server dropped the whole transaction, this request too.
+                    frappe.db.rollback()  # what was still written after that
+                    frappe.throw(_("Your request was not saved. Please try again"))
                 # Use shorter title to avoid truncation issues
                 error_msg = str(e)
                 if len(error_msg) > 100:
@@ -538,7 +542,7 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
         needs_approval = False
     elif amendment.status == "Approved" or amendment.status == "Auto-Approved":
         if effective_date == getdate(today()):
-            message = _("Your fee adjustment has been approved and applied immediately")
+            message = _("Your fee adjustment has been approved and will be applied automatically")
         else:
             message = _("Your fee adjustment has been approved and will take effect on {0}").format(
                 frappe.utils.formatdate(amendment.effective_date)

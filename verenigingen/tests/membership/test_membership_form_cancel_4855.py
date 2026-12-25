@@ -12,6 +12,7 @@ import frappe
 from frappe.desk.form.save import cancel, discard, savedocs
 from frappe.handler import run_doc_method
 from frappe.utils import add_days, add_to_date, getdate, today
+from rq.timeouts import JobTimeoutException
 
 from verenigingen.patches.v2_2 import set_status_of_cancelled_memberships_4855 as patch
 from verenigingen.services.termination.termination_integration import cancel_membership_safe
@@ -486,6 +487,43 @@ class TestAmendmentAllOrNothing4855(_AmendmentCase4855):
             self._request(request).apply_amendment()
 
         self.assertTrue(fired, "the fault never fired")
+
+    def test_a_job_timeout_reaches_the_caller_and_applies_nothing(self):
+        """RQ raises it once: swallowed, the job would run on without a time limit."""
+
+        class _DriverTimeout4855(JobTimeoutException):
+            def __init__(self, *args):
+                super().__init__(str(args))
+
+        request = self._fee_change(self._submitted(), 42, "Approved")
+        before = self._rates()
+
+        with (
+            driver_fault(error_class=_DriverTimeout4855, match=request, predicate=self._writes_the_request) as fired,
+            self.assertRaises(JobTimeoutException),
+        ):
+            self._request(request).apply_amendment()
+
+        self.assertTrue(fired, "the fault never fired")
+        self.assertEqual(self._rates(), before)
+        self.assertEqual(self._request(request).status, "Approved")
+
+    def test_an_applied_request_stays_applied(self):
+        """Set to another status, it would no longer count as the newer one, and an older change came back."""
+        membership = self._submitted()
+        old = self._fee_change(membership, 42, "Approved")
+        new = self._fee_change(membership, 20, "Approved")
+        self._request(new).apply_amendment()
+        for status in ("Rejected", "Cancelled", "Draft", "Pending Approval", "Approved"):
+            doc = self._request(new)
+            doc.status = status
+            with self.assertRaisesRegex(frappe.ValidationError, "already applied"):
+                doc.save()
+
+        process_pending_amendments()
+
+        self.assertEqual(self._rates(), [20, 20])
+        self.assertEqual(self._request(old).status, "Cancelled")
 
     def test_an_applied_request_keeps_what_was_applied(self):
         request = self._fee_change(self._submitted(), 42, "Approved")

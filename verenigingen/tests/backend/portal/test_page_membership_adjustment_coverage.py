@@ -27,6 +27,7 @@ get_fee_calculation_info, _calculate_type_change_effective_date.
 """
 
 import frappe
+import MySQLdb
 from frappe.utils import add_days, getdate, now_datetime, today
 from rq.timeouts import JobTimeoutException
 
@@ -347,7 +348,9 @@ class TestMembershipAdjustmentCoverage(EnhancedTestCase):
         self.assertEqual(car.owner, email)
         self.assertEqual(car.status, "Pending Approval")
 
-    def _submit_with_fault_while_applying(self, code=1205, **fault):
+    def _submit_with_fault_while_applying(
+        self, code=1205, table="Contribution Amendment Request", frame="apply_amendment", **fault
+    ):
         """Staff with a membership of their own: their request is approved and applied at once."""
         member, email, _mt, _membership = self._member_with_active_membership(minimum_amount=10.0)
         frappe.get_doc("User", email).add_roles("Verenigingen Administrator", "System Manager")
@@ -355,16 +358,19 @@ class TestMembershipAdjustmentCoverage(EnhancedTestCase):
         schedule = self._active_dues_schedule_name(member.name)
         schedule_rate = frappe.db.get_value("Membership Dues Schedule", schedule, "dues_rate")
 
-        def saves_the_request(text, _args):
-            return text.lower().startswith("update `tabcontribution amendment request`")
+        def updates_the_table(text, _args):
+            return text.lower().startswith(f"update `tab{table.lower()}`")
 
+        fault.setdefault("predicate", updates_the_table)
         original_user = frappe.session.user
         try:
             frappe.set_user(email)
-            with driver_fault(code, frames={"apply_amendment"}, predicate=saves_the_request, **fault) as fired:
-                raised = None
+            with driver_fault(code, frames={frame}, **fault) as fired:
+                raised = result = None
                 try:
-                    membership_adjustment.submit_fee_adjustment_request(new_amount=75.0, reason="More")
+                    result = membership_adjustment.submit_fee_adjustment_request(
+                        new_amount=75.0, reason="More"
+                    )
                 except Exception as e:  # what the endpoint lets through is what the test is about
                     raised = e
                     frappe.db.rollback()  # as the request does
@@ -373,8 +379,14 @@ class TestMembershipAdjustmentCoverage(EnhancedTestCase):
         self.assertTrue(fired, "the fault never fired")
         self.assertEqual(frappe.db.get_value("Member", member.name, "dues_rate"), rate)
         self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "dues_rate"), schedule_rate)
-        self.assertFalse(frappe.db.exists("Contribution Amendment Request", {"member": member.name}))
-        return raised
+        self.assertFalse(
+            frappe.db.exists(
+                "Comment", {"reference_name": schedule, "content": ["like", "%Fee adjusted via amendment%"]}
+            ),
+            "the schedule says that it was changed",
+        )
+        stored = frappe.db.get_value("Contribution Amendment Request", {"member": member.name}, "status")
+        return raised, result, stored
 
     def test_submit_fee_adjustment_lock_error_keeps_rate_and_request_together(self):
         for code, expected in (
@@ -383,15 +395,58 @@ class TestMembershipAdjustmentCoverage(EnhancedTestCase):
             (1020, frappe.QueryDeadlockError),
         ):
             rollback = {"rollback_sql": "ROLLBACK"} if code == 1213 else {}
-            self.assertIsInstance(self._submit_with_fault_while_applying(code, **rollback), expected)
+            raised, _result, stored = self._submit_with_fault_while_applying(code, **rollback)
+            self.assertIsInstance(raised, expected)
+            self.assertIsNone(stored)
+
+    def test_submit_fee_adjustment_does_not_report_a_request_that_is_gone(self):
+        """A deadlock while the schedule or the member is written: the server drops the request as well."""
+        for table, frame in (
+            ("Membership Dues Schedule", "apply_amendment"),
+            ("Member", "update_member_dues_rate"),  # the hook of the schedule, which only logs it
+            ("Member", "_update_member_fee_fields"),
+        ):
+            raised, result, stored = self._submit_with_fault_while_applying(
+                1213, table, frame, rollback_sql="ROLLBACK"
+            )
+            self.assertIsNone(raised)
+            self.assertIsNone(stored)
+            self.assertFalse(result["success"], result)
+            self.assertIn("was not saved", result["message"])
+
+    def test_submit_fee_adjustment_says_when_it_is_not_applied_yet(self):
+        for table, frame in (
+            ("Membership Dues Schedule", "apply_amendment"),
+            ("Member", "_update_member_fee_fields"),
+        ):
+            raised, result, stored = self._submit_with_fault_while_applying(1205, table, frame)
+            self.assertIsNone(raised)
+            self.assertEqual(stored, "Approved")
+            self.assertTrue(result["success"], result)
+            self.assertEqual(result["status"], "Approved")
+            self.assertIn("will be applied automatically", result["message"])
+
+    def test_submit_fee_adjustment_keeps_the_request_after_an_ordinary_error(self):
+        """Not a lock error, and before anything is written: the request is there, the hourly job applies it."""
+        raised, result, stored = self._submit_with_fault_while_applying(
+            1064,
+            frame="_newer_applied_request",
+            predicate=lambda text, _args: text.lower().startswith("select"),
+            error_class=MySQLdb.ProgrammingError,
+        )
+        self.assertIsNone(raised)
+        self.assertEqual(stored, "Approved")
+        self.assertTrue(result["success"], result)
+        self.assertIn("will be applied automatically", result["message"])
 
     def test_submit_fee_adjustment_job_timeout_is_not_swallowed(self):
         class _DriverTimeout(JobTimeoutException):
             def __init__(self, *args):
                 super().__init__(str(args))
 
-        error = self._submit_with_fault_while_applying(error_class=_DriverTimeout)
-        self.assertIsInstance(error, JobTimeoutException)
+        raised, _result, stored = self._submit_with_fault_while_applying(error_class=_DriverTimeout)
+        self.assertIsInstance(raised, JobTimeoutException)
+        self.assertIsNone(stored)
 
     def test_submit_fee_adjustment_member_decrease_requires_approval(self):
         """SECURITY (C1 guard): a member cannot auto-approve a fee DECREASE to the

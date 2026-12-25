@@ -75,11 +75,11 @@ class ContributionAmendmentRequest(Document):
             self.set_requested_by()
 
     def _refuse_change_after_applied(self):
-        """An Applied request records what was applied; the date check no longer stops an edit (#4855)."""
+        """An Applied request records what was applied, and that it was: an older one must not undo it (#4855)."""
         before = self.get_doc_before_save()
         if not before or before.status != "Applied":
             return
-        applied = ["amendment_type", "requested_amount", "requested_membership_type"]
+        applied = ["status", "amendment_type", "requested_amount", "requested_membership_type"]
         dates = ["effective_date", "approved_date", "applied_date"]
         if any(self.has_value_changed(field) for field in applied + dates):
             frappe.throw(_("This request is already applied. Enter a new request to change it"))
