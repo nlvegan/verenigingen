@@ -82,6 +82,9 @@ after_migrate = [
     # Authorization lives in chapter_security.validate_application_permission_or_throw.)
     # Security framework
     "verenigingen.utils.security.setup_all_security",
+    # Install-time setup skips the password policy when System Settings has no language/time zone
+    # yet; this applies it on the next migrate. Idempotent, never lowers a stricter score.
+    "verenigingen.setup.security_setup.setup_password_policy",
     # Database indexes
     "verenigingen.patches.v1_0.add_coverage_duplicate_check_indexes.execute",
     # Performance optimization
