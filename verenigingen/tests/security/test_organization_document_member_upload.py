@@ -162,6 +162,45 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
             with self.subTest(refusal=label):
                 self.assertEqual(outcome, reference)
 
+    def _questions_mu(self):
+        return int(frappe.db.sql("show session status like 'Questions'")[0][1])
+
+    def _cost_mu(self, call):
+        """Statements the database ran for one call, whatever it returned or raised."""
+        before = self._questions_mu()
+        try:
+            call()
+        except Exception:  # swallow-ok: only the statement count is measured
+            pass
+        return self._questions_mu() - before
+
+    def test_unknown_and_forbidden_organizations_cost_the_same_number_of_queries(self):
+        organizations = {
+            "Movement": (self.other_movement.name, "No such movement"),
+            "Chapter": (self.chapter.name, "No such chapter"),
+            "Team": (self.team.name, "No such team"),
+        }
+        endpoints = {
+            "upload_document": lambda t, n: self._upload_mu(self.member, t, n, title="Cost probe"),
+            "get_organization_documents": lambda t, n: self._as_mu(
+                self.member, lambda: document_portal.get_organization_documents(t, n)
+            ),
+        }
+        for endpoint, run in endpoints.items():
+            for org_type, (forbidden, unknown) in organizations.items():
+                for name in (forbidden, unknown):  # warm caches before measuring
+                    self._cost_mu(lambda: run(org_type, name))
+                costs = {
+                    "forbidden": self._cost_mu(lambda: run(org_type, forbidden)),
+                    "unknown": self._cost_mu(lambda: run(org_type, unknown)),
+                }
+                with self.subTest(endpoint=endpoint, organization=org_type):
+                    self.assertEqual(costs["forbidden"], costs["unknown"], msg=costs)
+
+    def _as_mu(self, persona, call):
+        with self.as_user(persona["email"]):
+            return call()
+
     def test_the_tier_is_not_raised_for_other_endpoints(self):
         with self.as_user(self.member["email"]):
             for call in (

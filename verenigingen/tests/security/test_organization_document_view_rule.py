@@ -18,7 +18,25 @@ from verenigingen.services.document import document_portal_service
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
-class TestOrganizationDocumentViewRule(EnhancedTestCase):
+def _own_file_vw(test, email):
+    """A private File row uploaded by ``email`` and attached to nothing; returns its url."""
+    with test.as_user(email):
+        file_doc = frappe.get_doc(
+            {
+                "doctype": "File",
+                "file_name": f"vw-own-{frappe.generate_hash(length=8)}.txt",
+                "content": f"own upload {frappe.generate_hash(length=12)}".encode(),
+                "is_private": 1,
+            }
+        )
+        file_doc.insert()
+    test.extra_urls.append(file_doc.file_url)
+    return file_doc.file_url
+
+
+class ViewRuleFixture(EnhancedTestCase):
+    """Personas, organizations and documents shared by the viewing-rule tests (collects no tests)."""
+
     def setUp(self):
         super().setUp()
         document_portal_service._document_portal_service = None
@@ -50,8 +68,17 @@ class TestOrganizationDocumentViewRule(EnhancedTestCase):
             "team_a": self._document_vw("Team", self.team_a.name),
             "team_b": self._document_vw("Team", self.team_b.name),
         }
+        self.extra_urls = []
+        # A document whose organization field is empty (a legacy or hand-edited row).
+        orphan = self._document_vw("Chapter", self.chapter_a.name)
+        frappe.db.set_value("Organization Document", orphan["name"], "chapter", None)
+        orphan["org_name"] = None
+        self.docs["no_org"] = orphan
 
     def tearDown(self):
+        for url in self.extra_urls:
+            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
+                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
         for doc in self.docs.values():
             for name in frappe.get_all("File", filters={"file_url": doc["url"]}, pluck="name"):
                 frappe.delete_doc("File", name, force=True, ignore_permissions=True)
@@ -123,6 +150,8 @@ class TestOrganizationDocumentViewRule(EnhancedTestCase):
         with self.as_user(email):
             return {key for key, d in self.docs.items() if find_file_by_url(d["url"])}
 
+
+class TestOrganizationDocumentViewRule(ViewRuleFixture):
     # -- a member outside the organization ---------------------------------------------------------
 
     def test_a_member_outside_the_organization_cannot_list(self):
@@ -198,3 +227,161 @@ class TestOrganizationDocumentViewRule(EnhancedTestCase):
             self.assertFalse(
                 frappe.has_permission("Organization Document", "write", doc=self.docs["movement_in"]["name"])
             )
+
+
+class TestViewRuleAgreesEverywhere(ViewRuleFixture):
+    """For every persona and every document: list = single read = portal; and whoever may upload to an
+    organization may also view its documents. Personas cover the seat/membership edge cases."""
+
+    def setUp(self):
+        super().setUp()
+        run = frappe.generate_hash(length=6)
+        self.personas = {}
+
+        def add(label, roles, expected):
+            self.personas[label] = (self._persona_vw(f"vw-{label}-{run}", roles)["email"], expected)
+
+        member = ["Verenigingen Member"]
+        board_roles = member + ["Verenigingen Chapter Board Member"]
+
+        seat = self._persona_vw(f"vw-seat-{run}", board_roles)
+        self._seat_on_chapter_vw(self.chapter_a, seat, active=True, run=run)
+        self.personas["seat holder, not a chapter member"] = (seat["email"], {"chapter_a"})
+
+        ended = self._persona_vw(f"vw-ended-{run}", board_roles)
+        self._seat_on_chapter_vw(self.chapter_a, ended, active=False, run=run)
+        self.personas["ended seat"] = (ended["email"], set())
+
+        leader = self._persona_vw(f"vw-leader-{run}", member + ["Team Lead"])
+        frappe.db.set_value("Team", self.team_a.name, "team_lead", leader["email"])
+        self.personas["leader named only on Team.team_lead"] = (leader["email"], set())
+
+        teamer = self._persona_vw(f"vw-teamer-{run}", member)
+        self.create_test_team_member(self.team_a.name, teamer["volunteer"])
+        self.personas["active team member"] = (teamer["email"], {"team_a"})
+
+        inactive = self._persona_vw(f"vw-inactive-{run}", member)
+        self._seat_vw(self.movement_in, inactive)
+        frappe.db.set_value(
+            "Movement Member",
+            {"parent": self.movement_in.name, "volunteer": inactive["volunteer"]},
+            "status",
+            "Inactive",
+        )
+        self.personas["inactive movement membership"] = (inactive["email"], set())
+
+        in_chapter = self._persona_vw(f"vw-chm-{run}", member)
+        self._chapter_member_vw(self.chapter_b, in_chapter, "Active")
+        self.personas["active chapter member"] = (in_chapter["email"], {"chapter_b"})
+
+        out_chapter = self._persona_vw(f"vw-chmi-{run}", member)
+        self._chapter_member_vw(self.chapter_b, out_chapter, "Inactive")
+        self.personas["inactive chapter membership"] = (out_chapter["email"], set())
+
+        every = set(self.docs)
+        staff_member = self._persona_vw(f"vw-sm-{run}", member + ["Verenigingen Staff"])
+        self.personas["staff with the Member role"] = (staff_member["email"], every)
+        staff_only = self._persona_vw(f"vw-so-{run}", ["Verenigingen Staff"])
+        # PENDING maintainer ruling: a staff-only user has no DocPerm on the doctype, so the desk shows
+        # nothing while the portal rule shows everything.
+        self.personas["staff without the Member role (desk)"] = (staff_only["email"], set())
+        self.personas["System Manager"] = (self.admin_user["email"], every)
+
+    def _seat_on_chapter_vw(self, chapter, persona, active, run):
+        role = f"VW seat {run}"
+        self._get_or_create_board_role(role, "Basic")
+        chapter_doc = frappe.get_doc("Chapter", chapter.name)
+        chapter_doc.append(
+            "board_members",
+            {
+                "volunteer": persona["volunteer"],
+                "chapter_role": role,
+                "from_date": frappe.utils.today(),
+                "is_active": 1 if active else 0,
+            },
+        )
+        chapter_doc.save()
+        member = frappe.db.get_value("Volunteer", persona["volunteer"], "member")
+        frappe.db.delete("Chapter Member", {"parent": chapter.name, "member": member})
+
+    def _chapter_member_vw(self, chapter, persona, status):
+        member = frappe.db.get_value("Volunteer", persona["volunteer"], "member")
+        chapter_doc = frappe.get_doc("Chapter", chapter.name)
+        chapter_doc.append(
+            "members",
+            {"member": member, "status": status, "enabled": 1, "chapter_join_date": frappe.utils.today()},
+        )
+        chapter_doc.save()
+
+    def _list_or_nothing(self, email):
+        try:
+            return self._listed(email)
+        except frappe.PermissionError:
+            return set()  # no read permission on the doctype at all
+
+    def test_list_single_read_and_portal_agree_for_every_persona_and_document(self):
+        for label, (email, expected) in self.personas.items():
+            with self.subTest(persona=label):
+                listed = self._list_or_nothing(email)
+                readable = self._readable(email)
+                portal = self._portal_view(email)
+                self.assertEqual(listed, expected, msg="list")
+                self.assertEqual(readable, expected, msg="single read")
+                if "(desk)" not in label:
+                    self.assertEqual(portal, expected, msg="portal")
+                else:
+                    self.assertEqual(portal, set(self.docs), msg="portal (pending ruling)")
+
+    def test_whoever_may_upload_to_an_organization_may_view_its_documents(self):
+        organizations = {
+            "chapter_a": ("Chapter", self.chapter_a.name),
+            "chapter_b": ("Chapter", self.chapter_b.name),
+            "team_a": ("Team", self.team_a.name),
+            "movement_in": ("Movement", self.movement_in.name),
+        }
+        for label, (email, _expected) in self.personas.items():
+            readable = self._readable(email)
+            for key, (org_type, org_name) in organizations.items():
+                if self.service.can_upload_to(email, org_type, org_name):
+                    self.assertIn(key, readable, msg=f"{label} may upload to {key} but cannot read it")
+
+    def test_a_document_without_an_organization_is_read_only_by_administrators_and_staff(self):
+        orphan = self.docs["no_org"]["name"]
+        for label, (email, _expected) in self.personas.items():
+            with self.subTest(persona=label):
+                sees_all = "staff with the Member" in label or label == "System Manager"
+                self.assertEqual(
+                    frappe.has_permission("Organization Document", "read", doc=orphan, user=email), sees_all
+                )
+                self.assertEqual("no_org" in self._list_or_nothing(email), sees_all)
+
+    def test_the_file_list_shows_only_files_of_documents_the_user_may_view(self):
+        for label, (email, expected) in self.personas.items():
+            with self.subTest(persona=label):
+                with self.as_user(email):
+                    try:
+                        urls = set(frappe.get_list("File", fields=["file_url"], limit_page_length=0, pluck="file_url"))
+                    except frappe.PermissionError:
+                        urls = set()
+                for key, doc in self.docs.items():
+                    if key in expected:
+                        # Frappe's own File condition scopes a chapter member's list by their chapter
+                        # User Permission and hides these rows too; that is not ours to assert.
+                        continue
+                    self.assertNotIn(doc["url"], urls, msg=f"{label}: file of {key}")
+
+    def test_the_file_list_still_shows_the_files_the_user_may_view(self):
+        for label in ("active team member", "seat holder, not a chapter member", "System Manager"):
+            email, expected = self.personas[label]
+            with self.as_user(email):
+                urls = set(frappe.get_list("File", fields=["file_url"], limit_page_length=0, pluck="file_url"))
+            for key in expected:
+                self.assertIn(self.docs[key]["url"], urls, msg=f"{label}: file of {key}")
+
+    def test_files_attached_to_anything_else_and_own_uploads_stay_listed(self):
+        email = self.personas["ended seat"][0]
+        own_url = _own_file_vw(self, email)
+        with self.as_user(email):
+            urls = set(frappe.get_list("File", fields=["file_url"], limit_page_length=0, pluck="file_url"))
+        self.assertIn(own_url, urls)
+        self.assertNotIn(self.docs["chapter_a"]["url"], urls)

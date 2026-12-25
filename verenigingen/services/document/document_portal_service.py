@@ -1209,6 +1209,16 @@ class DocumentPortalService(StatelessService):
             )
             viewable_chapters.update(c.name for c in member_chapters)
 
+        # 1b. Chapters where the user holds an active board seat: whoever may upload to a chapter
+        # (can_upload_to) may also view its documents, whether or not they are a Chapter Member.
+        board_volunteer = self._get_board_volunteer_for_user(user)
+        if board_volunteer:
+            viewable_chapters.update(
+                chapter
+                for chapter in self._get_user_chapters(board_volunteer)
+                if self._is_chapter_board_member(board_volunteer, chapter)
+            )
+
         # 2. Published chapters (if user has Verenigingen Member role)
         if is_member:
             published_chapters = frappe.db.get_all(

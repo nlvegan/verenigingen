@@ -283,18 +283,36 @@ ORGANIZATION_FIELDS = {"Chapter": "chapter", "Team": "team", "Movement": "moveme
 def has_permission(doc, ptype=None, user=None):
     """Reading follows the portal's viewing rule (``DocumentPortalService.viewing_scope``).
 
-    Only denies: write, create and delete stay with the DocType permissions and the upload rule. A
-    document that is not saved yet has no organization to judge.
+    Only denies: write, create and delete stay with the DocType permissions and the upload rule.
+    A document without an organization belongs to nobody, so only the users who see every
+    organization may read it.
     """
-    field = ORGANIZATION_FIELDS.get(doc.get("organization_type"))
-    if ptype not in READ_PERMISSION_TYPES or not field or not doc.get(field):
+    if ptype not in READ_PERMISSION_TYPES or not doc.get("organization_type"):
         return True
 
     from verenigingen.services.document.document_portal_service import get_document_portal_service
 
-    return get_document_portal_service().can_view_organization_documents(
-        user or frappe.session.user, doc.organization_type, doc.get(field)
-    )
+    service = get_document_portal_service()
+    user = user or frappe.session.user
+    field = ORGANIZATION_FIELDS.get(doc.get("organization_type"))
+    organization_name = doc.get(field) if field else None
+    if not organization_name:
+        return service.viewing_scope(user) is None
+    return service.can_view_organization_documents(user, doc.organization_type, organization_name)
+
+
+def _scope_clause(scope, table):
+    """SQL for "the document belongs to an organization in ``scope``" on ``table`` (never empty)."""
+    clauses = []
+    for organization_type, field in ORGANIZATION_FIELDS.items():
+        names = sorted(scope[organization_type])
+        if names:
+            values = ", ".join(frappe.db.escape(name) for name in names)
+            clauses.append(
+                f"({table}.`organization_type` = {frappe.db.escape(organization_type)}"
+                f" AND {table}.`{field}` IN ({values}))"
+            )
+    return f"({' OR '.join(clauses)})" if clauses else "1=0"
 
 
 def get_permission_query_conditions(user=None, doctype=None):
@@ -304,14 +322,32 @@ def get_permission_query_conditions(user=None, doctype=None):
     scope = get_document_portal_service().viewing_scope(user or frappe.session.user)
     if scope is None:
         return ""
+    return _scope_clause(scope, "`tabOrganization Document`")
 
-    clauses = []
-    for organization_type, field in ORGANIZATION_FIELDS.items():
-        names = sorted(scope[organization_type])
-        if names:
-            values = ", ".join(frappe.db.escape(name) for name in names)
-            clauses.append(
-                f"(`tabOrganization Document`.`organization_type` = {frappe.db.escape(organization_type)}"
-                f" AND `tabOrganization Document`.`{field}` IN ({values}))"
-            )
-    return f"({' OR '.join(clauses)})" if clauses else "1=0"
+
+def get_file_permission_query_conditions(user=None, doctype=None):
+    """File rows attached to an Organization Document follow that document's viewing rule.
+
+    Every other File row, and a user's own uploads, are untouched. Without this the File list showed
+    the name, URL and parent of files attached to documents the user may not read.
+    """
+    user = user or frappe.session.user
+    if not frappe.db.exists("File", {"attached_to_doctype": "Organization Document"}):
+        return ""
+
+    from verenigingen.services.document.document_portal_service import get_document_portal_service
+
+    scope = get_document_portal_service().viewing_scope(user)
+    if scope is None:
+        return ""
+    conditions = [
+        "`tabFile`.`attached_to_doctype` IS NULL",
+        "`tabFile`.`attached_to_doctype` <> 'Organization Document'",
+        f"`tabFile`.`owner` = {frappe.db.escape(user)}",
+    ]
+    if any(scope.values()):
+        conditions.append(
+            "`tabFile`.`attached_to_name` IN (SELECT `name` FROM `tabOrganization Document` "
+            f"WHERE {_scope_clause(scope, '`tabOrganization Document`')})"
+        )
+    return f"({' OR '.join(conditions)})"
