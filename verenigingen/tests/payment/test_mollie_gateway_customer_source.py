@@ -54,26 +54,26 @@ class TestMollieGatewayCustomerSource(EnhancedTestCase):
         self.assertIsNone(sent)
         self.assertEqual(result["payment_result"]["status"], "error")
 
-    def test_first_payment_ignores_a_supplied_customer(self):
+    def test_subscription_setup_request_is_refused_with_a_clear_message(self):
         donation = self._donation_for_customer_source(own_customer=OWN_CUSTOMER)
-        _result, sent = self._post_customer_source_probe(
+        result, sent = self._post_customer_source_probe(
             donation,
             {"subscription_setup": True, "subscription_interval": "1 month", "customer_id": FOREIGN_CUSTOMER},
         )
-        self.assertEqual(sent["customerId"], OWN_CUSTOMER)
-        self.assertEqual(sent["metadata"]["customer_id"], OWN_CUSTOMER)
-        self.assertEqual(sent["sequenceType"], "first")
+        payment_result = result["payment_result"]
+        self.assertIsNone(sent, "no Mollie payment may be created for a subscription setup")
+        self.assertEqual(payment_result["status"], "error")
+        self.assertIn("Subscriptions cannot be set up", payment_result["message"])
+        self.assertNotIn("Payment setup failed", payment_result["message"], "a refusal, not a crash")
 
-    def test_first_payment_without_a_stored_customer_carries_no_customer(self):
+    def test_subscription_setup_refusal_leaves_the_donation_untouched(self):
         donation = self._donation_for_customer_source()
+        before = frappe.db.get_value("Donation", donation.name, "payment_id")
         _result, sent = self._post_customer_source_probe(
-            donation,
-            {"subscription_setup": True, "subscription_interval": "1 month", "customer_id": FOREIGN_CUSTOMER},
+            donation, {"subscription_setup": "true", "subscription_interval": "1 month"}
         )
-        self.assertIsNotNone(sent, "the first payment itself is still created")
-        self.assertNotIn("customerId", sent)
-        self.assertNotIn("customer_id", sent["metadata"])
-        self.assertNotIn(FOREIGN_CUSTOMER, repr(sent))
+        self.assertIsNone(sent)
+        self.assertEqual(frappe.db.get_value("Donation", donation.name, "payment_id"), before)
 
     def test_one_off_payment_is_unchanged(self):
         donation = self._donation_for_customer_source(own_customer=OWN_CUSTOMER)
