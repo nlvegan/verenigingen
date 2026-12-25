@@ -16,6 +16,8 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
+from verenigingen.verenigingen.doctype.volunteer.volunteer import get_readable_volunteer_names
 
 
 @frappe.whitelist()
@@ -128,8 +130,16 @@ def search_volunteers_advanced(filters: str | None = None) -> OperationResult[Di
         max_results = filters.get("max_results", 50)
         include_contact = filters.get("include_contact", False)
 
-        conditions = ["v.status = 'Active'"]
-        params = {"max_results": max_results}
+        # Only volunteers the caller may read (the Volunteer list's rule); raw SQL applies none.
+        visible = get_readable_volunteer_names(status="Active")
+        if not visible:
+            return OperationResult.ok(
+                data={"volunteers": [], "count": 0, "filters_applied": filters},
+                message=_("Volunteer search completed successfully"),
+            )
+
+        conditions = ["v.status = 'Active'", "v.name IN %(visible)s"]
+        params = {"max_results": max_results, "visible": tuple(visible)}
 
         # Build the query based on filters
         joins = []
@@ -245,9 +255,10 @@ def get_skill_recommendations(volunteer_name: str, limit: int = 10) -> Operation
         # Validate the volunteer exists. Without this, a non-existent volunteer would
         # look identical to one with no skills and return success — callers cannot tell
         # the difference, so report a clear failure instead.
-        if not frappe.db.exists("Volunteer", volunteer_name):
+        # A volunteer the caller may not read is refused exactly like one that does not exist.
+        if not volunteer_name or not permission_allowed_without_oracle("Volunteer", "read", volunteer_name):
             return OperationResult.fail(
-                message=_("Volunteer {0} not found").format(volunteer_name),
+                message=_("Volunteer not found"),
                 http_status=404,
             )
 
@@ -420,6 +431,8 @@ def export_skills_data(format_type="json") -> OperationResult[Dict[str, Any]]:
         format_type: 'json' or 'csv'
     """
     try:
+        # Only volunteers the caller may read are exported (the Volunteer list's rule).
+        visible = get_readable_volunteer_names(status="Active")
         # Get comprehensive skills data
         skills_data = frappe.db.sql(
             """
@@ -437,10 +450,12 @@ def export_skills_data(format_type="json") -> OperationResult[Dict[str, Any]]:
             FROM `tabVolunteer Skill` vs
             INNER JOIN `tabVolunteer` v ON vs.parent = v.name
             WHERE v.status = 'Active'
+                AND v.name IN %(visible)s
                 AND vs.volunteer_skill IS NOT NULL
                 AND vs.volunteer_skill != ''
             ORDER BY v.volunteer_name, vs.skill_category, vs.volunteer_skill
         """,
+            {"visible": tuple(visible) or ("",)},
             as_dict=True,
         )
 

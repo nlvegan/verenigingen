@@ -8,6 +8,8 @@ from frappe.utils import get_url_to_form, getdate, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
+NO_DISCOVERED_VOLUNTEERS_HTML = "<p style='color: #999;'>No additional volunteers found using these tags</p>"
+
 
 class Movement(Document):
     def validate(self):
@@ -78,7 +80,8 @@ class Movement(Document):
         # Only volunteers the caller may read are suggested (the query below is raw SQL).
         visible = get_readable_volunteer_names()
         if not visible:
-            return []
+            self.tag_discovery_info = NO_DISCOVERED_VOLUNTEERS_HTML
+            return
 
         tag_names = [t.tag for t in self.related_tags]
         member_volunteers = [m.volunteer for m in self.members]
@@ -106,9 +109,7 @@ class Movement(Document):
         )
 
         if not discovered:
-            self.tag_discovery_info = (
-                "<p style='color: #999;'>No additional volunteers found using these tags</p>"
-            )
+            self.tag_discovery_info = NO_DISCOVERED_VOLUNTEERS_HTML
             return
 
         html = f"""

@@ -1,4 +1,4 @@
-"""Three volunteer/donor reads answer only what the caller may already read.
+"""Volunteer and donor reads answer only what the caller may already read.
 
 1. ``Movement.suggest_potential_members`` suggests only volunteers the Volunteer list would show the caller.
 2. ``search_volunteers_by_skill`` finds only volunteers the Volunteer list would show the caller.
@@ -23,6 +23,7 @@ from verenigingen.tests.fixtures.singleton_backup import SingletonSnapshotMixin
 
 _NO_DEV_MODE_RS = object()
 PKG = "verenigingen"
+API_PKG = f"{PKG}.api.volunteer_skills"
 SKILL_CMD = f"{PKG}.verenigingen.doctype.volunteer.volunteer.search_volunteers_by_skill"
 DOC_METHOD = "frappe.handler.run_doc_method"
 
@@ -337,12 +338,34 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
         unknown = f"no-such-donor-{self.suffix_rs}"
         known_result = self._status_rs(clerk, mine, donor=forbidden)
         unknown_result = self._status_rs(clerk, mine, donor=unknown)
-        for result in (known_result, unknown_result):
-            self.assertEqual(result[0], "PermissionError", result)
-            self.assertIsNone(result[5], "no status in the response")
+        # A caller who may not read the donor gets one neutral answer, whatever donor is named.
         self.assertEqual(known_result[:5], unknown_result[:5], "same exception, text, message_log, Error Log, status")
-        self.assertNotIn(forbidden, known_result[1] + str(known_result[2]))
-        self.assertNotIn(unknown, unknown_result[1] + str(unknown_result[2]))
+        self.assertEqual(known_result[5], unknown_result[5], "same response")
+        self.assertEqual(known_result[0], "ok", known_result)
+        self.assertTrue(known_result[5]["unavailable"])
+        self.assertEqual(known_result[5]["errors"], [], "no consent / tax-identifier state in the answer")
+        self.assertNotIn(forbidden, str(known_result))
+        self.assertNotIn(unknown, str(unknown_result))
+
+    def test_an_unsaved_agreement_without_a_donor_still_gets_the_donor_required_answer(self):
+        self._anbi_enabled_rs()
+        clerk = self._anbi_user_rs("clerk2", ["Accounts User"])
+        draft = frappe.get_doc(
+            {
+                "doctype": "Periodic Donation Agreement",
+                "agreement_type": "Private Written",
+                "start_date": frappe.utils.today(),
+                "agreement_duration_years": "5 Years (ANBI Minimum)",
+                "anbi_eligible": 1,
+            }
+        )
+        doc = draft.as_dict()
+        doc["__islocal"] = 1
+        result = self._dispatch_rs(
+            clerk, DOC_METHOD, {"method": "get_anbi_validation_status", "docs": json.dumps(doc, default=str)}
+        )
+        self.assertEqual(result[0], "ok", result)
+        self.assertIn("Donor is required for ANBI agreements", result[5]["errors"])
 
     def test_status_is_computed_for_the_stored_agreements_donor(self):
         self._anbi_enabled_rs()
@@ -369,3 +392,150 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
                 result = self._status_rs(user, agreement)
                 self.assertEqual(result[0], "ok", result)
                 self.assertFalse(result[5]["valid"], "the missing consent is reported to a caller who may see it")
+
+    # ------------------------------------------------------------------ the tag discovery panel
+
+    def _discovery_html_rs(self, user, movement):
+        """What the panel says after ``user`` saved the Movement (it is computed in on_update)."""
+        original = frappe.session.user
+        frappe.set_user(user)
+        try:
+            doc = frappe.get_doc("Movement", movement.name)
+            doc.save()
+            return doc.get("tag_discovery_info") or ""
+        finally:
+            frappe.set_user(original)
+
+    def test_tag_discovery_panel_lists_only_volunteers_the_saving_user_may_read(self):
+        s = self._scenario_rs()
+        movement = self._movement_rs(s)
+        seat_html = self._discovery_html_rs(s.seat, movement)
+        self.assertIn(s.mate.volunteer, seat_html)
+        for hidden in (s.other, s.led, s.own):
+            self.assertNotIn(hidden.volunteer, seat_html)
+        manager = self._anbi_user_rs("movadmin", ["Verenigingen Administrator"])
+        self.assertTrue({s.mate.volunteer, s.other.volunteer, s.led.volunteer, s.own.volunteer} <= self._shown_rs(manager))
+        manager_html = self._discovery_html_rs(manager, movement)
+        for person in (s.mate, s.other, s.led, s.own):
+            self.assertIn(person.volunteer, manager_html, "an administrator: everyone")
+        # A saver who can read no volunteer replaces a stale panel instead of leaving the staff version.
+        clerk = self.create_test_user(
+            f"boardonly-rs-{self.suffix_rs}@example.org", roles=["Verenigingen Chapter Board Member"]
+        ).name
+        self.assertEqual(self._shown_rs(clerk), set(), "fixture: this user reads no volunteer")
+        stale = self._discovery_html_rs(clerk, movement)
+        self.assertIn("No additional volunteers found", stale)
+        self.assertNotIn(s.mate.volunteer, stale)
+
+    # ------------------------------------------------------------------ the skill API (api/volunteer_skills.py)
+
+    def _api_names_rs(self, user, endpoint, args):
+        """(kind, names) of the volunteers an endpoint returns to ``user``; kind is the refusal type or "ok"."""
+        result = self._dispatch_rs(user, f"{API_PKG}.{endpoint}", args)
+        if result[0] != "ok":
+            return result[0], set()
+        message = result[5]
+        data = message.get("data") if isinstance(message, dict) else message.data
+        if endpoint == "search_volunteers_advanced":
+            return "ok", {row["name"] for row in data["volunteers"]}
+        return "ok", {row["volunteer_id"] for row in data["data"]}
+
+    def _api_personas_rs(self, s):
+        """Callers whose reach differs: plain member, volunteer, team lead, Basic and Admin seats, a former
+        seat, a lead named only on Team.team_lead, a User Permission user, staff and a System Manager."""
+        from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
+
+        p = frappe._dict(member=self.create_test_user(f"plain-rs-{self.suffix_rs}@example.org", roles=["Verenigingen Member"]).name)
+        p.volunteer, p.lead, p.admin_seat, p.staff = s.own.user, s.lead.user, s.seat, s.staff.user
+        p.basic_seat = self.create_test_board_member(self.chapter_rs.name, permissions_level="Basic").user
+        former = self.create_test_board_member(self.chapter_rs.name, permissions_level="Admin")
+        row = frappe.db.get_value(
+            "Chapter Board Member",
+            {"parent": self.chapter_rs.name, "volunteer": frappe.db.get_value("Volunteer", {"member": former.member}, "name")},
+            "name",
+        )
+        frappe.db.set_value("Chapter Board Member", row, "is_active", 0)  # Probe shortcut: the seat ended
+        p.former_seat = former.user
+        lead_only = self._person_rs("leadonly")
+        sync_user_role_profile(lead_only.user)
+        team = self._team_rs("LeadOnly", [(s.mate.volunteer, "Team Member")])
+        frappe.db.set_value("Team", team.name, "team_lead", lead_only.user)  # Probe shortcut: only the field
+        p.team_lead_field = lead_only.user
+        scoped = self._person_rs("scoped")
+        frappe.get_doc(
+            {"doctype": "User Permission", "user": scoped.user, "allow": "Volunteer", "for_value": s.other.volunteer}
+        ).insert()
+        p.user_permission = scoped.user
+        p.sysman = self.create_test_user(f"sysman-rs-{self.suffix_rs}@example.org", roles=["System Manager"]).name
+        return p
+
+    def test_the_skill_api_returns_only_volunteers_the_list_shows_the_caller(self):
+        s = self._scenario_rs()
+        skill = f"Rsapi{self.suffix_rs}"
+        everyone = [s.own, s.mate, s.other, s.lead, s.led]
+        for person in everyone:
+            self._add_skill_rs(person.volunteer, skill)
+        ours = {p.volunteer for p in everyone}
+        personas = self._api_personas_rs(s)
+        matrix = {}
+        args = {
+            "search_volunteers_advanced": {
+                "filters": json.dumps({"skills": [skill], "max_results": 500})
+            },
+            "export_skills_data": {"format_type": "json"},
+        }
+        for label, user in personas.items():
+            shown = self._shown_rs(user)
+            for endpoint, call_args in args.items():
+                kind, names = self._api_names_rs(user, endpoint, call_args)
+                matrix[(label, endpoint)] = (kind, len(names & ours), len(names - shown))
+                with self.subTest(persona=label, endpoint=endpoint):
+                    self.assertLessEqual(names, shown, "nothing outside what the list shows")
+                    if kind == "ok":
+                        self.assertEqual(names & ours, shown & ours)
+        print("SKILL-API-MATRIX", sorted(matrix.items()))
+        for label in ("staff", "admin_seat", "basic_seat", "former_seat"):
+            for endpoint in args:
+                self.assertEqual(matrix[(label, endpoint)][0], "ok", f"{label} may call {endpoint}")
+        for endpoint in args:
+            kind, names = self._api_names_rs(personas.staff, endpoint, args[endpoint])
+            self.assertEqual((kind, names & ours), ("ok", ours), f"{endpoint}: staff find everyone")
+
+    def test_more_than_one_page_of_visible_volunteers_is_all_returned(self):
+        s = self._scenario_rs()
+        skill = f"Rsbulk{self.suffix_rs}"
+        bulk = [self._person_rs(f"bulk{i}", user=False) for i in range(22)]
+        for person in bulk:
+            self._add_skill_rs(person.volunteer, skill)
+        names = {p.volunteer for p in bulk}
+        shown = self._shown_rs(s.staff.user)
+        self.assertGreater(len(names & shown), 20, "fixture: staff see more than a default page")
+        found = {row["name"] for row in self._dispatch_rs(s.staff.user, SKILL_CMD, {"skill_name": skill})[5]}
+        self.assertEqual(found & names, names)
+        advanced = {"filters": json.dumps({"skills": [skill], "max_results": 500})}
+        self.assertEqual(self._api_names_rs(s.staff.user, "search_volunteers_advanced", advanced)[1] & names, names)
+        self.assertEqual(self._api_names_rs(s.staff.user, "export_skills_data", {})[1] & names, names)
+
+    def test_skill_recommendations_refuse_a_forbidden_and_an_unknown_volunteer_alike(self):
+        s = self._scenario_rs()
+        for person in (s.own, s.other):
+            self._add_skill_rs(person.volunteer, f"Rsrec{self.suffix_rs}")
+        self._add_skill_rs(s.led.volunteer, f"Rsrec2{self.suffix_rs}", category="Technical")
+        user = s.own.user
+        self.assertNotIn(s.other.volunteer, self._shown_rs(user), "fixture: the other volunteer is forbidden")
+        call = f"{API_PKG}.get_skill_recommendations"
+        forbidden = self._dispatch_rs(user, call, {"volunteer_name": s.other.volunteer})
+        unknown = self._dispatch_rs(user, call, {"volunteer_name": f"Assoc-Vol-nope-{self.suffix_rs}"})
+        self.assertEqual(forbidden[:5], unknown[:5], "same exception, text, message_log, Error Log delta, status")
+        self.assertEqual(self._plain_rs(forbidden[5]), self._plain_rs(unknown[5]), "same response")
+        self.assertFalse(self._plain_rs(forbidden[5]).get("success", False))
+        self.assertNotIn(s.other.volunteer, str(forbidden))
+        own = self._dispatch_rs(user, call, {"volunteer_name": s.own.volunteer})
+        self.assertTrue(self._plain_rs(own[5]).get("success"), "control: one's own volunteer is answered")
+        staff = self._dispatch_rs(s.staff.user, call, {"volunteer_name": s.other.volunteer})
+        self.assertTrue(self._plain_rs(staff[5]).get("success"), "control: staff may ask for anyone")
+
+    @staticmethod
+    def _plain_rs(message):
+        plain = message if isinstance(message, dict) else message.to_dict()
+        return {key: value for key, value in plain.items() if key != "timestamp"}

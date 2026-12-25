@@ -460,6 +460,16 @@ function show_anbi_validation_status(frm) {
 		callback(r) {
 			if (r.message) {
 				const status = r.message;
+				if (status.unavailable) {
+					// The caller may not read the donor: say so quietly, no failure alert.
+					frm.dashboard.wrapper.find('.anbi-validation-status').remove();
+					frm.dashboard.add_comment(
+						`<div class="anbi-validation-status">${__('ANBI Validation Status')}: ${__(status.message)}</div>`,
+						'grey',
+						true
+					);
+					return;
+				}
 				const indicator_class = status.valid ? 'green' : 'red';
 				const icon = status.valid ? '✓' : '⚠';
 

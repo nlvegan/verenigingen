@@ -697,13 +697,19 @@ class PeriodicDonationAgreement(Document):
             return {"valid": True, "message": "Agreement does not claim ANBI benefits", "warnings": []}
 
         from verenigingen.services.anbi_validation_service import ANBIValidationService
-        from verenigingen.utils.security.permission_existence_guard import require_record_permission
 
         # The status says whether consent and a tax identifier are on file: it is computed for the donor
         # of the STORED agreement (a posted form cannot name another donor), and only for a caller who may
-        # read that donor. An unknown and a forbidden donor are refused the same way.
+        # read that donor. For any other caller, an unknown and a forbidden donor get the same neutral answer.
         donor = (self.name and frappe.db.get_value(self.doctype, self.name, "donor")) or self.donor
-        require_record_permission("Donor", donor)
+        if donor and not self._caller_may_read_donor(donor):
+            return {
+                "valid": False,
+                "unavailable": True,
+                "errors": [],
+                "warnings": [],
+                "message": _("Status not available"),
+            }
 
         validator = ANBIValidationService()
         duration = self.get_agreement_duration()
@@ -715,6 +721,19 @@ class PeriodicDonationAgreement(Document):
             agreement_type=agreement_type,
             current_agreement_name=self.name if not self.is_new() else None,
         )
+
+    @staticmethod
+    def _caller_may_read_donor(donor):
+        from verenigingen.utils.security.permission_existence_guard import require_record_permission
+
+        log_len = len(frappe.message_log)
+        try:
+            require_record_permission("Donor", donor)
+            return True
+        except frappe.PermissionError:
+            return False
+        finally:
+            del frappe.message_log[log_len:]
 
     def update_anbi_eligibility(self):
         """
