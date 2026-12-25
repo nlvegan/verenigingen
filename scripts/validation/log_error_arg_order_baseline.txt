@@ -53,7 +53,6 @@ verenigingen/api/donor_auto_creation_management.py::check_test_accounts::1
 verenigingen/api/donor_auto_creation_management.py::get_auto_creation_dashboard::1
 verenigingen/api/donor_auto_creation_management.py::get_customer_groups::1
 verenigingen/api/donor_auto_creation_management.py::get_donations_gl_accounts::1
-verenigingen/api/donor_auto_creation_management.py::get_recent_error_logs::1
 verenigingen/api/donor_auto_creation_management.py::simulate_auto_creation::1
 verenigingen/api/donor_auto_creation_management.py::test_customer_eligibility::1
 verenigingen/api/donor_auto_creation_management.py::update_auto_creation_settings::1
