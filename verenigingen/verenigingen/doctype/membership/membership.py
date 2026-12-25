@@ -6,7 +6,16 @@ import frappe
 from frappe import _
 from frappe.exceptions import QueryDeadlockError, QueryTimeoutError
 from frappe.model.document import Document
-from frappe.utils import add_months, add_to_date, fmt_money, get_link_to_form, getdate, nowdate, today
+from frappe.utils import (
+    add_months,
+    add_to_date,
+    fmt_money,
+    get_link_to_form,
+    getdate,
+    nowdate,
+    strip_html,
+    today,
+)
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
@@ -115,6 +124,11 @@ class Membership(Document):
         # No coordination active, update member normally
         self.update_member_current_membership_plan()
         self.update_member_duration()
+
+    def _cancel(self):
+        """Lock the member's memberships before Frappe locks only this one (#4864)."""
+        _lock_memberships(self.member)
+        return super()._cancel()
 
     def before_cancel(self) -> None:
         """Record what cancel_membership records: much code looks at the status only (#4855).
@@ -1013,13 +1027,15 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
     from verenigingen.services.termination.termination_integration import cancel_dues_schedule_safe
 
     others = _get_other_live_memberships(member, membership_name) if member else []
-    schedules = frappe.get_all(
+    schedules = frappe.db.get_values(
         "Membership Dues Schedule",
-        filters={
+        {
             **({"member": member, "is_template": 0} if member else {"membership": membership_name}),
             "status": ["!=", "Cancelled"],
         },
-        fields=["name", "membership", "status"],
+        ["name", "membership", "status"],
+        as_dict=True,
+        for_update=True,  # an amendment may have replaced it since our snapshot
         # Active first: Membership Dues Schedule.validate refuses any save of a member's
         # schedule while ANOTHER of theirs is Active, so a Paused one only cancels after it.
         order_by="status asc",
@@ -1048,19 +1064,21 @@ def _schedule_that_stays(schedules, membership_name, others):
 
 
 def _keep_dues_schedule_for(kept, membership_name, others):
-    """Hand the schedule to the live membership and tell staff what it bills from now on."""
+    """Hand the schedule to the live membership and tell staff what it bills from now on.
+
+    A fault in the remaining membership never stops the ending of this one: the schedule is then paused.
+    """
     owner = next((other for other in others if other.name == kept.membership), others[0])
+    require_schedule_still_live(kept.name)
+    messages_before = len(frappe.local.message_log)
     try:
-        require_schedule_still_live(kept.name)
         schedule = _hand_over_dues_schedule(kept.name, owner)
     except (*NON_RESUMABLE_DB_ERRORS, JobTimeoutException):
         raise
     except Exception as e:
-        frappe.throw(
-            _("Could not move dues schedule {0} to membership {1}; membership not cancelled: {2}").format(
-                kept.name, owner.name, str(e)
-            )
-        )
+        del frappe.local.message_log[messages_before:]  # a refusal inside is part of our message
+        _pause_dues_schedule_for_staff(kept.name, owner, strip_html(str(e)))
+        return
 
     message = _(
         "Dues schedule {0} (status {1}) was not cancelled: it stays in use for membership {2} ({3}). "
@@ -1078,30 +1096,67 @@ def _keep_dues_schedule_for(kept, membership_name, others):
     frappe.msgprint(message, title=_("Dues schedule kept"), indicator="orange")
 
 
+def _pause_dues_schedule_for_staff(schedule_name, membership, reason):
+    """Stop the billing, change nothing else, and say what staff must do. The comment is for the jobs.
+
+    Paused and not Cancelled: a job makes a new schedule at the standard amount for a member without one.
+    """
+    if frappe.db.get_value("Membership Dues Schedule", schedule_name, "status") == "Active":
+        # Not through save(): what made the schedule unfit for the hand-over could refuse that as well.
+        frappe.db.set_value("Membership Dues Schedule", schedule_name, "status", "Paused")
+    message = _(
+        "Dues schedule {0} could not be moved to membership {1} ({2}), so it is stopped and nothing is "
+        "invoiced: {3} If that membership is free, leave the schedule as it is. Otherwise fill in that "
+        "membership, its type and the right amount in the schedule, and set the status to Active."
+    ).format(
+        get_link_to_form("Membership Dues Schedule", schedule_name),
+        get_link_to_form("Membership", membership.name),
+        membership.membership_type,
+        reason.rstrip(". ") + ".",
+    )
+    frappe.get_doc("Membership Dues Schedule", schedule_name).add_comment("Comment", message)
+    frappe.msgprint(message, title=_("Dues schedule stopped"), indicator="red")
+
+
 def _hand_over_dues_schedule(schedule_name, membership):
     """Let the member's schedule follow ``membership``: the link, and the type that invoicing compares.
 
-    The rate and the billing frequency are not touched. The link is written first and on its own, so it
-    is also right if the new type is refused.
+    The rate and the billing frequency are not touched. All or nothing: if the type is refused, the link
+    does not move either.
     """
-    schedule = frappe.get_doc("Membership Dues Schedule", schedule_name, for_update=True)
-    if schedule.membership != membership.name:
-        schedule.db_set("membership", membership.name)
-    if schedule.membership_type != membership.membership_type:
-        schedule.membership_type = membership.membership_type
-        # Get template from membership type if available
-        membership_type_doc = frappe.get_doc("Membership Type", membership.membership_type)
-        if membership_type_doc.dues_schedule_template:
-            template = frappe.get_doc("Membership Dues Schedule", membership_type_doc.dues_schedule_template)
-            # Validate template has required configuration
-            if not template.suggested_amount:
-                raise ValueError(
-                    f"Dues schedule template '{membership_type_doc.dues_schedule_template}' must have a suggested_amount configured"
-                )
-            schedule.minimum_amount = template.minimum_amount if template.minimum_amount is not None else 0
-            schedule.suggested_amount = template.suggested_amount
-        schedule.save()
+    savepoint = safe_savepoint_name("hand_over_schedule", frappe.generate_hash(length=8))
+    frappe.db.savepoint(savepoint)
+    try:
+        schedule = frappe.get_doc("Membership Dues Schedule", schedule_name, for_update=True)
+        if schedule.membership != membership.name:
+            schedule.db_set("membership", membership.name)
+        if schedule.membership_type != membership.membership_type:
+            _follow_membership_type(schedule, membership.membership_type)
+    except (*NON_RESUMABLE_DB_ERRORS, JobTimeoutException):
+        raise
+    except Exception:
+        rollback_to_savepoint(savepoint)
+        raise
+    release_savepoint_if_present(savepoint)
     return schedule
+
+
+def _follow_membership_type(schedule, membership_type):
+    schedule.membership_type = membership_type
+    # Get template from membership type if available
+    template_name = frappe.get_doc("Membership Type", membership_type).dues_schedule_template
+    if template_name:
+        template = frappe.get_doc("Membership Dues Schedule", template_name)
+        # Validate template has required configuration
+        if not template.suggested_amount:
+            raise ValueError(
+                _("Dues schedule template {0} of membership type {1} has no suggested amount.").format(
+                    template_name, membership_type
+                )
+            )
+        schedule.minimum_amount = template.minimum_amount if template.minimum_amount is not None else 0
+        schedule.suggested_amount = template.suggested_amount
+    schedule.save()
 
 
 def cancel_dues_schedule_if_end_of_period_cancelled(membership):
@@ -1116,22 +1171,29 @@ def cancel_dues_schedule_if_end_of_period_cancelled(membership):
 
 
 def _get_other_live_memberships(member, membership_name) -> list:
-    """The member's other submitted memberships that are not finished; Active ones first, then the newest.
+    """The member's other submitted memberships that are not finished; Active ones first, then the newest."""
+    others = [
+        m
+        for m in _lock_memberships(member)
+        if m.name != membership_name and m.docstatus == 1 and m.status not in ("Cancelled", "Expired")
+    ]
+    others.sort(key=lambda m: (m.start_date, m.creation), reverse=True)
+    return sorted(others, key=lambda m: m.status)
 
-    A locking read: a membership that another session submits or cancels at this moment counts as what it
-    becomes. A plain read answers from our snapshot and would take the schedule away from it (#4864).
+
+def _lock_memberships(member) -> list:
+    """All memberships of the member, read under lock.
+
+    What another session submits or cancels at this moment then counts as what it becomes; a plain read
+    answers from our snapshot. All of them in one statement, and before any other lock on one of them:
+    of two people who cancel two memberships of one member, the second then waits for the first (#4864).
     """
     return frappe.db.get_values(
         "Membership",
-        {
-            "member": member,
-            "docstatus": 1,
-            "status": ["not in", ["Cancelled", "Expired"]],
-            "name": ["!=", membership_name],
-        },
-        ["name", "membership_type"],
+        {"member": member},
+        ["name", "membership_type", "docstatus", "status", "start_date", "creation"],
         as_dict=True,
-        order_by="status asc, start_date desc, creation desc",
+        order_by="name",
         for_update=True,
     )
 

@@ -8,6 +8,7 @@ Cancelling runs through the form's endpoint, `cancel_membership`, the expiry job
 """
 
 import threading
+from itertools import product
 from unittest import mock
 
 import frappe
@@ -329,16 +330,105 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
 
         self._assert_billed(new)
 
-    def test_the_cancellation_is_refused_if_the_schedule_cannot_follow(self):
+    def _with_an_unfit_type(self, fault):
+        """Two active memberships; the type of the first cannot take the schedule of the second over."""
         first, second = self._two_active(second_period="Annual")
         template = frappe.db.get_value("Membership Type", self._type_of(first), "dues_schedule_template")
-        frappe.db.set_value(SCHEDULE, template, "suggested_amount", 0)
+        if fault == "free":
+            frappe.db.set_value(SCHEDULE, template, {"suggested_amount": 0, "dues_rate": 0, "minimum_amount": 0})
+        else:  # the member pays less than this type allows
+            frappe.db.set_value("Membership Type", self._type_of(first), "minimum_amount", 90)
+            frappe.db.set_value(
+                SCHEDULE, template, {"minimum_amount": 90, "suggested_amount": 90, "dues_rate": 90}
+            )
+        return first, second
 
-        with self.assertRaisesRegex(frappe.ValidationError, "membership not cancelled"):
-            self._endpoint(second)
+    def test_a_schedule_that_cannot_follow_is_stopped_and_the_membership_ends(self):
+        """A free type, or one with a higher minimum: a fault of the other membership stops nothing."""
+        for fault in ("free", "minimum"):
+            for route in ROUTES:
+                with self.subTest(fault=fault, route=route):
+                    self._new_member()
+                    first, second = self._with_an_unfit_type(fault)
+                    before = self._schedule()
+                    frappe.clear_messages()
 
-        self.assertEqual(self._schedule().status, "Active")
-        self.assertEqual(frappe.db.get_value("Membership", second, "status"), "Active")
+                    getattr(self, route)(second)
+
+                    status = frappe.db.get_value("Membership", second, "status")
+                    self.assertIn(status, ("Cancelled", "Expired"))
+                    self.assertEqual(self._schedule(), {**before, "status": "Paused"}, "nothing else changes")
+                    self.assertFalse(frappe.get_doc(SCHEDULE, before.name).can_generate_invoice()[0])
+                    comment = frappe.db.get_value(
+                        "Comment", {"reference_name": before.name, "comment_type": "Comment"}, "content"
+                    )
+                    for text in (self._messages(), comment):
+                        self.assertIn(first, text)
+                        self.assertIn("set the status to Active", text)
+                    reason = "no suggested amount" if fault == "free" else "cannot be less than"
+                    self.assertEqual(self._messages().count(reason), 1, "the refusal is not shown on its own")
+
+                    getattr(self, route)(first)
+                    self.assertEqual(self._schedule().status, "Cancelled")
+
+    def test_staff_can_do_what_the_message_says(self):
+        first, second = self._with_an_unfit_type("minimum")
+        self._button(second)
+        schedule = frappe.get_doc(SCHEDULE, self._schedule().name)
+        schedule.update(
+            {"membership": first, "membership_type": self._type_of(first), "dues_rate": 95, "status": "Active"}
+        )
+        schedule.save()
+        self.assertEqual(self._assert_billed(first).dues_rate, 95)
+
+    def test_a_dunned_schedule_that_cannot_follow_keeps_its_status(self):
+        _first, second = self._with_an_unfit_type("free")
+        frappe.db.set_value(SCHEDULE, self._schedule().name, "status", "Suspended")
+        self._button(second)
+        self.assertEqual(self._schedule().status, "Suspended")
+
+    def test_a_takeover_that_is_refused_moves_nothing(self):
+        """On submit: the link does not go ahead of the type."""
+        old = self._membership(-60)
+        frappe.db.set_value("Membership", old, "status", "Expired")
+        before = self._schedule()
+        real = membership_module._follow_membership_type
+
+        def refuse(schedule, membership_type):
+            real(schedule, membership_type)
+            raise frappe.ValidationError("refused after the save")
+
+        # Mock justified: the real code runs; only the refusal comes at the worst moment.
+        with mock.patch.object(membership_module, "_follow_membership_type", refuse):
+            self.expectErrorLog("Dues Schedule Update")
+            self._membership()
+
+        self.assertEqual(self._schedule(), before)
+
+    def test_the_schedule_goes_to_the_newest_active_membership(self):
+        """Several remain: an Active one goes before a Pending one, then the newest."""
+        for pending_newest in (False, True):
+            with self.subTest(pending_newest=pending_newest):
+                self._new_member()
+                names = [self._membership(-90)]
+                for offset in (-60, -30, 0):
+                    frappe.db.set_value("Membership", names[-1], "renewal_date", add_days(today(), offset - 1))
+                    names.append(self._membership(offset, second=True))
+                if pending_newest:
+                    frappe.db.set_value("Membership", names[2], "status", "Pending")
+                self._link_as_before(names[3])
+
+                self._endpoint(names[3])
+
+                self.assertEqual(self._schedule().membership, names[1] if pending_newest else names[2])
+
+    def test_no_warning_about_types_that_are_the_same(self):
+        first, second = self._two_active()
+        frappe.db.set_value("Membership", first, "membership_type", self._type_of(second))
+        frappe.clear_messages()
+        self._button(second)
+        self.assertIn("was not cancelled", self._messages())
+        self.assertNotIn("different types", self._messages())
 
     def test_a_lock_error_while_handing_over_reaches_the_caller(self):
         for code, error in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
@@ -596,6 +686,31 @@ class TestTwoSessions4864(_TwoMemberships4864):
 
                     self.assertEqual(self._schedule().status, "Cancelled")
 
+    def test_two_people_who_cancel_both_memberships_do_not_deadlock(self):
+        """The second waits for the first, also when the first has just locked its own membership."""
+        moments = (
+            ("_button", Membership, "before_cancel"),
+            ("_button", membership_module, "_cancel_linked_dues_schedule"),
+            ("_endpoint", membership_module, "_cancel_linked_dues_schedule"),
+        )
+        for mode in self._each_mode():
+            for (route, owner, method), order in product(moments, (1, -1)):
+                with self.subTest(mode=mode, route=route, method=method, order=order):
+                    self._race_member()
+                    both = self._create_committed_4864(self._two_active)
+                    both = both[::order]
+                    steps = [lambda name=name, route=route: getattr(self, route)(name) for name in both]
+
+                    a, b = self._run_paused(*steps, mode, owner, method)
+
+                    self.assertIsNone(a.error)
+                    if mode == "ON":  # it waited and then finds its snapshot out of date: 1020, no deadlock
+                        self.assertIn("1020", str(b.error))
+                    else:
+                        self.assertIsNone(b.error)
+                    self._finish((a, steps[0]), (b, steps[1]))
+                    self.assertEqual(self._schedule().status, "Cancelled")
+
     def _replace_schedule(self):
         """What an amendment does: the schedule is Cancelled and another one takes its place."""
         old = frappe.get_doc(SCHEDULE, self._schedule().name)
@@ -606,7 +721,7 @@ class TestTwoSessions4864(_TwoMemberships4864):
         replacement.insert()
 
     def test_a_schedule_that_was_replaced_after_the_cancellation_took_its_snapshot(self):
-        """It is refused and done again; the new schedule ends only with the last live membership."""
+        """It is seen, or refused and done again; the new schedule ends only with the last live membership."""
         for mode in self._each_mode():
             for route in ("_button", "_endpoint"):
                 for memberships, left in ((self._membership, []), (self._expired_and_active, ["Active"])):
@@ -621,7 +736,13 @@ class TestTwoSessions4864(_TwoMemberships4864):
                         replaced, cancelled = self._run_stale(self._replace_schedule, cancelling, mode)
 
                         self.assertIsNone(replaced.error)
-                        self.assertIsInstance(cancelled.error, self.REFUSALS)
                         frappe.db.rollback()  # a fresh snapshot
-                        self._create_committed_4864(cancelling)
+                        # ON: always refused (1020). OFF: the locking read finds the new schedule and hands it
+                        # over; only its cancellation is refused, by a validation that reads the old snapshot.
+                        refused = mode == "ON" or not left
+                        self.assertIsInstance(
+                            cancelled.error, self.REFUSALS if refused else type(None), repr(cancelled.error)
+                        )
+                        if cancelled.error:
+                            self._create_committed_4864(cancelling)
                         self.assertEqual([s.status for s in self._schedules() if s.status != "Cancelled"], left)

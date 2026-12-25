@@ -274,14 +274,14 @@ def get_eligible_invoices_for_batching():
         -- below already uses, down to reading `mds.status` as the membership
         -- status. A third, divergent resolver is the #495/#394 failure mode.
         --
-        -- `tabMembership` is deliberately NOT joined any more. Requiring the
-        -- invoice's own membership to be Active silently dropped every renewed
-        -- member: `Membership.create_or_update_dues_schedule` reuses the existing
-        -- schedule and never re-points `mds.membership`, so after a renewal the
-        -- schedule still names the PREVIOUS membership, which
+        -- `tabMembership` is deliberately NOT joined any more. Requiring that
+        -- membership to be Active silently dropped every renewed member: a
+        -- schedule from before #4864 can still name the PREVIOUS membership, which
         -- `process_membership_statuses` marks Expired. The schedule's own status
         -- is the billing authority and stays Active across a renewal.
-        -- `mds.membership` is kept as the row's label; a NULL one is rejected by
+        -- `mds.membership` is only the row's label: the membership that carries the
+        -- schedule NOW. A takeover moves it (#4864), so an unpaid invoice from
+        -- before that names the newer membership. A NULL one is rejected by
         -- `validate_member_eligibility_for_billing` with a log rather than
         -- reaching the reqd Link on `Direct Debit Batch Invoice`.
         --

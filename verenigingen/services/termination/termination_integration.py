@@ -103,7 +103,8 @@ def cancel_dues_schedule_safe(dues_schedule_name):
     Handles edge cases with docstatus and data integrity issues
     """
     try:
-        dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
+        # Locked, so read as it is now: a stale copy is refused on save (#4864)
+        dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name, for_update=True)
 
         # Check if already cancelled
         if dues_schedule.status == "Cancelled":

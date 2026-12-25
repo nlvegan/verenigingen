@@ -528,7 +528,9 @@ class TestMemberCheckThenInsert4630(EnhancedTestCase):
                 )
                 self._assert_no_deadlock(cancellation, submit)
                 self.assertIsNone(cancellation.error, repr(cancellation.error))
-                self._assert_gave_way(submit.error, mode, "already has an active membership")
+                # The cancellation locks all memberships of the member first (#4864), so the submit waits
+                # for its own draft. The active one is gone by then, but its schedule was just cancelled.
+                self._assert_gave_way(submit.error, mode, "changed by somebody else at the same moment")
 
     def test_a_submit_and_another_members_insert_do_not_deadlock(self):
         """The check of a submit locks an index gap that the other member's row falls into, while that
