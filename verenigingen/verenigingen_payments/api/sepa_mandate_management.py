@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import today
 
+from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
 from verenigingen.utils.secure_operations import secure_document_operation
 
 # Import security framework
@@ -67,9 +68,11 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
                 AND sm.status = 'Active'
                 AND sm.is_active = 1
                 AND sm.used_for_memberships = 1
+                -- One past its end date is no cover either (#4905)
+                AND (sm.expiry_date IS NULL OR sm.expiry_date >= %(mandate_date)s)
             )
     """,
-        {"member": member_name},
+        {"member": member_name, "mandate_date": today()},
         as_dict=True,
     )
 
@@ -238,10 +241,7 @@ def fix_specific_member_sepa_mandate(member_name: str):
         # Check if an active MEMBERSHIP mandate already exists (#605). A donation
         # mandate is not one, and refusing on it left the member without the mandate
         # this endpoint exists to create.
-        existing_active = frappe.db.exists(
-            "SEPA Mandate",
-            {"member": member_name, "status": "Active", "is_active": 1, "used_for_memberships": 1},
-        )
+        existing_active = get_sepa_mandate_manager().has_active_mandate(member_name)
 
         if existing_active:
             return {"success": False, "message": _("Member already has an active SEPA mandate")}

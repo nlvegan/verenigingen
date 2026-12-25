@@ -25,6 +25,7 @@ from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service i
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     cancel_active_mandates,
     carry_forward_purposes,
+    mandate_past_end_date,
 )
 
 
@@ -853,10 +854,13 @@ def check_and_handle_sepa_mandate(member: str, iban: str):
     active_mandates = frappe.get_all(
         "SEPA Mandate",
         filters={"member": member, "status": "Active", "is_active": 1, "used_for_memberships": 1},
-        fields=["name", "iban"],
+        fields=["name", "iban", "expiry_date"],
     )
     matching_mandates = [
-        m for m in active_mandates if (m.iban or "").replace(" ", "").upper() == iban_normalized
+        m
+        for m in active_mandates
+        if (m.iban or "").replace(" ", "").upper() == iban_normalized
+        and not mandate_past_end_date(m.expiry_date)
     ]
 
     if matching_mandates:
@@ -905,9 +909,13 @@ def need_new_mandate(member: str, iban: str):
     active_mandates = frappe.get_all(
         "SEPA Mandate",
         filters={"member": member, "status": "Active", "is_active": 1, "used_for_memberships": 1},
-        fields=["iban"],
+        fields=["iban", "expiry_date"],
     )
-    has_match = any((m.iban or "").replace(" ", "").upper() == iban_normalized for m in active_mandates)
+    has_match = any(
+        (m.iban or "").replace(" ", "").upper() == iban_normalized
+        and not mandate_past_end_date(m.expiry_date)
+        for m in active_mandates
+    )
 
     return {"need_new": not has_match}
 

@@ -158,7 +158,7 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         with patch.object(
             dd_batch_optimizer,
             "get_eligible_invoices_for_batching",
-            lambda: [row for row in select() if row["customer"] in self._customers_4741],
+            lambda *args: [row for row in select(*args) if row["customer"] in self._customers_4741],
         ):
             result = dd_batch_optimizer.create_optimal_batches(
                 target_date=today(), config={"min_invoices_per_batch": 1}

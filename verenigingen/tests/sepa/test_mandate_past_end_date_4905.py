@@ -51,6 +51,14 @@ class EndedMandateBase4905(SecondDebitBase4741):
         end_mandate_4905(ended["mandate"].name, days)
         return ended, fresh
 
+    def _mandate_beside_4905(self, chain):
+        """A second Active mandate for dues."""
+        second = frappe.copy_doc(frappe.get_doc("SEPA Mandate", chain["mandate"].name))
+        second.update({"status": "Draft", "mandate_id": f"SECOND-{frappe.generate_hash(length=8)}"})
+        second.insert()
+        frappe.db.set_value("SEPA Mandate", second.name, {"status": "Active", "is_active": 1})
+        return second
+
     def _reason_4905(self, chain, days=-1):
         return f"SEPA mandate {chain['mandate'].mandate_id} ended on {formatdate(add_days(today(), days))}"
 
@@ -101,7 +109,7 @@ class TestAutomaticCollection4905(EndedMandateBase4905):
         with patch.object(
             dd_batch_optimizer,
             "get_eligible_invoices_for_batching",
-            lambda: [row for row in select() if row["customer"] in self._customers_4741],
+            lambda *args: [row for row in select(*args) if row["customer"] in self._customers_4741],
         ):
             result = dd_batch_optimizer.create_optimal_batches(
                 target_date=on_date, config={"min_invoices_per_batch": 1}
@@ -135,6 +143,32 @@ class TestAutomaticCollection4905(EndedMandateBase4905):
                 collected = collect(add_days(today(), 3))
                 self.assertIn(last_day["invoice"].name, collected)
                 self.assertNotIn(ended["invoice"].name, collected)
+
+    def test_a_valid_mandate_beside_the_ended_one_is_collected(self):
+        """Until the daily job has run, and with its brake on that can take long, both are Active."""
+        for collect, title in ((self._monthly_4905, MONTHLY_LOG), (self._optimizer_4905, OPTIMIZER_LOG)):
+            for ended_is_newer in (False, True):
+                with self.subTest(title, ended_is_newer=ended_is_newer):
+                    chain = self._chain_4741("Both", overdue=True)
+                    other = self._mandate_beside_4905(chain)
+                    ended, valid = (other, chain["mandate"]) if ended_is_newer else (chain["mandate"], other)
+                    end_mandate_4905(ended.name)
+                    self._since_4905 = frappe.utils.now()
+                    self.assertIn(chain["invoice"].name, collect(today()))
+                    used = frappe.db.get_value(
+                        "Direct Debit Batch Invoice", {"invoice": chain["invoice"].name}, "mandate_reference"
+                    )
+                    self.assertEqual(used, valid.mandate_id)
+                    self.assertEqual(self._logged_4905(title), "", "nobody needs a new mandate")
+
+    def test_the_list_of_eligible_invoices_with_a_valid_mandate_beside_it(self):
+        chain = self._chain_4741("Both", overdue=True)
+        other = self._mandate_beside_4905(chain)
+        end_mandate_4905(chain["mandate"].name)
+        rows = [
+            r for r in dd_batch_api.get_eligible_invoices()["invoices"] if r["name"] == chain["invoice"].name
+        ]
+        self.assertEqual([r["mandate_reference"] for r in rows], [other.mandate_id])
 
     def test_the_bulk_lookup_of_the_monthly_job_uses_the_date_too(self):
         ended, last_day = self._ended_and_fresh_4905(days=2)
@@ -174,10 +208,7 @@ class TestAutomaticCollection4905(EndedMandateBase4905):
 class TestSharedChoice4905(EndedMandateBase4905):
     def test_an_ended_mandate_does_not_make_the_choice_ambiguous(self):
         chain = self._chain_4741("Two")
-        second = frappe.copy_doc(frappe.get_doc("SEPA Mandate", chain["mandate"].name))
-        second.update({"status": "Draft", "mandate_id": f"SECOND-{frappe.generate_hash(length=8)}"})
-        second.insert()
-        end_mandate_4905(second.name)
+        end_mandate_4905(self._mandate_beside_4905(chain).name)
         choice = mandate_candidates.unambiguous_active_mandate(chain["member"].name, "test 4905")
         self.assertEqual(choice.mandate.name, chain["mandate"].name)
         self.assertEqual(
@@ -281,6 +312,17 @@ class TestBatchByHand4905(EndedMandateBase4905):
         with self.assertRaisesRegex(frappe.ValidationError, self._reason_4905(chain)):
             frappe.get_doc("Direct Debit Batch", batch.name).submit()
 
+    def test_a_refill_looks_at_the_date_of_the_batch(self):
+        """The batch is for six days from now."""
+        chain = self._chain_4741("Refill")
+        batch = self._another_batch_4741(chain, 25, submit=False)
+        row = batch.invoices[0]
+        end_mandate_4905(chain["mandate"].name, 5)
+        with self.assertRaisesRegex(frappe.ValidationError, "no single active SEPA mandate"):
+            dd_batch_api._refill_row_from_active_mandate(row)
+        end_mandate_4905(chain["mandate"].name, 6)
+        dd_batch_api._refill_row_from_active_mandate(row)
+
     def test_the_approval_goes_on_and_warns(self):
         for status in STATUSES:
             with self.subTest(status):
@@ -309,6 +351,11 @@ class TestFileTheBankMayHave4905(EndedMandateBase4905):
             with self.subTest(status):
                 _ended, name, first = self._sent_4905(status)
                 self.assertEqual(self._rebuilt_4741(name), first)
+
+    def test_the_approval_does_not_say_that_a_row_in_the_file_is_left_out(self):
+        _ended, name, _first = self._sent_4905("Expired")
+        result = validate_batch_for_approval(name)
+        self.assertFalse([w for w in result["warnings"] if "will not be collected" in w], result)
 
     def test_paid_and_then_returned(self):
         ended, name, _first = self._sent_4905("Expired")

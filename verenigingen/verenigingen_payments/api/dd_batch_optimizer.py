@@ -86,12 +86,7 @@ def create_optimal_batches(target_date=None, config=None):
 
     try:
         # Step 1: Get all eligible invoices
-        eligible_invoices = leave_out_ended_mandates(
-            get_eligible_invoices_for_batching(),
-            target_date,
-            "invoice",
-            "DD Batch Optimizer: mandate past its end date",
-        )
+        eligible_invoices = get_eligible_invoices_for_batching(target_date)
 
         if not eligible_invoices:
             return {
@@ -227,9 +222,9 @@ def _describe_what_was_lost(created, planned):
     return " Every planned batch was created; the failure is after batch creation."
 
 
-def get_eligible_invoices_for_batching():
+def get_eligible_invoices_for_batching(collection_date=None):
     """
-    Get all invoices eligible for SEPA Direct Debit batching
+    Get all invoices eligible for SEPA Direct Debit batching on `collection_date` (default: today)
     ⚠️ CRITICAL: Includes member status validation to prevent billing terminated members
     """
 
@@ -378,6 +373,11 @@ def get_eligible_invoices_for_batching():
     # be LOOSER than the WHERE above (it cannot see `mandate_id IS NOT NULL`) and so
     # could only over-refuse a member the query resolves cleanly. The monthly producer
     # is the opposite case and does need one; see `members_with_ambiguous_mandate`.
+    #
+    # A mandate past its end date is no second candidate, so its row goes first (#4905).
+    invoices = leave_out_ended_mandates(
+        invoices, collection_date, "invoice", "DD Batch Optimizer: mandate past its end date"
+    )
     invoices = refuse_invoices_with_more_than_one_row(
         invoices, "invoice", "DD Batch Optimizer: duplicated invoice row"
     )
