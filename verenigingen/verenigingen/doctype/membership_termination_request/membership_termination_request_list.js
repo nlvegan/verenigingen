@@ -162,13 +162,13 @@ function show_expulsion_report_results(data) {
 
 	data.forEach((record) => {
 		html += '<tr>';
-		html += `<td><a href="/app/member/${record.member_id}">${record.member_name}</a></td>`;
+		html += `<td><a href="/app/member/${encodeURIComponent(record.member_id)}">${verenigingen.utils.escapeTextOnce(record.member_name)}</a></td>`;
 		html += `<td>${frappe.datetime.str_to_user(record.expulsion_date)}</td>`;
-		html += `<td><span class="indicator red">${record.expulsion_type}</span></td>`;
-		html += `<td>${record.chapter_involved || '-'}</td>`;
-		html += `<td>${record.status}</td>`;
-		html += `<td>${record.initiated_by}</td>`;
-		html += `<td>${record.approved_by}</td>`;
+		html += `<td><span class="indicator red">${frappe.utils.escape_html(record.expulsion_type)}</span></td>`;
+		html += `<td>${verenigingen.utils.escapeTextOnce(record.chapter_involved || '-')}</td>`;
+		html += `<td>${frappe.utils.escape_html(record.status)}</td>`;
+		html += `<td>${verenigingen.utils.escapeTextOnce(record.initiated_by)}</td>`;
+		html += `<td>${verenigingen.utils.escapeTextOnce(record.approved_by)}</td>`;
 		html += '</tr>';
 	});
 

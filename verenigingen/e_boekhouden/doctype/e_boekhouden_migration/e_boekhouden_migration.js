@@ -394,8 +394,8 @@ function analyze_eboekhouden_data(frm) {
 				if (data.date_range && data.date_range.earliest_date) {
 					html += '<div class="alert alert-info">';
 					html += '<h5>📅 Date Range</h5>';
-					html += `<strong>Earliest transaction:</strong> ${data.date_range.earliest_date}<br>`;
-					html += `<strong>Latest transaction:</strong> ${data.date_range.latest_date}<br>`;
+					html += `<strong>Earliest transaction:</strong> ${frappe.utils.escape_html(data.date_range.earliest_date)}<br>`;
+					html += `<strong>Latest transaction:</strong> ${frappe.utils.escape_html(data.date_range.latest_date)}<br>`;
 
 					// Store for later use
 					window.eboekhouden_date_range = data.date_range;
@@ -411,7 +411,7 @@ function analyze_eboekhouden_data(frm) {
 					html +=
 						'<p>The SOAP API only returns the <strong>most recent 500 mutations</strong>, regardless of date range.</p>';
 					if (data.total_estimate) {
-						html += `<p>Your E-Boekhouden account has <strong>${data.total_estimate}</strong> total mutations.</p>`;
+						html += `<p>Your E-Boekhouden account has <strong>${frappe.utils.escape_html(data.total_estimate)}</strong> total mutations.</p>`;
 					}
 					html +=
 						'<p><strong>Important:</strong> The migration will also be limited to these 500 most recent transactions.</p>';
@@ -421,7 +421,7 @@ function analyze_eboekhouden_data(frm) {
 
 				// Transaction summary
 				html += '<h5>📊 Transaction Summary</h5>';
-				html += `<p>Mutations available for import: <strong>${data.total_mutations}</strong>`;
+				html += `<p>Mutations available for import: <strong>${frappe.utils.escape_html(data.total_mutations)}</strong>`;
 				if (data.total_mutations === 500) {
 					html += ' <span class="text-muted">(SOAP API limit)</span>';
 				}
@@ -448,7 +448,7 @@ function analyze_eboekhouden_data(frm) {
 						};
 
 						const label = type_labels[type] || type;
-						html += `<tr><td>${label}</td><td>${count}</td></tr>`;
+						html += `<tr><td>${frappe.utils.escape_html(label)}</td><td>${frappe.utils.escape_html(count)}</td></tr>`;
 					});
 
 					html += '</tbody></table>';
@@ -471,7 +471,7 @@ function analyze_eboekhouden_data(frm) {
 
 					Object.entries(data.account_summary).forEach(([type, count]) => {
 						if (type !== 'actual_receivable_accounts' && count > 0) {
-							html += `<tr><td>${account_labels[type] || type}</td><td>${count}</td></tr>`;
+							html += `<tr><td>${frappe.utils.escape_html(account_labels[type] || type)}</td><td>${frappe.utils.escape_html(count)}</td></tr>`;
 						}
 					});
 
@@ -480,7 +480,7 @@ function analyze_eboekhouden_data(frm) {
 						data.account_summary.actual_receivable_accounts &&
 						data.account_summary.actual_receivable_accounts !== data.account_summary.receivable_accounts
 					) {
-						html += `<tr><td><strong>Receivable Accounts (System Total)</strong></td><td><strong>${data.account_summary.actual_receivable_accounts}</strong></td></tr>`;
+						html += `<tr><td><strong>Receivable Accounts (System Total)</strong></td><td><strong>${frappe.utils.escape_html(data.account_summary.actual_receivable_accounts)}</strong></td></tr>`;
 					}
 
 					html += '</tbody></table>';
@@ -493,10 +493,10 @@ function analyze_eboekhouden_data(frm) {
 					html += '<h5>👥 Entities</h5>';
 					html += '<ul>';
 					if (data.entity_summary.unique_customers > 0) {
-						html += `<li><strong>${data.entity_summary.unique_customers}</strong> unique customers</li>`;
+						html += `<li><strong>${frappe.utils.escape_html(data.entity_summary.unique_customers)}</strong> unique customers</li>`;
 					}
 					if (data.entity_summary.unique_suppliers > 0) {
-						html += `<li><strong>${data.entity_summary.unique_suppliers}</strong> unique suppliers</li>`;
+						html += `<li><strong>${frappe.utils.escape_html(data.entity_summary.unique_suppliers)}</strong> unique suppliers</li>`;
 					}
 					html += '</ul>';
 				}
@@ -506,7 +506,7 @@ function analyze_eboekhouden_data(frm) {
 					html += '<h5>💡 Insights</h5>';
 					html += '<ul>';
 					data.insights.forEach((insight) => {
-						html += `<li>${insight}</li>`;
+						html += `<li>${frappe.utils.escape_html(insight)}</li>`;
 					});
 					html += '</ul>';
 				}
@@ -547,7 +547,7 @@ function analyze_eboekhouden_data(frm) {
 			} else {
 				frappe.msgprint({
 					title: __('Analysis Failed'),
-					message: r.message ? r.message.error : 'Unknown error',
+					message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 					indicator: 'red'
 				});
 			}
@@ -694,7 +694,7 @@ function handle_start_migration(frm) {
 						} else {
 							frappe.msgprint({
 								title: __('Error'),
-								message: r.message ? r.message.error : 'Unknown error',
+								message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 								indicator: 'red'
 							});
 						}
@@ -712,13 +712,13 @@ function test_api_connection() {
 			if (r.message && r.message.success) {
 				frappe.msgprint({
 					title: __('Connection Successful'),
-					message: r.message.message,
+					message: frappe.utils.escape_html(r.message.message),
 					indicator: 'green'
 				});
 			} else {
 				frappe.msgprint({
 					title: __('Connection Failed'),
-					message: r.message ? r.message.error : 'Unknown error',
+					message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 					indicator: 'red'
 				});
 			}
@@ -735,7 +735,7 @@ function show_migration_progress(frm) {
 	frm.dashboard.add_progress(
 		'Migration Progress',
 		frm.doc.progress_percentage || 0,
-		frm.doc.current_operation || 'Processing...'
+		frappe.utils.escape_html(frm.doc.current_operation || 'Processing...')
 	);
 
 	// Auto-refresh only if migration is actually in progress
@@ -918,7 +918,7 @@ function add_post_migration_tools(frm) {
 					} else {
 						frappe.msgprint({
 							title: __('Quality Check Failed'),
-							message: r.message ? r.message.error : 'Unknown error',
+							message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 							indicator: 'red'
 						});
 					}
@@ -959,10 +959,10 @@ function check_account_types(frm) {
 
 					data.issues.forEach((issue) => {
 						html += `<tr>
-							<td>${issue.account_name}</td>
-							<td>${issue.current_type}</td>
-							<td><strong>${issue.suggested_type}</strong></td>
-							<td>${issue.reason}</td>
+							<td>${frappe.utils.escape_html(issue.account_name)}</td>
+							<td>${frappe.utils.escape_html(issue.current_type)}</td>
+							<td><strong>${frappe.utils.escape_html(issue.suggested_type)}</strong></td>
+							<td>${frappe.utils.escape_html(issue.reason)}</td>
 						</tr>`;
 					});
 
@@ -1193,14 +1193,14 @@ function perform_cleanup_action(frm, delete_all_accounts, force_delete) {
 		callback(r) {
 			if (r.message && r.message.success) {
 				frappe.show_alert({
-					message: r.message.message,
+					message: frappe.utils.escape_html(r.message.message),
 					indicator: 'green'
 				});
 				frm.reload_doc();
 			} else {
 				frappe.msgprint({
 					title: __('Cleanup Failed'),
-					message: r.message ? r.message.error : 'Unknown error',
+					message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 					indicator: 'red'
 				});
 			}
@@ -1218,7 +1218,7 @@ function perform_cleanup(frm, delete_all_accounts) {
 		callback(r) {
 			if (r.message && r.message.success) {
 				frappe.show_alert({
-					message: r.message.message,
+					message: frappe.utils.escape_html(r.message.message),
 					indicator: 'green'
 				});
 				// Continue with import after cleanup
@@ -1226,7 +1226,7 @@ function perform_cleanup(frm, delete_all_accounts) {
 			} else {
 				frappe.msgprint({
 					title: __('Cleanup Failed'),
-					message: (r.message && r.message.error) || 'Unknown error',
+					message: frappe.utils.escape_html((r.message && r.message.error) || 'Unknown error'),
 					indicator: 'red'
 				});
 			}
@@ -1285,7 +1285,7 @@ function start_coa_import(frm) {
 			} else {
 				frappe.msgprint({
 					title: __('Error'),
-					message: r.message ? r.message.error : 'Unknown error',
+					message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 					indicator: 'red'
 				});
 			}
@@ -1346,7 +1346,7 @@ function update_single_account_type(account_name, new_type, company, button) {
 				button.prop('disabled', false).text('Update');
 				frappe.msgprint({
 					title: __('Update Failed'),
-					message: (r.message && r.message.error) || 'Unknown error',
+					message: frappe.utils.escape_html((r.message && r.message.error) || 'Unknown error'),
 					indicator: 'red'
 				});
 			}
@@ -1659,7 +1659,7 @@ function import_transactions_soap(frm, options) {
 				} else {
 					frappe.msgprint({
 						title: __('Error'),
-						message: r.message ? r.message.error : 'Unknown error',
+						message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 						indicator: 'red'
 					});
 				}
@@ -1685,7 +1685,7 @@ function import_transactions_rest(frm, options, import_type = 'all') {
 			if (!r.message.working) {
 				frappe.msgprint({
 					title: __('REST API Error'),
-					message: r.message.message || __('REST API authentication failed'),
+					message: frappe.utils.escape_html(r.message.message || __('REST API authentication failed')),
 					indicator: 'red'
 				});
 				return;
@@ -1780,7 +1780,9 @@ function import_transactions_rest(frm, options, import_type = 'all') {
 									} else {
 										frappe.msgprint({
 											title: __('Import Failed'),
-											message: (r.message && r.message.error) || __('Unknown error occurred'),
+											message: frappe.utils.escape_html(
+												(r.message && r.message.error) || __('Unknown error occurred')
+											),
 											indicator: 'red'
 										});
 									}
@@ -1791,7 +1793,7 @@ function import_transactions_rest(frm, options, import_type = 'all') {
 					.catch((err) => {
 						frappe.msgprint({
 							title: __('Save Failed'),
-							message: __('Failed to save migration document: ') + err.message,
+							message: __('Failed to save migration document: ') + frappe.utils.escape_html(err.message),
 							indicator: 'red'
 						});
 					});
@@ -1812,9 +1814,9 @@ function show_account_mapping_dialog(frm, mappings) {
 	if (mappings && mappings.length > 0) {
 		mappings.forEach((m) => {
 			html += `<tr>
-				<td>${m.eb_account}</td>
-				<td>${m.erp_account}</td>
-				<td>${m.account_type}</td>
+				<td>${frappe.utils.escape_html(m.eb_account)}</td>
+				<td>${frappe.utils.escape_html(m.erp_account)}</td>
+				<td>${frappe.utils.escape_html(m.account_type)}</td>
 			</tr>`;
 		});
 	}
@@ -1962,19 +1964,19 @@ function start_opening_balance_import(frm, options) {
 							: '<strong>Opening Balance Import Completed!</strong><br><br>';
 
 						message += '<strong>Summary:</strong><br>';
-						message += `• Total imported: ${result.imported}<br>`;
+						message += `• Total imported: ${frappe.utils.escape_html(result.imported)}<br>`;
 
 						if (result.debug_info && result.debug_info.length > 0) {
 							message += '<br><strong>Details:</strong><br>';
 							result.debug_info.forEach((info) => {
-								message += `• ${info}<br>`;
+								message += `• ${frappe.utils.escape_html(info)}<br>`;
 							});
 						}
 
 						if (result.errors && result.errors.length > 0) {
 							message += '<br><strong>Errors:</strong><br>';
 							result.errors.forEach((error) => {
-								message += `• ${error}<br>`;
+								message += `• ${frappe.utils.escape_html(error)}<br>`;
 							});
 						}
 
@@ -1998,7 +2000,7 @@ function start_opening_balance_import(frm, options) {
 					} else {
 						frappe.msgprint({
 							title: __('Import Failed'),
-							message: r.message ? r.message.error : 'Unknown error',
+							message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 							indicator: 'red'
 						});
 					}
@@ -2008,7 +2010,7 @@ function start_opening_balance_import(frm, options) {
 		.catch((err) => {
 			frappe.msgprint({
 				title: __('Save Failed'),
-				message: __('Failed to save migration document: ') + err.message,
+				message: __('Failed to save migration document: ') + frappe.utils.escape_html(err.message),
 				indicator: 'red'
 			});
 		});
@@ -2042,7 +2044,7 @@ function add_tools_dropdown(frm) {
 						frappe.msgprint({
 							title: __('Connection Test Successful'),
 							message: __(
-								`Successfully connected to E-Boekhouden API.<br><br>Details:<br>${r.message.message}`
+								`Successfully connected to E-Boekhouden API.<br><br>Details:<br>${frappe.utils.escape_html(r.message.message)}`
 							),
 							indicator: 'green'
 						});
@@ -2050,7 +2052,7 @@ function add_tools_dropdown(frm) {
 						frappe.msgprint({
 							title: __('Connection Test Failed'),
 							message: __(
-								`Failed to connect: ${r.message ? r.message.error || r.message.message : 'Unknown error'}`
+								`Failed to connect: ${frappe.utils.escape_html(r.message ? r.message.error || r.message.message : 'Unknown error')}`
 							),
 							indicator: 'red'
 						});
@@ -2083,7 +2085,7 @@ function add_tools_dropdown(frm) {
 					} else {
 						frappe.msgprint({
 							title: __('Quality Check Failed'),
-							message: r.message ? r.message.error : 'Unknown error',
+							message: frappe.utils.escape_html(r.message ? r.message.error : 'Unknown error'),
 							indicator: 'red'
 						});
 					}
@@ -2102,8 +2104,8 @@ function show_data_quality_report(frm, report) {
 	report_html += `
 		<div style="margin-bottom: 20px;">
 			<h4>Data Quality Report</h4>
-			<p style="color: #666;">Generated: ${frappe.datetime.str_to_user(report.timestamp)}</p>
-			<p style="color: #666;">Company: ${report.company}</p>
+			<p style="color: #666;">Generated: ${frappe.utils.escape_html(frappe.datetime.str_to_user(report.timestamp))}</p>
+			<p style="color: #666;">Company: ${frappe.utils.escape_html(report.company)}</p>
 		</div>
 	`;
 
@@ -2114,14 +2116,14 @@ function show_data_quality_report(frm, report) {
 		report_html += '<ul style="list-style-type: disc; padding-left: 20px;">';
 		report.issues.forEach((issue) => {
 			report_html += '<li style="margin-bottom: 10px;">';
-			report_html += `<strong>${issue.type}:</strong> ${issue.description}`;
+			report_html += `<strong>${frappe.utils.escape_html(issue.type)}:</strong> ${frappe.utils.escape_html(issue.description)}`;
 			if (issue.count) {
-				report_html += ` <span style="color: #666;">(${issue.count} records)</span>`;
+				report_html += ` <span style="color: #666;">(${frappe.utils.escape_html(issue.count)} records)</span>`;
 			}
 			if (issue.examples && issue.examples.length > 0) {
 				report_html += '<ul style="margin-top: 5px; font-size: 0.9em; color: #666;">';
 				issue.examples.forEach((example) => {
-					report_html += `<li>${example}</li>`;
+					report_html += `<li>${frappe.utils.escape_html(example)}</li>`;
 				});
 				report_html += '</ul>';
 			}
@@ -2143,8 +2145,8 @@ function show_data_quality_report(frm, report) {
 		report_html += '<table style="width: 100%; border-collapse: collapse;">';
 		for (const [key, value] of Object.entries(report.statistics)) {
 			report_html += '<tr style="border-bottom: 1px solid #e0e0e0;">';
-			report_html += `<td style="padding: 8px;">${key.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}</td>`;
-			report_html += `<td style="padding: 8px; text-align: right; font-weight: bold;">${value}</td>`;
+			report_html += `<td style="padding: 8px;">${frappe.utils.escape_html(key.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()))}</td>`;
+			report_html += `<td style="padding: 8px; text-align: right; font-weight: bold;">${frappe.utils.escape_html(value)}</td>`;
 			report_html += '</tr>';
 		}
 		report_html += '</table>';
@@ -2159,21 +2161,21 @@ function show_data_quality_report(frm, report) {
 		report.recommendations.forEach((rec) => {
 			// Handle both string and object recommendations
 			if (typeof rec === 'string') {
-				report_html += `<li style="margin-bottom: 8px;">${rec}</li>`;
+				report_html += `<li style="margin-bottom: 8px;">${frappe.utils.escape_html(rec)}</li>`;
 			} else if (typeof rec === 'object' && rec !== null) {
 				// Format object recommendation
 				let recText = '';
 				if (rec.priority) {
-					recText += `<span class="badge badge-${rec.priority === 'high' ? 'danger' : rec.priority === 'medium' ? 'warning' : 'info'}">${rec.priority.toUpperCase()}</span> `;
+					recText += `<span class="badge badge-${rec.priority === 'high' ? 'danger' : rec.priority === 'medium' ? 'warning' : 'info'}">${frappe.utils.escape_html(rec.priority.toUpperCase())}</span> `;
 				}
 				if (rec.action) {
-					recText += `<strong>${rec.action}</strong>`;
+					recText += `<strong>${frappe.utils.escape_html(rec.action)}</strong>`;
 				}
 				if (rec.description) {
-					recText += `: ${rec.description}`;
+					recText += `: ${frappe.utils.escape_html(rec.description)}`;
 				}
 				if (rec.impact) {
-					recText += ` <em>(${rec.impact})</em>`;
+					recText += ` <em>(${frappe.utils.escape_html(rec.impact)})</em>`;
 				}
 				report_html += `<li style="margin-bottom: 8px;">${recText || JSON.stringify(rec)}</li>`;
 			}

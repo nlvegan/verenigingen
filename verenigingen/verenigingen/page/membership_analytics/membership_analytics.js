@@ -1874,10 +1874,10 @@ class MembershipAnalytics {
 		members.forEach((member) => {
 			html += `
                 <tr>
-                    <td>${member.member_name}</td>
+                    <td>${verenigingen.utils.escapeTextOnce(member.member_name)}</td>
                     <td>${(member.risk_score * 100).toFixed(0)}%</td>
-                    <td>${member.risk_factors.join(', ')}</td>
-                    <td><small>${member.recommended_action}</small></td>
+                    <td>${member.risk_factors.map((factor) => verenigingen.utils.escapeTextOnce(factor)).join(', ')}</td>
+                    <td><small>${verenigingen.utils.escapeTextOnce(member.recommended_action)}</small></td>
                 </tr>
             `;
 		});
