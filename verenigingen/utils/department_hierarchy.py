@@ -434,7 +434,7 @@ class DepartmentHierarchyManager:
                 event_reference=problem_reference(
                     "department_approver_sync_skipped",
                     self.company,
-                    *sorted(d["department"] for d, _key in fresh),
+                    *sorted((d["department"] for d, _key in fresh), key=str),
                 ),
                 exclude_users=["Administrator"],
                 staff_alert=True,

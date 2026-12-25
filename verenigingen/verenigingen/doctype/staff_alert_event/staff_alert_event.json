@@ -125,6 +125,7 @@
   {
    "fieldname": "last_attempt_at",
    "fieldtype": "Datetime",
+   "in_list_view": 1,
    "label": "Last Attempt At",
    "read_only": 1
   },
@@ -188,7 +189,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-03 00:00:00.000000",
+ "modified": "2026-12-25 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Staff Alert Event",
@@ -208,7 +209,7 @@
    "role": "Verenigingen Administrator"
   }
  ],
- "sort_field": "raised_at",
+ "sort_field": "last_attempt_at",
  "sort_order": "DESC",
  "states": []
 }

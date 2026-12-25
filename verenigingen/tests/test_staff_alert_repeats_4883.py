@@ -17,9 +17,12 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.mijnrood_sync.services.event_application import config_fault_alerts, member_step_alerts
+from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
+    get_related_records_orchestrator,
+)
 from verenigingen.services.chapter import board_seat_expiry_service, chapter_role_events
 from verenigingen.tests.fixtures.singleton_backup import singleton_snapshot
-from verenigingen.utils import department_hierarchy, staff_alert_events
+from verenigingen.utils import department_hierarchy, notification_helpers, staff_alert_events
 from verenigingen.utils.notification_helpers import notify_administrators
 
 EVENT = "Staff Alert Event"
@@ -101,7 +104,7 @@ class TestRepeatedStaffAlerts4883(FrappeTestCase):
         return frappe.get_all(
             EVENT,
             filters={"name": ["in", list(set(self._event_names_4883()) - self.existing)]},
-            fields=["name", "reference_name", "attempts", "action_status", "outcome"],
+            fields=["name", "reference_doctype", "reference_name", "attempts", "action_status", "outcome"],
         )
 
     def _bell_messages_4883(self):
@@ -131,7 +134,13 @@ class TestRepeatedStaffAlerts4883(FrappeTestCase):
         self._repeat_4883("User|a")
         self._repeat_4883(None, document_type="User", document_name="Guest")
         self._repeat_4883("User|Guest")
-        self.assertEqual([e.attempts for e in self._new_events_4883()], [1, 1, 1, 1])
+        self._repeat_4883("Guest")
+        events = self._new_events_4883()
+        self.assertEqual([e.attempts for e in events], [1, 1, 1, 1, 1])
+        self.assertEqual(
+            sorted((e.reference_doctype or "", e.reference_name) for e in events),
+            [("", "Guest"), ("", "User|Guest"), ("", "User|a"), ("", "a"), ("User", "Guest")],
+        )
 
     def test_without_a_reference_and_a_document_every_alert_stays_its_own_event(self):
         self._repeat_4883(None)
@@ -202,6 +211,43 @@ class TestRepeatedStaffAlerts4883(FrappeTestCase):
         events = self._new_events_4883()
         self.assertEqual(sorted(e.reference_name for e in events), references)
         self.assertEqual({e.attempts for e in events}, {2}, "no attempt is lost")
+        self.assertEqual({e.outcome for e in events}, {"Skipped - key not in registry"}, "none is left Pending")
+
+    def test_an_alert_that_overlaps_a_repeat_still_counts_its_own_recipients(self):
+        """The repeat starts and ends after the first was delivered but before the first is finished."""
+        real, overlapping = notification_helpers._notify_administrators, []
+
+        def _deliver_then_overlap(*args):
+            result = real(*args)
+            if not overlapping:
+                overlapping.append(True)
+                self._repeat_4883("overlap")
+            return result
+
+        with patch.object(notification_helpers, "_notify_administrators", _deliver_then_overlap):
+            self._repeat_4883("overlap")
+        self.assertEqual(self._bell_messages_4883(), 2, "control: both were delivered")
+        event = frappe.db.get_value(
+            EVENT,
+            {"notification_key": KEY, "reference_name": "overlap"},
+            ["outcome", "recipient_count", "attempts"],
+            as_dict=True,
+        )
+        self.assertEqual((event.outcome, event.recipient_count, event.attempts), ("Delivered", 1, 2))
+
+    def test_a_returning_problem_is_at_the_top_of_the_list(self):
+        meta = frappe.get_meta(EVENT)
+        self.assertEqual((meta.sort_field, meta.sort_order), ("last_attempt_at", "DESC"))
+        for fieldname in ("last_attempt_at", "raised_at"):
+            self.assertTrue(meta.get_field(fieldname).in_list_view, fieldname)
+        self._repeat_4883("old")
+        self._repeat_4883("new")
+        self._repeat_4883("old")
+        listed = frappe.get_list(
+            EVENT, filters={"notification_key": KEY}, fields=["reference_name", "raised_at", "last_attempt_at"]
+        )
+        self.assertEqual([row.reference_name for row in listed], ["old", "new"])
+        self.assertLess(listed[0].raised_at, listed[1].raised_at, "the first time it was raised is kept")
 
     # ---- the callers: a repeat is one event, a different problem is not ----------------------------
     def _assert_one_event_per_problem_4883(self, send, problems):
@@ -231,9 +277,15 @@ class TestRepeatedStaffAlerts4883(FrappeTestCase):
                 (("Utrecht", ["row1", "row2"], "bang"),),
             ],
         )
+        # a seat that lost its chapter fails in the same run as another one: staff must still be told
+        told = self._bell_messages_4883()
+        _send((None, ["row5"], "boom"), utrecht)
+        _send(utrecht, (None, ["row5"], "boom"))
+        self.assertEqual(self._bell_messages_4883(), told + 2)
+        self.assertEqual(len(self._new_events_4883()), 6)
         # the order in which the job finds them says nothing about the problem
         _send(breda, ("Utrecht", ["row2", "row1"], "boom"))
-        self.assertEqual(len(self._new_events_4883()), 5)
+        self.assertEqual(len(self._new_events_4883()), 6)
 
     def test_holders_whose_board_access_was_not_withdrawn(self):
         ann, bob = ("ann@example.com", "boom"), ("bob@example.com", "boom")
@@ -280,6 +332,30 @@ class TestRepeatedStaffAlerts4883(FrappeTestCase):
                 ("dues_update", "M-1", "lock", "EVENT-2"),
             ],
         )
+
+    def test_two_abandoned_sync_events_are_both_told_and_the_same_one_once_a_day(self):
+        """Each abandoned event was not applied at all and has to be applied again: two events are two losses,
+        also for one member, step and reason. The same event that fails again is the same problem."""
+        orchestrator = get_related_records_orchestrator()
+        member = f"M-{self.tag}"
+
+        def _send(event, **kwargs):
+            orchestrator.alert_step_failed("dues_update", member, "lock", event=frappe._dict(name=event), **kwargs)
+            orchestrator.flush_pending_alerts()
+            orchestrator.flush_post_rollback_alerts()
+            return self._bell_messages_4883()
+
+        self.addCleanup(self._drop_claims_4883, member_step_alerts.MONEY_STEP_FAILED_KEY)
+        self._drop_claims_4883(member_step_alerts.MONEY_STEP_FAILED_KEY)
+        told = [_send(event, after_rollback=True) for event in ("E-1", "E-2", "E-1")]
+        # an applied event without the step: done by hand once, whichever event it was
+        told += [_send(event) for event in ("E-3", "E-4")]
+        self.assertEqual(told, [1, 2, 2, 3, 3])
+        self.assertEqual(len(self._new_events_4883()), 3)
+
+    def _drop_claims_4883(self, key):
+        for claim in frappe.cache.get_keys(f"*{key}*"):
+            frappe.cache.delete(claim.decode() if isinstance(claim, bytes) else claim)
 
     def test_a_division_without_a_chapter(self):
         def _send(division, reason, member):

@@ -366,7 +366,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         """Queue the configuration-fault alert for a division id no Chapter answers (#2309)."""
         event_name = getattr(event, "name", "") or ""
         self.queue_alert(
-            config_fault_alerts.division_unmapped_claim(division_id, reason),
+            config_fault_alerts.division_unmapped_claim(division_id, reason, member_name),
             lambda: config_fault_alerts.send_division_unmapped_alert(
                 division_id, reason, detail, member_name, event_name
             ),
@@ -408,7 +408,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         # the alert text differs: an abandoned event was not applied and is to be re-applied
         abandoned = (getattr(event, "name", "") or "") if after_rollback else None
         queue(
-            member_step_alerts.step_failed_claim(step, member_name, reason),
+            member_step_alerts.step_failed_claim(step, member_name, reason, abandoned),
             lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason, abandoned),
             "MijnRood step-failure alert failed",
         )

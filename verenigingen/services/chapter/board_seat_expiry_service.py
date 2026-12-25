@@ -152,7 +152,9 @@ def _alert_staff(failed):
             message=_alert_message(items),
             notification_key=NOTIFICATION_KEY,  # literal: key discovery greps for it
             event_reference=problem_reference(
-                NOTIFICATION_KEY, *sorted((chapter, sorted(rows), reason) for chapter, rows, reason in items)
+                NOTIFICATION_KEY,
+                # key=str: an orphan seat has no chapter, and None does not compare with a name
+                *sorted(((chapter, sorted(rows), reason) for chapter, rows, reason in items), key=str),
             ),
             # staff alerts never go to Administrator (the delivery layer also excludes it)
             exclude_users=["Administrator"],

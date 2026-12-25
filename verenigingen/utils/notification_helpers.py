@@ -42,6 +42,7 @@ Error Handling:
 from typing import Optional
 
 import frappe
+from frappe.utils import now_datetime
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
@@ -599,8 +600,9 @@ def notify_administrators(
             document_type="Membership Termination Request"
         )
     """
-    event = None
+    event = started = None
     if staff_alert:
+        started = now_datetime()
         event = begin_event(
             notification_key,
             subject,
@@ -624,9 +626,9 @@ def notify_administrators(
             event,
         )
     except Exception as error:
-        finish_event(event, error=error)
+        finish_event(event, error=error, since=started)
         raise
-    finish_event(event, result)
+    finish_event(event, result, since=started)
     return result
 
 

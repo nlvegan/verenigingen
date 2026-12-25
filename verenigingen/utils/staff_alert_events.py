@@ -77,12 +77,14 @@ def problem_reference(name, *parts):
     return f"{name}:{digest}"
 
 
-def finish_event(event, result=None, error=None):
+def finish_event(event, result=None, error=None, since=None):
     """Classify the delivery outcome of the LATEST attempt onto ``event``.
 
     ``outcome``, ``recipient_count`` and ``detail`` describe the attempt that just ran (Notification
     Logs created since ``last_attempt_at``); ``delivered_at`` keeps the first delivery, so history is
-    not lost when a recurrence reaches nobody. ``error`` is an exception the send raised.
+    not lost when a recurrence reaches nobody. ``error`` is an exception the send raised. ``since`` is
+    when this attempt started: a repeat that overlaps it moves ``last_attempt_at``, and counting from there
+    would miss this attempt's own recipients (#4883).
     """
     if not event:
         return
@@ -90,7 +92,7 @@ def finish_event(event, result=None, error=None):
         attempt_started, delivered_at = frappe.db.get_value(
             DOCTYPE, event, ["last_attempt_at", "delivered_at"]
         )
-        reached = count_reached(event, since=attempt_started)
+        reached = count_reached(event, since=since or attempt_started)
         outcome, detail = _outcome_for(result, error, reached)
         values = {
             "outcome": outcome,

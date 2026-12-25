@@ -243,7 +243,7 @@ def _alert_failed_holders(role_name, failed):
                 f"<ul>{lines}</ul>"
             ),
             notification_key=NOTIFICATION_KEY,  # literal in the registry: key discovery greps for it
-            event_reference=problem_reference(NOTIFICATION_KEY, role_name, *sorted(failed)),
+            event_reference=problem_reference(NOTIFICATION_KEY, role_name, *sorted(failed, key=str)),
             # staff alerts never go to Administrator (the delivery layer also excludes it)
             exclude_users=["Administrator"],
             staff_alert=True,
