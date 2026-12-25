@@ -15,6 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate
 
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 
 
@@ -138,6 +139,7 @@ class OrderPaymentProcessor:
             return bank_tx_name
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"❌ Failed to create Bank Transaction: {e}")
             frappe.log_error(
                 title="Order Payment Processing",
@@ -289,6 +291,7 @@ class OrderPaymentProcessor:
             return result
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"❌ Order payment processing failed: {e}")
             result["status"] = "error"
             result["error"] = str(e)

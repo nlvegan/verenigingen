@@ -523,7 +523,10 @@ class BulkPaymentChecker:
                 )
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["error"] = str(e)
             frappe.log_error(
                 title="Bulk Payment Checker Error",
@@ -1172,7 +1175,10 @@ class BulkPaymentChecker:
 
                     time.sleep(0.1)
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     result["errors"] += 1
                     result["error_details"].append(
                         {"payment_id": payment_id, "error": str(e), "step": "payment_detail_fetch"}
@@ -1199,7 +1205,10 @@ class BulkPaymentChecker:
 
             frappe.logger().info(f"Balance transaction check complete: {result['summary']}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["error"] = str(e)
             frappe.log_error(
                 title="Bulk Payment Checker Error", message=f"Error in balance transaction check: {e}"

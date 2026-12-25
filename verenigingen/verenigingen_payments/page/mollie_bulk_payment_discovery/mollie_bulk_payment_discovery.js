@@ -513,7 +513,9 @@ function process_bulk_payments(page) {
 					frappe.dom.unfreeze();
 					frappe.msgprint({
 						title: __('Error'),
-						message: __('Failed to process bulk payments. Check error log for details.'),
+						message: __(
+							'No answer from the server. Some payments can already be booked. Use "Run Discovery" to see which ones are left.'
+						),
 						indicator: 'red'
 					});
 				}
@@ -523,8 +525,15 @@ function process_bulk_payments(page) {
 }
 
 function render_bulk_results(data) {
+	const stopped = data.stopped
+		? `<p class="bulk-stopped" style="color: #dc3545;">
+				<strong>${__('Processing stopped before the end.')}</strong> ${esc(data.stopped)}
+				${__('Payments that are booked stay booked. The others can be processed again.')}
+			</p>`
+		: '';
 	let message = `
 		<div style="padding: 10px;">
+			${stopped}
 			<h5>Bulk Processing Results</h5>
 			<table class="table table-sm">
 				<tr>
@@ -547,48 +556,61 @@ function render_bulk_results(data) {
 					<td><strong>Errors:</strong></td>
 					<td>${esc(data.errors)}</td>
 				</tr>
+				<tr>
+					<td><strong>Not Tried:</strong></td>
+					<td class="bulk-not-tried-count">${esc(data.not_tried || 0)}</td>
+				</tr>
 			</table>
 	`;
 
-	// Show error details if any
+	// After an error (a stop is one too): which payments are booked, which failed and which were not tried
 	if (data.errors > 0 && data.details) {
-		const error_details = data.details.filter((d) => d.status === 'error');
-		if (error_details.length > 0) {
-			message += `
-				<div style="margin-top: 15px; max-height: 200px; overflow-y: auto;">
-					<h6 style="color: #dc3545;">Error Details:</h6>
-					<table class="table table-sm table-bordered">
-						<thead>
-							<tr>
-								<th>Payment ID</th>
-								<th>Error</th>
-							</tr>
-						</thead>
-						<tbody>
+		const labels = {
+			success: __('Processed'),
+			already_processed: __('Already processed'),
+			skipped: __('Skipped'),
+			error: __('Error'),
+			not_tried: __('Not tried')
+		};
+		const rows = data.details.map((detail) => {
+			const reason = detail.status === 'error' ? detail.error || detail.message || __('Unknown error') : '';
+			return `
+				<tr>
+					<td>${esc(labels[detail.status] || detail.status)}</td>
+					<td>${detail.booked ? __('Yes') : __('No')}</td>
+					<td style="font-family: monospace; font-size: 0.9em;">${esc(detail.payment_id)}</td>
+					<td style="color: #721c24;">${esc(reason)}</td>
+				</tr>
 			`;
-
-			error_details.forEach((detail) => {
-				message += `
-					<tr>
-						<td style="font-family: monospace; font-size: 0.9em;">${esc(detail.payment_id)}</td>
-						<td style="color: #721c24;">${esc(detail.error || detail.message || 'Unknown error')}</td>
-					</tr>
-				`;
-			});
-
-			message += `
-						</tbody>
-					</table>
-				</div>
-			`;
-		}
+		});
+		message += `
+			<div class="bulk-payments" style="margin-top: 15px; max-height: 300px; overflow-y: auto;">
+				<table class="table table-sm table-bordered">
+					<thead>
+						<tr>
+							<th>${__('Result')}</th>
+							<th>${__('Booked')}</th>
+							<th>${__('Payment ID')}</th>
+							<th>${__('Error')}</th>
+						</tr>
+					</thead>
+					<tbody>${rows.join('')}</tbody>
+				</table>
+			</div>
+		`;
 	}
 
 	message += '</div>';
 
-	const indicator = data.errors > 0 ? 'orange' : 'green';
-	const title =
-		data.errors > 0 ? __('Bulk Processing Completed with Errors') : __('Bulk Processing Completed Successfully');
+	let indicator = 'green';
+	let title = __('Bulk Processing Completed Successfully');
+	if (data.stopped) {
+		indicator = 'red';
+		title = __('Bulk Processing Stopped');
+	} else if (data.errors > 0) {
+		indicator = 'orange';
+		title = __('Bulk Processing Completed with Errors');
+	}
 
 	frappe.msgprint({
 		title,
