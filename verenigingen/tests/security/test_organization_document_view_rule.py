@@ -13,6 +13,8 @@ are inserted as Administrator with a private File row, which Frappe attaches to 
 
 import frappe
 from frappe.core.doctype.file.utils import find_file_by_url
+from frappe.desk.form.load import getdoc
+from frappe.desk.reportview import get as reportview_get
 
 from verenigingen.services.document import document_portal_service
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -370,6 +372,31 @@ class TestViewRuleAgreesEverywhere(ViewRuleFixture):
             self.assertFalse(
                 frappe.has_permission("Organization Document", ptype, doc=doc, user=email), msg=ptype
             )
+
+    def test_staff_has_read_only_and_the_desk_list_and_form_open_with_it(self):
+        """The Staff DocPerm is read alone: no report, print, export or email; list and form still open."""
+        email = self.personas["staff without the Member role"][0]
+        doc = self.docs["team_a"]["name"]
+        for ptype in ("print", "email", "export", "report", "share"):
+            self.assertFalse(
+                frappe.has_permission("Organization Document", ptype, doc=doc, user=email), msg=ptype
+            )
+        with self.as_user(email):
+            frappe.form_dict.update({"doctype": "Organization Document", "name": doc})
+            getdoc("Organization Document", doc)
+            self.assertEqual(frappe.response.docs[0].name, doc)
+            frappe.form_dict.clear()
+            frappe.form_dict.update(
+                {
+                    "doctype": "Organization Document",
+                    "fields": '["`tabOrganization Document`.`name`"]',
+                    "limit_page_length": 0,
+                }
+            )
+            result = reportview_get()
+            frappe.form_dict.clear()
+        opened = {row[result["keys"].index("name")] for row in result["values"]}
+        self.assertTrue({d["name"] for d in self.docs.values()} <= opened)
 
     def test_the_file_list_shows_only_files_of_documents_the_user_may_view(self):
         for label, (email, expected) in self.personas.items():
