@@ -332,7 +332,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         self.assertFalse(self._can_read(user, self.inv_b))
         self.assertFalse(self._can_read(user, self.inv_unlinked))
 
-    def test_a_make_row_for_a_role_every_seat_holds_does_not_lift_the_limit(self):
+    def test_a_row_for_a_role_every_seat_holds_does_not_lift_the_limit(self):
         self._make_row_for_a_role_every_seat_holds()
         self.assertIn("Verenigingen Member", frappe.get_roles(self.seats["Admin"]), "setup")
         self._assert_the_seat_reads_its_own_invoice_only(self.seats["Admin"])  # control
