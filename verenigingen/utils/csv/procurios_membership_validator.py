@@ -90,7 +90,8 @@ class ProcuriosMembershipValidator:
             raise ValueError(
                 f"Row {row_num}: more cells than the header has columns, so the values may be in the wrong "
                 'column. Put quotes around a value with a comma in it, for example "2,50", or save the file '
-                "with semicolons and choose that delimiter; then import the row again."
+                "with semicolons and choose that delimiter, or remove the separator at the end of the row; "
+                "then import the row again."
             )
         for col in REQUIRED_COLUMNS:
             if not (row.get(col) or "").strip():

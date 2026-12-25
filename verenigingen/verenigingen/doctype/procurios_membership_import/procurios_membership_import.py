@@ -24,6 +24,7 @@ from verenigingen.services.billing.eligibility_checker import EligibilityChecker
 from verenigingen.services.csv_import.membership_import_service import (
     get_membership_import_service,
 )
+from verenigingen.services.customer_handling_service import CustomerHandlingService
 from verenigingen.utils.csv.base_csv_import import (
     BaseCSVImport,
     format_truncated_error_log,
@@ -320,6 +321,12 @@ class ProcuriosMembershipImport(BaseCSVImport):
             member_doc = frappe.get_doc("Member", member_name)
             amount_on_member = flt(member_doc.dues_rate)
             had_schedule = bool(self._schedule_of(member_name))
+            if not member_doc.customer:
+                # A member without an e-mail address has none, and an invoice needs one (#4934).
+                customer = CustomerHandlingService().create_customer_for_member(
+                    member_doc, suppress_messages=True
+                )
+                member_doc.db_set("customer", customer, update_modified=False)
             row_data = {
                 "member_id": row.debiteur_id,
                 "membership_type": caches.type_mapping[row.procurios_type],
@@ -435,22 +442,23 @@ class ProcuriosMembershipImport(BaseCSVImport):
     ) -> None:
         """Ask the check that the invoice run uses. A period that is already invoiced is no obstacle.
 
+        That check accepts a schedule in test mode, which the run itself leaves out.
+
         The schedule can only be saved while the member has an active membership, hence the order in the advice.
         """
         result = EligibilityChecker(schedule).check_eligibility(skip_concurrency_check=True)
-        if result.can_generate or result.category == "duplicate":
+        if not schedule.test_mode and (result.can_generate or result.category == "duplicate"):
             return
-        if result.metadata.get("missing_customer"):
-            advice = 'Use "Create Customer" on the member and import the row again.'
-        elif had_schedule:
+        reason = "it is in test mode" if schedule.test_mode else result.reason
+        if had_schedule:
             advice = (
                 f"The member already has dues schedule {schedule.name} (status {schedule.status}, type "
                 f"{schedule.membership_type}). If this member must be billed, make the membership by hand and "
-                f"then correct that schedule: Active, Auto Generate on, for type {membership_type}."
+                f"then correct that schedule: Active, Auto Generate on, Test Mode off, for type {membership_type}."
             )
         else:
             advice = "Correct this and import the row again, or make the membership by hand."
-        raise frappe.ValidationError(f"member {member_name} would not be invoiced: {result.reason}. {advice}")
+        raise frappe.ValidationError(f"member {member_name} would not be invoiced: {reason}. {advice}")
 
     def _create_historical_membership(
         self,

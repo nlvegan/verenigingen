@@ -212,4 +212,5 @@ class TestProcuriosMembershipValidator(unittest.TestCase):
                 rows, errors = self.v.validate_and_map([row])
                 self.assertEqual(rows, [])
                 self.assertIn("Row 2: more cells than the header", errors[0])
+                self.assertIn("or remove the separator at the end of the row", errors[0])
                 self.assertEqual(self.v.extract_membership_types([row, self._row()]), ["Maandlid"])
