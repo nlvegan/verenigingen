@@ -32,7 +32,7 @@ from verenigingen.utils.status_transition_guard import owned_by_status_flow
 
 # Never taken from an application, whatever it carries: identity and status belong to the Member and to
 # staff. The last four are the fee: they are written only by the dues helpers, and only where the fee on
-# the Member came from an earlier application (_fee_came_from_application), never over a staff override.
+# the Member came from an earlier application (fee_came_from_application), never over a staff override.
 PROTECTED_FIELDS = frozenset(
     {
         "email",
@@ -213,8 +213,14 @@ def application_changes(application) -> list[dict]:
         for field, value in after.items()
         if field not in _STAMPED_AT_APPROVAL and _differs(field, before[field], value)
     ]
+    # What will be billed. Member.dues_rate alone shows no frequency, and is blank for a standard amount (#4908).
+    from verenigingen.services.member.approval.approval_amount import dues_change
+
+    rejoins, dues = dues_change(member)
+    if rejoins:
+        rows = [row for row in rows if row["field"] != "dues_rate"]
     address = _address_change(member, data)
-    return rows + ([address] if address else [])
+    return rows + [row for row in (dues, address) if row]
 
 
 def _member_values(member) -> dict:

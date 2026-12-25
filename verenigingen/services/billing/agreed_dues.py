@@ -6,11 +6,18 @@
 One rule for every route that makes a missing schedule: the amount agreed with the member; the standard
 amount only for somebody who never had one. If it is not certain what may be billed, no schedule is made
 and staff decide.
+
+Somebody who comes back (#4908): a new application is a new agreement, for the type and the period applied
+for (application_rate, approval_amount). Without one, the old agreement continues only for the same type
+and period (rejoin_rate).
 """
 
 import frappe
 from frappe import _
 from frappe.utils import flt, fmt_money
+
+# What approval writes as the reason if the member has an amount but no reason: nobody chose that amount
+APPROVAL_REASON = "Application approval"
 
 
 class AgreedDuesUnclear(frappe.ValidationError):
@@ -22,6 +29,26 @@ def billing_period(row):
     if row.billing_frequency == "Custom":
         return ("Custom", row.get("custom_frequency_number"), row.get("custom_frequency_unit"))
     return (row.billing_frequency, None, None)
+
+
+def template_terms(template_name):
+    """(billing period, standard amount) of a template; without a rate, its suggested amount.
+
+    For a member's own schedule: its billing period and amount.
+    """
+    row = frappe.db.get_value(
+        "Membership Dues Schedule",
+        template_name,
+        [
+            "billing_frequency",
+            "custom_frequency_number",
+            "custom_frequency_unit",
+            "dues_rate",
+            "suggested_amount",
+        ],
+        as_dict=True,
+    )
+    return billing_period(row), flt(row.dues_rate) or flt(row.suggested_amount)
 
 
 def last_ended_schedule(member_name):
@@ -62,7 +89,7 @@ def agreed_dues_rate(member_name, membership_type, period, standard_rate=0):
     member = frappe.get_doc("Member", member_name)
     last = last_ended_schedule(member_name)
     if last:
-        _require_same_type(last, membership_type, standard_rate)
+        _require_same_type(last, membership_type, period, standard_rate)
         amount = flt(member.dues_rate)
         if amount and not _same_amount(amount, last.dues_rate):
             raise AgreedDuesUnclear(
@@ -80,9 +107,51 @@ def agreed_dues_rate(member_name, membership_type, period, standard_rate=0):
             return None
         agreed_period = _period_without_schedule(member, membership_type, amount)
 
-    _require_same_period(amount, agreed_period, period, standard_rate)
-    _require_minimum(amount, membership_type)
+    require_same_period(amount, agreed_period, period, standard_rate)
+    require_minimum(amount, membership_type)
     return amount
+
+
+def rejoin_rate(member, membership_type, period, standard_rate):
+    """A member comes back without a new application: the old agreement, or AgreedDuesUnclear.
+
+    A free membership of the same type and period stays free. Any other 0 is a question for staff.
+    """
+    last = last_ended_schedule(member.name)
+    if (
+        last
+        and not (flt(last.dues_rate) or flt(member.dues_rate) or flt(standard_rate))
+        and (last.membership_type, billing_period(last)) == (membership_type, period)
+    ):
+        return 0.0
+    return agreed_dues_rate(member.name, membership_type, period, standard_rate)
+
+
+def application_rate(member, membership_type, period, standard_rate, last=None):
+    """A new application: the amount chosen in it, else the standard amount of what was applied for (#1741).
+
+    ``Member.dues_rate`` can also be the copy of the amount of the ``last`` schedule, which is no choice. An
+    amount that staff set on the member stays (#1730), but only for the type and period it was set for.
+    """
+    from verenigingen.services.member.approval.application_helpers import fee_came_from_application
+
+    amount = flt(member.dues_rate)
+    if amount and fee_came_from_application(member):
+        return amount
+    if not amount or member.fee_override_reason in (None, "", APPROVAL_REASON):
+        return standard_rate
+    if _same_amount(amount, standard_rate):
+        return standard_rate
+    if last and _same_amount(amount, last.dues_rate):
+        same = (last.membership_type, billing_period(last)) == (membership_type, period)
+        return amount if same else standard_rate
+    raise AgreedDuesUnclear(
+        _(
+            "staff set the amount {0} on the member, but it is not known for which membership type and "
+            "frequency. Fill in the amount for {1} ({2}) on the page Membership Application Review and "
+            "approve again"
+        ).format(fmt_money(amount), membership_type, period_label(period))
+    )
 
 
 def refuse_rate_of_another_period(member, membership_type, period, standard_rate):
@@ -101,8 +170,8 @@ def refuse_rate_of_another_period(member, membership_type, period, standard_rate
         _period_of_application(member, membership_type, member.dues_rate) == period
     ):
         return
-    _require_same_type(last, membership_type, standard_rate)
-    _require_same_period(member.dues_rate, billing_period(last), period)
+    _require_same_type(last, membership_type, period, standard_rate)
+    require_same_period(member.dues_rate, billing_period(last), period)
 
 
 def _same_amount(first, second):
@@ -163,29 +232,58 @@ def _period_of_application(member, membership_type, amount):
     return billing_period(row) if row else None
 
 
-def _require_same_type(last, membership_type, standard_rate):
+def _require_same_type(last, membership_type, period, standard_rate):
     if last.membership_type == membership_type:
         return
     raise AgreedDuesUnclear(
         _(
-            "the last dues schedule {0} was {1} for {2}, but the member now has {3} with standard amount {4}"
+            "the last dues schedule {0} was {1} ({2}) for {3}, but the member now has {4} with standard "
+            "amount {5} ({6})"
         ).format(
             last.name,
             fmt_money(last.dues_rate),
+            period_label(billing_period(last)),
             last.membership_type,
             membership_type,
             fmt_money(standard_rate),
+            period_label(period),
         )
     )
 
 
-def _require_same_period(amount, agreed_period, period, standard_rate=0):
+def refuse_schedule_of_another_type(schedule, membership_type, template_name):
+    """The member never left and gets another type: the live ``schedule`` may only follow if it is right as it is.
+
+    Its amount was agreed for the old type. Invoicing refuses a schedule of another type than the membership,
+    so nothing is billed until staff have changed it (#4908).
+    """
+    period, standard_rate = template_terms(template_name) if template_name else (None, 0)
+    if period == billing_period(schedule) and _same_amount(schedule.dues_rate, standard_rate):
+        return
+    raise AgreedDuesUnclear(
+        _(
+            "the dues schedule {0} is {1} ({2}) for {3}, but the member now has {4} with standard amount {5} "
+            "({6}). No invoices are made until the membership type, the amount and the frequency of this "
+            "schedule are changed"
+        ).format(
+            schedule.name,
+            fmt_money(schedule.dues_rate),
+            period_label(billing_period(schedule)),
+            schedule.membership_type,
+            membership_type,
+            fmt_money(standard_rate),
+            period_label(period) if period else _("no frequency"),
+        )
+    )
+
+
+def require_same_period(amount, agreed_period, period, standard_rate=0):
     if agreed_period == period:
         return
     if agreed_period:
         raise AgreedDuesUnclear(
             _("the agreed amount {0} is billed {1}, but the new dues schedule would be billed {2}").format(
-                fmt_money(amount), _period_label(agreed_period), _period_label(period)
+                fmt_money(amount), period_label(agreed_period), period_label(period)
             )
         )
     if flt(amount, 2) != flt(standard_rate, 2):
@@ -194,12 +292,12 @@ def _require_same_period(amount, agreed_period, period, standard_rate=0):
         )
 
 
-def _period_label(period):
+def period_label(period):
     frequency, number, unit = period
     return f"{_(frequency)} ({number} {_(unit or '')})" if number else _(frequency)
 
 
-def _require_minimum(amount, membership_type):
+def require_minimum(amount, membership_type):
     """The minimum that saving a new schedule checks: the higher one of the template and the type."""
     type_minimum, template = frappe.db.get_value(
         "Membership Type", membership_type, ["minimum_amount", "dues_schedule_template"]

@@ -847,6 +847,14 @@ class MembershipApplicationReview {
 				get_query: () => ({ filters: { is_active: 1 } })
 			},
 			{
+				fieldtype: 'Currency',
+				fieldname: 'agreed_amount',
+				label: __('Amount for this approval'),
+				description: __(
+					'Usually empty. Fill this in only if the applicant chose an amount, and you approve another membership type or frequency than they applied for: the amount per billing period that was agreed with them. 0 is an amount too.'
+				)
+			},
+			{
 				fieldtype: 'Link',
 				fieldname: 'chapter',
 				label: 'Chapter Assignment',
@@ -889,7 +897,9 @@ class MembershipApplicationReview {
 							chapter: values.chapter,
 							notes: values.notes,
 							create_invoice: values.create_invoice,
-							activate_as_volunteer: values.activate_as_volunteer || 0
+							activate_as_volunteer: values.activate_as_volunteer || 0,
+							// 0 counts, empty does not (#4908)
+							agreed_amount: values.agreed_amount ?? null
 						}
 					});
 
@@ -929,7 +939,9 @@ class MembershipApplicationReview {
 					}
 					dialog.hide();
 				} catch (error) {
-					frappe.msgprint(`Error approving application: ${frappe.utils.escape_html(error.message)}`);
+					frappe.msgprint(
+						`Error approving application: ${frappe.utils.escape_html(this.refusal_text(error))}`
+					);
 				}
 			}
 		});
@@ -1259,7 +1271,7 @@ class MembershipApplicationReview {
 							: results.done;
 					bucket.push({ application_name, error: response.message?.message });
 				} catch (error) {
-					results.failed.push({ application_name, error: error.message });
+					results.failed.push({ application_name, error: this.refusal_text(error) });
 				}
 			}
 			this.report_bulk_result(__('Approved'), results);
@@ -1297,6 +1309,13 @@ class MembershipApplicationReview {
 		});
 
 		dialog.show();
+	}
+
+	/** Why the server refused: frappe.call rejects with the HTTP response, which has no `message` (#4908). */
+	refusal_text(error) {
+		return (
+			error.message || verenigingen.utils.getHttpErrorMessage(error.responseJSON, __('The server gave no reason'))
+		);
 	}
 
 	report_bulk_result(label, results) {

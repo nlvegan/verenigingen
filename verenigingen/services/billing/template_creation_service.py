@@ -155,6 +155,7 @@ class TemplateCreationService(StatelessService):
         custom_amount: Optional[float] = None,
         custom_amount_reason: Optional[str] = None,
         custom_amount_approved: int = 0,
+        agreed_rate: Optional[float] = None,
     ) -> str:
         """
         Create an individual dues schedule from a template.
@@ -170,6 +171,7 @@ class TemplateCreationService(StatelessService):
             custom_amount: Custom dues amount for CSV imports (optional)
             custom_amount_reason: Reason for custom amount (optional)
             custom_amount_approved: Whether custom amount is pre-approved (optional)
+            agreed_rate: The amount a new application settled, also when it is 0; nothing else is read (#4908)
 
         Returns:
             Name of the created schedule document
@@ -294,7 +296,7 @@ class TemplateCreationService(StatelessService):
 
         # SOPHISTICATED DUES RATE LOGIC: Preserve user's selected amount when available
         member_doc = frappe.get_doc("Member", member_name)
-        user_selected_rate = getattr(member_doc, "dues_rate", None)
+        user_selected_rate = getattr(member_doc, "dues_rate", None) if agreed_rate is None else agreed_rate
 
         # Check for CSV import custom fee stored on member record
         # This is the primary source for CSV imports (persisted to DB)
@@ -311,17 +313,18 @@ class TemplateCreationService(StatelessService):
 
         # Priority 1: User-selected rate from application (MOST AUTHORITATIVE)
         # User's explicit selection represents an active choice and should always win
-        if user_selected_rate and user_selected_rate > 0:
+        if agreed_rate is not None or (user_selected_rate and user_selected_rate > 0):
             # User has selected a specific dues rate during application - preserve it
             # The contribution_mode (Income-Based/Flexible) already implies user selection
             schedule.dues_rate = user_selected_rate
             # Of a member who had a schedule before, this can be the amount of another period (#4903)
-            refuse_rate_of_another_period(
-                member_doc,
-                membership_type or template.membership_type,
-                billing_period(schedule),
-                standard_rate=template.dues_rate or template.suggested_amount,
-            )
+            if agreed_rate is None:
+                refuse_rate_of_another_period(
+                    member_doc,
+                    membership_type or template.membership_type,
+                    billing_period(schedule),
+                    standard_rate=template.dues_rate or template.suggested_amount,
+                )
 
             # Validate user's selection against template minimum
             template_minimum = getattr(template, "minimum_amount", 0)

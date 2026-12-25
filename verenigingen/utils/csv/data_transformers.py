@@ -252,12 +252,15 @@ def parse_date(date_str: str) -> Optional[str]:
 # Payment Period and Membership Type Utilities
 
 
-def map_payment_period_to_billing_frequency(payment_period: str) -> str:
+def map_payment_period_to_billing_frequency(
+    payment_period: str, unknown: str | None = "Annual"
+) -> str | None:
     """
     Map Dutch payment period terms to billing frequencies.
 
     Args:
         payment_period: Dutch payment period string (e.g., 'Maandelijks', 'Jaarlijks')
+        unknown: What to return for an empty or unknown period
 
     Returns:
         Billing frequency (Monthly, Quarterly, Semi-Annual, Annual)
@@ -288,11 +291,11 @@ def map_payment_period_to_billing_frequency(payment_period: str) -> str:
     }
 
     if not payment_period:
-        return "Annual"
+        return unknown
 
     # Normalize and lookup
     normalized = payment_period.lower().strip()
-    return payment_period_mapping.get(normalized, "Annual")
+    return payment_period_mapping.get(normalized, unknown)
 
 
 def determine_membership_type_for_csv_import(row_data: dict) -> str:

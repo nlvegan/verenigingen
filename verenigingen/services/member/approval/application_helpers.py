@@ -768,7 +768,7 @@ _APPLICATION_FEE_STAMP = "Custom amount selected during "
 _OVERRIDE_FIELDS = ("dues_rate", "fee_override_reason", "fee_override_date", "fee_override_by")
 
 
-def _fee_came_from_application(member):
+def fee_came_from_application(member):
     """True when dues_rate/fee_override_* are the earlier application's own custom amount.
 
     _apply_custom_contribution_fee writes dues_rate, application_custom_fee and a reason
@@ -796,7 +796,7 @@ def _reset_application_dues_choice(member, data):
     MembershipCreationService._reactivate_schedule_for_rejoin).
     """
     member.application_dues_schedule = data.get("selected_dues_schedule") or None
-    if _fee_came_from_application(member):
+    if fee_came_from_application(member):
         for fieldname in _OVERRIDE_FIELDS:
             member.set(fieldname, None)
     member.application_custom_fee = None
