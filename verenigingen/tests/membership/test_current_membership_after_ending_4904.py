@@ -8,6 +8,10 @@ import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.api.termination_api import execute_safe_termination
+from verenigingen.mijnrood_sync.field_mapping import get_active_status_ids, get_terminated_status_ids
+from verenigingen.mijnrood_sync.services.event_application.termination_sync_service import (
+    get_termination_sync_service,
+)
 from verenigingen.services.billing.dues_schedule_health_manager import DuesScheduleHealthManager
 from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.membership import test_old_membership_keeps_schedule_4864 as _keeps_schedule_4864
@@ -304,6 +308,22 @@ class TestTwoSessionsCurrentMembership4904(_keeps_schedule_4864.TestTwoSessions4
         TerminationExecutionService().execute(frappe.get_doc("Membership Termination Request", request))
         self.assertIn("executed successfully", self._messages())  # not "executed with 1 warnings"
 
+    def _terminate_by_mijnrood(self, _request):
+        change = {
+            "field": "current_membership_status_id",
+            "old": min(get_active_status_ids()),
+            "new": min(get_terminated_status_ids()),
+        }
+        event = frappe._dict(name="EVT-4904", linked_member=self.member.name)
+        result = get_termination_sync_service()._check_and_handle_termination(event, {}, {"id": "4904"}, [change])
+        self.assertTrue(result["success"], result)
+        self.assertIn("executed successfully", self._messages())
+
+    def _delete_requests_of_the_sync(self, request):
+        extra = {"member": self.member.name, "name": ["!=", request]}
+        for name in frappe.get_all("Membership Termination Request", extra, pluck="name"):
+            frappe.delete_doc("Membership Termination Request", name, force=True, ignore_permissions=True)
+
     def test_a_termination_waits_for_a_cancellation_and_the_reverse(self):
         """Both lock the memberships before the Member; the reverse order gave a deadlock (1213)."""
         moments = (
@@ -312,7 +332,7 @@ class TestTwoSessionsCurrentMembership4904(_keeps_schedule_4864.TestTwoSessions4
             (Membership, "db_update", True),
         )
         for mode in self._each_mode():
-            for route in ("_terminate_by_endpoint", "_terminate_by_request"):
+            for route in ("_terminate_by_endpoint", "_terminate_by_request", "_terminate_by_mijnrood"):
                 for owner, method, termination_first in moments:
                     with self.subTest(mode=mode, route=route, method=method, first=termination_first):
                         self._race_member()
@@ -347,6 +367,7 @@ class TestTwoSessionsCurrentMembership4904(_keeps_schedule_4864.TestTwoSessions4
                         self.assertFalse(self._named())
                         left = {"member": self.member.name, "status": "Active", "docstatus": 1}
                         self.assertFalse(frappe.get_all("Membership", left))
+                        self._create_committed_4864(lambda: self._delete_requests_of_the_sync(request))
 
     def _expire_now(self, name):
         doc = frappe.get_doc("Membership", name)

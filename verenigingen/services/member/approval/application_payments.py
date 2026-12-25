@@ -17,13 +17,14 @@ from verenigingen.utils.secure_operations import follow_on_ignore_permissions, s
 from verenigingen.utils.transaction_errors import rollback_to_savepoint
 
 
-def create_membership_invoice_with_amount(member, membership, amount, period_start=None, terms=None):
+def create_membership_invoice_with_amount(member, membership, amount, period_start=None, coverage=None):
     """Create invoice with specific amount (custom or standard).
 
     period_start: first day of the period the invoice discharges. Approval leaves it None (today); a staff
     retry of an approval whose invoice failed passes the membership start, so it covers the period approval
     would have (#1900).
-    terms: billing frequency of a schedule to use instead of the member's live one (#4904).
+    coverage: (frequency, last day) of that period when the caller has them; the approval stores them for its
+    retry, which may not look at the member's present schedule (#4904).
     """
     try:
         from verenigingen.utils import DutchTaxExemptionHandler
@@ -48,7 +49,7 @@ def create_membership_invoice_with_amount(member, membership, amount, period_sta
     # period, and its template may differ from the Membership Type's billing_period.
     # billing_period is optional on membership type - default to Annual if not set
     period_start = period_start or today()
-    billing_period, period_end = _first_coverage_period(member, membership_type, period_start, terms)
+    billing_period, period_end = coverage or first_coverage_period(member, membership_type, period_start)
 
     # Determine invoice description with coverage period
     description = f"Membership Fee - {membership_type.membership_type_name}"
@@ -204,15 +205,15 @@ def _cancel_unposted_membership_invoice(invoice_name, member_name):
         )
 
 
-def _first_coverage_period(member, membership_type, period_start, terms=None):
+def first_coverage_period(member, membership_type, period_start):
     """(label, last day inclusive) of the first running period from period_start.
 
-    Follows `terms`, else the member's live dues schedule. Only a member with no schedule (a direct
+    Follows the member's live dues schedule. Only a member with no schedule (a direct
     caller outside the approval flow) falls back to the Membership Type's billing_period.
     """
     from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
 
-    schedule = terms or frappe.db.get_value(
+    schedule = frappe.db.get_value(
         "Membership Dues Schedule",
         {"member": member.name, "is_template": 0, "status": ["!=", "Cancelled"]},
         ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
@@ -548,7 +549,7 @@ def validate_payment_amount(invoice, received_amount):
 
 
 def create_membership_invoice(
-    member, membership, membership_type, amount=None, period_start=None, terms=None
+    member, membership, membership_type, amount=None, period_start=None, coverage=None
 ):
     """Create invoice for membership with optional custom amount"""
     if amount is None:
@@ -557,7 +558,7 @@ def create_membership_invoice(
         amount = template.suggested_amount or 0
 
     return create_membership_invoice_with_amount(
-        member, membership, amount, period_start=period_start, terms=terms
+        member, membership, amount, period_start=period_start, coverage=coverage
     )
 
 

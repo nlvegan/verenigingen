@@ -25,6 +25,7 @@ from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.membership.membership import _lock_memberships
 from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
     DISCIPLINARY_TYPES,
     OPEN_STATUSES,
@@ -94,6 +95,8 @@ class MijnRoodTerminationSyncService:
         # FOR UPDATE: the request is inserted and executed in one transaction, and the execution locks the
         # Member. Locking it only then, after the insert, deadlocks with whoever holds the Member and
         # waits for the naming counter or the request (initiate_disciplinary_termination, #4630).
+        # The memberships before that, as a cancellation or expiry of one of them does (#4904).
+        _lock_memberships(member_name)
         member_doc = frappe.get_doc("Member", member_name, for_update=True)
 
         # Skip if member is already in a terminal state
