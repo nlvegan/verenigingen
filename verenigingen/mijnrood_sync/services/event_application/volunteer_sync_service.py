@@ -29,6 +29,7 @@ from frappe import _
 from frappe.utils import today
 
 from verenigingen.mijnrood_sync.field_mapping import get_role_mapping
+from verenigingen.mijnrood_sync.services.event_application.config_fault_alerts import REMOVAL_REASON
 from verenigingen.mijnrood_sync.services.event_application.mapping_service import (
     get_mapping_service,
 )
@@ -419,7 +420,7 @@ class MijnRoodVolunteerSyncService:
             # A revoked contact keeps the board seat of a chapter we cannot find: staff must remove it.
             get_related_records_orchestrator().alert_division_unmapped(
                 division_id,
-                "unmapped (removal)",
+                REMOVAL_REASON,
                 "no Chapter has that division id, so the board seat of a revoked division contact "
                 "could not be removed",
                 member_name,

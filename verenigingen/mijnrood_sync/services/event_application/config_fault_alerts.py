@@ -19,6 +19,8 @@ from frappe.utils import escape_html
 DIVISION_UNMAPPED_KEY = "mijnrood_division_unmapped"
 ROLE_MAPPING_INVALID_KEY = "mijnrood_role_mapping_invalid"
 DUES_TEMPLATE_UNRESOLVED_KEY = "mijnrood_dues_template_unresolved"
+# A revoked contact keeps a board seat: for this reason every member is a problem of its own.
+REMOVAL_REASON = "unmapped (removal)"
 
 
 def _claim_key(alert_key: str, *parts) -> str:
@@ -51,6 +53,7 @@ def send_division_unmapped_alert(
     # lazy: callers/tests patch the helper at its source module
     from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 
+    member = f":{member_name}" if reason == REMOVAL_REASON else ""
     return was_delivered(
         notify_administrators(
             subject=f"MijnRood division {division_id}: {reason}",
@@ -64,7 +67,7 @@ def send_division_unmapped_alert(
                 "division and reason.</p>"
             ),
             notification_key="mijnrood_division_unmapped",  # literal: key discovery greps for it
-            event_reference=f"mijnrood_division_unmapped:{division_id}:{reason}",
+            event_reference=f"mijnrood_division_unmapped:{division_id}:{reason}{member}",
             # ruling 2026-11-01: staff alerts never go to Administrator
             exclude_users=["Administrator"],
             staff_alert=True,

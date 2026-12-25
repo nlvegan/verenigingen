@@ -25,6 +25,7 @@ import frappe
 from frappe.utils import escape_html
 
 from verenigingen.utils.notification_helpers import was_delivered
+from verenigingen.utils.staff_alert_events import problem_reference
 
 STEP_FAILED_KEY = "mijnrood_sync_step_failed"
 MONEY_STEP_FAILED_KEY = "mijnrood_sync_money_step_failed"
@@ -94,7 +95,10 @@ def send_step_failed_alert(step: str, member_name: str, reason: str, abandoned_e
     label = (MONEY_STEPS if money else MEMBER_STEPS)[step]
     subject = f"MijnRood sync: {label} failed for {member_name}"
     message = _body(label, member_name, reason, money, abandoned_event)
-    event_reference = f"{key_for(step)}:{member_name}:{step}"
+    # as in the claim, another reason is another problem; and every abandoned event must be applied again
+    event_reference = problem_reference(
+        f"{key_for(step)}:{member_name}:{step}", (reason or "").strip(), abandoned_event or ""
+    )
     if money:
         result = notify_administrators(
             subject=subject,
