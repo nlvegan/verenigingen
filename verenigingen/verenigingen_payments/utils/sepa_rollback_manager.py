@@ -404,6 +404,20 @@ class SEPARollbackManager:
             "invoice_state": "live",
             "outstanding": flt(state.outstanding_amount, 2),
             "invoice_total": flt(state.rounded_total or state.grand_total, 2),
+            "credit_notes": [
+                {
+                    "name": row.name,
+                    "amount": flt(-(row.rounded_total or row.grand_total), 2),
+                    # A credit note keeps its own balance by default: the invoice then stays open for it.
+                    "unused": max(flt(-row.outstanding_amount, 2), 0.0),
+                }
+                for row in frappe.get_all(
+                    "Sales Invoice",
+                    filters={"return_against": invoice, "is_return": 1, "docstatus": 1},
+                    fields=["name", "rounded_total", "grand_total", "outstanding_amount"],
+                    order_by="name asc",
+                )
+            ],
         }
 
     def _get_batch_info(self, batch_name: str) -> Optional[Dict[str, Any]]:
@@ -887,6 +901,7 @@ class SEPARollbackManager:
 
         work = {
             "correction": action.value,
+            "batch": operation.batch_name,
             "invoice": invoice,
             "member": invoice_details.member,
             "member_name": invoice_details.member_name,
@@ -1017,9 +1032,12 @@ class SEPARollbackManager:
                 state += f" ({', '.join(notes)})"
             work = ""
             if operation.work_by_hand:
-                # The mail is HTML; the lines hold names that people typed.
-                lines = "".join(f"<li>{escape_html(entry['text'])}</li>" for entry in operation.work_by_hand)
-                work = f"<p>{escape_html(_work_by_hand_heading())}</p><ul>{lines}</ul>"
+                # The invoice and the kind only: the full lines are in the result and the status call.
+                lines = "".join(
+                    f"<li>{escape_html(_kind_in_words(entry))}</li>" for entry in operation.work_by_hand
+                )
+                closing = _("The amounts are on the invoice, and the treasurer can book the correction.")
+                work = f"<p>{escape_html(_work_by_hand_heading())}</p><ul>{lines}</ul><p>{closing}</p>"
             subject = f"SEPA Batch Rollback {state}: {operation.batch_name}"
 
             message = f"""
@@ -1223,6 +1241,7 @@ class SEPARollbackManager:
                 collection = "collected"
             entry = {
                 "correction": action.value,
+                "batch": operation.batch_name,
                 "invoice": invoice,
                 "member": batch_row.member,
                 "member_name": batch_row.member_name,
@@ -1261,6 +1280,7 @@ def _work_for_reader(work: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _may_read_books(entry: Dict[str, Any]) -> bool:
     documents = [("Sales Invoice", entry["invoice"] if entry.get("invoice_state") != "gone" else None)]
+    documents += [("Sales Invoice", credit_note["name"]) for credit_note in entry.get("credit_notes") or []]
     documents += [("Payment Entry", payment["name"]) for payment in entry.get("payments") or [{"name": None}]]
     try:
         return all(frappe.has_permission(doctype, "read", doc=name) for doctype, name in documents)
@@ -1271,9 +1291,21 @@ def _may_read_books(entry: Dict[str, Any]) -> bool:
         return False
 
 
+def _kind_in_words(entry: Dict[str, Any]) -> str:
+    kinds = {
+        CompensationAction.CREDIT_NOTE.value: _("credit note"),
+        CompensationAction.INVOICE_CANCELLATION.value: _(
+            "credit note, because the batch blocks cancelling the invoice"
+        ),
+        CompensationAction.ACCOUNT_ADJUSTMENT.value: _("journal entry"),
+        CompensationAction.MANUAL_CORRECTION.value: _("check by hand"),
+    }
+    return _("Invoice {0}: {1}").format(entry["invoice"], kinds[entry["correction"]])
+
+
 def _work_without_books(entry: Dict[str, Any]) -> Dict[str, Any]:
-    text = _("Invoice {0}: {1}, only if it is still needed. Ask the treasurer what the books show.").format(
-        entry["invoice"], _correction_name(entry["correction"])
+    text = _("{0}. Only if it is still needed: ask the treasurer what the books show.").format(
+        _kind_in_words(entry)
     )
     return {"correction": entry["correction"], "invoice": entry["invoice"], "text": text}
 
@@ -1301,6 +1333,13 @@ def _work_in_words(work: Dict[str, Any]) -> str:
         *_payments_in_words(work.get("payments")),
     ]
     if work.get("outstanding") is not None:
+        for credit_note in work["credit_notes"]:
+            sentence = _("Credit note {0} ({1}) exists").format(
+                credit_note["name"], _euro(credit_note["amount"])
+            )
+            if credit_note["unused"]:
+                sentence += _(", and {0} of it is not used yet").format(_euro(credit_note["unused"]))
+            sentences.append(sentence)
         sentences.append(
             _("Open now: {0} of {1}").format(_euro(work["outstanding"]), _euro(work["invoice_total"]))
         )
@@ -1326,24 +1365,17 @@ def _advice_in_words(work: Dict[str, Any]) -> str:
             "Check that the payments and credit notes on it are right"
         ).format(name)
 
+    left = flt(work["outstanding"] - sum(credit_note["unused"] for credit_note in work["credit_notes"]), 2)
+    if left <= 0:
+        return _("no {0} seems needed, because credit notes cover what is open").format(name)
     if work["correction"] == CompensationAction.CREDIT_NOTE.value:
-        return _("credit note for at most {0}, if the member does not have to pay that").format(
-            _euro(work["outstanding"])
-        )
+        return _("credit note for at most {0}, if the member does not have to pay that").format(_euro(left))
     if work["correction"] == CompensationAction.ACCOUNT_ADJUSTMENT.value:
-        return _("journal entry for at most {0}, if an account is still wrong").format(
-            _euro(work["outstanding"])
-        )
+        return _("journal entry for at most {0}, if an account is still wrong").format(_euro(left))
     if work["correction"] == CompensationAction.INVOICE_CANCELLATION.value:
-        advice = _("cancellation of the whole invoice of {0}, if the invoice itself is wrong").format(
-            _euro(work["invoice_total"])
-        )
-        settled = flt(work["invoice_total"] - work["outstanding"], 2)
-        if settled > 0:
-            advice += ". " + _(
-                "Decide first what happens with the {0} that is already paid or credited"
-            ).format(_euro(settled))
-        return advice
+        return _(
+            "credit note for at most {0}, if the invoice is wrong (batch {1} blocks cancelling it)"
+        ).format(_euro(left), work["batch"])
     return _("check whether anything is still wrong")
 
 
