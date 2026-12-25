@@ -299,3 +299,134 @@ class TestLinkGuardAgainstExistingPaymentEntry(poll._PollBase):
                     webhook_handlers._process_executed_payment(doc)
             self.assertTrue(fired, f"the {code} never fired: the link lock was not reached")
             self.assertEqual(self._link_entries(link), [])
+
+    # --- partial entries: only the cap may explain a smaller amount ----------------
+
+    def test_a_partial_entry_while_the_invoice_still_owes_money_is_a_conflict(self):
+        link = self._invoiced_link()  # link 30, invoice 60: the creator would book 30, not 5
+        self._hand_entry(link, amount=5.0)
+        self.assertGreater(frappe.db.get_value("Sales Invoice", link.sales_invoice, "outstanding_amount"), 0)
+        self._assert_alerted_once_and_untouched(link)
+
+    def _settling_partial_entry(self):
+        """Link 90 on an invoice of 60: the creator caps at 60, so an entry of 60 is what it books."""
+        link = self._invoiced_link()
+        link.db_set("amount", 90.0)
+        link.reload()
+        pe = self._hand_entry(link, amount=60.0)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", link.sales_invoice, "outstanding_amount"), 0)
+        return link, pe
+
+    def test_a_partial_entry_that_settled_the_invoice_is_linked(self):
+        link, pe = self._settling_partial_entry()
+        self.assertEqual(self._poll_link_executed(link)["status"], "Executed")
+        self.assertEqual(self._link_row(link), {"status": "Executed", "payment_entry": pe.name})
+        self.assertEqual(self._link_entries(link), [pe.name])
+        self.assertEqual(self._link_conflict_alerts(link), [])
+
+    def test_an_entry_of_zero_is_a_conflict_even_on_a_settled_invoice(self):
+        link, pe = self._settling_partial_entry()
+        frappe.db.set_value("Payment Entry", pe.name, "paid_amount", 0)
+        self._assert_alerted_once_and_untouched(link)
+
+    # --- every compared field decides -----------------------------------------------
+
+    def _assert_a_differing_field_is_a_conflict(self, field, value):
+        link = self._invoiced_link()
+        pe = self._hand_entry(link)
+        frappe.db.set_value("Payment Entry", pe.name, field, value)
+        self._assert_alerted_once_and_untouched(link)
+        self.assertEqual(self._link_entries(link), [pe.name])
+
+    def test_another_company_is_a_conflict(self):
+        self._assert_a_differing_field_is_a_conflict("company", "Another Company 4711")
+
+    def test_a_pay_entry_is_a_conflict(self):
+        self._assert_a_differing_field_is_a_conflict("payment_type", "Pay")
+
+    def test_another_currency_is_a_conflict(self):
+        self._assert_a_differing_field_is_a_conflict("paid_to_account_currency", "USD")
+
+    # --- the stored link decides, even when its entry does not carry the reference ----
+
+    def test_the_job_leaves_alone_a_link_whose_stored_entry_does_not_carry_the_reference(self):
+        link = self._invoiced_link(status="Executed")
+        stale = frappe.get_doc(link.doctype, link.name)  # read before the other path booked
+        other = self._hand_entry(link, reference="UNRELATED-4711")
+        frappe.db.set_value(link.doctype, link.name, "payment_entry", other.name, update_modified=False)
+        self.assertFalse(stale.payment_entry)
+        result = webhook_handlers._process_executed_payment(stale)
+        self.assertEqual(result["payment_entry"], other.name)
+        self.assertEqual(self._link_entries(link), [], "nothing carrying the reference was booked")
+        self.assertEqual(frappe.db.count("Payment Entry", {"party": other.party, "docstatus": 1}), 1)
+
+    def test_the_status_webhook_leaves_alone_a_link_whose_stored_entry_does_not_carry_the_reference(self):
+        link = self._invoiced_link()
+        stale = frappe.get_doc(link.doctype, link.name)
+        other = self._hand_entry(link, reference="UNRELATED-4711")
+        frappe.db.set_value(
+            link.doctype,
+            link.name,
+            {"status": "Executed", "payment_entry": other.name},
+            update_modified=False,
+        )
+        self.assertFalse(stale.update_status_from_webhook("Executed"))
+        self.assertEqual(self._link_entries(link), [])
+        self.assertEqual(frappe.db.count("Payment Entry", {"party": other.party, "docstatus": 1}), 1)
+
+    # --- two real connections --------------------------------------------------------
+
+    def _create_committed_link_4711(self):
+        """Commit a link so a SEPARATE process sees it (its own connection would not see this
+        test's open transaction)."""
+        link = self._make_poll_link()
+        frappe.db.commit()
+        self.addCleanup(self._cleanup_committed_link_4711, link.name)
+        return link
+
+    def _cleanup_committed_link_4711(self, name):
+        frappe.db.rollback()
+        frappe.db.delete("Ponto Payment Link", {"name": name})
+        frappe.db.commit()
+
+    def _book_in_another_process_4711(self, name, entry):
+        import os
+        import subprocess
+        import sys
+        import textwrap
+
+        from frappe.utils import get_bench_path
+
+        script = textwrap.dedent(
+            f"""
+            import frappe
+            frappe.init(site={frappe.local.site!r})
+            frappe.connect()
+            frappe.db.set_value("Ponto Payment Link", {name!r}, "payment_entry", {entry!r})
+            frappe.db.commit()
+            frappe.destroy()
+            """
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=os.path.join(get_bench_path(), "sites"),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_lock_read_sees_a_booking_committed_after_this_transactions_snapshot(self):
+        from verenigingen.verenigingen_payments.ponto.services.payment_entry_service import (
+            link_payment_entry_verdict,
+        )
+
+        link = self._create_committed_link_4711()
+        doc = frappe.get_doc(link.doctype, link.name)  # this transaction's snapshot is taken here
+        self._book_in_another_process_4711(link.name, "ACC-PAY-OTHER-PATH-4711")
+        self.assertFalse(
+            frappe.db.get_value(link.doctype, link.name, "payment_entry"),
+            "control: a plain read still answers from the old snapshot",
+        )
+        verdict = link_payment_entry_verdict(doc)
+        self.assertEqual((verdict.action, verdict.entries), ("booked", ["ACC-PAY-OTHER-PATH-4711"]))

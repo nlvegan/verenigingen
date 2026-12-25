@@ -426,16 +426,30 @@ def payment_entry_verdict(references, expected, subject, max_amount=None):
 def alert_payment_entry_conflict(doc, reason, entries):
     """Tell staff, once, that Ponto executed a payment whose Payment Entry situation is ambiguous
     (#2125): a same-Reference entry that differs, a draft, or several. Nothing is booked and the
-    row is not changed, so the hourly poll does not write a new Error Log row each time."""
+    row is not changed, so the hourly poll does not write a new Error Log row each time.
+
+    A row that is ALREADY Executed (the link, reached from the webhook job) is not polled again:
+    nothing retries it, so its text says so and names what staff must do instead."""
     names = ", ".join(entries)
+    ponto_id = doc.get("ponto_payment_id") or doc.get("ponto_request_id")
+    if doc.get("status") == "Executed":
+        outcome = (
+            f"No Payment Entry was made and the {doc.doctype} was not changed (it stays Executed with no "
+            "Payment Entry). Nothing retries it. Action required: open the Payment Entry named above "
+            "and correct it or cancel it, then book the payment against the invoice by hand (or have the "
+            "executed-payment job re-run for this link once exactly one matching entry remains)."
+        )
+    else:
+        outcome = (
+            f"No Payment Entry was made and the {doc.doctype} was not changed. Action required: open the "
+            "Payment Entry named above and either correct it (party, amount, company, currency, "
+            "submit a draft) or cancel it, so exactly one matching entry carries this name as "
+            "its Reference No. The next status refresh then links it, or books one if none is left."
+        )
     details = (
         f"{CONFLICT_MARKER}: {doc.doctype} {doc.name} reported EXECUTED by Ponto "
-        f"(EUR {flt(doc.amount):,.2f}, Ponto id {doc.get('ponto_payment_id') or doc.get('ponto_request_id')}), "
-        f"but it cannot be booked safely: {reason}. Conflicting Payment Entr{'y' if len(entries) == 1 else 'ies'}: {names}. "
-        "No Payment Entry was made and the request was not changed. Action required: open the "
-        "Payment Entry named above and either correct it (party, amount, company, currency, "
-        "submit a draft) or cancel it, so exactly one matching entry carries this request name as "
-        "its Reference No. The next status refresh then links it, or books one if none is left."
+        f"(EUR {flt(doc.amount):,.2f}, Ponto id {ponto_id}), but it cannot be booked "
+        f"safely: {reason}. Conflicting Payment Entr{'y' if len(entries) == 1 else 'ies'}: {names}. {outcome}"
     )
     _alert_blocked_once(doc, _CONFLICT_KIND, f"Ponto reports EXECUTED; blocked: {reason}", details)
 

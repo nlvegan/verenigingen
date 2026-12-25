@@ -21,6 +21,7 @@ from typing import Optional
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
     alert_payment_entry_conflict,
@@ -38,7 +39,12 @@ def link_payment_entry_verdict(payment_link_doc):
     ``payment_entry_verdict`` of the Payment Entries carrying the link's request id (or, for
     entries from an older release, its name) as Reference No: ``none``, ``link``, ``conflict``.
     A match is a submitted Receive entry for the invoice's customer and company, in the link's
-    currency, for at most the link's amount. Lock errors (1205/1213) propagate.
+    currency, for the link's amount; or for LESS only when the invoice has nothing outstanding
+    any more, because the creator books ``min(amount, outstanding)`` and that cap is what then
+    explains the smaller figure. A smaller entry while the invoice still owes money (or a zero
+    or larger one) is a conflict. If the outstanding amount changed since (a credit note, a
+    cancelled payment), a capped entry no longer matches and staff are alerted: the cap cannot be
+    reconstructed afterwards. Lock errors (1205/1213) propagate.
     """
     stored = frappe.db.get_value(
         payment_link_doc.doctype, payment_link_doc.name, ["payment_entry"], as_dict=True, for_update=True
@@ -46,22 +52,26 @@ def link_payment_entry_verdict(payment_link_doc):
     if stored and stored.payment_entry:
         return frappe._dict(action="booked", entries=[stored.payment_entry])
     invoice = payment_link_doc.sales_invoice and frappe.db.get_value(
-        "Sales Invoice", payment_link_doc.sales_invoice, ["customer", "company"], as_dict=True
+        "Sales Invoice",
+        payment_link_doc.sales_invoice,
+        ["customer", "company", "outstanding_amount"],
+        as_dict=True,
     )
     references = [r for r in (payment_link_doc.ponto_request_id, payment_link_doc.name) if r]
     if not invoice or not references:
         return frappe._dict(action="none", entries=[])
+    expected = {
+        "party_type": "Customer",
+        "party": invoice.customer,
+        "payment_type": "Receive",
+        "company": invoice.company,
+        "paid_to_account_currency": payment_link_doc.currency,
+    }
+    settled = flt(invoice.outstanding_amount) <= 0
+    if not settled:
+        expected["paid_amount"] = payment_link_doc.amount
     return payment_entry_verdict(
-        references,
-        {
-            "party_type": "Customer",
-            "party": invoice.customer,
-            "payment_type": "Receive",
-            "company": invoice.company,
-            "paid_to_account_currency": payment_link_doc.currency,
-        },
-        "link",
-        max_amount=payment_link_doc.amount,
+        references, expected, "link", max_amount=payment_link_doc.amount if settled else None
     )
 
 
@@ -112,7 +122,7 @@ def create_ponto_payment_entry(payment_link_doc, invoice_name: str) -> Optional[
         PermissionError no-op made a misconfigured service account indistinguishable
         from Guest's expected refusal.
     """
-    from frappe.utils import flt, getdate, today
+    from frappe.utils import getdate, today
 
     try:
         # Get invoice document

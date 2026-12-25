@@ -646,7 +646,7 @@ def _process_executed_payment(payment_link_doc) -> Dict[str, Any]:
                     f"{payment_link_doc.name} - relinking rather than creating a second one"
                 )
                 result["payment_entry"] = existing_pe
-                if payment_link_doc.payment_entry != existing_pe:
+                if verdict.action == "link":
                     payment_link_doc.payment_entry = existing_pe
                     # Security: webhook-initiated write under the configured webhook user;
                     # relinking an existing entry is what prevents a duplicate posting.
