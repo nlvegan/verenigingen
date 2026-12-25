@@ -697,13 +697,20 @@ class PeriodicDonationAgreement(Document):
             return {"valid": True, "message": "Agreement does not claim ANBI benefits", "warnings": []}
 
         from verenigingen.services.anbi_validation_service import ANBIValidationService
+        from verenigingen.utils.security.permission_existence_guard import require_record_permission
+
+        # The status says whether consent and a tax identifier are on file: it is computed for the donor
+        # of the STORED agreement (a posted form cannot name another donor), and only for a caller who may
+        # read that donor. An unknown and a forbidden donor are refused the same way.
+        donor = (self.name and frappe.db.get_value(self.doctype, self.name, "donor")) or self.donor
+        require_record_permission("Donor", donor)
 
         validator = ANBIValidationService()
         duration = self.get_agreement_duration()
         agreement_type = getattr(self, "agreement_type", None)
 
         return validator.get_validation_status_dict(
-            donor_name=self.donor,
+            donor_name=donor,
             duration_years=duration,
             agreement_type=agreement_type,
             current_agreement_name=self.name if not self.is_new() else None,
