@@ -17,6 +17,7 @@ from verenigingen.services.csv_import.open_member_records import what_is_open
 from verenigingen.services.termination import TerminationAuditService, TerminationExecutionService
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.support.verenigingen_settings import pin_setting
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
     MijnroodCSVImport,
     process_import_background,
@@ -46,6 +47,7 @@ class _LeftMembersCase(_BaseMijnroodPipelineTest):
     def setUp(self):
         super().setUp()
         self._use_status_table({})  # the default table, whatever this site has configured
+        self._use_own_import_settings()
 
     def tearDown(self):
         frappe.db.rollback()
@@ -57,6 +59,12 @@ class _LeftMembersCase(_BaseMijnroodPipelineTest):
         patcher = patch("verenigingen.mijnrood_sync.field_mapping._get_cached_mapping", return_value=table)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def _use_own_import_settings(self):
+        """A clean site has none, and only a submit checks them: without them the job makes no membership."""
+        membership_type = self.create_test_membership_type(amount=15.0)
+        pin_setting(self, "default_membership_type", membership_type.name)
+        pin_setting(self, "csv_annual_dues_schedule", membership_type.dues_schedule_template)
 
     def _file_row(self, text, number=None, **cells):
         number = number or f"L{frappe.generate_hash(length=9)}"
