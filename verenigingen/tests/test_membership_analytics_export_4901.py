@@ -65,35 +65,40 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                 self.assertAlmostEqual(value, float(figure), places=6, msg=str(found_row))
 
     def _members_4901(self):
-        """A chapter with a volunteer and a second member; a member who left, and one outside the chapter."""
+        """A chapter with two volunteers and one other member; a member who left, and one outside it."""
         chapter = self.create_test_chapter(chapter_name=f"-T4901 {frappe.generate_hash(length=6)}")
         members = [
             self.create_test_member(
                 first_name="Export", last_name=f"T{frappe.generate_hash(length=6)}", birth_date=birth_date
             )
-            for birth_date in ("1990-01-01", "1950-01-01", "1970-01-01", "1980-01-01")
+            for birth_date in ("1990-01-01", "1950-01-01", "1960-01-01", "1970-01-01", "1980-01-01")
         ]
         joined = add_months(getdate(), -14)
         for member in members:
             frappe.db.set_value("Member", member.name, "member_since", joined)
-        frappe.db.set_value("Member", members[2].name, {"status": "Quit", "member_end_date": today()})
-        for member in members[:2]:
+        frappe.db.set_value("Member", members[3].name, {"status": "Quit", "member_end_date": today()})
+        for member in members[:3]:
             chapter.append("members", {"member": member.name, "enabled": 1, "status": "Active"})
         chapter.save()
-        self.create_test_volunteer(member_name=members[0].name)
+        for member in members[:2]:
+            self.create_test_volunteer(member_name=member.name)
         return chapter
 
     def test_every_figure_in_the_workbook_is_the_figure_of_the_page(self):
         chapter = self._members_4901()
-        year = getdate().year
+        this_year = getdate().year
         filters = {"chapter": chapter.name}
-        for interval, period_name in (("monthly", "Month"), ("quarterly", "Quarter"), ("yearly", "Year")):
-            with self.subTest(interval=interval):
-                page = analytics.get_dashboard_data(year, "year", cohort_interval=interval, filters=filters)
+        for year, period, interval, period_name in (
+            (this_year, "year", "monthly", "Month"),
+            (this_year - 1, "year", "quarterly", "Quarter"),
+            (this_year - 1, "quarter", "yearly", "Year"),
+        ):
+            with self.subTest(year=year, period=period, interval=interval):
+                page = analytics.get_dashboard_data(year, period, cohort_interval=interval, filters=filters)
                 book = self._workbook_4901(
                     analytics.export_dashboard_data,
                     year=str(year),
-                    period="year",
+                    period=period,
                     format="excel",
                     cohort_interval=interval,
                     filters=frappe.as_json(filters),
@@ -121,7 +126,7 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                 self.assertEqual(
                     sheets["Growth Trend"][0], ["Period", "New Members", "Lost Members", "Net Growth"]
                 )
-                self.assertEqual(len(sheets["Growth Trend"]), 13)
+                self.assertEqual(len(sheets["Growth Trend"]), 13 if period == "year" else 1)
                 self._assert_rows_4901(
                     sheets["Growth Trend"][1:],
                     [
@@ -141,14 +146,14 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                     ],
                 )
                 by_age = self._table_4901(sheets["Segmentation"], "By Age Group")
-                self.assertEqual(sum(row[1] for row in by_age), 2, "the filter of the page applies")
+                self.assertEqual(sum(row[1] for row in by_age), 3, "the filter of the page applies")
                 self._assert_rows_4901(
                     by_age, [[a["name"], a["total_members"], flt(a["avg_fee"], 2)] for a in segmentation["by_age"]]
                 )
                 volunteers = self._table_4901(
                     sheets["Segmentation"], "Volunteer Participation by Chapter"
                 )
-                self.assertEqual(volunteers, [[chapter.name, 1, 1, 2]])
+                self.assertEqual(volunteers, [[chapter.name, 2, 1, 3]])
 
                 cohorts = page["cohort_analysis"]
                 longest = max(len(c["retention"]) for c in cohorts)
@@ -199,6 +204,16 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
         self.assertTrue(book["Summary"]["A1"].font.bold)
         self.assertFalse(book["Summary"]["A2"].font.bold)
         self.assertGreater(book["Summary"].column_dimensions["A"].width, len("Projected Revenue (Next Year)"))
+
+    def test_the_file_has_every_chapter_not_only_the_ten_of_the_page(self):
+        data = self._sample_4901()
+        data["segmentation"]["by_chapter"] = [
+            {"name": f"Chapter {i}", "total_members": 20 - i, "new_members": 0, "avg_fee": 10} for i in range(12)
+        ]
+        rows = self._rows_4901(self._workbook_4901(analytics.export_to_excel, data)["Segmentation"])
+        self.assertEqual(
+            [row[0] for row in self._table_4901(rows, "By Chapter")], [f"Chapter {i}" for i in range(12)]
+        )
 
     def test_revenue_that_failed_is_not_shown_as_zero(self):
         data = self._sample_4901()
@@ -258,6 +273,11 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
 
     def test_pdf_is_refused_before_the_figures_are_collected(self):
         with patch.object(analytics, "get_dashboard_data") as collect:
-            with self.assertRaisesRegex(frappe.ValidationError, "PDF"):
-                analytics.export_dashboard_data(format="pdf")
+            analytics.export_dashboard_data(format="pdf")
         collect.assert_not_called()
+        # A page: the form post opens in a tab, where Frappe shows an exception as "Uncaught Exception".
+        self.assertEqual(frappe.response["type"], "page")
+        self.assertEqual(frappe.response["http_status_code"], 417)
+        self.assertIn("PDF", frappe.local.message_title)
+        self.assertIn("Excel or CSV", frappe.local.message)
+        self.assertNotIn("filecontent", frappe.response)

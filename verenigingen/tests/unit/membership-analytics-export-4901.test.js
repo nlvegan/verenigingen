@@ -9,21 +9,25 @@ const PAGE = path.join(__dirname, '../../verenigingen/page/membership_analytics/
 const ENDPOINT =
 	'/api/method/verenigingen.verenigingen.page.membership_analytics.membership_analytics.export_dashboard_data';
 
-function loadPageClass(frappe) {
+function loadPageClass(frappe, $) {
 	const source = fs.readFileSync(`${PAGE}.js`, 'utf8');
 	// The page script is plain browser JS that Frappe evaluates, so evaluating it drives the real code.
 	// eslint-disable-next-line no-new-func
-	return new Function('frappe', '__', `${source}\nreturn MembershipAnalytics;`)(frappe, (text) => text);
+	return new Function('frappe', '$', '__', `${source}\nreturn MembershipAnalytics;`)(frappe, $, (text) => text);
 }
 
 describe('Membership Analytics export (#4901)', () => {
 	let frappe;
 	let page;
+	let clicks;
 
 	beforeEach(() => {
 		frappe = { pages: { 'membership-analytics': {} }, call: jest.fn(), dom: { freeze: jest.fn() } };
 		window.open_url_post = jest.fn();
-		page = new (loadPageClass(frappe))({});
+		clicks = {};
+		// Records the click handlers: $(document).on('click', selector, handler).
+		const $ = () => ({ on: (_event, selector, handler) => (clicks[selector] = handler) });
+		page = new (loadPageClass(frappe, $))({});
 	});
 
 	afterEach(() => {
@@ -47,6 +51,12 @@ describe('Membership Analytics export (#4901)', () => {
 		expect(args).toMatchObject({ year: '2025', period: 'quarter', cohort_interval: 'yearly', format });
 		expect(args.filters.chapter).toBe('Utrecht');
 		expect(newWindow).toBe(true);
+	});
+
+	test.each(['excel', 'csv'])('the button %s exports that format', (format) => {
+		page.setup_buttons();
+		clicks[`#btn-export-${format}`]({ preventDefault: jest.fn() });
+		expect(window.open_url_post.mock.calls[0][1].format).toBe(format);
 	});
 
 	test('the menu offers Excel and CSV, not PDF', () => {

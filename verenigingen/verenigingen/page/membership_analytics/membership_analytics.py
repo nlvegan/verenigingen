@@ -1646,7 +1646,10 @@ def export_dashboard_data(
 ):
     """Export the figures of the page, for the same choices, as a file"""
     if format == "pdf":
-        frappe.throw(_("PDF export is not available. Choose Excel or CSV."))
+        # The page opens this in a tab, where an exception shows only "Uncaught Exception".
+        return frappe.respond_as_web_page(
+            _("PDF export is not available"), _("Choose Excel or CSV."), http_status_code=417
+        )
 
     data = get_dashboard_data(year, period, cohort_interval=cohort_interval, filters=filters)
 
