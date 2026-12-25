@@ -36,6 +36,7 @@ from verenigingen.e_boekhouden.utils.processors.transaction_coordinator import T
 from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
 from verenigingen.services.payment.validation_service import get_payment_validation_service
 from verenigingen.tests.e_boekhouden.test_party_relation_outage_4435 import _http_stub_4435, _Resp4435
+from verenigingen.tests.e_boekhouden import test_payment_entry_handler_lock_errors_3195 as lock_errors_3195
 from verenigingen.tests.e_boekhouden import test_payment_processor_lock_errors_3061 as lock_errors_3061
 from verenigingen.tests.e_boekhouden.test_payment_processor_sweep import _PayProcBase
 from verenigingen.tests.e_boekhouden.test_rest_orchestration_dispatch import (
@@ -439,7 +440,7 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
             with self.subTest(number):
                 frappe.db.set_value("Bank Transaction", self._existing(number), values)
                 text = self._steps(number)
-                self.assertIn(f"whose ID can be a name (mutation {number})", text)
+                self.assertIn(f"(see mutation {number})", text)
                 self._assert_no_bank_text(text, number)
 
     def test_a_party_on_the_bank_row(self):
@@ -459,7 +460,7 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
             ):
                 processor._process_money_transfer(self._mutation(number, mutation_type))
             text = "\n".join(processor.debug_info)
-            self.assertIn(f"(mutation {number}) to bank account entry", text)
+            self.assertIn(f"(see mutation {number}) to bank account entry", text)
             self._assert_no_bank_text(text, number)
 
     def test_a_description_that_cannot_be_read(self):
@@ -575,9 +576,9 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
 
     def test_a_party_that_is_found_by_its_name(self):
         for number, new_id, shown in (
-            (48780021, None, "Customer whose ID can be a name (mutation 48780021)"),
-            (48780022, "CUST-4878-22", "Customer CUST-4878-22"),
-            (48780023, f"{self.NAME} - 1", "Customer whose ID can be a name (mutation 48780023)"),
+            (48780021, None, "Customer (see mutation 48780021)"),
+            (48780022, "CUST-4878-22", "Customer (see mutation 48780022)"),
+            (48780023, f"{self.NAME} - 1", "Customer (see mutation 48780023)"),
         ):
             for auto_create, step in ((0, "Resolved party via name"), (1, "Matched existing Customer")):
                 with self.subTest(new_id=new_id, auto_create=auto_create):
@@ -658,7 +659,7 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
         for number, auto_create, new_id, step in (
             (48780041, 0, None, "Matched party by name"),
             (48780042, 1, None, "Matched existing Customer"),
-            (48780043, 0, "CUST-4878-43", "Customer CUST-4878-43"),
+            (48780043, 0, "CUST-4878-43", "Customer (see mutation 48780043)"),
         ):
             with self.subTest(number):
                 frappe.db.savepoint("party_4878")
@@ -685,7 +686,7 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
         frappe.db.set_value("Customer", party, "customer_name", "Other")
         self._existing(48780048, party_type="Customer", party=party)
         text = self._steps(48780048)
-        self.assertIn("Party: Customer whose ID can be a name (mutation 48780048)", text)
+        self.assertIn("Party: Customer (see mutation 48780048)", text)
         self._assert_no_bank_text(text, 48780048)
 
     def test_a_bank_transaction_that_cannot_be_linked_to_the_entry(self):
@@ -717,6 +718,42 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
         for text in (row, "".join(processor.debug_info).replace(" ", "")):
             self.assertIn("PaymentEntry[", text)  # "Payment Entry [.. characters, not logged] not found"
             self._assert_no_bank_text(text, 48780051)
+
+    def test_a_payment_of_an_invoice_whose_bank_transaction_fails(self):
+        handler = PaymentEntryHandler(self.company)
+        mutation = self._mutation(48780054, 3)
+        payment = frappe._dict(
+            payment_type="Receive", paid_amount=12.5, received_amount=12.5, posting_date="2026-01-15"
+        )
+        error = ValueError(f"refused: {self.TEXT}")
+        # Mock justified: fault injection; both helpers only fail on data that another check refuses first
+        with patch(
+            "verenigingen.verenigingen_payments.services.bank_transaction_creator."
+            "BankTransactionCreator.create_from_dict",
+            side_effect=error,
+        ):
+            made = self._logged(
+                "E-Boekhouden Bank Transaction Creation",
+                lambda: handler._create_bank_transaction_for_payment(mutation, payment, self.bank_account),
+            )
+        bank_transaction = self._existing(48780054)
+        entry = lock_errors_3195.TestPaymentEntryHandlerLockErrors3195._draft_payment_entry_3195(self, 48780054)
+
+        def link():
+            with self.assertRaises(frappe.ValidationError) as refused:
+                handler._link_bank_transaction_to_payment(bank_transaction, entry.name, mutation)
+            self._assert_no_bank_text(str(refused.exception), 48780054)
+
+        with patch("verenigingen.utils.secure_operations.secure_document_operation", side_effect=error):
+            linked = self._logged("E-Boekhouden Bank Transaction Linking", link)
+        for text in (made, linked):
+            self.assertIn("refused:", text)
+            self._assert_no_bank_text(text, 48780054)
+        handler._track_bank_transaction_stats(mutation, None, None, False, error)
+        summary = self._logged("Bank Transaction Summary", handler.log_bank_transaction_summary)
+        for text in (summary, "\n".join(map(str, handler.get_debug_log()))):
+            self.assertIn("refused:", text)
+            self._assert_no_bank_text(text)
 
     def test_a_bank_transaction_that_cannot_be_replaced(self):
         self._existing(48780052)
@@ -762,7 +799,7 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
         party = self._party("Customer", self.NAME)
         self._existing(48780045, party_type="Customer", party=party)
         text = self._steps(48780045)
-        self.assertIn("Party: Customer whose ID can be a name (mutation 48780045)", text)
+        self.assertIn("Party: Customer (see mutation 48780045)", text)
         self._assert_no_bank_text(text, 48780045)
 
     def test_a_bank_transaction_with_a_name_of_two_parties(self):

@@ -5,7 +5,6 @@ This module wraps the existing payment entry creation function from the main mig
 providing a clean interface for modular processing.
 """
 
-import re
 from typing import Any, Dict, Optional
 
 import frappe
@@ -49,16 +48,8 @@ def _extracted_party(party_info: Dict[str, Any]) -> str:
 
 
 def _party_label(party_type: Optional[str], party: Optional[str], mutation_id: Any) -> str:
-    """A party in our own books for a log: by its ID, or by the mutation if the ID holds the name (#4878)."""
-    if not party:
-        return "None"
-    title = frappe.get_meta(party_type).get_title_field() if party_type else None
-    name = title and frappe.db.get_value(party_type, party, title)
-    words = re.findall(r"\w{2,}", str(name or party).casefold())
-    # A former name can still be the ID, so only an ID in the form of a naming series is shown
-    if re.fullmatch(r"([A-Z]+-)+[\d-]*\d", party) and not any(word in party.casefold() for word in words):
-        return f"{party_type} {party}"
-    return f"{party_type} whose ID can be a name (mutation {mutation_id})"
+    """A party in our own books for a log: its ID can be a name, so by the mutation (#4878)."""
+    return f"{party_type} (see mutation {mutation_id})" if party else "None"
 
 
 class PaymentProcessor(BaseTransactionProcessor):
