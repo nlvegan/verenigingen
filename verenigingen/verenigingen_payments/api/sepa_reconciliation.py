@@ -211,11 +211,24 @@ def identify_sepa_transactions():
             filters={
                 "date": [">=", add_days(getdate(), -30)],
                 "docstatus": ["!=", 2],
-                "custom_sepa_batch": ["is", "not set"],
                 "deposit": [">", 0],  # Only incoming transactions
             },
-            fields=["name", "date", "description", "deposit", "reference_number", "bank_account"],
+            fields=[
+                "name",
+                "date",
+                "description",
+                "deposit",
+                "reference_number",
+                "bank_account",
+                "custom_sepa_batch",
+            ],
         )
+        free_again = _deposits_with_cancelled_payments(
+            [txn.name for txn in unprocessed_transactions if txn.custom_sepa_batch]
+        )
+        unprocessed_transactions = [
+            txn for txn in unprocessed_transactions if not txn.custom_sepa_batch or txn.name in free_again
+        ]
 
         potential_sepa_matches = []
 
@@ -374,7 +387,11 @@ def process_sepa_transaction_conservative(bank_transaction_name: str, sepa_batch
             check_batch_processing_status(sepa_batch_name, bank_transaction_name)
         except frappe.ValidationError as e:
             # #4922: an answer, because the page shows nothing for a bare exception.
-            return {"success": False, "error": str(e)}
+            bank_transaction = frappe.get_doc("Bank Transaction", bank_transaction_name)
+            return {
+                "success": False,
+                "error": _why_deposit_is_taken(bank_transaction, sepa_batch_name) or str(e),
+            }
 
         # Validate batch mandates before processing
         sepa_batch = frappe.get_doc("Direct Debit Batch", sepa_batch_name)
@@ -477,6 +494,23 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
         return {"success": False, "error": staff_text(e)}
 
 
+def _deposits_with_cancelled_payments(names) -> set:
+    """Of these deposits, the ones that were booked and whose payments staff all cancelled (#4922).
+
+    Only read, not written on the deposit: without its status, the daily job would book it again by itself.
+    """
+    payments = frappe.get_all(
+        "Payment Entry",
+        {"custom_bank_transaction": ["in", names or [""]], "docstatus": ["in", [1, 2]]},
+        ["custom_bank_transaction", "docstatus"],
+    )
+    linked = frappe.get_all("Bank Transaction Payments", {"parent": ["in", names or [""]]}, pluck="parent")
+    return {p.custom_bank_transaction for p in payments} - {
+        *linked,
+        *(p.custom_bank_transaction for p in payments if p.docstatus == 1),
+    }
+
+
 def _why_deposit_is_taken(bank_transaction, batch_name) -> str | None:
     """For staff: with what this deposit was booked before, and what to do. None when it is free (#4922).
 
@@ -492,7 +526,7 @@ def _why_deposit_is_taken(bank_transaction, batch_name) -> str | None:
         ).format(batch_name, bank_transaction.name, ", ".join(sorted(booked)))
 
     status = bank_transaction.custom_processing_status
-    if status in RECONCILED_OUTCOMES and not frappe.db.exists("Payment Entry", {**named, "docstatus": 2}):
+    if status in RECONCILED_OUTCOMES and not _deposits_with_cancelled_payments([bank_transaction.name]):
         return _(
             "Nothing was booked for batch {0}: Bank Transaction {1} has the status {2}, but no payment was found "
             "for it. Look up how it was booked, and link the Bank Transaction to that by hand."
@@ -1826,6 +1860,8 @@ def get_sepa_reconciliation_dashboard():
             filters={"custom_sepa_batch": ["is", "set"], "date": [">=", add_days(getdate(), -30)]},
             fields=["name", "date", "deposit", "custom_sepa_batch", "custom_processing_status"],
         )
+        free_again = _deposits_with_cancelled_payments([row.name for row in linked_transactions])
+        linked_transactions = [row for row in linked_transactions if row.name not in free_again]
 
         # Manual review tasks
         pending_reviews = frappe.get_all(

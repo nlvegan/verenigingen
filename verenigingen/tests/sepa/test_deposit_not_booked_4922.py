@@ -7,6 +7,7 @@ importers do.
 
 import json
 import threading
+from collections import UserDict
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ import frappe
 from frappe.utils import flt, today
 from rq.timeouts import JobTimeoutException
 
+from verenigingen.api import sepa_duplicate_prevention as prevention
 from verenigingen.api.sepa_duplicate_prevention import (
     ConcurrentOperationError,
     acquire_processing_lock,
@@ -33,6 +35,7 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation im
     PaymentReconciliationManager,
     stored_allocations,
 )
+from verenigingen.verenigingen_payments.utils.bank_transaction_status import pool_filters
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 
 BOOK_ROW_4922 = "_create_payment_entry_atomic"
@@ -116,6 +119,17 @@ class DepositBase4922(RowInFileBase4900):
         for chain in chains:
             self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
             self.assertEqual(len(self._entries_4922(chain)), 1)
+
+    def _cancel_4922(self, *entries):
+        """Staff cancel these Payment Entries, in the form."""
+        for entry in entries:
+            frappe.get_doc("Payment Entry", entry).cancel()
+        self._create_stored_state_4922()
+
+    def _reconciled_tab_4922(self):
+        """The deposits under "Reconciled" on the page."""
+        response = recon.get_sepa_reconciliation_dashboard()
+        return [row["name"] for row in (response.get("data") or response)["linked_transactions"]]
 
     def _second_row_4922(self, error):
         """The first row is booked for real, the second one fails with ``error``."""
@@ -466,8 +480,8 @@ class TestHalfBooking4922(DepositBase4922):
         self.assertIs(self._match_4922(name, line), True)
 
 
-class TestTwoDepositsAtOnce4922(DepositBase4922):
-    """Two deposits for one batch, matched at the same moment on two database connections.
+class TwoSessionsBase4922(DepositBase4922):
+    """Two bookings at the same moment, on two database connections.
 
     COMMIT is raw SQL on purpose, as in test_history_lock_before_read_4597: the sessions must see each
     other's rows, and the committed release of these classes deletes them.
@@ -497,12 +511,9 @@ class TestTwoDepositsAtOnce4922(DepositBase4922):
         else:
             out[key] = _daily_4922(line_name, batch_name)
 
-    def _race_4922(self, first_by_staff):
+    def _sessions_4922(self, name, lines, by_staff):
         """The first session has booked but not stored it yet when the second one starts."""
         self.site_4922 = frappe.local.site
-        kind = "Staff" if first_by_staff else "Daily"
-        one, two, name = self._collected_4922(f"{kind}RaceOne", f"{kind}RaceTwo")
-        lines = [self._line_4922(name) for _ in range(2)]
         ready, booked, second_done, out = (threading.Event(), threading.Event(), threading.Event(), {})
         real = recon._save_bank_transaction_with_payment_entries
 
@@ -518,7 +529,7 @@ class TestTwoDepositsAtOnce4922(DepositBase4922):
         def first(book):
             ready.wait(self.WAIT)
             book()
-            if not first_by_staff:
+            if not by_staff[0]:
                 hold()
             frappe.db.sql("COMMIT")
 
@@ -535,12 +546,9 @@ class TestTwoDepositsAtOnce4922(DepositBase4922):
             threads = [
                 threading.Thread(
                     target=self._session_4922,
-                    args=(key, line.name, name, by_staff, body, out),
+                    args=(key, line.name, name, staff, body, out),
                 )
-                for key, line, by_staff, body in (
-                    ("first", lines[0], first_by_staff, first),
-                    ("second", lines[1], not first_by_staff, second),
-                )
+                for key, line, staff, body in zip(("first", "second"), lines, by_staff, (first, second))
             ]
             for thread in threads:
                 thread.start()
@@ -548,13 +556,25 @@ class TestTwoDepositsAtOnce4922(DepositBase4922):
                 thread.join(self.WAIT * 2)
         frappe.db.rollback()  # to see what the sessions stored
         self.assertIs(out.get("first"), True, out)
+        # Refused by us, or by a MariaDB that does not let a session build on what it no longer sees (1020)
+        if not isinstance(out["second"], NON_RESUMABLE_DB_ERRORS):
+            self.assertIs(out["second"], False, out)
+        return out
+
+
+class TestTwoDepositsAtOnce4922(TwoSessionsBase4922):
+    """Two deposits for one batch."""
+
+    def _race_4922(self, first_by_staff):
+        kind = "Staff" if first_by_staff else "Daily"
+        one, two, name = self._collected_4922(f"{kind}RaceOne", f"{kind}RaceTwo")
+        lines = [self._line_4922(name) for _ in range(2)]
+        out = self._sessions_4922(name, lines, (first_by_staff, not first_by_staff))
         for chain in (one, two):
             self.assertEqual(len(self._entries_4922(chain)), 1, out)
         lines[1].reload()
         self.assertEqual(lines[1].payment_entries, [])
-        # Refused by us, or by a MariaDB that does not let a session build on what it no longer sees (1020)
-        if not isinstance(out["second"], NON_RESUMABLE_DB_ERRORS):
-            self.assertIs(out["second"], False, out)
+        if out["second"] is False:
             self.assertNotEqual(lines[1].custom_processing_status, "Reconciliation Failed")
         return out
 
@@ -568,6 +588,155 @@ class TestTwoDepositsAtOnce4922(DepositBase4922):
         if "second told" in out:
             self.assertIn("Nothing was booked", out["second told"])
             self.assertIn("again", out["second told"])
+
+
+class _MemoryOfAProcess4922(UserDict):
+    """Each session has its own copy, as each web process has."""
+
+    def __init__(self, start):
+        self.own, self.start = threading.local(), dict(start)
+
+    @property
+    def data(self):
+        return self.own.__dict__.setdefault("data", dict(self.start))
+
+
+class TestCancelledAfterwards4922(TwoSessionsBase4922):
+    """Staff cancel the payments of a deposit that was booked on the page, and match it again."""
+
+    def test_booked_and_cancelled_twice_and_booked_again(self):
+        one, two, name = self._sent_4922("AgainOne", "AgainTwo")
+        line = self._line_4922(name)
+        used = set()
+        for _ in range(3):
+            self.assertTrue(self._found_4900(line, name))
+            self.assertNotIn(line.name, self._reconciled_tab_4922())
+            self._assert_booked_once_4922(name, line, one, two)
+            self.assertFalse(self._found_4900(line, name))
+            self.assertIn(line.name, self._reconciled_tab_4922())
+            entries = self._entries_4922(one, two)
+            self.assertFalse(used & set(entries))
+            used.update(entries)
+            self._cancel_4922(*entries)
+        self.assertEqual(len(used), 6)
+
+    def test_only_a_part_was_cancelled(self):
+        one, two, name = self._sent_4922("PartOne", "PartTwo")
+        line = self._line_4922(name)
+        self._assert_booked_once_4922(name, line, one, two)
+        (first,), (second,) = self._entries_4922(one), self._entries_4922(two)
+        self._cancel_4922(first)
+        self.assertFalse(self._found_4900(line, name))
+        self.assertIn(line.name, self._reconciled_tab_4922())
+        response = self._process_deposit_4900(name, line)
+        self.assertIs(response["success"], False, response)
+        self.assertIn(f"already booked, with {second}.", response["error"])
+        self.assertEqual(self._entries_4922(one, two), [second])
+
+        self._cancel_4922(second)
+        self.assertTrue(self._found_4900(line, name))
+        self._assert_booked_once_4922(name, line, one, two)
+
+    def test_cancelled_and_then_finished_in_another_way(self):
+        """By hand with another payment, or a payment is left that has no link to the deposit (#3713)."""
+        one, two, name = self._sent_4922("OtherWayOne", "OtherWayTwo")
+        line = self._line_4922(name)
+        self._assert_booked_once_4922(name, line, one, two)
+        (first,), (second,) = self._entries_4922(one), self._entries_4922(two)
+        self._cancel_4922(first)
+        frappe.db.delete("Bank Transaction Payments", {"parent": line.name})  # shortcut
+        self._create_stored_state_4922()
+        self.assertFalse(self._found_4900(line, name))
+
+        self._cancel_4922(second)
+        self.assertTrue(self._found_4900(line, name))
+        payment = self._pay_4741(one["invoice"].name, 25).name
+        line.reload()
+        line.append(
+            "payment_entries",
+            {"payment_document": "Payment Entry", "payment_entry": payment, "allocated_amount": 25},
+        )
+        line.save()
+        self._create_stored_state_4922()
+        self.assertFalse(self._found_4900(line, name))
+        self.assertIn(line.name, self._reconciled_tab_4922())
+
+    def test_the_daily_job_does_not_book_what_staff_cancelled(self):
+        one, two, name = self._collected_4922("JobOne", "JobTwo")
+        line = self._line_4922(name)
+        self._assert_booked_once_4922(name, line, one, two)
+        self._cancel_4922(*self._entries_4922(one, two))
+        self.assertNotIn(line.name, frappe.get_all("Bank Transaction", pool_filters(), pluck="name"))
+        self._assert_booked_once_4922(name, line, one, two)
+        self.assertIs(self._match_4922(name, line), False)
+        self.assertEqual(len(self._entries_4922(one, two)), 2)
+
+    def test_matched_again_twice_at_the_same_moment(self):
+        """Two web processes, or a web process and the daily job.
+
+        Mock justified: the lock on the batch is taken away, as when it expired: only the database is left.
+        """
+        for by_staff in ((True, True), (True, False), (False, True)):
+            with self.subTest(by_staff=by_staff):
+                self.expectErrorLog("SEPA Batch Reconciliation")
+                key = "".join("S" if staff else "D" for staff in by_staff)
+                one, two, name = self._collected_4922(f"{key}One", f"{key}Two")
+                line = self._line_4922(name)
+                self._assert_booked_once_4922(name, line, one, two)
+                self._cancel_4922(*self._entries_4922(one, two))
+                memory = _MemoryOfAProcess4922(prevention._operation_cache)
+                with patch.object(prevention, "_operation_cache", memory), patch.object(
+                    recon, "acquire_processing_lock", return_value=True
+                ):
+                    out = self._sessions_4922(name, [line, line], by_staff)
+                for chain in (one, two):
+                    self.assertEqual(len(self._entries_4922(chain)), 1, out)
+                line.reload()
+                self.assertEqual(len(line.payment_entries), 2)
+                self.assertEqual(line.custom_processing_status, "Fully Reconciled")
+
+    def test_a_remembered_payment_counts_only_while_it_is_submitted(self):
+        """The memory still stops a second payment for the same deposit, batch and invoice."""
+        chain, name = self._sent_4922("Remembered")
+        line = self._line_4922(name)
+        self._assert_booked_once_4922(name, line, chain)
+        (entry,) = self._entries_4922(chain)
+        key = prevention.generate_idempotency_key(line.name, name, f"payment_{chain['invoice'].name}")
+
+        def again():
+            return prevention.execute_idempotent_operation(
+                key, lambda: {"payment_entry": "new"}, still_counts=prevention._payment_is_submitted
+            )["payment_entry"]
+
+        self.assertEqual(again(), entry)
+        self._cancel_4922(entry)
+        self.assertEqual(again(), "new")
+
+
+    def test_a_payment_that_is_cancelled_in_another_session(self):
+        """What this session read before does not count: the payment is read as it is stored now."""
+        self.site_4922, out = frappe.local.site, {}
+        chain, name = self._sent_4922("OtherSession")
+        line = self._line_4922(name)
+        self._assert_booked_once_4922(name, line, chain)
+        (entry,) = self._entries_4922(chain)
+        started, cancelled = threading.Event(), threading.Event()
+
+        def body(_book):
+            started.set()
+            cancelled.wait(self.WAIT)
+            out["counts"] = prevention._payment_is_submitted({"payment_entry": entry})
+
+        thread = threading.Thread(target=self._session_4922, args=("error", line.name, name, True, body, out))
+        thread.start()
+        started.wait(self.WAIT)
+        self._cancel_4922(entry)
+        cancelled.set()
+        thread.join(self.WAIT)
+        if "error" in out:  # a MariaDB that refuses to build on what is no longer stored (1020)
+            self.assertIsInstance(out["error"], NON_RESUMABLE_DB_ERRORS)
+        else:
+            self.assertIs(out["counts"], False)
 
 
 class TestTwoStaff4922(DepositBase4922):

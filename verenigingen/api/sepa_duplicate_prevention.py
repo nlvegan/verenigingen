@@ -374,7 +374,17 @@ def create_payment_entry_with_duplicate_check(invoice_name: str, amount: float, 
     )
 
     # Check if operation already executed
-    return execute_idempotent_operation(idempotency_key, lambda: _create_payment_entry(payment_data))
+    return execute_idempotent_operation(
+        idempotency_key, lambda: _create_payment_entry(payment_data), still_counts=_payment_is_submitted
+    )
+
+
+def _payment_is_submitted(result: Dict) -> bool:
+    """Is the payment of a remembered result a payment now? Staff can have cancelled it (#4922).
+
+    A locking read: it waits for a session that did not store the payment yet, and sees what is stored.
+    """
+    return frappe.db.get_value("Payment Entry", result["payment_entry"], "docstatus", for_update=True) == 1
 
 
 def _create_payment_entry(payment_data: Dict) -> Dict:
@@ -1090,7 +1100,9 @@ def generate_idempotency_key(bank_transaction: str, batch: str, operation: str) 
 
 
 @critical_api(operation_type=OperationType.FINANCIAL)
-def execute_idempotent_operation(idempotency_key: str, operation_func, ttl: int = None) -> Dict:
+def execute_idempotent_operation(
+    idempotency_key: str, operation_func, ttl: int = None, still_counts=None
+) -> Dict:
     """
     Execute operation with atomic idempotency protection.
 
@@ -1108,6 +1120,7 @@ def execute_idempotent_operation(idempotency_key: str, operation_func, ttl: int 
         idempotency_key: Unique key for operation
         operation_func: Function to execute
         ttl: Cache TTL in seconds (default: DEFAULT_CACHE_TTL)
+        still_counts: Function that gets the cached result. False: what was done is undone, so do it again.
 
     Returns:
         Operation result
@@ -1118,8 +1131,12 @@ def execute_idempotent_operation(idempotency_key: str, operation_func, ttl: int 
     if ttl is None:
         ttl = DEFAULT_CACHE_TTL
 
+    def cached():
+        found, result = _get_cached_result(idempotency_key, ttl)
+        return (found and (still_counts is None or still_counts(result))), result
+
     # Step 1: Quick check before acquiring lock (optimization)
-    found, cached_result = _get_cached_result(idempotency_key, ttl)
+    found, cached_result = cached()
     if found:
         frappe.logger().info(f"Returning cached result for idempotency key: {idempotency_key[:16]}...")
         return cached_result
@@ -1131,7 +1148,7 @@ def execute_idempotent_operation(idempotency_key: str, operation_func, ttl: int 
         # Another worker is processing this operation
         # Wait briefly and check if result is now cached
         time.sleep(0.5)
-        found, cached_result = _get_cached_result(idempotency_key, ttl)
+        found, cached_result = cached()
         if found:
             frappe.logger().info(
                 f"Returning result from concurrent worker for idempotency key: {idempotency_key[:16]}..."
@@ -1144,7 +1161,7 @@ def execute_idempotent_operation(idempotency_key: str, operation_func, ttl: int 
     try:
         # Step 3: Double-check cache after acquiring lock
         # This handles the case where another worker completed just before we got the lock
-        found, cached_result = _get_cached_result(idempotency_key, ttl)
+        found, cached_result = cached()
         if found:
             frappe.logger().info(
                 f"Returning cached result (post-lock) for idempotency key: {idempotency_key[:16]}..."
