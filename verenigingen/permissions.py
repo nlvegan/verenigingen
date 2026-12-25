@@ -2767,12 +2767,25 @@ BOARD_PROFILE = "Verenigingen Chapter Board Member"
 _ROLES_EVERY_USER_HOLDS = frozenset({"All", "Guest", "Desk User"})
 
 
+# The ONE switch for whether a role widens a board seat's invoice view beyond its own seats' chapters.
+# Today none does besides an unrestricted Sales Invoice row (accounts, treasurer, ...): a national seat
+# (board role + Staff) sees the chapters of its own seats, no more. To let Staff see every chapter's
+# invoices again, put Roles.VERENIGINGEN_STAFF in this set: the list, the document check, the dues charts
+# and the Overdue Member Payments report all ask `_sales_invoice_access_is_board_scoped`.
+BOARD_SCOPE_LIFTED_BY = set()
+
+
 def _sales_invoice_unrestricted_readers():
-    every_seat_holds = set(_ROLES_EVERY_USER_HOLDS)
-    every_seat_holds.update(
-        frappe.get_all("Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE}, pluck="role")
+    profile_roles = frappe.get_all(
+        "Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE}, pluck="role"
     )
-    return _unrestricted_reader_roles(frappe.get_meta("Sales Invoice").permissions, every_seat_holds)
+    if not profile_roles:
+        # Cannot say which roles every seat holds, so no other role may lift the limit (fail closed). A
+        # database error here is not caught: the read is refused.
+        return set()
+    return _unrestricted_reader_roles(
+        frappe.get_meta("Sales Invoice").permissions, _ROLES_EVERY_USER_HOLDS | set(profile_roles)
+    )
 
 
 def _unrestricted_reader_roles(permission_rows, every_seat_holds):
@@ -2792,7 +2805,7 @@ def _sales_invoice_access_is_board_scoped(user):
     roles = set(frappe.get_roles(user))
     if Roles.CHAPTER_BOARD_MEMBER not in roles:
         return False
-    return not roles & _sales_invoice_unrestricted_readers()
+    return not roles & (_sales_invoice_unrestricted_readers() | BOARD_SCOPE_LIFTED_BY)
 
 
 def _board_invoice_member_condition(user, member_column):

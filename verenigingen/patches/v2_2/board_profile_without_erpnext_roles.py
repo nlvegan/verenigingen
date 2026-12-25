@@ -31,12 +31,17 @@ def execute():
 
 
 def _users_on_the_profile():
-    return frappe.get_all(
+    """Holders by the role_profiles table and by the deprecated role_profile_name field (Frappe moves a
+    value written there directly into the table only at the next save). A row whose User is gone is
+    skipped: there is nobody to leave a note on."""
+    in_table = frappe.get_all(
         "User Role Profile",
         filters={"role_profile": PROFILE, "parenttype": "User"},
         pluck="parent",
         distinct=True,
     )
+    legacy = frappe.get_all("User", filters={"role_profile_name": PROFILE}, pluck="name")
+    return [user for user in dict.fromkeys(in_table + legacy) if frappe.db.exists("User", user)]
 
 
 def _drop_unsupplied_roles(user):
@@ -68,6 +73,9 @@ def _roles_of_other_profiles(user):
         filters={"parent": user, "parenttype": "User", "role_profile": ["!=", PROFILE]},
         pluck="role_profile",
     )
+    legacy = frappe.db.get_value("User", user, "role_profile_name")
+    if legacy and legacy != PROFILE:
+        others.append(legacy)
     if not others:
         return set()
     return set(

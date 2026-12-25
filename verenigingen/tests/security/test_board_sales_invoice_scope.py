@@ -11,12 +11,18 @@ Personas come through the app's own provisioning (create_test_board_member); the
 taken off their Has Role rows, because that is what the profile yields once they are not part of it.
 """
 
+from contextlib import contextmanager
+from unittest import mock
+
 import frappe
+import MySQLdb
+import MySQLdb.cursors
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
 from verenigingen.tests.utils.query_counter import count_queries
 
+BOARD_PROFILE = "Verenigingen Chapter Board Member"
 ERPNEXT_ROLES = ("Accounts User", "Sales User", "Purchase User")
 LEVELS = ("Basic", "Financial", "Admin")
 
@@ -113,8 +119,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         self.assertTrue(result["success"], result)
         # the removal re-syncs the profile and hands the three ERPNext roles back while the site still ships them
         self._without_erpnext_roles(user)
-        # Not listed-by-name: Employee Self Service still gives every volunteer the `select` right,
-        # which lists names (a separate, known exposure). What must be gone is the READ right.
+        # What must be gone is the READ right; this test says nothing about other rights.
         self.assertFalse(self._can_read(user, self.inv_a), sorted(frappe.get_roles(user)))
 
     def test_a_board_role_without_a_member_link_reads_nothing(self):
@@ -262,3 +267,132 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         with count_queries() as seat_counter:
             self._listed(self.seats["Admin"])
         self.assertLessEqual(len(seat_counter.queries) - len(staff_counter.queries), 12)
+
+    # -- a seat in more than one chapter ----------------------------------------------------------
+
+    def test_a_seat_in_two_chapters_reads_the_member_invoices_of_both(self):
+        chapter_c = self.create_test_chapter()
+        member_c = self.create_test_member(first_name="SiScopeC")
+        self.add_member_to_test_chapter(member_c.name, chapter_c.name)
+        inv_c = self._si_for_member(member_c.name, member=member_c.name, amount=444)
+        board = self.create_test_board_member(self.chapter_a.name, permissions_level="Admin")
+        user = self._without_erpnext_roles(board.user)
+        self._create_second_seat(board, self.chapter_b)
+        listed = self._listed(user) & {self.inv_a, self.inv_b, inv_c, self.inv_unlinked}
+        self.assertEqual(listed, {self.inv_a, self.inv_b}, "both seat chapters, not the third")
+        self.assertTrue(self._can_read(user, self.inv_a))
+        self.assertTrue(self._can_read(user, self.inv_b))
+        self.assertFalse(self._can_read(user, inv_c))
+        self.assertEqual(self._chart_total(user, "Dues Revenue by Payment Status"),
+                         self._grand_total(self.inv_a) + self._grand_total(self.inv_b))
+        names = self._report_member_names(user)
+        self.assertTrue({self.member_a.name, self.member_b.name} <= names)
+        self.assertNotIn(member_c.name, names)
+
+    def _create_second_seat(self, board, chapter):
+        second = frappe.get_doc("Chapter", chapter.name)
+        second.append(
+            "board_members",
+            {
+                "volunteer": board.volunteer,
+                "chapter_role": board.chapter_role,
+                "from_date": frappe.utils.today(),
+                "is_active": 1,
+            },
+        )
+        second.save(ignore_permissions=True)
+
+    # -- the limit holds when the profile lookup cannot say which roles every seat holds ----------
+
+    def _make_row_for_a_role_every_seat_holds(self):
+        """An unrestricted read row on Sales Invoice for a role the board profile gives every seat."""
+        role = "Verenigingen Member"
+        self.assertTrue(
+            frappe.db.exists("Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE, "role": role}),
+            "setup: the board profile no longer gives every seat this role",
+        )
+        frappe.get_doc(
+            {
+                "doctype": "Custom DocPerm",
+                "parent": "Sales Invoice",
+                "parenttype": "DocType",
+                "parentfield": "permissions",
+                "role": role,
+                "permlevel": 0,
+                "read": 1,
+            }
+        ).insert(ignore_permissions=True)
+        frappe.clear_cache(doctype="Sales Invoice")
+        # the rollback at teardown does not undo a cached Meta: clear it again once the row is gone
+        self.addCleanup(frappe.clear_cache, doctype="Sales Invoice")
+
+    def _assert_the_seat_reads_its_own_invoice_only(self, user):
+        listed = self._listed(user) & {self.inv_a, self.inv_b, self.inv_unlinked}
+        self.assertEqual(listed, {self.inv_a})
+        self.assertFalse(self._can_read(user, self.inv_b))
+        self.assertFalse(self._can_read(user, self.inv_unlinked))
+
+    def test_a_make_row_for_a_role_every_seat_holds_does_not_lift_the_limit(self):
+        self._make_row_for_a_role_every_seat_holds()
+        self.assertIn("Verenigingen Member", frappe.get_roles(self.seats["Admin"]), "setup")
+        self._assert_the_seat_reads_its_own_invoice_only(self.seats["Admin"])  # control
+
+    def test_the_limit_holds_when_the_profile_lookup_returns_nothing(self):
+        self._make_row_for_a_role_every_seat_holds()
+        frappe.db.delete("Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE})
+        self.assertFalse(
+            frappe.get_all("Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE}),
+            "setup: the lookup still returns roles",
+        )
+        self._assert_the_seat_reads_its_own_invoice_only(self.seats["Admin"])
+
+    def test_the_limit_holds_when_the_profile_lookup_raises(self):
+        self._make_row_for_a_role_every_seat_holds()
+        user = self.seats["Admin"]
+        with self._profile_lookup_fails() as hits:
+            # an error is closed; so is a narrow answer. Only a wide one is a leak.
+            for read in (
+                lambda: self._listed(user) & {self.inv_b, self.inv_unlinked},
+                lambda: self._can_read(user, self.inv_b),
+            ):
+                try:
+                    answer = read()
+                except Exception:  # noqa: BLE001 - any error refuses the read, which is what is asserted
+                    continue
+                self.assertFalse(answer, "the limit was lifted")
+            self.assertTrue(hits, "control: the injected fault never fired, so nothing was shown")
+        self._assert_the_seat_reads_its_own_invoice_only(user)  # control: without the fault it works
+
+    @contextmanager
+    def _profile_lookup_fails(self):
+        """Driver-level fault, only for the query that reads the board profile's roles."""
+        real_execute = MySQLdb.cursors.BaseCursor.execute
+        hits = []
+
+        def execute(cursor, query, args=None):
+            # the query builder inlines its values, a raw query passes them: look in both
+            if "tabHas Role" in str(query) and BOARD_PROFILE in f"{query} {args!r}":
+                hits.append(str(query)[:60])
+                raise MySQLdb.OperationalError(1205, "Lock wait timeout exceeded")
+            return real_execute(cursor, query, args)
+
+        with mock.patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+            yield hits
+
+    # -- who widens a national seat's view: one switch --------------------------------------------
+
+    def test_one_switch_decides_whether_staff_widens_a_national_seats_view(self):
+        from verenigingen.utils.constants import Roles
+
+        user = self._national_seat()
+        everything = {self.inv_a, self.inv_b, self.inv_unlinked}
+        from verenigingen import permissions
+
+        permissions.BOARD_SCOPE_LIFTED_BY.add(Roles.VERENIGINGEN_STAFF)
+        try:
+            self.assertEqual(self._listed(user) & everything, everything)
+            self.assertTrue(self._can_read(user, self.inv_b))
+            self.assertIn(self.member_b.name, self._report_member_names(user))
+        finally:
+            permissions.BOARD_SCOPE_LIFTED_BY.discard(Roles.VERENIGINGEN_STAFF)
+        self.assertEqual(self._listed(user) & everything, {self.inv_a}, "control: the shipped rule narrows")

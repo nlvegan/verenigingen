@@ -131,3 +131,45 @@ class TestBoardProfileWithoutErpnextRolesPatch(EnhancedTestCase):
                 sorted(frappe.get_all("Has Role", {"parent": user, "parenttype": "User"}, pluck="role")), roles
             )
         self.assertEqual(frappe.db.get_value("User", self.board_only, "modified"), modified)
+
+    def test_a_row_of_a_user_that_no_longer_exists_does_not_stop_the_patch(self):
+        """An orphaned child row (its User deleted by hand) with roles still attached must be skipped:
+        the note needs the User, and one orphan must not leave the real users of the profile untouched."""
+        ghost = f"patch-ghost-{frappe.generate_hash(length=8)}0@example.com"
+        frappe.get_doc(
+            {
+                "doctype": "User Role Profile",
+                "parent": ghost,
+                "parenttype": "User",
+                "parentfield": "role_profiles",
+                "role_profile": PROFILE,
+            }
+        ).db_insert()
+        self._give(ghost, "User", ROLES)
+        self.assertFalse(frappe.db.exists("User", ghost), "setup: the user exists")
+        execute()
+        self.assertEqual(self._held(self.board_only), set(), "the real holder still loses the roles")
+        self.assertEqual(self._held(ghost), set(ROLES), "nothing is done for a user that is not there")
+
+    def _legacy_only_holder(self, label, profile):
+        """A user that has `profile` only in the deprecated role_profile_name field (a direct write, as
+        Frappe's own comment on that field allows), with no row in the role_profiles table."""
+        user = self._user_with_profiles(label)
+        frappe.db.set_value("User", user, "role_profile_name", profile, update_modified=False)
+        self._give(user, "User", ROLES)
+        self.assertFalse(
+            frappe.get_all("User Role Profile", {"parent": user, "parenttype": "User"}), "setup: a profile row exists"
+        )
+        return user
+
+    def test_a_user_with_the_board_profile_only_in_the_old_field_loses_the_roles(self):
+        user = self._legacy_only_holder("PatchLegacy", PROFILE)
+        execute()
+        self.assertEqual(self._held(user), set())
+
+    def test_a_legacy_field_naming_another_profile_still_protects_its_roles(self):
+        user = self._user_with_profiles("PatchLegacyStaff", PROFILE)
+        self._give(user, "User", ROLES)
+        frappe.db.set_value("User", user, "role_profile_name", "Verenigingen Staff", update_modified=False)
+        execute()
+        self.assertEqual(self._held(user), set(ROLES))
