@@ -77,6 +77,11 @@ class _LeftMembersCase(_BaseMijnroodPipelineTest):
             **cells,
         }
 
+    def _address_cells(self):
+        """A street of its own: the import links an Address that this site already has, and makes none."""
+        street = f"Straat {frappe.generate_hash(length=9)}"
+        return {"Adres": street, "Plaats": "Utrecht", "Postcode": "1234 AB"}
+
     def _import_rows(self, *rows, **options):
         doc = self._make_import_doc(
             rows, **{"create_volunteer_records": 0, "create_user_accounts": 0, **options}
@@ -735,7 +740,7 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         self.assertNotIn("Chapter membership", doc.error_log)
 
     def test_who_has_left_is_not_put_in_the_chapter_of_the_file(self):
-        """Otherwise every import would undo what the report asks staff to do."""
+        """Otherwise they get a disabled place there, with a chapter history that is still Active."""
         chapter = self.create_test_chapter().name
         new, known, current = (self._file_row(t, Groep=chapter) for t in ("Opgezegd", "Opgezegd", "Lid"))
         self._known_member(known, "Quit")
@@ -743,6 +748,10 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         self.assertFalse(doc.error_log)
         self.assertEqual(
             frappe.get_all("Chapter Member", {"parent": chapter}, pluck="member"), [self._name_of(current)]
+        )
+        self.assertEqual(
+            frappe.get_all("Chapter Membership History", {"chapter_name": chapter}, pluck="parent"),
+            [self._name_of(current)],
         )
 
     def test_a_request_that_leaves_mandates_and_board_seats_alone_says_so(self):
@@ -1103,7 +1112,7 @@ class TestAFailedTerminationRequestIsReported4827(_LeftMembersCase):
 
     def test_a_stop_after_the_request_keeps_both(self):
         # The rest of the row is not stored, but the status and the request belong together
-        row = self._file_row("Opgezegd", Adres="Straat 1", Plaats="Utrecht", Postcode="1234 AB")
+        row = self._file_row("Opgezegd", **self._address_cells())
         row["Achternaam"] = f"Vertrokken{frappe.generate_hash(length=6)}"
         self._known_member_with_membership(row)
         with driver_fault(
@@ -1160,9 +1169,7 @@ class TestAFailedTerminationRequestIsReported4827(_LeftMembersCase):
             # The Address is named after the member, so two members with one name share it
             unique = {"Achternaam": f"Vertrokken{frappe.generate_hash(length=6)}"}
             cells = {
-                "Adres": "Straat 1",
-                "Plaats": "Utrecht",
-                "Postcode": "1234 AB",
+                **self._address_cells(),
                 "Groep": chapter,
                 **unique,
             }
@@ -1180,7 +1187,8 @@ class TestAFailedTerminationRequestIsReported4827(_LeftMembersCase):
 class TestWhatStaffSees4827(_LeftMembersCase):
     def test_text_from_the_file_is_escaped_in_a_finished_import(self):
         number = f"<b>{frappe.generate_hash(length=6)}</b>"
-        row = self._file_row("<i>x</i>", number, **{"E-mailadres": "x@integrationtest.invalid"})
+        email = f"{frappe.generate_hash(length=9)}@integrationtest.invalid"
+        row = self._file_row("<i>x</i>", number, **{"E-mailadres": email})
         doc = self._import_rows(row)
         self.assertEqual(doc.import_status, "Completed")
         escaped = frappe.utils.escape_html(number).replace("&#x2F;", "/")
@@ -1198,6 +1206,15 @@ class TestWhatStaffSees4827(_LeftMembersCase):
         doc = self._import_rows(row)
         self.assertEqual(doc.import_status, "Failed")
         self.assertIn("Invalid IBAN format: &lt;B&gt;NL1&lt;/B&gt;", doc.error_log)
+
+    def test_a_cell_that_cannot_be_read_is_escaped_once(self):
+        cells = ("=<b>x</b> & y", "@<b>x</b> & y", "<b>x</b> & y" + "x" * 2000)
+        doc = self._import_rows(*(self._file_row("Lid", Plaats=cell) for cell in cells))
+        self.assertEqual(doc.import_status, "Failed")
+        self.assertEqual(doc.error_log.count("Error processing row"), len(cells))
+        for start in ("=", "@", " "):
+            self.assertIn(f"{start}&lt;b&gt;x&lt;/b&gt; &amp; y", doc.error_log)
+        self.assertNotIn("<b>", doc.error_log)
 
     def test_the_form_shows_the_error_log_without_user_accounts(self):
         # The file, not the meta: this must hold after a migrate, whatever this site has now

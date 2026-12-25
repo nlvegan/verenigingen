@@ -127,7 +127,9 @@ class CSVDataValidator:
                     mapped_data.append(mapped_row)
 
             except Exception as e:
-                validation_errors.append(f"Row {row_num}: Error processing row - {str(e)}")
+                # The reason can quote the cell; validate_row escapes its own messages
+                reason = html.escape(str(e), quote=False)
+                validation_errors.append(f"Row {row_num}: Error processing row - {reason}")
 
         return mapped_data, validation_errors[:100]  # Limit errors to prevent overflow
 

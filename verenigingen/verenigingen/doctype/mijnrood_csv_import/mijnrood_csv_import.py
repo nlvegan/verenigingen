@@ -1329,7 +1329,7 @@ class MijnroodCSVImport(Document):
                     "CSV Import - Volunteer Error",
                 )
 
-        # Chapter assignment, not for who has left: staff would have to end it again after every import
+        # Not for who has left: they would get a disabled row, but a chapter history that is still Active
         if row_data.get("chapter") and member_doc.status not in self.LEFT_STATUSES:
             chapter_raw = str(row_data["chapter"]).strip()
             chapter_name = chapter_raw.rstrip("*").strip()
