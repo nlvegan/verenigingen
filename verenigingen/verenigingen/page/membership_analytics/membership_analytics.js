@@ -542,7 +542,7 @@ class MembershipAnalytics {
 		$('#left-without-date')
 			.text(
 				__(
-					'{0} people left, but the date is not known. They are missing from past years, from who left, and from the cohorts. The report Member End Date Reconstruction can help to find the dates.',
+					'{0} people left, but the date is not known. They are missing from past years, from who left, and from the cohorts. For those with the status Quit, an administrator can use the report Member End Date Reconstruction to find the dates.',
 					[summary.left_without_date]
 				)
 			)
