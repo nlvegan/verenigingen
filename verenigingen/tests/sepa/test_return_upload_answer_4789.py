@@ -33,7 +33,7 @@ MARK_BEFORE_4789 = (
 NOT_MARK_4789 = (
     "Do not mark a batch as processed if a returned debit in it was already reversed: that books it again."
 )
-LEDGER_AGAIN_4789 = "After an earlier upload with an error, a system administrator must check the ledger."
+LEDGER_AGAIN_4789 = "After an earlier upload with an error, the treasurer or an administrator must check the ledger."
 NO_BUTTON_4789 = (
     'Not sure, or no button "Mark as Processed" (the batch must then be set to submitted)? Ask a system '
     "administrator."
@@ -582,7 +582,7 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertTrue(frappe.db.exists("GL Entry", {"voucher_no": entry.name, "is_cancelled": 0}))
         self.assertIn("while the payment was being cancelled", message)
         self.assertIn(
-            "Always ask a system administrator to check that the ledger entries of that payment were reversed too",
+            "Always ask the treasurer or an administrator to check that the ledger entries of that payment were reversed too",
             message,
         )
         # The second upload finds nothing to reverse, but the ledger is still wrong.

@@ -1037,7 +1037,7 @@ def _return_file_message(return_items, results):
         "not_reversed": _(
             "Refused, because the app found no direct debit payment to reverse: {0}. If the invoice is "
             "open, there is nothing left to reverse. If it is paid, reverse the payment by hand. After an "
-            "earlier upload with an error, a system administrator must check the ledger."
+            "earlier upload with an error, the treasurer or an administrator must check the ledger."
         ),
         "ambiguous": _(
             "Refused, because it is not certain which payment came back: {0}. Reverse the payment by hand."
@@ -1068,10 +1068,10 @@ def _return_file_message(return_items, results):
             "header line. If they stop with an error again, ask a system administrator."
         ),
         "error_during": _(
-            "Stopped with an error while the payment was being cancelled: {0}. Always ask a system administrator "
-            "to check that the ledger entries of that payment were reversed too: a payment can be cancelled "
-            "without that. If the invoice is open, do not reverse it again, but check that the comment and the "
-            "task for the follow-up are on the member. If it is still paid, reverse the payment by hand."
+            "Stopped with an error while the payment was being cancelled: {0}. Always ask the treasurer or an "
+            "administrator to check that the ledger entries of that payment were reversed too: a payment can be "
+            "cancelled without that. If the invoice is open, do not reverse it again, but check that the comment "
+            "and the task for the follow-up are on the member. If it is still paid, reverse the payment by hand."
         ),
         "error_after": _(
             "Stopped with an error after the payment was cancelled: {0}. Do not reverse them again. Only "
