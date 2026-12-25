@@ -132,6 +132,12 @@ frappe.query_reports['Membership Dues Coverage Analysis'] = {
 			label: __('Show Only Catch-up Required'),
 			fieldtype: 'Check',
 			default: 0
+		},
+		{
+			fieldname: 'show_only_not_billed',
+			label: __('Show Only Members Whose Past Periods Are Not Billed'),
+			fieldtype: 'Check',
+			default: 0
 		}
 	],
 
