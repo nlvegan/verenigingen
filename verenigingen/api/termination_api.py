@@ -8,6 +8,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.membership.membership import _lock_memberships
 
 
 @frappe.whitelist()
@@ -76,17 +77,18 @@ def execute_safe_termination(
         # frappe.db.exists above guarantees the row is there, so this really locks
         # something; get_value on a missing name would emit WHERE name='' and silently
         # lock nothing.
+        # The memberships before that, as a cancellation or expiry of one of them does (#4904). Read under
+        # that lock: one that another session cancelled a moment ago is not cancelled again.
+        memberships = _lock_memberships(member_name)
         frappe.db.get_value("Member", member_name, "name", for_update=True)
 
         # Continue processing termination
         member = frappe.get_doc("Member", member_name)
 
         # 1. Cancel active memberships
-        active_memberships = frappe.get_all(
-            "Membership",
-            filters={"member": member_name, "status": ["in", ["Active", "Pending"]], "docstatus": 1},
-            fields=["name"],
-        )
+        active_memberships = [
+            m for m in memberships if m.docstatus == 1 and m.status in ("Active", "Pending")
+        ]
 
         for membership in active_memberships:
             if cancel_membership_safe(
@@ -95,6 +97,15 @@ def execute_safe_termination(
                 results["actions_taken"].append(f"Cancelled membership {membership.name}")
             else:
                 results["errors"].append(f"Failed to cancel membership {membership.name}")
+
+        # 1b. Cancel the dues schedules that did not go with a membership (#4864)
+        from verenigingen.services.termination.termination_integration import (
+            cancel_member_dues_schedules_safe,
+        )
+
+        cancelled, failed = cancel_member_dues_schedules_safe(member_name)
+        results["actions_taken"].extend(f"Cancelled dues schedule {name}" for name in cancelled)
+        results["errors"].extend(f"Failed to cancel dues schedule {name}" for name in failed)
 
         # 2. Cancel SEPA mandates
         active_mandates = frappe.get_all(

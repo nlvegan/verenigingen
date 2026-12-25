@@ -297,7 +297,8 @@ class DuesPaymentProcessor:
 
         Uses priority hierarchy for membership type:
         1. Member's current_membership_plan (if exists)
-        2. Default membership type from Verenigingen Settings
+        2. Member's current_membership_type (the last one, when the membership has ended)
+        3. Default membership type from Verenigingen Settings
 
         Input Validation:
         - Payment amount must be positive and reasonable (< €10,000)
@@ -470,7 +471,8 @@ class DuesPaymentProcessor:
 
         Priority hierarchy:
         1. Member's current_membership_plan.membership_type
-        2. Default from Verenigingen Settings
+        2. Member's current_membership_type: the last one, when the membership has ended
+        3. Default from Verenigingen Settings
 
         Caching Strategy:
         - Caches membership plan lookups to avoid N+1 queries during batch processing
@@ -509,6 +511,10 @@ class DuesPaymentProcessor:
             # Return from cache if available
             if member_doc.current_membership_plan in self._membership_type_cache:
                 return self._membership_type_cache[member_doc.current_membership_plan]
+
+        # Without a live membership the member keeps the type of the last one (#4904)
+        if getattr(member_doc, "current_membership_type", None):
+            return member_doc.current_membership_type
 
         # Fallback to default from settings (cached)
         if self._default_membership_type is None:

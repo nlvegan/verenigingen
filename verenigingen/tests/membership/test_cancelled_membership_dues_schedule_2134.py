@@ -329,12 +329,14 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         return get_dues_schedule_lifecycle_service()
 
     def test_cancelling_the_last_membership_cancels_a_live_schedule_linked_to_an_older_one(self):
-        """Member-wide: M1 Expired, its Active schedule still linked to M1 (M2's submit only re-types it).
+        """Member-wide: M1 Expired, its Active schedule still linked to M1 (as before #4864).
         Cancelling M2 must stop that schedule, though it is not linked to M2."""
         first = self._submit("Monthly", -300)
         # PROBE SHORTCUT: M1 expired by a direct write.
         frappe.db.set_value("Membership", first.name, "status", "Expired")
         second = self._submit("Monthly", 0)
+        # PROBE SHORTCUT: a schedule that was taken over before #4864 still names M1.
+        frappe.db.set_value("Membership Dues Schedule", self._only_schedule().name, "membership", first.name)
         schedule = self._only_schedule()
         self.assertEqual((schedule.status, schedule.membership), ("Active", first.name), "precondition")
 
@@ -353,6 +355,8 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
             second = self._submit("Monthly", 0)
         finally:
             frappe.flags.allow_multiple_memberships = False
+        # PROBE SHORTCUT: a schedule that was taken over before #4864 still names M1.
+        frappe.db.set_value("Membership Dues Schedule", self._only_schedule().name, "membership", first.name)
         schedule = self._only_schedule()
         self.assertEqual((schedule.status, schedule.membership), ("Active", first.name), "precondition")
 

@@ -326,18 +326,25 @@ class DuesScheduleHealthManager:
         """
         Synchronize member fields with their related records
         """
+        from verenigingen.verenigingen.doctype.membership.membership import get_current_membership
+
         try:
             member_doc = frappe.get_doc("Member", member_name)
             changes_made = []
 
             # Find active membership
-            active_membership = frappe.db.get_value(
-                "Membership", {"member": member_name, "status": "Active"}, "name"
-            )
+            active_membership = get_current_membership(member_name)
 
-            if active_membership and member_doc.current_membership_plan != active_membership:
-                frappe.db.set_value("Member", member_name, "current_membership_plan", active_membership)
-                changes_made.append(f"current_membership_plan -> {active_membership}")
+            if active_membership and member_doc.current_membership_plan != active_membership.name:
+                frappe.db.set_value(
+                    "Member",
+                    member_name,
+                    {
+                        "current_membership_plan": active_membership.name,
+                        "current_membership_type": active_membership.membership_type,
+                    },
+                )
+                changes_made.append(f"current_membership_plan -> {active_membership.name}")
 
             # Find active dues schedule
             active_schedule_data = frappe.db.get_value(

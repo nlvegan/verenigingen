@@ -25,8 +25,14 @@ from verenigingen.services.billing.billing_period_calculator import BILLING_PERI
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
@@ -204,14 +210,30 @@ class ContributionAmendmentApprovalService(StatefulService):
         Apply the approved amendment to the membership and dues schedule.
 
         Returns:
-            dict: Operation result with status ("success", "error", "warning") and message
+            dict: Operation result with status ("success", "error", "warning", "cancelled") and message
 
         Raises:
             frappe.ValidationError: If amendment is not approved or other validation fails
         """
+        # Apply what is stored, not the copy in hand; the lock makes a second caller wait and see the result.
+        self.request.flags.for_update = True
+        self.request.reload()
+
         if self.request.status != "Approved":
             frappe.msgprint(_("Only approved amendments can be applied"), indicator="red")
             return {"status": "error", "message": "Amendment not approved"}
+
+        if frappe.db.get_value("Membership", self.request.membership, "status") in ("Cancelled", "Expired"):
+            return self._close(_("membership {0} has ended").format(self.request.membership))
+
+        newer = self._newer_applied_request()
+        if newer:
+            return self._close(
+                _(
+                    "request {0} of this member was approved later and is already applied. "
+                    "Enter this change again if it is still wanted"
+                ).format(newer)
+            )
 
         # For future-dated amendments, only apply if explicitly requested
         if DateRangeValidator.is_date_in_future(self.request.effective_date):
@@ -227,6 +249,9 @@ class ContributionAmendmentApprovalService(StatefulService):
                 )
                 return {"status": "warning", "message": "Amendment scheduled for future date"}
 
+        # The schedule and the member are written before the request: a refused save must undo them (#4855).
+        savepoint = safe_savepoint_name("apply_amendment", self.request.name)
+        frappe.db.savepoint(savepoint)
         try:
             membership = frappe.get_doc("Membership", self.request.membership)
 
@@ -242,14 +267,54 @@ class ContributionAmendmentApprovalService(StatefulService):
             self.request.applied_date = now_datetime()
             self.request.applied_by = frappe.session.user
             self.request.save()
+            release_savepoint_if_present(savepoint)  # queueing the Mollie sync commits
 
             frappe.msgprint(_("Amendment applied successfully"), indicator="green")
             return {"status": "success", "message": "Amendment applied successfully"}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            rollback_to_savepoint(savepoint)
+            reraise_if_job_timeout(e)
+            self.request.reload()
             self.logger.error(f"Error applying amendment {self.request.name}: {str(e)}")
             frappe.msgprint(_("Error applying amendment: {0}").format(str(e)), indicator="red")
             return {"status": "error", "message": f"Error applying amendment: {str(e)}"}
+
+    def _newer_applied_request(self) -> Optional[str]:
+        """An Applied request of this member that was approved after this one: that one counts (#4855).
+
+        Read from the database. Two approvals at the same moment count in the order they were entered.
+        """
+        doctype = self.request.doctype
+        own = frappe.db.get_value(doctype, self.request.name, ["approved_date", "creation"], as_dict=True)
+        approved = own.approved_date or own.creation
+        applied = frappe.get_all(
+            doctype,
+            filters={
+                "member": self.request.member,
+                "status": "Applied",
+                "name": ["!=", self.request.name],
+                "approved_date": [">=", approved],
+            },
+            fields=["name", "approved_date", "creation"],
+            order_by="approved_date desc, creation desc",
+            limit=1,
+        )
+        if applied and (applied[0].approved_date, applied[0].creation) > (approved, own.creation):
+            return applied[0].name
+        return None
+
+    def _close(self, why: str) -> Dict[str, str]:
+        """Left Approved, the hourly job would apply the change over what counts now (#4855)."""
+        message = _("Cancelled: {0}").format(why)
+        self.request.internal_notes = f"{self.request.internal_notes or ''}\n{message}".strip()
+        mark_doc_in_status_flow(self.request, AMENDMENT_FLOW)
+        self.request.status = "Cancelled"
+        self.request.save()
+        frappe.msgprint(message, indicator="orange")
+        return {"status": "cancelled", "message": message}
 
     def apply_fee_change(self, membership) -> None:
         """Apply fee change to membership."""

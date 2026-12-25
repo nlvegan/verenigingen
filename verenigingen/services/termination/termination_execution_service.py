@@ -48,6 +48,7 @@ from frappe.utils import now
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.membership.membership import _lock_memberships
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -122,6 +123,12 @@ class TerminationExecutionService(StatelessService):
                 f"This service only handles Membership Termination Request documents."
             )
 
+        # The success entries the request already had: they belong to an earlier execution, and the
+        # recovery after a failure must not take them for this attempt's own (#4781).
+        earlier_entries = {
+            entry.name for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
+        }
+
         # Manage savepoint manually rather than using frappe.database.savepoint(),
         # whose default catch=Exception silently swallows any exception inside the
         # with-block. Manual management lets us roll back AND re-raise so the
@@ -132,6 +139,15 @@ class TerminationExecutionService(StatelessService):
         savepoint_name = "".join(random.sample(string.ascii_lowercase, 10))
         frappe.db.savepoint(savepoint_name)
         try:
+            # The memberships first, as a cancellation or expiry locks them: it needs the Member after them,
+            # so the reverse order deadlocks (#4904).
+            _lock_memberships(termination_request.member)
+
+            # Member before request row, as in initiate_disciplinary_termination: that one locks the
+            # Member and then reads the member's requests, so the reverse order deadlocks (#4630).
+            # A member that is gone locks nothing here; _validate_preconditions reports it.
+            frappe.db.get_value("Member", termination_request.member, "name", for_update=True)
+
             # STEP 1: Idempotency check with database-level locking
             # FOR UPDATE lock prevents race conditions in concurrent execution
             if self._check_idempotency_with_lock(termination_request):
@@ -151,16 +167,17 @@ class TerminationExecutionService(StatelessService):
             mark_doc_in_status_flow(termination_request, "termination_execution")
             termination_request.status = "Executed"
 
-            # STEP 5: Save changes (use flags to avoid validation issues and recursion)
-            termination_request.flags.ignore_validate_update_after_submit = True
-            termination_request.flags.skip_status_change_hook = True  # Prevent recursive execution
-            termination_request.save()
-
-            # Add audit trail entry
+            # Before the save: an entry added after it is never stored (#4781). When the save fails,
+            # the savepoint rollback discards the entry and _record_failure_for_retry reloads the request.
             termination_request.add_audit_entry(
                 "Termination Executed",
                 f"System updates completed: {len(results.get('actions_taken', []))} actions",
             )
+
+            # STEP 5: Save changes (use flags to avoid validation issues and recursion)
+            termination_request.flags.ignore_validate_update_after_submit = True
+            termination_request.flags.skip_status_change_hook = True  # Prevent recursive execution
+            termination_request.save()
 
             # Body completed successfully. Release the savepoint, but tolerate
             # MySQL complaining the savepoint no longer exists — that just means
@@ -198,7 +215,7 @@ class TerminationExecutionService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS as e:
             self.logger.error(f"Savepoint rolled back for {termination_request.name} due to error: {str(e)}")
             self._rollback_savepoint(savepoint_name)
-            self._record_failure_for_retry(termination_request, str(e))
+            self._record_failure_for_retry(termination_request, str(e), earlier_entries)
             raise
 
         except Exception as e:  # non-resumable-ok: does not swallow -- _handle_error re-raises
@@ -206,7 +223,7 @@ class TerminationExecutionService(StatelessService):
             self._rollback_savepoint(savepoint_name)
 
             # Error recovery - revert status and re-raise
-            self._handle_error(termination_request, e)
+            self._handle_error(termination_request, e, earlier_entries)
 
     def _rollback_savepoint(self, savepoint_name: str) -> None:
         """Discard partial work, tolerating a savepoint a nested commit already consumed.
@@ -543,7 +560,7 @@ class TerminationExecutionService(StatelessService):
         termination_request.newsletters_updated = 1 if results.get("customer_updated") else 0
         termination_request.outstanding_invoices_cancelled = results.get("outstanding_invoices_cancelled", 0)
 
-    def _handle_error(self, termination_request: "Document", error: Exception) -> None:
+    def _handle_error(self, termination_request: "Document", error: Exception, earlier_entries: set) -> None:
         """Handle execution errors with proper rollback and status revert for retry.
 
         QCE CRITICAL FIX #3 (2025-11-24):
@@ -567,6 +584,7 @@ class TerminationExecutionService(StatelessService):
         Args:
             termination_request: MembershipTerminationRequest document
             error: Exception that occurred
+            earlier_entries: Names of the success entries that existed before this attempt
 
         Raises:
             frappe.ValidationError: With formatted error message
@@ -574,12 +592,14 @@ class TerminationExecutionService(StatelessService):
         error_msg = str(error)
         self.logger.error(f"Termination execution failed for {termination_request.name}: {error_msg}")
 
-        self._record_failure_for_retry(termination_request, error_msg)
+        self._record_failure_for_retry(termination_request, error_msg, earlier_entries)
 
         # Re-raise original exception
         frappe.throw(_("Failed to execute termination: {0}").format(error_msg))
 
-    def _record_failure_for_retry(self, termination_request: "Document", error_msg: str) -> None:
+    def _record_failure_for_retry(
+        self, termination_request: "Document", error_msg: str, earlier_entries: set
+    ) -> None:
         """Audit the failure and revert the status so the operation can be retried.
 
         Split out of ``_handle_error`` for #475: the non-resumable branch of ``execute``
@@ -587,6 +607,12 @@ class TerminationExecutionService(StatelessService):
         would replace a 1205/1213 with a ValidationError and hide the class from callers
         that switch on it.
         """
+        own_success_entries = [
+            entry.name
+            for entry in termination_request.get("audit_trail", {"action": "Termination Executed"})
+            if entry.name not in earlier_entries
+        ]
+
         # Revert status in a savepoint so this works both standalone and
         # within an existing transaction (e.g. MijnRood sync event processor).
         try:
@@ -597,9 +623,16 @@ class TerminationExecutionService(StatelessService):
                 # Add audit trail entry for the failure
                 termination_request.add_audit_entry("Execution Failed", f"Error: {error_msg}")
 
-                # Revert status to enable retry (only if currently "Executed")
-                reverted = termination_request.status == "Executed"
+                # Revert status to enable retry, only if this attempt wrote "Executed": it adds its
+                # success entry just before that save. Otherwise another execution succeeded.
+                reverted = termination_request.status == "Executed" and bool(own_success_entries)
                 if reverted:
+                    # Still "Executed": the savepoint was already gone, so this attempt's success entry
+                    # survived too. Take out only that one, not one from an earlier execution (#4781).
+                    for entry in termination_request.get(
+                        "audit_trail", {"name": ["in", own_success_entries]}
+                    ):
+                        termination_request.remove(entry)
                     mark_doc_in_status_flow(termination_request, "termination_approval")
                     termination_request.status = "Approved"
 

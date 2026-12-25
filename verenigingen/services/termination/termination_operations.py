@@ -154,10 +154,13 @@ class CancelMembershipsOperation(TerminationOperation):
 
         from verenigingen.services.termination.termination_integration import cancel_membership_safe
 
-        active_memberships = frappe.get_all(
+        # Under lock: one that another session cancelled a moment ago is not cancelled again (#4904)
+        active_memberships = frappe.db.get_values(
             "Membership",
-            filters={"member": self.member_name, "status": ["in", ["Active", "Pending"]], "docstatus": 1},
-            fields=["name", "membership_type"],
+            {"member": self.member_name, "status": ["in", ["Active", "Pending"]], "docstatus": 1},
+            ["name", "membership_type"],
+            as_dict=True,
+            for_update=True,
         )
 
         frappe.logger().info(f"Found {len(active_memberships)} active memberships to cancel")
@@ -540,32 +543,23 @@ class CancelFutureInvoicesOperation(TerminationOperation):
 
 
 class CancelDuesSchedulesOperation(TerminationOperation):
-    """Cancel all active membership dues schedules"""
+    """Cancel every live dues schedule: one that was paused or suspended can start again (#4864)"""
 
     @property
     def operation_name(self) -> str:
         return "Cancel Dues Schedules"
 
     def execute(self, results: TerminationResults) -> None:
-        from verenigingen.services.termination.termination_integration import cancel_dues_schedule_safe
-
-        active_dues_schedules = frappe.get_all(
-            "Membership Dues Schedule",
-            filters={
-                "member": self.member_name,
-                "status": ["in", ["Active", "Past Due"]],
-            },
-            fields=["name"],
+        from verenigingen.services.termination.termination_integration import (
+            cancel_member_dues_schedules_safe,
         )
 
-        frappe.logger().info(f"Found {len(active_dues_schedules)} dues schedules to cancel")
-
-        for dues_data in active_dues_schedules:
-            if cancel_dues_schedule_safe(dues_data.name):
-                results.dues_schedules_cancelled += 1
-                results.record_action(f"Cancelled dues schedule {dues_data.name}")
-            else:
-                results.record_error(f"Failed to cancel dues schedule {dues_data.name}")
+        cancelled, failed = cancel_member_dues_schedules_safe(self.member_name)
+        results.dues_schedules_cancelled += len(cancelled)
+        for name in cancelled:
+            results.record_action(f"Cancelled dues schedule {name}")
+        for name in failed:
+            results.record_error(f"Failed to cancel dues schedule {name}")
 
 
 class UpdateMemberStatusOperation(TerminationOperation):

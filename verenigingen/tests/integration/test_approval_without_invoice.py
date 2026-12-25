@@ -19,6 +19,9 @@ import frappe
 from frappe.utils import add_days, add_months, getdate, now_datetime, today
 
 from verenigingen.services.communication.email_service import EmailService
+from verenigingen.services.member.history.member_history_update_service import (
+    get_member_history_update_service,
+)
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
 from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
@@ -1055,7 +1058,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         """The first invoice discharges the running period from the membership's start, not from the day of
         the retry; otherwise the schedule's next invoice would overlap it. The schedule's next_invoice_date is
         the one the REAL approval wrote (approval + period). PROBE SHORTCUT, stated: the membership start and
-        that date are both moved back by the same ONE MONTH (the fixture's frequency is Monthly), standing in for a
+        that date, and the stored period, are moved back by the same ONE MONTH (the fixture's frequency is Monthly), standing in for a
         retry made a period after approval."""
         application, member = self._approved_with_failed_invoice()
         self._fix_invoicing()
@@ -1065,6 +1068,8 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         start = add_months(frappe.db.get_value("Membership", plan, "start_date"), -1)
         frappe.db.set_value("Membership", plan, "start_date", start)
         frappe.db.set_value("Membership Dues Schedule", schedule, "next_invoice_date", add_months(written, -1))
+        moved = {"period_start": str(start), "period_end": str(add_days(add_months(written, -1), -1))}
+        self._restore_first_invoice(application, **moved)
 
         response, _mails = self._retry(application)
 
@@ -1075,3 +1080,259 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
             getdate(add_months(written, -1)),
             "the next period starts the day after this one ends: no overlap, no gap",
         )
+
+    # -- #4904: the membership of the application ended, the member is still Active ------------
+
+    def _end_own_membership(self, member, how):
+        """The name of the membership that the approval made, after it ended."""
+        from verenigingen.verenigingen.doctype.membership import membership as controller
+
+        own = frappe.db.get_value("Member", member, "current_membership_plan")
+        if how == "button":
+            frappe.get_doc("Membership", own).cancel()
+        elif how == "endpoint":
+            controller.cancel_membership(own)
+        else:
+            # PROBE SHORTCUT: time passes; the real expiry step runs.
+            frappe.db.set_value("Membership", own, "renewal_date", add_days(today(), -1))
+            controller._process_membership_status(own, getdate(today()))
+        self.assertIn(frappe.db.get_value("Membership", own, "status"), ("Cancelled", "Expired"))
+        self.assertEqual(frappe.db.get_value("Member", member, "status"), "Active", "precondition")
+        return own
+
+    def _track_above_its_type(self, membership):
+        """The drain takes a higher priority first. Cancelling a Membership saves its dues schedule, which is
+        refused when the Membership Type (priority 1) is already gone; the Membership then stays behind."""
+        self.factory.track_document("Membership", membership, priority=5)
+
+    def _later_membership(self, member):
+        """A membership of another type: 90 a year, where the application was for 25 a month."""
+        later_type = self.factory.ensure_membership_type(
+            f"Later Type {frappe.generate_hash(length=6)}", {"amount": 90.00, "billing_period": "Annual"}
+        )
+        frappe.flags.allow_multiple_memberships = True  # what "Create Anyway" sets
+        try:
+            membership = frappe.get_doc(
+                {
+                    "doctype": "Membership",
+                    "member": member,
+                    "membership_type": later_type.name,
+                    "start_date": add_days(today(), 40),
+                }
+            ).insert()
+            self._track_above_its_type(membership.name)
+            membership.submit()
+        finally:
+            frappe.flags.allow_multiple_memberships = False
+        return membership.name
+
+    def _assert_retry_bills(self, application, member, own, amount=25.0, start=None):
+        """One invoice, for the first month of `own`, of `amount` euro, and one mail."""
+        start = getdate(start or frappe.db.get_value("Membership", own, "start_date"))
+        response, mails = self._retry(application)
+        self.assertEqual(self._invoices_of(member), [response["invoice"]])
+        invoice = frappe.get_doc("Sales Invoice", response["invoice"])
+        self.assertEqual(
+            (invoice.docstatus, invoice.membership, invoice.net_total or invoice.total), (1, own, amount)
+        )
+        self.assertEqual(
+            (getdate(invoice.custom_coverage_start_date), getdate(invoice.custom_coverage_end_date)),
+            (start, getdate(add_days(add_months(start, 1), -1))),
+        )
+        self.assertEqual((len(mails), self._marker(application)), (1, None))
+
+    def test_the_first_period_of_a_membership_that_ended_is_still_invoiced(self):
+        for how in ("button", "endpoint", "expired"):
+            with self.subTest(how=how):
+                self.email = self._fresh_applicant_email()
+                application, member = self._approved_with_failed_invoice()
+                own = self._end_own_membership(member, how)
+                self._fix_invoicing()
+                self._assert_retry_bills(application, member, own)
+
+    def _stored(self, application):
+        return frappe.parse_json(frappe.db.get_value(SUBMISSION, application, "first_invoice"))
+
+    def _restore_first_invoice(self, application, **changes):
+        stored = {**self._stored(application), **changes}
+        frappe.db.set_value(SUBMISSION, application, "first_invoice", frappe.as_json(stored))
+
+    def test_the_approval_stores_what_it_was_to_invoice(self):
+        application, member = self._approved_with_failed_invoice()
+        own = frappe.db.get_value("Member", member, "current_membership_plan")
+        expected = {
+            "membership": own,
+            "membership_type": self.membership_type.name,
+            "amount": 25.0,
+            "frequency": "Monthly",
+            "period_start": today(),
+            "period_end": str(add_days(add_months(today(), 1), -1)),
+        }
+        self.assertEqual(self._stored(application), expected)
+
+    def test_a_rate_of_zero_is_not_replaced_by_the_present_fee(self):
+        """PROBE SHORTCUT: the rate of the new schedule is set to 0 just before the invoice step."""
+        from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
+
+        real = MembershipCreationService._apply_fixed_date_anchor
+
+        def after_a_rate_of_zero(service, member_doc, membership, membership_type):
+            frappe.db.set_value("Membership Dues Schedule", {"membership": membership.name}, "dues_rate", 0)
+            return real(service, member_doc, membership, membership_type)
+
+        # Mock justified: call-through that only sets the rate; the real approval runs.
+        with patch.object(MembershipCreationService, "_apply_fixed_date_anchor", after_a_rate_of_zero):
+            application, member = self._approved_with_failed_invoice()
+        own = frappe.db.get_value("Member", member, "current_membership_plan")
+        self.assertEqual(self._stored(application)["amount"], 0)
+        frappe.db.set_value("Member", member, "dues_rate", 25)
+        self._fix_invoicing()
+        self._assert_retry_bills(application, member, own, amount=0.0)
+
+    def test_the_approval_that_reused_a_membership_is_retried_for_that_one(self):
+        """PROBE SHORTCUT: both memberships are made just before the approval looks for one, and dated back;
+        the newer one, which the approval passed over, was cancelled."""
+        from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
+
+        real = MembershipCreationService._get_or_create_membership
+        made = []
+
+        def with_older_ones(service, member_doc, membership_type, start_date, is_csv_import):
+            for days, status in ((-5, "Cancelled"), (-10, "Active")):
+                name = service._create_new_membership(
+                    member_doc, membership_type, add_days(today(), -1), is_csv_import
+                ).name
+                values = {"creation": add_days(now_datetime(), days), "status": status}
+                frappe.db.set_value("Membership", name, values, update_modified=False)
+                made.append(name)
+            return real(service, member_doc, membership_type, start_date, is_csv_import)
+
+        # Mock justified: call-through that only makes the earlier memberships; the real choice runs.
+        with patch.object(MembershipCreationService, "_get_or_create_membership", with_older_ones):
+            application, member = self._approved_with_failed_invoice()
+        reused = made[1]
+        self.assertEqual(frappe.db.get_value("Member", member, "current_membership_plan"), reused)
+        self._fix_invoicing()
+        self._assert_retry_bills(application, member, reused, start=today())
+
+    def test_nobody_writes_the_stored_invoice_through_the_api(self):
+        from frappe.client import insert, set_value
+
+        application, _member = self._approved_with_failed_invoice()
+        before = self._stored(application)
+        for user in (self.admin_user.email, "Administrator"):
+            with self.subTest(user=user), self.as_user(user):
+                with self.assertRaises(frappe.PermissionError):
+                    set_value(SUBMISSION, application, "first_invoice", '{"amount": 1}')
+                copied = frappe.copy_doc(frappe.get_doc(SUBMISSION, application), ignore_no_copy=False)
+                with self.assertRaises(frappe.PermissionError):
+                    insert({**copied.as_dict(), "first_invoice": '{"amount": 1}'})
+        self.assertEqual(self._stored(application), before)
+        doc = frappe.get_doc(SUBMISSION, application)
+        doc.review_notes = "control: another field"
+        doc.save()
+
+    def test_a_later_membership_is_not_invoiced_by_the_retry(self):
+        for how in (None, "button", "expired"):
+            with self.subTest(how=how):
+                self.email = self._fresh_applicant_email()
+                application, member = self._approved_with_failed_invoice()
+                own = frappe.db.get_value("Member", member, "current_membership_plan")
+                if how:
+                    self._end_own_membership(member, how)
+                later = self._later_membership(member)
+                self.assertEqual(
+                    frappe.db.get_value("Member", member, "current_membership_plan"), later, "precondition"
+                )
+                get_member_history_update_service().refresh_fee_change_history(member)  # now says 90 a year
+                self._fix_invoicing()
+                self._assert_retry_bills(application, member, own)
+
+    def test_only_the_mail_failed_and_then_the_membership_ended(self):
+        from verenigingen.utils.operation_result import OperationResult
+
+        for later in (False, True):
+            with self.subTest(later=later):
+                self.email = self._fresh_applicant_email()
+                application, member = self._approved_with_failed_invoice()
+                self._fix_invoicing()
+                self.expectErrorLog("Approval Email Failed")
+                failed = OperationResult.fail("smtp down")
+                # Mock justified: External Service - SMTP delivery fails
+                with patch.object(EmailService, "_send_email_internal", return_value=failed):
+                    first, _mails = self._retry(application)
+                self.assertTrue(first["invoice"] and self._marker(application), "precondition")
+                self._end_own_membership(member, "expired")
+                if later:
+                    self._later_membership(member)
+
+                second, mails = self._retry(application)
+
+                self.assertEqual(second["invoice"], first["invoice"])
+                self.assertEqual(self._invoices_of(member), [first["invoice"]], "no second invoice")
+                self.assertEqual((len(mails), self._marker(application)), (1, None))
+
+    def _amend(self, name):
+        amended = frappe.copy_doc(frappe.get_doc("Membership", name))
+        amended.update({"amended_from": name, "docstatus": 0, "status": "Active", "cancellation_date": None})
+        amended.insert()
+        self._track_above_its_type(amended.name)
+        amended.submit()
+        return amended.name
+
+    def _assert_retry_refused(self, application, member, *parts):
+        with self.assertRaises(frappe.ValidationError) as refused:
+            self._retry(application)
+        for part in (*parts, "No invoice is created", "make a Sales Invoice by hand"):
+            self.assertIn(part, str(refused.exception))
+        self.assertEqual(self._invoices_of(member), [])
+        self.assertTrue(self._marker(application))
+
+    def test_a_membership_that_was_amended_or_changed_type_is_refused(self):
+        application, member = self._approved_with_failed_invoice()
+        self._fix_invoicing()
+        own = frappe.db.get_value("Member", member, "current_membership_plan")
+        other = self.factory.ensure_membership_type(f"Other Type {frappe.generate_hash(length=6)}").name
+        frappe.db.set_value("Membership", own, "membership_type", other)
+        self._assert_retry_refused(application, member, own, "type")
+        frappe.db.set_value("Membership", own, "membership_type", self.membership_type.name)
+        amended = self._amend(self._end_own_membership(member, "button"))
+        self._assert_retry_refused(application, member, own, amended)
+
+    def test_an_application_from_before_the_stored_invoice_is_refused(self):
+        application, member = self._approved_with_failed_invoice()
+        self._fix_invoicing()
+        frappe.db.set_value(SUBMISSION, application, "first_invoice", None)
+        self._assert_retry_refused(application, member, "was not stored")
+
+    def test_an_invoice_from_before_the_amendment_is_mailed_not_duplicated(self):
+        """PROBE SHORTCUT: the marker is written back, as if that invoice's mail had failed."""
+        application, member = self._approved_with_failed_invoice()
+        marker = self._marker(application)
+        self._fix_invoicing()
+        first, _mails = self._retry(application)
+        own = frappe.db.get_value("Member", member, "current_membership_plan")
+        frappe.db.set_value("Membership", own, {"docstatus": 2, "status": "Cancelled"})
+        self._amend(own)
+        frappe.db.set_value(SUBMISSION, application, "invoice_failed_on", marker)
+
+        second, mails = self._retry(application)
+
+        self.assertEqual((second["invoice"], len(mails)), (first["invoice"], 1))
+        self.assertEqual(self._invoices_of(member), [first["invoice"]])
+
+    def test_a_membership_that_is_gone_or_of_someone_else_is_refused_beside_another_one(self):
+        """PROBE SHORTCUT: the row is taken away, because nothing deletes a submitted membership."""
+        for gone in (True, False):
+            with self.subTest(gone=gone):
+                self.email = self._fresh_applicant_email()
+                application, member = self._approved_with_failed_invoice()
+                self._fix_invoicing()
+                own = self._end_own_membership(member, "endpoint")
+                self._later_membership(member)  # starts in 40 days
+                if gone:
+                    frappe.db.delete("Membership", {"name": own})
+                else:
+                    other = self.create_test_member(first_name="Other", email=self._fresh_applicant_email())
+                    frappe.db.set_value("Membership", own, "member", other.name)
+                self._assert_retry_refused(application, member, own, "no longer exists")

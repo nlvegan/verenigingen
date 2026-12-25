@@ -682,6 +682,7 @@ class MembershipCreationService(StatelessService):
                 )
                 if current_ref != template_name:
                     self._update_schedule_from_template(existing_schedule, template_name, member_doc)
+            self._link_schedule_to_membership(existing_schedule, membership.name)
             self.logger.info(
                 f"MembershipCreationService: Dues schedule {existing_schedule} "
                 f"already exists for {member_doc.name}"
@@ -746,7 +747,49 @@ class MembershipCreationService(StatelessService):
                 ).format(str(e)[:200])
             )
 
-    def _create_membership_invoice(self, member_doc, membership, membership_type, period_start=None):
+    @staticmethod
+    def _link_schedule_to_membership(schedule_name, membership_name):
+        """A live schedule that is taken over may still name the member's previous membership (#4864)."""
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import (
+            LIVE_SCHEDULE_STATUSES,
+            require_schedule_still_live,
+        )
+
+        if frappe.db.get_value("Membership Dues Schedule", schedule_name, "status") in LIVE_SCHEDULE_STATUSES:
+            require_schedule_still_live(schedule_name)
+            frappe.db.set_value(
+                "Membership Dues Schedule",
+                schedule_name,
+                "membership",
+                membership_name,
+                update_modified=False,
+            )
+
+    def _plan_first_invoice(self, member_doc, membership, membership_type, period_start=None):
+        """What the first invoice of an approval bills: plain values, so that the application can store them."""
+        from verenigingen.services.member.approval.application_payments import first_coverage_period
+
+        # The service, not member_doc.get_current_membership_fee(): that is a whitelisted
+        # @standard_api endpoint, and calling it here ticks a second rate-limit bucket and
+        # re-runs the MEDIUM gate inside an already-authorised approval (#2927).
+        from verenigingen.services.member.financial.member_fee_calculation_service import (
+            get_member_fee_calculation_service,
+        )
+
+        period_start = str(period_start or today())
+        frequency, period_end = first_coverage_period(member_doc, membership_type, period_start)
+        return {
+            "membership": membership.name,
+            "membership_type": membership.membership_type,
+            "amount": get_member_fee_calculation_service().get_current_membership_fee(member_doc)["amount"],
+            "frequency": frequency,
+            "period_start": period_start,
+            "period_end": str(period_end),
+        }
+
+    def _create_membership_invoice(
+        self, member_doc, membership, membership_type, period_start=None, first_invoice=None
+    ):
         """
         Create membership invoice.
 
@@ -754,6 +797,8 @@ class MembershipCreationService(StatelessService):
             member_doc: Member document instance
             membership: Membership document
             membership_type: Membership Type document
+            first_invoice: what the approval stored (_plan_first_invoice); a retry bills that and
+                nothing the member has now (#4904)
 
         Returns:
             Document: Sales Invoice document or None if creation fails
@@ -761,16 +806,28 @@ class MembershipCreationService(StatelessService):
         from verenigingen.utils.application_payments import create_membership_invoice
 
         try:
-            # The service, not member_doc.get_current_membership_fee(): that is a whitelisted
-            # @standard_api endpoint, and calling it here ticks a second rate-limit bucket and
-            # re-runs the MEDIUM gate inside an already-authorised approval (#2927).
-            from verenigingen.services.member.financial.member_fee_calculation_service import (
-                get_member_fee_calculation_service,
-            )
-
-            current_fee = get_member_fee_calculation_service().get_current_membership_fee(member_doc)
+            if not first_invoice:
+                first_invoice = self._plan_first_invoice(
+                    member_doc, membership, membership_type, period_start
+                )
+                # Stored if the invoice fails, with the rate of the membership's own schedule, also when that
+                # is 0: the fee above is the template's suggested amount until the Member is saved.
+                rate = frappe.db.get_value(
+                    "Membership Dues Schedule",
+                    {"member": member_doc.name, "membership": membership.name, "is_template": 0},
+                    "dues_rate",
+                )
+                membership.flags.first_invoice = {
+                    **first_invoice,
+                    "amount": first_invoice["amount"] if rate is None else rate,
+                }
             invoice = create_membership_invoice(
-                member_doc, membership, membership_type, current_fee["amount"], period_start=period_start
+                member_doc,
+                membership,
+                membership_type,
+                first_invoice["amount"],
+                period_start=first_invoice["period_start"],
+                coverage=(first_invoice["frequency"], first_invoice["period_end"]),
             )
             self.logger.info(
                 f"MembershipCreationService: Created invoice {invoice.name} for {member_doc.name}"
