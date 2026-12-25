@@ -73,9 +73,16 @@ class FirstInvoiceCase(VereningingenTestCase):
         schedule.reload()
         return invoice
 
-    def _import_member(self, frequency, start):
-        """The CSV import's own call: historic start date, no invoice, is_csv_import."""
+    def _import_member(self, frequency, start, customer=None):
+        """The CSV import's own call: historic start date, no invoice, is_csv_import.
+
+        `customer` puts the member on an existing Customer (a household): set directly on the row,
+        which stands in for however the two Members came to share it.
+        """
         member = self.create_test_member(auto_create_customer=True)
+        if customer:
+            frappe.db.set_value("Member", member.name, "customer", customer, update_modified=False)
+            member.reload()
         membership_type = self.create_test_membership_type(minimum_amount=5.0)
         member.selected_membership_type = membership_type.name
         member.save()
@@ -245,29 +252,133 @@ class TestMembersImportedBeforeTheChange(FirstInvoiceCase):
 
 
 class TestPatchIsolatesAFailingRow(FirstInvoiceCase):
-    def test_one_failing_row_does_not_stop_the_others_and_is_reported(self):
+    """A row whose grid cannot be worked out is anchored at today, never billed for the past, and logged."""
+
+    def _logged(self, schedule):
+        return frappe.get_all(
+            "Error Log",
+            filters={
+                "method": ["like", "Dues schedules left unanchored%"],
+                "error": ["like", f"%{schedule.name}%"],
+            },
+            pluck="name",
+        )
+
+    def _anchor(self, schedule):
+        value = frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        return getdate(value) if value else None
+
+    def test_a_start_too_far_back_is_anchored_at_today_and_logged(self):
         self.expectErrorLog("Dues schedules left unanchored by the 4023 patch")
-        _s, good_member, _ms, good = self._legacy(frequency="Monthly", days=FIVE_YEARS)
+        _s, _gm, _ms, good = self._legacy(frequency="Monthly", days=FIVE_YEARS)
         # A Daily start more than MAX_ANCHOR_ROLL_STEPS days back cannot be rolled to today.
         _s, _bad_member, _ms, bad = self._legacy(frequency="Daily", days=10050)
 
-        patch.execute()  # must not raise
+        with self.assertErrorLog("Dues schedules left unanchored by the 4023 patch"):
+            patch.execute()  # must not raise
 
-        self.assertIsNotNone(
-            frappe.db.get_value("Membership Dues Schedule", good.name, "coverage_anchor_date")
-        )
-        self.assertIsNone(frappe.db.get_value("Membership Dues Schedule", bad.name, "coverage_anchor_date"))
-        logged = frappe.get_all(
-            "Error Log",
-            filters={"method": ["like", "Dues schedules left unanchored%"], "error": ["like", f"%{bad.name}%"]},
-            pluck="name",
-        )
-        self.assertTrue(logged, "the failing schedule must be written to the Error Log")
+        self.assertIsNotNone(self._anchor(good), "the other row is still anchored")
+        self.assertEqual(self._anchor(bad), self.today)
+        self.assertTrue(self._logged(bad), "the schedule must be written to the Error Log")
+
+    def test_it_is_not_billable_for_the_past_afterwards(self):
+        self.expectErrorLog("Dues schedules left unanchored by the 4023 patch")
+        _s, _m, _ms, bad = self._legacy(frequency="Daily", days=10050)
+
+        patch.execute()
+        bad.reload()
+        invoice = self._generate_first_invoice(bad)
+
+        self.assertEqual(getdate(invoice.custom_coverage_start_date), self.today)
+
+    def test_any_other_error_on_a_row_is_handled_the_same_way(self):
+        """An unknown frequency fails inside the real period calculation; the migrate goes on."""
+        self.expectErrorLog("Dues schedules left unanchored by the 4023 patch")
+        _s, _m, _ms, odd = self._legacy(frequency="Monthly", days=FIVE_YEARS)
+        frappe.db.set_value("Membership Dues Schedule", odd.name, "billing_frequency", "Fortnightly")
+        _s, _gm, _ms, good = self._legacy(frequency="Quarterly", days=FIVE_YEARS)
+
+        with self.assertErrorLog("Dues schedules left unanchored by the 4023 patch"):
+            patch.execute()
+
+        self.assertEqual(self._anchor(odd), self.today)
+        self.assertIsNotNone(self._anchor(good))
+        self.assertTrue(self._logged(odd))
+
+    def test_a_second_run_changes_nothing(self):
+        self.expectErrorLog("Dues schedules left unanchored by the 4023 patch")
+        _s, _m, _ms, ok = self._legacy(frequency="Monthly", days=FIVE_YEARS)
+        _s, _m, _ms, bad = self._legacy(frequency="Daily", days=10050)
+        patch.execute()
+        first = (self._anchor(ok), self._anchor(bad))
+
+        patch.execute()
+
+        self.assertEqual((self._anchor(ok), self._anchor(bad)), first)
 
     def _legacy(self, frequency, days):
         start = add_days(self.today, -days)
         member, membership, schedule = self._approved_member(frequency, start)
         return start, member, membership, schedule
+
+
+class TestPatchOnASharedCustomer(FirstInvoiceCase):
+    """The patch gives the same answer as the report and the import: an invoice counts only if it is the member's own."""
+
+    def _household(self):
+        member_a, _ms, schedule_a = self._approved_member("Monthly", add_days(self.today, -70))
+        invoice = self._generate_first_invoice(schedule_a)
+        start = add_days(self.today, -FIVE_YEARS)
+        member_b, _msb, schedule_b = self._approved_member("Monthly", start)
+        frappe.db.set_value("Member", member_b.name, "customer", member_a.customer, update_modified=False)
+        return invoice, start, member_a, member_b, schedule_a, schedule_b
+
+    def _anchor(self, schedule):
+        value = frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        return getdate(value) if value else None
+
+    def test_b_is_anchored_although_a_invoice_is_on_the_shared_customer(self):
+        invoice, start, member_a, _b, schedule_a, schedule_b = self._household()
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", member_a.name)
+
+        patch.execute()
+
+        self.assertEqual(self._anchor(schedule_b), _grid_period_containing("Monthly", start, self.today))
+        self.assertIsNone(self._anchor(schedule_a), "A has an invoice of its own: nothing to anchor")
+
+    def test_an_invoice_with_no_member_on_a_shared_customer_proves_nobody(self):
+        """Both members share the customer and the row names neither: neither is proven to have been billed."""
+        invoice, start, _a, _b, schedule_a, schedule_b = self._household()
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", None)
+
+        patch.execute()
+
+        self.assertEqual(self._anchor(schedule_b), _grid_period_containing("Monthly", start, self.today))
+        self.assertIsNotNone(self._anchor(schedule_a))
+
+    def test_an_invoice_naming_b_keeps_b_out_of_the_patch(self):
+        """Control: B's own invoice means B's chain is not new."""
+        invoice, _start, _a, member_b, _sa, schedule_b = self._household()
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", member_b.name)
+
+        patch.execute()
+
+        self.assertIsNone(self._anchor(schedule_b))
+
+    def test_a_member_alone_on_the_customer_is_judged_by_the_customer(self):
+        """Control: a blank-member invoice on a one-member customer is that member's own (as before)."""
+        _s, _m, _ms, schedule = self._legacy_alone()
+
+        patch.execute()
+
+        self.assertIsNone(self._anchor(schedule))
+
+    def _legacy_alone(self):
+        member, membership, schedule = self._approved_member("Monthly", add_days(self.today, -FIVE_YEARS))
+        invoice = self._generate_first_invoice(schedule)
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", None)
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date", None)
+        return None, member, membership, schedule
 
 
 class TestRunningPeriodStartContaining(VereningingenTestCase):

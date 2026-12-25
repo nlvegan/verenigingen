@@ -15,6 +15,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     require_known_billing_frequency,
 )
 from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
+from verenigingen.utils.member_utils import member_solely_holds_customer
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -906,6 +907,8 @@ def get_held_back_span(member_name):
     if not schedule or not schedule.coverage_anchor_date or not schedule.billing_frequency:
         return None
     anchor = getdate(schedule.coverage_anchor_date)
+    if anchor > getdate(today()):
+        return None  # a member waiting for a date, not periods decided not to be billed
     start = frappe.db.get_value(
         "Membership",
         {"member": member_name, "status": "Active", "docstatus": 1, "start_date": ["<", anchor]},
@@ -915,14 +918,7 @@ def get_held_back_span(member_name):
     member = frappe.db.get_value("Member", member_name, ["customer", "application_door"], as_dict=True)
     if not start or not member:
         return None
-    if member.customer and frappe.db.exists(
-        "Sales Invoice",
-        {
-            "customer": member.customer,
-            "docstatus": ["!=", 2],
-            "custom_coverage_start_date": ["<", anchor],
-        },
-    ):
+    if _has_own_invoice_before(member_name, member.customer, anchor):
         return None  # an earlier invoice: the chain is not new, nothing is held back
     periods = _count_periods_before(start, anchor, schedule)
     if not periods:
@@ -935,6 +931,25 @@ def get_held_back_span(member_name):
         "amount": flt(schedule.dues_rate) * periods,
         "listed": not _is_fixed_date_plan(member_name, schedule.template_reference),
     }
+
+
+def _has_own_invoice_before(member_name, customer, anchor):
+    """Whether the member has an invoice that covers a period before `anchor`.
+
+    On a Customer of its own every invoice is the member's. On a Customer shared with another
+    Member only an invoice that names this member counts: a row with no member is not proven to
+    be theirs (the same rule as `member_solely_holds_customer` everywhere else).
+    """
+    if not customer:
+        return False
+    filters = {
+        "customer": customer,
+        "docstatus": ["!=", 2],
+        "custom_coverage_start_date": ["<", anchor],
+    }
+    if not member_solely_holds_customer(member_name, customer):
+        filters["member"] = member_name
+    return bool(frappe.db.exists("Sales Invoice", filters))
 
 
 def _count_periods_before(start, anchor, schedule):

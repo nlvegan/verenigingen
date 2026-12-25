@@ -199,3 +199,94 @@ class TestFixedDatePlanIsNotListed(FixedDateCase):
 
         self.assertEqual(data, [])
         self.assertEqual([r["periods_not_billed"] for r in everyone], [0])
+
+
+class TestSharedCustomer(ReportCase):
+    """Two members on one Customer: only an invoice that is the member's OWN lifts the hold-back.
+
+    The second member is put on the first one's Customer by a direct row write (a probe shortcut for
+    however a household came to share it).
+    """
+
+    SHARED_RATE = 17.5
+
+    def _household(self, invoice_member):
+        """Member A with an invoice on a Customer, member B imported years back on the same Customer.
+
+        `invoice_member` is what A's invoice carries in Sales Invoice.member (many rows are blank).
+        """
+        member_a, _ms, schedule_a = self._approved_member("Monthly", add_days(self.today, -70))
+        invoice = self._generate_first_invoice(schedule_a)
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", invoice_member(member_a))
+        start = add_days(self.today, -IMPORT_DAYS_BACK["Monthly"])
+        member_b, _msb, schedule_b = self._import_member("Monthly", start, customer=member_a.customer)
+        frappe.db.set_value("Membership Dues Schedule", schedule_b.name, "dues_rate", self.SHARED_RATE)
+        anchor = getdate(frappe.db.get_value("Membership Dues Schedule", schedule_b.name, "coverage_anchor_date"))
+        self.assertTrue(getdate(invoice.custom_coverage_start_date) < anchor, "precondition: A's invoice is earlier")
+        return member_a, member_b, start, anchor
+
+    def _assert_held_back(self, member_b, start, anchor):
+        held = report.get_held_back_span(member_b.name)
+        expected = _periods_before(start, anchor, "Monthly")
+        self.assertIsNotNone(held, "B has no invoice of its own: the periods before the anchor stay held back")
+        self.assertEqual(held["periods"], expected)
+        self.assertEqual(held["amount"], self.SHARED_RATE * expected)
+
+    def test_an_invoice_with_no_member_on_a_shared_customer_is_not_proven_to_be_bs(self):
+        _a, member_b, start, anchor = self._household(lambda a: None)
+        self._assert_held_back(member_b, start, anchor)
+
+    def test_an_invoice_that_names_the_other_member_is_not_bs(self):
+        _a, member_b, start, anchor = self._household(lambda a: a.name)
+        self._assert_held_back(member_b, start, anchor)
+
+    def test_the_generate_button_bills_b_nothing_before_the_anchor(self):
+        _a, member_b, _start, anchor = self._household(lambda a: None)
+
+        result = report.generate_catchup_invoices([{"member": member_b.name}], self._window_start(), today())
+
+        own = frappe.get_all(
+            "Sales Invoice",
+            {"member": member_b.name, "docstatus": ["!=", 2]},
+            ["custom_coverage_start_date as start"],
+        )
+        for row in own:
+            self.assertGreaterEqual(getdate(row.start), anchor, (row, result))
+
+    def test_an_invoice_that_names_b_lifts_the_hold_back(self):
+        """Control: B's OWN earlier invoice (member = B) means B's chain is not new."""
+        member_a, member_b, _start, _anchor = self._household(lambda a: None)
+        invoice = frappe.get_all("Sales Invoice", {"customer": member_a.customer}, pluck="name")[0]
+        frappe.db.set_value("Sales Invoice", invoice, "member", member_b.name)
+
+        self.assertIsNone(report.get_held_back_span(member_b.name))
+
+    def test_a_customer_used_by_one_member_keeps_its_rule(self):
+        """Control: B alone on a Customer; an earlier invoice with a blank member is B's."""
+        member, _ms, schedule = self._approved_member("Monthly", add_days(self.today, -70))
+        invoice = self._generate_first_invoice(schedule)
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", None)
+        frappe.db.set_value(
+            "Membership Dues Schedule", schedule.name, "coverage_anchor_date", add_days(self.today, -10)
+        )
+
+        self.assertIsNone(report.get_held_back_span(member.name))
+
+
+class TestAnchorInTheFuture(ReportCase):
+    def test_an_anchor_ahead_of_today_lists_nobody(self):
+        """A hand-set future anchor is a member waiting for a date, not periods decided not to be billed."""
+        _start, member, schedule, _anchor = self._imported_monthly()
+        frappe.db.set_value(
+            "Membership Dues Schedule", schedule.name, "coverage_anchor_date", add_days(self.today, 30)
+        )
+
+        self.assertIsNone(report.get_held_back_span(member.name))
+        self.assertEqual(self._row(member, self._window_start(), show_only_not_billed=1), [])
+
+    def test_an_anchor_of_today_is_still_listed(self):
+        """Control: the boundary is inclusive, so the check cannot be an always-None."""
+        _start, member, schedule, _anchor = self._imported_monthly()
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date", self.today)
+
+        self.assertIsNotNone(report.get_held_back_span(member.name))
