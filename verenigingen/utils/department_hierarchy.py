@@ -7,6 +7,7 @@ from frappe.utils import escape_html
 from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
@@ -568,6 +569,7 @@ def setup_departments():
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def sync_approvers():
     """Whitelist function to sync approvers"""
     manager = DepartmentHierarchyManager()
