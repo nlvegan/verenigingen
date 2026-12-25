@@ -282,9 +282,7 @@ class TestViewRuleAgreesEverywhere(ViewRuleFixture):
         staff_member = self._persona_vw(f"vw-sm-{run}", member + ["Verenigingen Staff"])
         self.personas["staff with the Member role"] = (staff_member["email"], every)
         staff_only = self._persona_vw(f"vw-so-{run}", ["Verenigingen Staff"])
-        # PENDING maintainer ruling: a staff-only user has no DocPerm on the doctype, so the desk shows
-        # nothing while the portal rule shows everything.
-        self.personas["staff without the Member role (desk)"] = (staff_only["email"], set())
+        self.personas["staff without the Member role"] = (staff_only["email"], every)
         self.personas["System Manager"] = (self.admin_user["email"], every)
 
     def _seat_on_chapter_vw(self, chapter, persona, active, run):
@@ -327,10 +325,7 @@ class TestViewRuleAgreesEverywhere(ViewRuleFixture):
                 portal = self._portal_view(email)
                 self.assertEqual(listed, expected, msg="list")
                 self.assertEqual(readable, expected, msg="single read")
-                if "(desk)" not in label:
-                    self.assertEqual(portal, expected, msg="portal")
-                else:
-                    self.assertEqual(portal, set(self.docs), msg="portal (pending ruling)")
+                self.assertEqual(portal, expected, msg="portal")
 
     def test_whoever_may_upload_to_an_organization_may_view_its_documents(self):
         organizations = {
@@ -349,11 +344,32 @@ class TestViewRuleAgreesEverywhere(ViewRuleFixture):
         orphan = self.docs["no_org"]["name"]
         for label, (email, _expected) in self.personas.items():
             with self.subTest(persona=label):
-                sees_all = "staff with the Member" in label or label == "System Manager"
+                sees_all = label.startswith("staff") or label == "System Manager"
                 self.assertEqual(
                     frappe.has_permission("Organization Document", "read", doc=orphan, user=email), sees_all
                 )
                 self.assertEqual("no_org" in self._list_or_nothing(email), sees_all)
+
+    def test_a_staff_user_without_the_member_role_reads_everything_on_the_desk(self):
+        """list = single read = File list = download = portal = every document."""
+        email, expected = self.personas["staff without the Member role"]
+        self.assertEqual(expected, set(self.docs))
+        self.assertEqual(self._list_or_nothing(email), expected, msg="list")
+        self.assertEqual(self._readable(email), expected, msg="single read")
+        self.assertEqual(self._portal_view(email), expected, msg="portal")
+        self.assertEqual(self._downloadable(email), expected, msg="download")
+        with self.as_user(email):
+            urls = set(frappe.get_list("File", fields=["file_url"], limit_page_length=0, pluck="file_url"))
+        for key, doc in self.docs.items():
+            self.assertIn(doc["url"], urls, msg=f"File list: {key}")
+
+    def test_staff_may_read_but_not_write_create_or_delete(self):
+        email = self.personas["staff without the Member role"][0]
+        doc = self.docs["team_a"]["name"]
+        for ptype in ("write", "create", "delete"):
+            self.assertFalse(
+                frappe.has_permission("Organization Document", ptype, doc=doc, user=email), msg=ptype
+            )
 
     def test_the_file_list_shows_only_files_of_documents_the_user_may_view(self):
         for label, (email, expected) in self.personas.items():

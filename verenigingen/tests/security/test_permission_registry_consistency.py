@@ -83,6 +83,14 @@ DOC_CHECK_EXEMPTIONS = {
     "Team Member": "child table of Team; document reads governed by has_team_permission",
 }
 
+# Doctypes whose list is scoped here and whose single-document check is registered by ANOTHER app.
+DOC_CHECK_ELSEWHERE = {
+    "File": (
+        "frappe's own has_permission hook decides a single File row: it follows the document the row is "
+        "attached to, which for an Organization Document is that doctype's has_permission hook"
+    ),
+}
+
 # Doctypes deliberately doc-checked WITHOUT list scoping.
 LIST_SCOPE_EXEMPTIONS = {
     "Donation": (
@@ -177,7 +185,12 @@ class TestPermissionRegistryConsistency(FrappeTestCase):
 
         This is the assertion that would have caught Employee (#259) and Team (#257).
         """
-        missing = set(self.query_registry) - set(self.doc_registry) - set(DOC_CHECK_EXEMPTIONS)
+        missing = (
+            set(self.query_registry)
+            - set(self.doc_registry)
+            - set(DOC_CHECK_EXEMPTIONS)
+            - set(DOC_CHECK_ELSEWHERE)
+        )
 
         self.assertFalse(
             missing,
@@ -218,6 +231,16 @@ class TestPermissionRegistryConsistency(FrappeTestCase):
                     frappe.db.get_value("DocType", doctype, "istable"),
                     f"{doctype} is exempted as a child table ({reason}) but istable is not set, "
                     "so nothing governs it at document level",
+                )
+
+    def test_the_exemption_for_a_check_registered_elsewhere_names_a_real_hook(self):
+        """Control for DOC_CHECK_ELSEWHERE: the merged hook map really holds that app's document check."""
+        merged = frappe.get_hooks("has_permission") or {}
+        for doctype, reason in DOC_CHECK_ELSEWHERE.items():
+            with self.subTest(doctype=doctype):
+                self.assertTrue(
+                    [p for p in merged.get(doctype, []) if not p.startswith("verenigingen.")],
+                    f"{doctype} is exempted ({reason}) but no other app registers a has_permission for it",
                 )
 
     def test_donation_exemption_premise_still_holds(self):

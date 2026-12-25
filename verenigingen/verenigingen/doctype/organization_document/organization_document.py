@@ -326,13 +326,18 @@ def get_permission_query_conditions(user=None, doctype=None):
 
 
 def get_file_permission_query_conditions(user=None, doctype=None):
-    """File rows attached to an Organization Document follow that document's viewing rule.
+    """File rows of Organization Documents follow that document's viewing rule.
 
-    Every other File row, and a user's own uploads, are untouched. Without this the File list showed
-    the name, URL and parent of files attached to documents the user may not read.
+    That covers the row attached to the document and the row a portal upload leaves on the organization
+    itself (Chapter, Team or Movement) under the same url. Every other File row, and a user's own uploads,
+    are untouched. Without this the File list showed the name, URL and parent of files of documents the
+    user may not read.
     """
     user = user or frappe.session.user
-    if not frappe.db.exists("File", {"attached_to_doctype": "Organization Document"}):
+    if not (
+        frappe.db.exists("File", {"attached_to_doctype": "Organization Document"})
+        or frappe.db.exists("Organization Document")
+    ):
         return ""
 
     from verenigingen.services.document.document_portal_service import get_document_portal_service
@@ -340,9 +345,21 @@ def get_file_permission_query_conditions(user=None, doctype=None):
     scope = get_document_portal_service().viewing_scope(user)
     if scope is None:
         return ""
+    organization_types = ", ".join(frappe.db.escape(t) for t in ORGANIZATION_FIELDS)
+    # Join form on purpose: "file_url IN (SELECT ... FROM Organization Document)" is re-run per File row (the
+    # column has no index), 60-100 s for 5,000 documents; the join through File's file_url index is
+    # materialized once.
+    hidden_organization_rows = (
+        "SELECT `hidden_file`.`name` FROM `tabFile` `hidden_file` JOIN `tabOrganization Document` "
+        "ON `tabOrganization Document`.`document_file` = `hidden_file`.`file_url` "
+        f"WHERE `hidden_file`.`attached_to_doctype` IN ({organization_types}) "
+        f"AND NOT {_scope_clause(scope, '`tabOrganization Document`')}"
+    )
     conditions = [
         "`tabFile`.`attached_to_doctype` IS NULL",
-        "`tabFile`.`attached_to_doctype` <> 'Organization Document'",
+        # Not the document's own rows, and not an organization row whose url a document out of scope uses.
+        "(`tabFile`.`attached_to_doctype` <> 'Organization Document' "
+        f"AND `tabFile`.`name` NOT IN ({hidden_organization_rows}))",
         f"`tabFile`.`owner` = {frappe.db.escape(user)}",
     ]
     if any(scope.values()):

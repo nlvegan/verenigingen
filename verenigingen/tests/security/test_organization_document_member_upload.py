@@ -19,6 +19,9 @@ from verenigingen.services.document import document_portal_service
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
+BOARD_ROLES_MU = ("Verenigingen Chapter Board Member", "Team Lead")
+
+
 def _file_content_mu():
     return base64.b64encode(f"member upload {frappe.generate_hash(length=10)}\n".encode()).decode()
 
@@ -36,9 +39,17 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
         self.other_movement = self._movement_mu(f"TEST-MU-OTHER-{run}", [(self.elsewhere, "Active")])
         self.chapter = self.create_test_chapter(chapter_name=f"TEST MU-CH {run}")
         self.team = self.create_test_team(team_name=f"MUTeam{run}")
+        self.other_team = self.create_test_team(team_name=f"MUTeamB{run}")
+        self.other_chapter = self.create_test_chapter(chapter_name=f"TEST MU-CHB {run}")
+        self.team_mate = self._persona_mu(f"mu-team-{run}")
+        self.create_test_team_member(self.team.name, self.team_mate["volunteer"])
+        self.seat_holder = self._persona_mu(f"mu-seat-{run}")
+        self._board_seat_mu(self.chapter, self.seat_holder, run)
 
     def tearDown(self):
         for url in self._file_urls:
+            for name in frappe.get_all("Organization Document", filters={"document_file": url}, pluck="name"):
+                frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
             for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
                 frappe.delete_doc("File", name, force=True, ignore_permissions=True)
         for name in frappe.get_all(
@@ -56,6 +67,22 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
         frappe.db.set_value("Member", member.name, "user", email)
         volunteer = self.create_test_volunteer(member=member.name)
         return {"email": email, "member": member.name, "volunteer": volunteer.name}
+
+    def _board_seat_mu(self, chapter, persona, run):
+        """An ACTIVE board seat on a real role; the persona keeps only the Member role."""
+        role = f"MU seat {run}"
+        self._get_or_create_board_role(role, "Basic")
+        chapter_doc = frappe.get_doc("Chapter", chapter.name)
+        chapter_doc.append(
+            "board_members",
+            {
+                "volunteer": persona["volunteer"],
+                "chapter_role": role,
+                "from_date": frappe.utils.today(),
+                "is_active": 1,
+            },
+        )
+        chapter_doc.save()
 
     def _movement_mu(self, name, seats):
         movement = frappe.get_doc(
@@ -142,6 +169,45 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
         self.assertEqual(stored.movement, self.movement.name)
         self.assertEqual(stored.uploaded_by, self.member["email"])
         self.assertTrue(stored.file_hash)
+
+    def test_an_active_team_member_and_a_board_seat_holder_upload_to_their_own_organization_only(self):
+        for persona, org_type, own, other in (
+            (self.team_mate, "Team", self.team.name, self.other_team.name),
+            (self.seat_holder, "Chapter", self.chapter.name, self.other_chapter.name),
+        ):
+            with self.subTest(persona=org_type):
+                # Saving a seat or a team row grants role profiles; this persona is the one WITHOUT the board roles.
+                # (PROBE SHORTCUT: the rows are deleted, a user save would apply the role profile again.)
+                frappe.db.delete("Has Role", {"parent": persona["email"], "role": ["in", list(BOARD_ROLES_MU)]})
+                frappe.clear_cache(user=persona["email"])
+                roles = set(frappe.get_roles(persona["email"]))
+                self.assertIn("Verenigingen Member", roles)
+                self.assertFalse(roles & set(BOARD_ROLES_MU), msg=roles)
+                payload = self._upload_mu(persona, org_type, own)
+                self.assertTrue(payload["success"], msg=payload)
+                self.assertEqual(
+                    frappe.db.get_value("Organization Document", payload["document_name"], org_type.lower()), own
+                )
+                for refused_type, refused_name in ((org_type, other), ("Movement", self.movement.name)):
+                    outcome = self._outcome_mu(persona, refused_type, refused_name)
+                    # Refused either at the endpoint's tier (PermissionError) or by the upload rule itself.
+                    self.assertTrue(
+                        outcome["exception"] == "PermissionError"
+                        or (outcome["message"] and outcome["message"][0] == "permission_denied"),
+                        msg=outcome,
+                    )
+                    self.assertFalse(
+                        frappe.db.exists(
+                            "Organization Document",
+                            {"organization_type": refused_type, refused_type.lower(): refused_name},
+                        )
+                    )
+                name = payload["document_name"]
+                with self.as_user(persona["email"]):
+                    self.assertFalse(frappe.has_permission("Organization Document", "write", doc=name))
+                    self.assertFalse(frappe.has_permission("Organization Document", "delete", doc=name))
+                    with self.assertRaises(frappe.PermissionError):
+                        frappe.delete_doc("Organization Document", name)
 
     def test_the_endpoint_refuses_everything_else_and_refuses_it_alike(self):
         refusals = {
