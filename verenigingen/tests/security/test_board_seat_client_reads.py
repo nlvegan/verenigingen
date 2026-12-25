@@ -20,11 +20,21 @@ class TestBoardSeatClientReads(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         self.chapter = self.create_test_chapter()
-        self.seats = {level: self._seat(level) for level in ("Financial", "Admin")}
-        self.mode_of_payment = frappe.db.get_value("Mode of Payment", {}, "name")
-        self.assertTrue(self.mode_of_payment, "setup: the site has no Mode of Payment")
+        self.seats = {level: self._bare_seat_for_client_reads(level) for level in ("Financial", "Admin")}
+        self.mode_of_payment = self._own_mode_of_payment()
 
-    def _seat(self, level):
+    def _own_mode_of_payment(self):
+        doc = frappe.get_doc(
+            {
+                "doctype": "Mode of Payment",
+                "mode_of_payment": f"Seat read {frappe.generate_hash(length=8)}",
+                "type": "Bank",
+            }
+        )
+        doc.insert()
+        return doc.name
+
+    def _bare_seat_for_client_reads(self, level):
         user = self.create_test_board_member(self.chapter.name, permissions_level=level).user
         frappe.db.delete("Has Role", {"parent": user, "role": ["in", ERPNEXT_ROLES]})
         frappe.clear_cache(user=user)
@@ -48,7 +58,7 @@ class TestBoardSeatClientReads(EnhancedTestCase):
                     filters=json.dumps({"name": self.mode_of_payment}),
                     fieldname="type",
                 )
-                self.assertIn("type", value)
+                self.assertEqual(value.get("type"), "Bank")
 
     def test_the_row_given_to_the_board_role_carries_read_alone(self):
         row = frappe.db.get_value(
