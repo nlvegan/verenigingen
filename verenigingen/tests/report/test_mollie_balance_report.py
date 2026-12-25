@@ -16,6 +16,7 @@ check), and restore the original ``enable_backend_api`` flag afterwards.
 """
 
 import frappe
+from frappe.utils.password import remove_encrypted_password
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.report.mollie_balance_report import mollie_balance_report as report
@@ -68,17 +69,11 @@ class TestMollieBalanceReport(VereningingenTestCase):
     def test_backend_api_enabled_without_token_returns_empty(self):
         # Enabling the backend API but leaving the Organization Access Token unset
         # reaches the "token not configured" guard, which returns [] without
-        # touching the live Mollie API. (If a token happens to be configured in
-        # this environment the call would proceed to the dashboard; we assert the
-        # report still degrades gracefully to a list either way.)
+        # touching the live Mollie API. Other modules leave a dummy token behind, and
+        # with one the report asks Mollie and throws when that fails (#4797).
         self._set_backend_api(1)
-        settings = frappe.get_single("Mollie Settings")
-        token = settings.get_password("organization_access_token", raise_exception=False)
-
-        data = report.get_data()
-        self.assertIsInstance(data, list)
-        if not token:
-            self.assertEqual(data, [], "no token configured -> empty result")
+        remove_encrypted_password("Mollie Settings", "Mollie Settings", "organization_access_token")
+        self.assertEqual(report.get_data(), [], "no token configured -> empty result")
 
     def test_execute_returns_columns_and_list_data(self):
         # execute() must always return a (columns, data) pair with list data,

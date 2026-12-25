@@ -11,17 +11,29 @@ from frappe import _
 from frappe.utils import formatdate, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-from verenigingen.utils.sql_like import escape_sql_like_wildcards
-from verenigingen.utils.validation.iban_validator import validate_iban
 
 from ..core.compliance.audit_trail import AuditEventType, AuditSeverity, ImmutableAuditTrail as AuditTrail
 from ..core.mollie_base_client import MollieBaseClient
 from ..mollie.utils.amount_helpers import required_amount_float
 from ..utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
-from ..utils.timezone_utils import ensure_timezone_aware, mollie_timestamp_to_local_date
+from ..utils.timezone_utils import mollie_timestamp_to_local_date
 from .balances_client import BalancesClient
-from .payments_client import PaymentsClient
 from .settlements_client import SettlementsClient
+
+IMPORT_STRATEGIES = ("hybrid", "settlements")
+
+
+def _resolve_strategy(strategy: Optional[str]) -> str:
+    """Blank means "hybrid", as for a stored MT940 Import; an unknown strategy is refused, not
+    silently finished as "completed" with nothing imported (#4009)."""
+    strategy = strategy or "hybrid"
+    if strategy not in IMPORT_STRATEGIES:
+        frappe.throw(
+            _('Unknown Mollie import strategy "{0}". Use one of: {1}.').format(
+                strategy, ", ".join(IMPORT_STRATEGIES)
+            )
+        )
+    return strategy
 
 
 class BulkTransactionImporter(MollieBaseClient):
@@ -44,20 +56,18 @@ class BulkTransactionImporter(MollieBaseClient):
         # Initialize API clients
         self.balances_client = BalancesClient()
         self.settlements_client = SettlementsClient()
-        self.payments_client = PaymentsClient()
 
         # Track import state
         self.import_id = None
         self.start_time = None
         self.errors = []
         self.warnings = []
-        self.imported_transactions = []
 
     def import_transactions(
         self,
         from_date: datetime,
         to_date: datetime,
-        import_strategy: str = "hybrid",
+        import_strategy: Optional[str] = "hybrid",
         company: Optional[str] = None,
         bank_account: Optional[str] = None,
     ) -> Dict:
@@ -67,16 +77,19 @@ class BulkTransactionImporter(MollieBaseClient):
         Args:
             from_date: Start date for import
             to_date: End date for import
-            import_strategy: "settlements", "payments", or "hybrid". "hybrid" is the same
-                code path as "settlements": the bank account only receives Mollie's NET payout,
-                which already deducts refunds, chargebacks and fees, so gross payments (any
-                status) and separate reversal rows would not match the bank (#4009).
+            import_strategy: "settlements" or "hybrid" (also when blank); anything else is refused.
+                "hybrid" is the same code path as "settlements": the bank account only
+                receives Mollie's NET payout, which already deducts refunds, chargebacks and
+                fees, so gross payments (any status) and separate reversal rows would not
+                match the bank (#4009).
             company: Company to import for
             bank_account: Bank account to link transactions to
 
         Returns:
             Dict with import results
         """
+        import_strategy = _resolve_strategy(import_strategy)
+
         # Ensure dates are timezone-aware before using them
         from ..utils.timezone_utils import ensure_timezone_aware
 
@@ -87,7 +100,6 @@ class BulkTransactionImporter(MollieBaseClient):
         self.start_time = datetime.now()
         self.errors = []
         self.warnings = []
-        self.imported_transactions = []
 
         self.audit_trail.log_event(
             AuditEventType.SETTLEMENT_PROCESSED,
@@ -117,26 +129,14 @@ class BulkTransactionImporter(MollieBaseClient):
         }
 
         try:
-            if import_strategy in ["settlements", "hybrid"]:
-                # Import settlement/balance transaction data
-                settlement_results = self._import_settlement_data(from_date, to_date, company, bank_account)
-                results["transactions"]["settlements_imported"] = settlement_results.get("imported", 0)
+            # Import settlement/balance transaction data
+            settlement_results = self._import_settlement_data(from_date, to_date, company, bank_account)
+            results["transactions"]["settlements_imported"] = settlement_results.get("imported", 0)
 
-                if settlement_results.get("errors"):
-                    self.errors.extend(settlement_results["errors"])
-                if settlement_results.get("warnings"):
-                    self.warnings.extend(settlement_results["warnings"])
-
-            if import_strategy == "payments":
-                # Import individual payment data
-                payment_results = self._import_payment_data(from_date, to_date, company, bank_account)
-                results["transactions"]["payments_imported"] = payment_results.get("imported", 0)
-                results["transactions"]["duplicates_skipped"] += payment_results.get("duplicates_skipped", 0)
-
-                if payment_results.get("errors"):
-                    self.errors.extend(payment_results["errors"])
-                if payment_results.get("warnings"):
-                    self.warnings.extend(payment_results["warnings"])
+            if settlement_results.get("errors"):
+                self.errors.extend(settlement_results["errors"])
+            if settlement_results.get("warnings"):
+                self.warnings.extend(settlement_results["warnings"])
 
             # Determine overall status
             if self.errors:
@@ -227,133 +227,6 @@ class BulkTransactionImporter(MollieBaseClient):
 
         return results
 
-    def _import_payment_data(
-        self,
-        from_date: datetime,
-        to_date: datetime,
-        company: Optional[str] = None,
-        bank_account: Optional[str] = None,
-    ) -> Dict:
-        """
-        Import individual payment data for detailed transaction records
-
-        Args:
-            from_date: Start date
-            to_date: End date
-            company: Company to import for
-            bank_account: Bank account to link to
-
-        Returns:
-            Dict with payment import results
-        """
-        results = {"imported": 0, "duplicates_skipped": 0, "errors": [], "warnings": []}
-
-        try:
-            # Convert naive datetime objects to timezone-aware (UTC) for proper comparison
-            from datetime import timezone
-
-            # Handle timezone conversion with logging for audit trail
-            if from_date.tzinfo is None:
-                from_date_tz = from_date.replace(tzinfo=timezone.utc)
-                frappe.logger().info(f"Converting naive from_date {from_date} to UTC: {from_date_tz}")
-            else:
-                from_date_tz = from_date
-
-            if to_date.tzinfo is None:
-                to_date_tz = to_date.replace(tzinfo=timezone.utc)
-                frappe.logger().info(f"Converting naive to_date {to_date} to UTC: {to_date_tz}")
-            else:
-                to_date_tz = to_date
-
-            # Get payments for the date range
-            payments = self.payments_client.list_payments(from_date=from_date_tz, to_date=to_date_tz)
-
-            frappe.logger().info(f"Found {len(payments)} payments for bulk import")
-
-            # Process in batches for large datasets
-            batch_size = 100  # Process 100 transactions at a time
-            total_batches = (len(payments) + batch_size - 1) // batch_size
-
-            for batch_num in range(total_batches):
-                start_idx = batch_num * batch_size
-                end_idx = min((batch_num + 1) * batch_size, len(payments))
-                batch_payments = payments[start_idx:end_idx]
-
-                frappe.logger().info(
-                    f"Processing batch {batch_num + 1}/{total_batches} ({len(batch_payments)} payments)"
-                )
-
-                for payment in batch_payments:
-                    try:
-                        # Create transaction data for duplicate checking. "date" must be the
-                        # day _create_bank_transaction_from_payment stores (site-local, #2192).
-                        created_at = datetime.fromisoformat(
-                            payment.get("createdAt", "").replace("Z", "+00:00")
-                        )
-                        # A payment with no amount is refused here (#4224), reported below as a
-                        # data validation error, never imported as 0.00.
-                        amount = required_amount_float(payment, f"Payment {payment.get('id')}")
-                        transaction_data = {
-                            "custom_mollie_payment_id": payment.get("id"),
-                            "date": mollie_timestamp_to_local_date(created_at),
-                            # Rows imported before #2192 carry the UTC day.
-                            "legacy_utc_date": ensure_timezone_aware(created_at)
-                            .astimezone(timezone.utc)
-                            .date(),
-                            "deposit": amount if amount > 0 else 0,
-                            "withdrawal": abs(amount) if amount < 0 else 0,
-                            "reference_number": payment.get("id"),
-                        }
-
-                        # Enhanced duplicate detection
-                        if self._validate_duplicate_transaction(transaction_data, bank_account, company):
-                            results["duplicates_skipped"] += 1
-                            continue
-
-                        # Process payment for import
-                        payment_result = self._process_payment_for_import(payment, company, bank_account)
-
-                        if payment_result.get("imported"):
-                            results["imported"] += 1
-                            self.imported_transactions.append(payment_result["transaction"])
-                        elif payment_result.get("error"):
-                            results["errors"].append(payment_result["error"])
-
-                    except (ValueError, TypeError) as e:
-                        error_msg = (
-                            f"Data validation error for payment {payment.get('id', 'unknown')}: {str(e)}"
-                        )
-                        results["errors"].append(error_msg)
-                        frappe.log_error(title="Payment Data Validation", message=error_msg)
-                    except frappe.PermissionError as e:
-                        error_msg = (
-                            f"Permission error processing payment {payment.get('id', 'unknown')}: {str(e)}"
-                        )
-                        results["errors"].append(error_msg)
-                        frappe.log_error(error_msg, "Payment Permission Error")
-                    except Exception as e:
-                        error_msg = (
-                            f"Unexpected error processing payment {payment.get('id', 'unknown')}: {str(e)}"
-                        )
-                        results["errors"].append(error_msg)
-                        frappe.log_error(error_msg, "Bulk Payment Import")
-
-                # Commit batch to database
-                frappe.db.commit()
-                frappe.logger().info(f"Completed batch {batch_num + 1}/{total_batches}")
-
-        except (ConnectionError, TimeoutError) as e:
-            results["errors"].append(f"Network error during payment import: {str(e)}")
-            frappe.log_error(f"Network error in payment bulk import: {str(e)}", "Bulk Payment Network Error")
-        except frappe.ValidationError as e:
-            results["errors"].append(f"Validation error: {str(e)}")
-            frappe.log_error(f"Validation error in payment bulk import: {str(e)}", "Bulk Payment Validation")
-        except Exception as e:
-            results["errors"].append(f"Payment data import failed: {str(e)}")
-            frappe.log_error(f"Payment bulk import error: {str(e)}", "Bulk Transaction Import")
-
-        return results
-
     def _process_settlement_for_import(
         self, settlement: Dict, company: Optional[str] = None, bank_account: Optional[str] = None
     ) -> Dict:
@@ -402,53 +275,6 @@ class BulkTransactionImporter(MollieBaseClient):
 
         except Exception as e:
             frappe.log_error(f"Settlement processing error: {str(e)}", "Bulk Settlement Processing")
-            result["error"] = str(e)
-
-        return result
-
-    def _process_payment_for_import(
-        self, payment: Dict, company: Optional[str] = None, bank_account: Optional[str] = None
-    ) -> Dict:
-        """
-        Process a single payment for import
-
-        Args:
-            payment: Payment data from Mollie API
-            company: Company to import for
-            bank_account: Bank account to link to
-
-        Returns:
-            Dict with processing results
-        """
-        result = {"imported": False}
-
-        try:
-            payment_id = payment.get("id")
-            created_at = payment.get("createdAt")
-
-            if not created_at:
-                return {"error": "No payment date"}
-
-            # Parse payment date
-            payment_date = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-
-            # Create Bank Transaction for the payment
-            bank_transaction = self._create_bank_transaction_from_payment(
-                payment, payment_date, company, bank_account
-            )
-
-            if bank_transaction:
-                result["imported"] = True
-                result["transaction"] = bank_transaction.name
-
-                frappe.logger().info(
-                    f"Imported payment {payment_id} as Bank Transaction {bank_transaction.name}"
-                )
-            else:
-                result["error"] = f"Failed to create bank transaction for payment {payment_id}"
-
-        except Exception as e:
-            frappe.log_error(f"Payment processing error: {str(e)}", "Bulk Payment Processing")
             result["error"] = str(e)
 
         return result
@@ -522,168 +348,6 @@ class BulkTransactionImporter(MollieBaseClient):
             )
             return None
 
-    def _create_bank_transaction_from_payment(
-        self,
-        payment: Dict,
-        payment_date: datetime,
-        company: Optional[str] = None,
-        bank_account: Optional[str] = None,
-    ) -> Optional[object]:
-        """
-        Create Bank Transaction from individual payment data
-
-        Args:
-            payment: Payment data from Mollie
-            payment_date: When payment occurred
-            company: Company to link to
-            bank_account: Bank account to link to
-
-        Returns:
-            Bank Transaction document or None
-        """
-        try:
-            company, bank_account = self._resolve_import_target(company, bank_account)
-
-            if not bank_account:
-                frappe.logger().warning("No bank account found for payment import")
-                return None
-
-            # Determine amount and direction
-            amount = required_amount_float(payment, f"Payment {payment.get('id')}")
-
-            # Extract consumer details for iDEAL and other payment methods
-            consumer_name = None
-            consumer_account = None
-            consumer_iban = None
-            payment_details = payment.get("details", {})
-
-            if payment.get("method") == "ideal" and payment_details:
-                consumer_name = payment_details.get("consumerName")
-                consumer_account = payment_details.get("consumerAccount")
-                # iDEAL's consumerAccount is a valid IBAN; populate consumer_iban
-                # for consistency with the banktransfer/directdebit branches below
-                # (previously iDEAL was the only method that left bank_party_iban
-                # unset even though it always supplies an IBAN).
-                consumer_iban = (
-                    consumer_account
-                    if (consumer_account and validate_iban(consumer_account)["valid"])
-                    else None
-                )
-            elif payment.get("method") == "banktransfer" and payment_details:
-                # Use standard Mollie API field names (not bankHolderName/bankAccount)
-                consumer_name = payment_details.get("consumerName")
-                consumer_account = payment_details.get("consumerAccount")
-                consumer_iban = (
-                    consumer_account
-                    if (consumer_account and validate_iban(consumer_account)["valid"])
-                    else None
-                )
-            elif payment.get("method") == "directdebit" and payment_details:
-                consumer_name = payment_details.get("consumerName")
-                consumer_account = payment_details.get("consumerAccount")
-                consumer_account_raw = payment_details.get("consumerAccount")
-                consumer_iban = (
-                    consumer_account_raw
-                    if (consumer_account_raw and validate_iban(consumer_account_raw)["valid"])
-                    else None
-                )
-
-            # Determine party information and attempt member matching
-            party_type = None
-            party = None
-
-            # Try to match with existing Member based on IBAN or name
-            if consumer_iban or consumer_account:
-                matched_member = self._find_member_by_payment_details(
-                    consumer_name, consumer_iban or consumer_account
-                )
-                if matched_member:
-                    party_type = "Member"
-                    party = matched_member
-
-            # Validate custom fields exist before using them
-            self._validate_mollie_custom_fields()
-
-            # Create Bank Transaction using centralized service
-            from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
-                get_bank_transaction_creator,
-            )
-
-            creator = get_bank_transaction_creator()
-            bank_transaction_name = creator.create_from_dict(
-                transaction_data={
-                    "date": mollie_timestamp_to_local_date(payment_date),
-                    "amount": amount,  # Positive=deposit, negative=withdrawal
-                    "currency": payment.get("amount", {}).get("currency", "EUR"),
-                    "description": payment.get("description", f"Mollie Payment {payment.get('id', '')}"),
-                    "reference_number": payment.get("id"),
-                    # Standard Bank Transaction party fields
-                    "party_type": party_type,
-                    "party": party,
-                    "bank_party_name": consumer_name,
-                    "bank_party_iban": consumer_iban,
-                    "bank_party_account_number": consumer_account,
-                    # Mollie-specific custom fields
-                    SYSTEM_ISSUED_FIELDNAME: 1,  # a Mollie payment id (#1349)
-                    "custom_mollie_payment_id": payment.get("id"),
-                    "custom_mollie_status": payment.get("status"),
-                    "custom_mollie_method": payment.get("method"),
-                    "custom_mollie_import_source": "Bulk Import",
-                    "custom_import_batch_id": self.import_id,
-                },
-                bank_account=bank_account,
-                company=company,
-                source_type="Mollie Bulk Payment Import",
-            )
-
-            if not bank_transaction_name:
-                frappe.logger().error("Failed to create Bank Transaction from payment")
-                return None
-
-            # Return the created Bank Transaction document
-            bank_transaction = frappe.get_doc("Bank Transaction", bank_transaction_name)
-            return bank_transaction
-
-        except Exception as e:
-            frappe.log_error(
-                title="Bulk Payment Import",
-                message=f"Error creating bank transaction from payment: {str(e)}",
-            )
-            return None
-
-    def _check_existing_payment_transaction(
-        self, payment: Dict, bank_account: Optional[str] = None, company: Optional[str] = None
-    ) -> bool:
-        """
-        Check if a payment has already been imported to avoid duplicates
-
-        Args:
-            payment: Payment data from Mollie
-            bank_account: Bank account the payment would be imported to (#2694); a row
-                on another account, or a cancelled one, is not an import. Defaults to
-                the writer's account (company default, else first).
-            company: See ``bank_account``.
-
-        Returns:
-            True if payment already exists, False otherwise
-        """
-        try:
-            payment_id = payment.get("id")
-            if not payment_id:
-                return False
-
-            scope = self._duplicate_scope(bank_account, company)
-            return bool(
-                frappe.db.exists(
-                    "Bank Transaction",
-                    {**self._live_row_filters("custom_mollie_payment_id", payment_id, scope), "docstatus": 1},
-                )
-            )
-
-        except Exception as e:
-            frappe.logger().warning(f"Error checking for existing payment: {str(e)}")
-            return False
-
     def _validate_mollie_custom_fields(self):
         """
         Validate that required Mollie custom fields exist on Bank Transaction DocType
@@ -730,9 +394,8 @@ class BulkTransactionImporter(MollieBaseClient):
     def _resolve_import_target(company: Optional[str], bank_account: Optional[str]):
         """The (company, bank account) an import lands on.
 
-        The ONE rule, shared by both writers and the duplicate check so they cannot drift
-        (#2694): the caller's values, else the company's ``is_default`` Bank Account, else
-        its first one. ``bank_account`` is None when the company has none.
+        The caller's values, else the company's ``is_default`` Bank Account, else its first
+        one. ``bank_account`` is None when the company has none.
         """
         if not company:
             company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value(
@@ -744,112 +407,21 @@ class BulkTransactionImporter(MollieBaseClient):
                 bank_account = frappe.db.get_value("Bank Account", {"company": company}, "name")
         return company, bank_account
 
-    def _duplicate_scope(self, bank_account: Optional[str], company: Optional[str]) -> Dict:
-        """Where a Mollie import would land (see ``_resolve_import_target``); ``{}``
-        (unscoped, as before #2694) when the company has no Bank Account."""
-        company, bank_account = self._resolve_import_target(company, bank_account)
-        return {"bank_account": bank_account, "company": company} if bank_account else {}
-
-    @staticmethod
-    def _live_row_filters(id_field: str, mollie_id: str, scope: Dict) -> Dict:
-        """Filters for a non-cancelled Bank Transaction carrying a Mollie id on ``scope``.
-
-        Same scope as #2620's ``find_mollie_bank_transaction``, but keyed on the Mollie id
-        FIELD: that helper keys on reference_number, and a row that merely shares the
-        reference is not this import (pinned by test_mollie_local_day_2192).
-        """
-        return {id_field: mollie_id, "docstatus": ["!=", 2], **{k: v for k, v in scope.items() if v}}
-
-    def _validate_duplicate_transaction(
-        self, transaction_data: Dict, bank_account: Optional[str] = None, company: Optional[str] = None
-    ) -> bool:
-        """
-        Enhanced duplicate detection for financial transactions
-
-        Args:
-            transaction_data: Transaction data to check
-            bank_account: Bank account the row would be imported to (#2694)
-            company: See ``bank_account``
-
-        Returns:
-            True if duplicate found, False otherwise
-        """
-        try:
-            # Check multiple criteria for duplicate detection
-            filters = []
-
-            # Primary check: Mollie IDs
-            mollie_settlement_id = transaction_data.get("custom_mollie_settlement_id")
-            mollie_payment_id = transaction_data.get("custom_mollie_payment_id")
-
-            scope = self._duplicate_scope(bank_account, company)
-
-            if mollie_settlement_id:
-                # Cancelled rows are not imports. Account scope is deliberately NOT added:
-                # which account a settlement id belongs to is undecided (#2620 left it too).
-                filters.append(
-                    self._live_row_filters("custom_mollie_settlement_id", mollie_settlement_id, {})
-                )
-
-            if mollie_payment_id:
-                filters.append(self._live_row_filters("custom_mollie_payment_id", mollie_payment_id, scope))
-
-            # Secondary check: amount, date, and reference combination. NOT account-scoped
-            # (#2694): the orchestrator/webhook rows this must match carry the payment id only
-            # as reference_number, on the Mollie account; scoping it imports a second copy.
-            amount_filter = {}
-            if transaction_data.get("deposit"):
-                amount_filter["deposit"] = transaction_data["deposit"]
-            if transaction_data.get("withdrawal"):
-                amount_filter["withdrawal"] = transaction_data["withdrawal"]
-
-            if amount_filter and transaction_data.get("date") and transaction_data.get("reference_number"):
-                filters.append(
-                    {
-                        **amount_filter,
-                        # The site-local day, plus the UTC day rows imported before #2192 carry
-                        "date": ["in", self._candidate_days(transaction_data)],
-                        "reference_number": transaction_data["reference_number"],
-                        "docstatus": ["!=", 2],  # Not cancelled
-                    }
-                )
-
-            # Check each filter condition
-            for filter_condition in filters:
-                existing = frappe.db.exists("Bank Transaction", filter_condition)
-                if existing:
-                    frappe.logger().info(f"Duplicate transaction found: {existing}")
-                    return True
-
-            return False
-
-        except Exception as e:
-            frappe.log_error(f"Error in duplicate validation: {str(e)}", "Duplicate Detection")
-            # If validation fails, assume no duplicate to avoid blocking imports
-            return False
-
-    @staticmethod
-    def _candidate_days(transaction_data: Dict) -> list:
-        """The days an already-imported row for this transaction may carry (#2192)."""
-        return [d for d in (transaction_data["date"], transaction_data.get("legacy_utc_date")) if d]
-
     def _map_strategy_for_doctype(self, strategy: str) -> str:
         """
-        Map frontend strategy values to DocType-compatible values
+        Map an importer strategy to the DocType field option
 
         Args:
-            strategy: Strategy from frontend ("payments", "balances", "hybrid")
+            strategy: A strategy ``_resolve_strategy`` accepted ("settlements", "hybrid")
 
         Returns:
             DocType-compatible strategy value
         """
         strategy_mapping = {
-            "payments": "payments_only",
-            "balances": "balances_only",
             "settlements": "balances_only",
             "hybrid": "hybrid",
         }
-        return strategy_mapping.get(strategy, "hybrid")
+        return strategy_mapping[strategy]
 
     def _save_import_record(self, results: Dict):
         """
@@ -980,18 +552,22 @@ class BulkTransactionImporter(MollieBaseClient):
 
         return records
 
-    def estimate_import_size(self, from_date: datetime, to_date: datetime, strategy: str = "hybrid") -> Dict:
+    def estimate_import_size(
+        self, from_date: datetime, to_date: datetime, strategy: Optional[str] = "hybrid"
+    ) -> Dict:
         """
         Estimate the size of a bulk import before running it
 
         Args:
             from_date: Start date
             to_date: End date
-            strategy: Import strategy ("settlements", "payments", or "hybrid")
+            strategy: Import strategy ("settlements" or "hybrid")
 
         Returns:
             Dict with size estimates
         """
+        strategy = _resolve_strategy(strategy)
+
         estimates = {
             "date_range": {
                 "from": from_date.isoformat(),
@@ -1004,104 +580,23 @@ class BulkTransactionImporter(MollieBaseClient):
         }
 
         try:
-            if strategy in ["settlements", "hybrid"]:
-                # Estimate settlements
-                settlements = self.settlements_client.get_settlements_by_date_range(
-                    from_date.strftime("%Y-%m-%d"), to_date.strftime("%Y-%m-%d")
-                )
-                estimates["settlements_count"] = len(settlements)
-                estimates["estimated_transactions"] += len(settlements)
-
-            if strategy == "payments":
-                # For payments, we can't easily get count without fetching all
-                # Provide rough estimate based on date range
-                days = (to_date - from_date).days
-                estimated_payments = days * 50  # Rough estimate: 50 payments per day
-                estimates["estimated_payments"] = estimated_payments
-                estimates["estimated_transactions"] += estimated_payments
-
-                if days > 90:
-                    estimates["warnings"].append(
-                        f"Large date range ({days} days) may result in slow import. "
-                        "Consider splitting into smaller ranges."
-                    )
+            # Estimate settlements
+            settlements = self.settlements_client.get_settlements_by_date_range(
+                from_date.strftime("%Y-%m-%d"), to_date.strftime("%Y-%m-%d")
+            )
+            estimates["settlements_count"] = len(settlements)
+            estimates["estimated_transactions"] += len(settlements)
 
         except Exception as e:
             estimates["error"] = f"Could not estimate import size: {str(e)}"
 
         return estimates
 
-    def _find_member_by_payment_details(self, consumer_name: str = None, consumer_iban: str = None) -> str:
-        """
-        Find a Member record based on consumer payment details
-
-        Args:
-            consumer_name: Consumer name from payment details
-            consumer_iban: Consumer IBAN/account from payment details
-
-        Returns:
-            Member name if found, None otherwise
-        """
-        try:
-            # First try to match by IBAN in SEPA Mandates
-            if consumer_iban and validate_iban(consumer_iban)["valid"]:
-                # Clean and standardize IBAN format
-                clean_iban = consumer_iban.replace(" ", "").upper()
-
-                # Look for SEPA Mandate with matching IBAN (secure SQL query)
-                sepa_mandates = frappe.db.sql(
-                    """
-                    SELECT member, iban
-                    FROM `tabSEPA Mandate`
-                    WHERE UPPER(REPLACE(iban, ' ', '')) = %s AND status = %s
-                    LIMIT 1
-                """,
-                    (clean_iban, "Active"),
-                    as_dict=True,
-                )
-
-                if sepa_mandates and sepa_mandates[0].member:
-                    frappe.logger().info(f"Member matched by IBAN: {sepa_mandates[0].member}")
-                    return sepa_mandates[0].member
-
-            # Second, try to match by consumer name if provided
-            if consumer_name:
-                # Try exact match on full_name
-                member_by_name = frappe.db.get_value("Member", {"full_name": consumer_name}, "name")
-                if member_by_name:
-                    frappe.logger().info(f"Member matched by exact name: {member_by_name}")
-                    return member_by_name
-
-                # Try partial match on full_name (fuzzy matching). consumer_name is
-                # Mollie-supplied, so a literal '%'/'_' must be escaped before it is
-                # used as a LIKE literal, or it acts as a wildcard (#1153/#1320).
-                members = frappe.get_all(
-                    "Member",
-                    filters={"full_name": ["like", f"%{escape_sql_like_wildcards(consumer_name)}%"]},
-                    fields=["name", "full_name"],
-                    limit=5,
-                )
-
-                if len(members) == 1:
-                    # Single fuzzy match found
-                    frappe.logger().info(f"Member matched by name similarity: {members[0].name}")
-                    return members[0].name
-                elif len(members) > 1:
-                    # Multiple matches - log for manual review but don't auto-assign
-                    member_names = [m.name for m in members]
-                    frappe.logger().info(f"Multiple members matched name '{consumer_name}': {member_names}")
-
-            return None
-
-        except Exception as e:
-            frappe.log_error(f"Error in member matching: {str(e)}", "Member Payment Matching")
-            return None
-
 
 # API endpoints for bulk import functionality
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
-def estimate_bulk_import_size(from_date: str, to_date: str, strategy: str = "hybrid") -> Dict:
+def estimate_bulk_import_size(from_date: str, to_date: str, strategy: Optional[str] = "hybrid") -> Dict:
     """
     API endpoint to estimate bulk import size
 
@@ -1129,7 +624,7 @@ def estimate_bulk_import_size(from_date: str, to_date: str, strategy: str = "hyb
 def run_bulk_import(
     from_date: str,
     to_date: str,
-    strategy: str = "hybrid",
+    strategy: Optional[str] = "hybrid",
     company: Optional[str] = None,
     bank_account: Optional[str] = None,
 ) -> Dict:
@@ -1139,7 +634,7 @@ def run_bulk_import(
     Args:
         from_date: Start date (YYYY-MM-DD)
         to_date: End date (YYYY-MM-DD)
-        strategy: Import strategy ("settlements", "payments", or "hybrid")
+        strategy: Import strategy ("settlements" or "hybrid")
         company: Company to import for
         bank_account: Bank account to link to
 

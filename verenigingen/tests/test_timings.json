@@ -890,7 +890,6 @@
  "verenigingen.tests.payment.test_bulk_payment_checker": 7,
  "verenigingen.tests.payment.test_bulk_transaction_importer": 3,
  "verenigingen.tests.payment.test_bulk_transaction_importer_branches": 3,
- "verenigingen.tests.payment.test_bulk_transaction_importer_duplicate_scope_2694": 2,
  "verenigingen.tests.payment.test_bulk_transaction_importer_sweep": 4,
  "verenigingen.tests.payment.test_chapter_dues_domain_model": 2,
  "verenigingen.tests.payment.test_chargebacks_client": 1,

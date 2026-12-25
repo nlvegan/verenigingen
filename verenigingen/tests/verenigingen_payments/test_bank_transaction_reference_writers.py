@@ -124,21 +124,6 @@ class TestMollieBankTransactionWritersMarkTheirReferences(
         )
         self._assert_written_as_system_issued(bt, payment_id)
 
-    def test_bulk_importer_payment(self):
-        payment_id = f"tr_{frappe.generate_hash(length=10)}"
-        payment = {
-            "id": payment_id,
-            "amount": {"value": "20.00", "currency": "EUR"},
-            "status": "paid",
-            "method": "ideal",
-            "description": "bulk payment",
-        }
-        importer = BulkTransactionImporter()
-        doc = importer._create_bank_transaction_from_payment(
-            payment, frappe.utils.now_datetime(), COMPANY, self.bank_account
-        )
-        self._assert_written_as_system_issued(doc.name if doc else None, payment_id)
-
     def test_bulk_importer_settlement(self):
         settlement_id = f"stl_{frappe.generate_hash(length=10)}"
         settlement = {
