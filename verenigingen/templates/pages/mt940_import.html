@@ -168,10 +168,9 @@
                             <select class="form-control" id="mollie_strategy" name="mollie_strategy">
                                 <option value="hybrid">{{ _("Hybrid (Settlements, net payouts) - Recommended") }}</option>
                                 <option value="settlements">{{ _("Settlements Only - Faster, Less Detail") }}</option>
-                                <option value="payments">{{ _("Individual Payments - Detailed, Slower") }}</option>
                             </select>
                             <small class="help-text text-muted">
-                                {{ _("Hybrid combines settlement data for bulk periods with individual payments for recent transactions") }}
+                                {{ _("Both strategies import the net settlement payouts, as they arrive on the bank account") }}
                             </small>
                         </div>
 
@@ -261,7 +260,6 @@
                             <ul>
                                 <li>{{ _("Historical data backfill for any date range") }}</li>
                                 <li>{{ _("Settlement data for bulk financial periods") }}</li>
-                                <li>{{ _("Individual payment details with full metadata") }}</li>
                                 <li>{{ _("Hybrid strategy for optimal performance") }}</li>
                             </ul>
                         </div>

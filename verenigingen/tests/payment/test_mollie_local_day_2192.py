@@ -16,8 +16,6 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.payment.test_bulk_transaction_importer_sweep import (
     _BulkImporterSweepBase,
-    _payment,
-    _StubPaymentsClient,
 )
 from verenigingen.tests.payment.test_mollie_bulk_run_fetch import _FakePage, _mk_payment
 from verenigingen.tests.support.mollie_settings import pin_mollie_test_mode
@@ -51,20 +49,6 @@ class TestFixturesDiffer(_BulkImporterSweepBase):
 
 
 class TestBankTransactionLocalDay(_BulkImporterSweepBase):
-    def _payment_bt_date(self, zone, stamp):
-        pid = f"tr_local_{self.uid}"
-        payment = _payment(pid, createdAt=stamp)
-        with system_timezone(zone):
-            result = self.imp._process_payment_for_import(payment, self.company, self.bank_account)
-        self.assertTrue(result.get("imported"), result)
-        return frappe.db.get_value("Bank Transaction", result["transaction"], "date")
-
-    def test_payment_bank_transaction_is_dated_by_the_local_day(self):
-        for zone, stamp in CASES:
-            with self.subTest(zone=zone):
-                frappe.db.delete("Bank Transaction", {"custom_mollie_payment_id": f"tr_local_{self.uid}"})
-                self.assertEqual(self._payment_bt_date(zone, stamp), local_day(zone, stamp))
-
     def test_settlement_bank_transaction_is_dated_by_the_local_day(self):
         for zone, stamp in CASES:
             with self.subTest(zone=zone):
@@ -84,66 +68,6 @@ class TestBankTransactionLocalDay(_BulkImporterSweepBase):
                     frappe.db.get_value("Bank Transaction", result["transaction"], "date"),
                     local_day(zone, stamp),
                 )
-
-
-class TestDuplicateCheckFollowsTheStoredDate(_BulkImporterSweepBase):
-    def _import(self, payment, zone):
-        self.imp.payments_client = _StubPaymentsClient([payment])
-        with system_timezone(zone):
-            return self.imp._import_payment_data(
-                datetime(2026, 3, 1), datetime(2026, 3, 31), self.company, self.bank_account
-            )
-
-    def test_reimport_after_this_change_is_skipped(self):
-        zone, stamp = EAST
-        payment = _payment(f"tr_again_{self.uid}", createdAt=stamp)
-        self.assertEqual(self._import(payment, zone)["imported"], 1)
-        again = self._import(payment, zone)
-        self.assertEqual((again["imported"], again["duplicates_skipped"]), (0, 1))
-
-    def _seed_row_stored_with_the_utc_day(self, payment_id, stamp, with_payment_id, day=None):
-        """A row as the pre-#2192 importer stored it: UTC day, no local-day shift."""
-        bt = frappe.new_doc("Bank Transaction")
-        bt.date = day or utc_day(stamp)
-        bt.bank_account = self.bank_account
-        bt.company = self.company
-        bt.currency = "EUR"
-        bt.deposit = 25.0
-        bt.reference_number = payment_id
-        if with_payment_id:
-            bt.custom_mollie_payment_id = payment_id
-        bt.insert(ignore_permissions=True)
-        self.created_records.append(("Bank Transaction", bt.name))
-
-    def test_row_imported_before_this_change_still_matches_when_it_carries_the_id(self):
-        zone, stamp = EAST
-        pid = f"tr_old_id_{self.uid}"
-        self._seed_row_stored_with_the_utc_day(pid, stamp, with_payment_id=True)
-        out = self._import(_payment(pid, createdAt=stamp, value="25.00"), zone)
-        self.assertEqual((out["imported"], out["duplicates_skipped"]), (0, 1))
-
-    def test_row_imported_before_this_change_matches_on_the_utc_day_without_the_id(self):
-        """Amount + date + reference is the only key such a row has; it was stored on the UTC day."""
-        zone, stamp = EAST
-        pid = f"tr_old_noid_{self.uid}"
-        self._seed_row_stored_with_the_utc_day(pid, stamp, with_payment_id=False)
-        out = self._import(_payment(pid, createdAt=stamp, value="25.00"), zone)
-        self.assertEqual((out["imported"], out["duplicates_skipped"]), (0, 1))
-
-    def test_row_on_the_local_day_matches_on_amount_date_and_reference(self):
-        """The duplicate-check date moved with the stored date: it is the local day too."""
-        zone, stamp = EAST
-        pid = f"tr_new_noid_{self.uid}"
-        self._seed_row_stored_with_the_utc_day(pid, stamp, with_payment_id=False, day=local_day(zone, stamp))
-        out = self._import(_payment(pid, createdAt=stamp, value="25.00"), zone)
-        self.assertEqual((out["imported"], out["duplicates_skipped"]), (0, 1))
-
-    def test_control_a_different_amount_on_the_utc_day_is_not_a_duplicate(self):
-        zone, stamp = EAST
-        pid = f"tr_old_other_{self.uid}"
-        self._seed_row_stored_with_the_utc_day(pid, stamp, with_payment_id=False)
-        out = self._import(_payment(pid, createdAt=stamp, value="26.00"), zone)
-        self.assertEqual((out["imported"], out["duplicates_skipped"]), (1, 0))
 
 
 class TestBulkRunWindowLocalDay(_BulkImporterSweepBase):
