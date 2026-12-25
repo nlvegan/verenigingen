@@ -50,21 +50,34 @@ class _WorkerKilled(BaseException):
 
 class _Interrupted4732(RetryNowBase4659):
     def setUp(self):
+        self.invoices_4732, self.retries_4732, self.batches_4732 = [], [], []
+        # Registered first, so it runs after the drain of the harness has deleted the documents.
+        self.addCleanup(self._cleanup_what_deleting_leaves_4732)
         super().setUp()
         # A failing attachment and a lost savepoint write their own Error Log row.
         self.expectErrorLog("File Attachment Error", "SEPA", "Savepoint rollback skipped")
-        # An upload log refuses to be deleted, so the drain of the harness leaves it.
-        self.invoices_4732 = []
 
     def tearDown(self):
-        batches = frappe.get_all(
-            "Direct Debit Batch Invoice", filters={"invoice": ["in", self.invoices_4732]}, pluck="parent"
-        )
+        if self.invoices_4732:
+            self.batches_4732 = frappe.get_all(
+                "Direct Debit Batch Invoice", filters={"invoice": ["in", self.invoices_4732]}, pluck="parent"
+            )
         super().tearDown()
-        frappe.db.delete("SEPA Batch Upload Log", {"batch_name": ["in", batches]})
-        # Deleting a batch with a file leaves an "Attachment Removed" comment behind.
-        frappe.db.delete("Comment", {"reference_doctype": "Direct Debit Batch", "reference_name": ["in", batches]})
-        frappe.db.commit()
+
+    def _cleanup_what_deleting_leaves_4732(self):
+        """An upload log refuses to be deleted, and every deleted document leaves a comment."""
+        subjects = [f"SEPA Payment Retry {name}" for name in self.retries_4732]
+        # An empty list would match every row without a value.
+        if self.batches_4732:
+            subjects += [f"Direct Debit Batch {name}" for name in self.batches_4732]
+            frappe.db.delete("SEPA Batch Upload Log", {"batch_name": ["in", self.batches_4732]})
+            frappe.db.delete(
+                "Comment",
+                {"reference_doctype": "Direct Debit Batch", "reference_name": ["in", self.batches_4732]},
+            )
+        if subjects:
+            frappe.db.delete("Comment", {"comment_type": "Deleted", "subject": ["in", subjects]})
+        self._create_commit_point_4732()
 
     @staticmethod
     def _create_commit_point_4732():
@@ -74,6 +87,7 @@ class _Interrupted4732(RetryNowBase4659):
     def _committed_record_4732(self, **overrides):
         rec = self._due_record_4659(**overrides)
         self.invoices_4732.append(self.invoice.name)
+        self.retries_4732.append(rec.name)
         self._create_commit_point_4732()
         return rec
 
@@ -469,7 +483,7 @@ class TestStoppedRetryIsRepairedDaily4732(_Interrupted4732):
         self._assert_left_alone("Error")
         self.assertIn(draft, self.rec.last_error)
         self.assertIn("nothing was collected", self.rec.last_error)
-        self.assertIn("Submit that batch or discard it", self.rec.last_error)
+        self.assertIn("change its date first", self.rec.last_error)
 
     def test_a_draft_that_somebody_changed_makes_it_an_error(self):
         draft = self._die_after_fence(self.rec)
@@ -492,6 +506,72 @@ class TestStoppedRetryIsRepairedDaily4732(_Interrupted4732):
         self.assertEqual((self.rec.status, self.rec.last_error), ("Retried", None))
         drafts, live = self._drafts_and_live()
         self.assertEqual((drafts, len(live)), ([], 1))
+
+    def test_the_advice_to_submit_a_changed_draft_can_be_followed(self):
+        """Its date has passed, and a submit is then refused."""
+        draft = self._die_after_fence(self.rec)
+        frappe.db.set_value("Direct Debit Batch", draft, "modified", frappe.utils.now(), update_modified=False)
+        self._assert_error_and_draft_kept(draft)
+        batch = frappe.get_doc("Direct Debit Batch", draft)
+        with self.assertRaisesRegex(frappe.ValidationError, "in the past"):
+            batch.submit()
+        frappe.db.rollback()
+        batch = frappe.get_doc("Direct Debit Batch", draft)
+        batch.batch_date = today()
+        batch.save()
+        batch.submit()
+        self.assertEqual(self._drafts_and_live(), ([], [draft]))
+
+    def _add_submitted_batch(self, draft, **values):
+        other = frappe.copy_doc(frappe.get_doc("Direct Debit Batch", draft))
+        other.update({"docstatus": 1, "creation": frappe.utils.now(), "modified": frappe.utils.now(), **values})
+        other.db_insert()
+        for row in other.invoices:
+            row.update({"name": None, "parent": other.name, "docstatus": 1})
+            row.db_insert()
+        self._create_commit_point_4732()
+        return other.name
+
+    def test_a_batch_of_an_earlier_attempt_does_not_hide_a_stopped_retry(self):
+        draft = self._die_after_fence(self.rec)
+        self._add_submitted_batch(draft, creation=add_days(today(), -9), status="Rolled Back")
+        self.assertEqual(self._sweep(), {"errors": 0, "reopened": 1})
+
+    def test_a_regular_batch_does_not_hide_a_stopped_retry(self):
+        draft = self._die_after_fence(self.rec)
+        other = self._add_submitted_batch(draft, batch_description="Regular run")
+        self.assertEqual(self._sweep()["reopened"], 0)
+        self.rec.reload()
+        self.assertEqual(self.rec.status, "Error")
+        self.assertIn(f"The invoice is in Direct Debit Batch {other}", self.rec.last_error)
+
+    def test_a_file_that_is_registered_during_the_repair_is_seen(self):
+        """The repair looks for other batches first: what it reads after that must not come from before."""
+        draft = self._die_after_fence(self.rec)
+        real, outcome = payment_retry._open_batch_of_invoice, {}
+
+        def register():
+            frappe.get_doc(
+                {
+                    "doctype": "SEPA Batch Upload Log",
+                    "batch_name": draft,
+                    "batch_status": "Uploaded",
+                    "file_hash": frappe.generate_hash(length=64),
+                    "upload_time": frappe.utils.now_datetime(),
+                    "uploaded_by": "Administrator",
+                }
+            ).insert()
+
+        def look_then_register(*args, **kwargs):
+            found = real(*args, **kwargs)
+            if not outcome:
+                self._on_second_connection(outcome, register).join(WAIT_SECONDS)
+            return found
+
+        with patch.object(payment_retry, "_open_batch_of_invoice", side_effect=look_then_register):
+            self._assert_left_alone()
+        self.assertEqual(outcome, {"done": True})
+        self.assertIn("may already be at the bank", self.rec.last_error)
 
     def test_a_draft_with_another_invoice_in_it_makes_it_an_error(self):
         draft = self._die_after_fence(self.rec)

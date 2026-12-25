@@ -598,8 +598,8 @@ def _stopped_without_collecting(batch, retry_doc, retry_date, held_by):
     if not held_by:
         return _(
             "The retry of {0} was interrupted and nothing was collected. Its Direct Debit Batch {1} is still a "
-            "draft and was changed afterwards. Submit that batch or discard it. After discarding it, set the "
-            "status of this retry to Scheduled to try again."
+            "draft and was changed afterwards. Submit that batch or discard it. If its date has passed, change its "
+            "date first. After discarding it, set the status of this retry to Scheduled to try again."
         ).format(retry_date, batch.name)
     if not _batch_is_as_the_retry_left_it(batch, retry_doc):
         return _(
