@@ -1,0 +1,1 @@
+verenigingen.patches.v2_2.remove_recent_error_logs_critical_operation_rule
