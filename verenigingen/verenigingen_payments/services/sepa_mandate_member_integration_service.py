@@ -14,6 +14,7 @@ from frappe.utils import now
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.history_manager_utils import safe_child_table_update
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class SEPAMandateMemberIntegrationService:
@@ -60,6 +61,7 @@ class SEPAMandateMemberIntegrationService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Member Integration Error",
                 message=f"Error updating member SEPA mandates table: {str(e)}",
@@ -408,6 +410,7 @@ class SEPAMandateMemberIntegrationService:
             # failed this INSERT and falls through to the best-effort log below (#2869).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             # Log audit creation errors but don't fail the main operation
             # SECURITY: Don't log full audit_data as it may contain sensitive information
             frappe.log_error(

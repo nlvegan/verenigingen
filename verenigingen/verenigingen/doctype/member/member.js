@@ -2143,7 +2143,7 @@ function show_unsuspension_dialog(frm) {
                         <ul>
                             <li>Member status will be restored to previous state</li>
                             <li>User account will be reactivated</li>
-                            <li>Team memberships require manual restoration</li>
+                            <li>Team memberships that the suspension ended will be restored</li>
                         </ul>
                     </div>
                 `

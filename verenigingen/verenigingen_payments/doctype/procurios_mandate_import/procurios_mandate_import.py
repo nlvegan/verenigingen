@@ -40,6 +40,7 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 @dataclass
@@ -292,6 +293,7 @@ class ProcuriosMandateImport(BaseCSVImport):
             # bad row; catching it here as a bare Exception would defeat that.
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             skip_counters["error"] += 1
             sanitized = sanitize_error_for_audit(str(e))
             error_log.append(f"Row {row.row_number} ({row.debiteur_naam}): {sanitized}")
