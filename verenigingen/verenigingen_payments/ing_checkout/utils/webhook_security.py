@@ -216,21 +216,28 @@ def verify_webhook_signature(payload: bytes, signature: str, secret: str) -> boo
     return safe_compare_digest(signature.lower(), expected_signature.lower())
 
 
+def _warn_once_a_day_that_no_secret_is_configured() -> None:
+    """Tell administrators, once a day, that deliveries are accepted on the caller's address alone."""
+    if first_in_window("ing_webhook_no_secret_warning", seconds=24 * 60 * 60):
+        frappe.log_error(
+            title="ING Checkout webhook accepted without a secret key",
+            message=(
+                "A webhook was accepted on the caller's address alone because no secret key is "
+                "configured. Set ing_checkout_webhook_secret in Verenigingen Payments Settings "
+                "to make the signature mandatory."
+            ),
+        )
+
+
 def verify_ing_checkout_webhook(
     payload: bytes, signature: str = None, skip_ip_validation: bool = False
 ) -> bool:
     """
     Verify an ING Checkout webhook request.
 
-    Security is applied in layers:
-    1. Signature verification (PRIMARY - cryptographically secure, cannot be spoofed)
-    2. IP validation (SECONDARY - defense-in-depth, can be spoofed via headers)
-
-    IMPORTANT: Always configure webhook secret in production. IP validation alone
-    is insufficient because X-Forwarded-For headers can be spoofed by attackers.
-
-    In production, signature verification should always be enabled.
-    In development mode, logs warnings but allows requests.
+    A configured secret key makes the signature mandatory: without a valid one the request
+    is refused, whatever its address. Without a secret key the caller's address (on the
+    Pay.nl list) is accepted, and administrators get one warning a day.
 
     Args:
         payload: Raw request body (bytes)
@@ -259,29 +266,25 @@ def verify_ing_checkout_webhook(
                     "Will check signature if configured."
                 )
 
-    # Layer 2: Signature verification (if secret configured)
+    # Layer 2: with a secret configured a valid signature is ALWAYS required: a missing one is
+    # refused exactly like a wrong one, whatever the caller's address.
     if secret:
-        if signature:
-            if verify_webhook_signature(payload, signature, secret):
-                signature_validated = True
-            else:
-                # Its Error Log row is written once an hour per caller IP, not per request: the
-                # endpoint is anonymous and any signature header reaches here (#2251, as #2136).
-                if first_in_window(f"ing_signature_failed:{get_client_ip()}"):
-                    log_signature_validation_failed(
-                        webhook_id="ing_checkout",
-                        expected_vs_actual={"signature_present": bool(signature)},
-                    )
-                raise INGCheckoutWebhookError(
-                    message="Invalid webhook signature",
-                    details={"reason": "Signature verification failed"},
+        if signature and verify_webhook_signature(payload, signature, secret):
+            signature_validated = True
+        else:
+            # Its Error Log row is written once an hour per caller IP, not per request: the
+            # endpoint is anonymous and any signature header reaches here (#2251, as #2136).
+            if first_in_window(f"ing_signature_failed:{get_client_ip()}"):
+                log_signature_validation_failed(
+                    webhook_id="ing_checkout",
+                    expected_vs_actual={"signature_present": bool(signature)},
                 )
-        elif not ip_validated:
-            # No signature provided and IP not validated - require signature
             raise INGCheckoutWebhookError(
-                message="Missing webhook signature",
-                details={"reason": "Signature required when IP validation not available"},
+                message="Invalid webhook signature",
+                details={"reason": "Signature verification failed"},
             )
+    elif ip_validated:
+        _warn_once_a_day_that_no_secret_is_configured()
 
     # Check if any security layer validated the request
     if ip_validated or signature_validated:
