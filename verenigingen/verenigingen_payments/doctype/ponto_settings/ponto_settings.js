@@ -148,6 +148,14 @@ frappe.ui.form.on('Ponto Settings', {
 								<strong>${__('Authorized')}</strong> - Ponto Connect is ready for payment initiation.
 							</div>
 						`;
+					} else if (r.message.error) {
+						// The check itself failed (e.g. mTLS is on but the certificate or key is unusable):
+						// say why instead of inviting a pointless re-authorization. Escaped: it is rendered as HTML.
+						status_html = `
+							<div class="alert alert-danger" role="alert">
+								<strong>${__('Cannot check authorization')}</strong> - ${frappe.utils.escape_html(r.message.error)}
+							</div>
+						`;
 					} else {
 						status_html = `
 							<div class="alert alert-warning" role="alert">
