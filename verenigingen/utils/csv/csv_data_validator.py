@@ -7,13 +7,16 @@ birth dates, and other member data before import processing.
 Extracted from MijnroodCSVImport to improve testability and reusability.
 """
 
+import html
 import re
 from typing import Any, Dict, List, Tuple
 
 import frappe
-from frappe.utils import getdate, today
+from frappe import _
+from frappe.utils import cstr, getdate, today
 
-from verenigingen.utils.csv.data_transformers import clean_value
+from verenigingen.utils.csv.data_transformers import clean_value, read_phone_cell
+from verenigingen.utils.csv.repeated_columns import differing_columns_message
 from verenigingen.utils.validation.iban_validator import validate_iban as iban_validator_validate
 
 
@@ -60,6 +63,20 @@ class CSVDataValidator:
     }
 
     REQUIRED_FIELDS = ["voornaam", "achternaam"]
+
+    # Mapped and shown in the preview, but no importer code uses them.
+    UNUSED_FIELDS = frozenset({"payment_status", "privacy_accepted"})
+
+    @classmethod
+    def reads_column(cls, header: str) -> bool:
+        """Whether the import uses a column with this header; same lookup as map_row_data."""
+        target_field = cls.FIELD_MAPPING.get(header.lower().strip())
+        return target_field is not None and target_field not in cls.UNUSED_FIELDS
+
+    @classmethod
+    def keeps_dash(cls, header: str) -> bool:
+        """Whether "-" in this column is a text to refuse and not an empty cell: a member status (#4827)."""
+        return cls.FIELD_MAPPING.get(header.lower().strip()) == "membership_type"
 
     def validate_and_map_data(self, csv_data: List[Dict]) -> Tuple[List[Dict], List[str]]:
         """
@@ -110,7 +127,9 @@ class CSVDataValidator:
                     mapped_data.append(mapped_row)
 
             except Exception as e:
-                validation_errors.append(f"Row {row_num}: Error processing row - {str(e)}")
+                # The reason can quote the cell; validate_row escapes its own messages
+                reason = html.escape(str(e), quote=False)
+                validation_errors.append(f"Row {row_num}: Error processing row - {reason}")
 
         return mapped_data, validation_errors[:100]  # Limit errors to prevent overflow
 
@@ -123,17 +142,58 @@ class CSVDataValidator:
             row_num: Row number for error reporting
 
         Returns:
-            Dictionary with mapped field names and cleaned values
+            Dictionary with mapped field names and cleaned values. When two columns fill one field,
+            the first filled one is used; "column_conflicts" lists the ones that differ (#4798).
+            "phone_problem" says what was left out of the phone number, without the number itself (#4831).
+            "status_text" is the Lidmaatschapstype as it is in the file (#4827).
         """
         mapped = {"row_number": row_num}
+        meanings: Dict[str, Dict[str, str]] = {}
+        incomplete_phone = False
 
         for csv_field, value in row.items():
             clean_field = csv_field.lower().strip()
             if clean_field in self.FIELD_MAPPING:
                 target_field = self.FIELD_MAPPING[clean_field]
-                mapped[target_field] = clean_value(value, target_field)
+                cleaned = clean_value(value, target_field)
+                if mapped.get(target_field) in (None, ""):
+                    mapped[target_field] = cleaned
+                if target_field == "membership_type" and cstr(value).strip():
+                    mapped["status_text"] = cstr(value).strip()
+                if target_field == "contact_number" and cleaned is not None:
+                    incomplete_phone |= not cleaned or read_phone_cell(value)[1]
+                meaning = self._meaning(target_field, value, cleaned)
+                if meaning:
+                    meanings.setdefault(target_field, {})[csv_field] = meaning
+
+        if incomplete_phone:
+            mapped["phone_problem"] = (
+                "only the first valid number was used"
+                if mapped["contact_number"]
+                else "could not be read, not imported"
+            )
+
+        for columns in meanings.values():
+            if len(set(columns.values())) > 1:
+                mapped.setdefault("column_conflicts", []).append(
+                    differing_columns_message(columns, _("The file was not imported."))
+                )
 
         return mapped
+
+    @staticmethod
+    def _meaning(target_field: str, value: Any, cleaned: Any) -> str:
+        """What two columns for one field are compared on: one conflict refuses the whole file.
+
+        Member numbers are compared as they are, because a member is looked up by the exact text.
+        """
+        if target_field == "contact_number":
+            number, other_text = read_phone_cell(str(value or ""))
+            # Of a cell with two numbers either can be the one in the other column
+            return "" if other_text else re.sub(r"^\+31(?=[0-9]{9}$)", "0", number)
+        if target_field == "tussenvoegsel":
+            return " ".join(str(cleaned or "").split()).casefold()
+        return str(cleaned or "")
 
     def validate_row(self, row: Dict, row_num: int) -> List[str]:
         """
@@ -144,7 +204,7 @@ class CSVDataValidator:
             row_num: Row number for error reporting
 
         Returns:
-            List of validation error messages (empty if valid)
+            List of validation error messages (empty if valid), as HTML: they quote the file (#4827)
         """
         errors = []
 
@@ -222,7 +282,9 @@ class CSVDataValidator:
             if mollie_sid and not mollie_sid.startswith("sub_"):
                 errors.append(f"Row {row_num}: Mollie Subscription ID should start with 'sub_': {mollie_sid}")
 
-        return errors
+        # The conflicts are HTML already
+        conflicts = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
+        return conflicts + [html.escape(error, quote=False) for error in errors]
 
     def validate_email(self, email: str) -> bool:
         """

@@ -2,9 +2,12 @@
 # For license information, please see license.txt
 
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from frappe import _
 
 from verenigingen.utils.csv.data_transformers import clean_phone_number, parse_date
+from verenigingen.utils.csv.repeated_columns import differing_columns_message
 
 
 class ProcuriosDataValidator:
@@ -34,12 +37,12 @@ class ProcuriosDataValidator:
     # Address prefixes and their subfield suffixes
     ADDRESS_TYPES = ("Standaardadres", "Postadres", "Factuuradres")
     # Some exports provide a combined "Nummer met toevoeging"; others
-    # split the house number into "Nummer" + "Toevoeging". Both are
-    # supported — the split addition is merged back into house_number
-    # after collection (see map_row_data).
+    # split the house number into "Nummer" + "Toevoeging", and some have
+    # all three. They are merged into house_number after collection
+    # (see _merge_house_number).
     ADDRESS_SUBFIELDS = {
         "Straat": "street",
-        "Nummer met toevoeging": "house_number",
+        "Nummer met toevoeging": "full_house_number",
         "Nummer": "house_number",
         "Toevoeging": "house_number_addition",
         "Postcode": "pincode",
@@ -102,24 +105,30 @@ class ProcuriosDataValidator:
         self.import_gender = import_gender
 
     def validate_and_map_data(self, csv_data: List[Dict]) -> Tuple[List[Dict], List[str]]:
-        """Validate and map CSV rows. Returns (mapped_data, errors)."""
+        """Validate and map CSV rows. Returns (mapped_data, messages): row errors, warnings first."""
         mapped_data = []
         errors = []
+        warnings: Dict[str, List[int]] = {}
 
         for i, row in enumerate(csv_data):
             row_num = i + 2  # 1-indexed + header row
             mapped = self.map_row_data(row, row_num)
             row_errors = self.validate_row(mapped, row_num)
+            row_warnings = mapped.pop("row_warnings", [])
 
             if row_errors:
                 errors.extend(row_errors)
             else:
                 mapped_data.append(mapped)
+                for warning in row_warnings:
+                    warnings.setdefault(warning, []).append(row_num)
 
-            if len(errors) >= 100:
-                break
+        return mapped_data, [self._warning_line(*item) for item in warnings.items()] + errors
 
-        return mapped_data, errors[:100]
+    def _warning_line(self, warning: str, row_numbers: List[int]) -> str:
+        """One line for the whole file: columns that differ by design do so on every row."""
+        shown = ", ".join(str(n) for n in row_numbers[:5]) + (", ..." if len(row_numbers) > 5 else "")
+        return _("Warning: {0} ({1} row(s): {2})").format(warning, len(row_numbers), shown)
 
     def map_row_data(self, row: Dict, row_num: int) -> Dict:
         """Map a single CSV row to Member fields + procurios_data list."""
@@ -127,6 +136,8 @@ class ProcuriosDataValidator:
 
         # Collect address fields grouped by type
         address_data: Dict[str, Dict[str, str]] = {}
+        # The filled columns of each native field: two names can fill one field (#4798)
+        native: Dict[str, Dict[str, str]] = {}
 
         for original_key, value in row.items():
             if not value or not str(value).strip():
@@ -139,6 +150,7 @@ class ProcuriosDataValidator:
             if key_lower in self.NATIVE_FIELD_MAPPING:
                 member_field = self.NATIVE_FIELD_MAPPING[key_lower]
                 mapped[member_field] = self._clean_native_field(member_field, value)
+                native.setdefault(member_field, {})[original_key] = value
                 continue
 
             # IBAN column name varies by export, e.g.
@@ -150,6 +162,7 @@ class ProcuriosDataValidator:
             # via the exact NATIVE_FIELD_MAPPING lookup above.
             if key_lower.startswith("bankrekening") and "iban" in key_lower:
                 mapped["iban"] = self._clean_native_field("iban", value)
+                native.setdefault("iban", {})[original_key] = value
                 continue
 
             # Birth year (year-only column). Stored as <year>-01-01 so it
@@ -211,17 +224,21 @@ class ProcuriosDataValidator:
                 }
             )
 
+        if len(native.get("iban", {})) > 1:
+            mapped["iban"] = self._iban_of_one_account(native["iban"].values())
+            if not mapped["iban"]:
+                mapped["column_conflicts"] = [
+                    differing_columns_message(native["iban"], _("The row was not imported."))
+                ]
+        if len(set(native.get("procurios_id", {}).values())) > 1:
+            self._use_relation_id(mapped, native["procurios_id"])
+
         # Derive last_name from full name
         mapped["last_name"] = self._derive_last_name(mapped)
 
         # Convert address dicts to list (skip empty ones)
         for addr in address_data.values():
-            # Merge a split "Toevoeging" back into the house number
-            # ("10" + "A" -> "10 A") so address_line1 stays complete.
-            addition = addr.pop("house_number_addition", "")
-            if addition:
-                house_number = (addr.get("house_number") or "").strip()
-                addr["house_number"] = f"{house_number} {addition}".strip()
+            contradiction = self._merge_house_number(addr)
             # A bare house number (or its addition) is not itself an
             # address — require a locating field (street/city/pincode/
             # country/addressee) so a lone "Toevoeging" or "Nummer" cell
@@ -233,6 +250,8 @@ class ProcuriosDataValidator:
             )
             if has_data:
                 mapped["addresses"].append(addr)
+                if contradiction:
+                    mapped.setdefault("row_warnings", []).append(contradiction)
 
         # Clean up internal raw fields
         for key in list(mapped.keys()):
@@ -243,7 +262,7 @@ class ProcuriosDataValidator:
 
     def validate_row(self, row: Dict, row_num: int) -> List[str]:
         """Validate a mapped row. Returns list of error messages."""
-        errors = []
+        errors = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
 
         if not row.get("member_id") and not row.get("procurios_id"):
             errors.append(
@@ -262,6 +281,98 @@ class ProcuriosDataValidator:
             errors.append(f"Row {row_num}: Invalid IBAN")
 
         return errors
+
+    def _merge_house_number(self, addr: Dict[str, str]) -> Optional[str]:
+        """Set house_number from its three columns; returns a warning when they contradict each other.
+
+        "Nummer met toevoeging" is the whole number, "Nummer" and "Toevoeging" are its parts. The
+        most complete one is used, so "10" + "A" gives "10 A", also next to a whole number "10".
+        """
+        whole = addr.pop("full_house_number", "")
+        number = addr.get("house_number", "")
+        addition = addr.pop("house_number_addition", "")
+        joined = f"{number} {addition}".strip()
+
+        def parts(text):
+            return re.findall(r"\d+|[^\W\d_]+", text.casefold())
+
+        have, other = parts(whole), parts(joined)
+        contradiction = False
+        if not have:
+            house_number = joined
+        elif not number:
+            is_complete = len(have) > 1 or not addition
+            house_number = whole if is_complete else f"{whole} {addition}"
+            contradiction = is_complete and have[-len(other) :] != other and bool(other)
+        elif other[: len(have)] == have and other != have:
+            house_number = joined
+        else:
+            house_number = whole
+            contradiction = have[: len(other)] != other
+
+        if house_number:
+            addr["house_number"] = house_number
+        if not contradiction:
+            return None
+        return _(
+            "'{0}: Nummer met toevoeging' contradicts 'Nummer' and 'Toevoeging' of the same address. "
+            "'Nummer met toevoeging' was used."
+        ).format(addr["address_type"])
+
+    def _iban_of_one_account(self, values: Iterable[str]) -> Optional[str]:
+        """The value to use when every column names the same account; None when they differ (#4798).
+
+        "Bankrekening" can hold more than "Bankrekening (alleen het IBAN deel)": a BIC, a name, or the
+        old account number. The valid IBAN is used, whichever column has it.
+        """
+        cleaned = {self._clean_native_field("iban", value) for value in values}
+        valid = {iban for iban in cleaned if self._validate_iban(iban)}
+        if len(valid) == 1:
+            iban = valid.pop()
+            return iban if all(self._names_account(value, iban) for value in values) else None
+        return cleaned.pop() if len(cleaned) == 1 else None
+
+    def _names_account(self, value: str, iban: str) -> bool:
+        """Whether the value holds this IBAN or its account number, or no account number at all.
+
+        The account number is the end of the IBAN; a bank code stands before it (Germany, UK).
+        """
+        text = value.upper()
+        if iban in re.sub(r"[^A-Z0-9]", "", text):
+            return True
+        if re.search(r"\b[A-Z]{2}\d{2}([ .-]?[A-Z0-9]){10}", text):  # another IBAN, perhaps with a typo
+            return False
+        text = re.sub(r"\b[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?\b", " / ", text)  # a BIC can hold digits
+        text = re.sub(r"(?<=\d)[\s.-]+(?=\d)", "", text)
+        numbers = [number.lstrip("0") for number in re.findall(r"\d+", text)]
+        account = re.sub(r"\D", "", iban[4:])
+        if any(n == account.lstrip("0") or (len(n) >= 7 and account.endswith(n)) for n in numbers):
+            return True
+        # Fewer than 5 digits is not an account number: '0', 'rekening 2'.
+        return all(len(number) < 5 for number in numbers)
+
+    def _use_relation_id(self, mapped: Dict, columns: Dict[str, str]) -> None:
+        """Two different Procurios numbers: a warning, as they may differ by design (#4798).
+
+        Member.procurios_id is the relation ID, which the mandate and membership imports match on.
+        """
+        for column, value in columns.items():
+            if column.strip().lower() == "procurios relatie id":
+                mapped["procurios_id"] = value
+            else:
+                mapped["procurios_data"].append(
+                    {
+                        "field_label": column.strip(),
+                        "field_value": value,
+                        "field_category": self.categorize_field(column.strip()),
+                    }
+                )
+        mapped.setdefault("row_warnings", []).append(
+            _(
+                "'Systeem ID' and 'Procurios relatie ID' differ. 'Procurios relatie ID' was used as the "
+                "Procurios ID; 'Systeem ID' was kept with the other Procurios data."
+            )
+        )
 
     def categorize_field(self, field_label: str) -> str:
         """Categorize a Procurios field label for the child table."""

@@ -64,6 +64,19 @@ class VIPDataValidator:
         "welcome_email_sent": "welcome_email_sent",
     }
 
+    # Mapped, but no importer code uses them.
+    UNUSED_FIELDS = frozenset(
+        {
+            "username",
+            "is_board_member",
+            "is_employee",
+            "is_staff",
+            "groups",
+            "user_permissions",
+            "welcome_email_sent",
+        }
+    )
+
     # Status mapping from VIP status values to Volunteer status
     STATUS_MAPPING = {
         "available": "Active",
@@ -78,6 +91,12 @@ class VIPDataValidator:
 
     # Fields that indicate the row should be skipped
     SKIP_INDICATORS = ["is_delegated_account"]
+
+    @classmethod
+    def reads_column(cls, header: str) -> bool:
+        """Whether the import uses a column with this header; same lookup as map_row_data."""
+        target_field = cls.FIELD_MAPPING.get(header.lower().strip())
+        return target_field is not None and target_field not in cls.UNUSED_FIELDS
 
     def validate_and_map_data(
         self, csv_data: List[Dict], skip_delegated: bool = True

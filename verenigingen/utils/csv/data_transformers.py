@@ -8,7 +8,7 @@ All functions are stateless and have no side effects (except logging).
 """
 
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 import frappe
 from frappe import _
@@ -78,7 +78,7 @@ def clean_value(value: str, field_type: str) -> Any:
 
     # Phone number cleaning
     elif field_type == "contact_number":
-        return clean_phone_number(value)
+        return read_phone_cell(value)[0]
 
     # Country code conversion
     elif field_type == "country":
@@ -144,20 +144,24 @@ def clean_phone_number(phone_number: str) -> str:
         "+31 6 12345678" → "0612345678"
         "+31 20 1234567" → "0201234567"
         "06-1234-5678" → "0612345678"
+        "0031612345678", "31612345678", "612345678" → "0612345678"
+        "0049301234567" → "+49301234567"
     """
     if not phone_number:
         return ""
 
-    # Remove extra whitespace
-    phone = phone_number.strip()
-
     # Step 1: Normalize common formats
-    if phone.startswith("+"):
-        # Remove spaces in international numbers but keep the + prefix
-        phone = "+" + "".join(phone[1:].split())
-    else:
-        # For non-international numbers, just remove spaces and dashes
-        phone = "".join(phone.split()).replace("-", "")
+    # A spreadsheet can write a number as a decimal: 612345678.0
+    phone = re.sub(r"^([0-9]+)\.0$", r"\1", phone_number.strip())
+    # "(0)" is the 0 that is not dialled after a country code
+    phone = re.sub(r"[\s.()-]", "", phone.replace("(0)", ""))
+    # 00 is +. A Dutch number has 9 digits after the country code.
+    phone = re.sub(r"^00(?=310?[1-9][0-9]{8}$|(?!31)[1-9][0-9]{9,13}$)", "+", phone)
+    phone = re.sub(r"^(?=31[1-9][0-9]{8}$)", "+", phone)
+    phone = re.sub(r"^\+310(?=[1-9][0-9]{8}$)", "+31", phone)
+    # Excel removes the 0 at the start of a Dutch number. Not made +31 here: MijnRood itself still has the
+    # number with its 0, and the sync has to store the same.
+    phone = re.sub(r"^(?=[1-9][0-9]{8}$)", "0", phone)
 
     # Step 2: Apply Dutch-specific normalization rules
     if phone.startswith("+316") and len(phone) == 12:  # Dutch mobile
@@ -168,6 +172,9 @@ def clean_phone_number(phone_number: str) -> str:
         phone = "0" + phone[3:]  # +31201234567 → 0201234567
 
     # Step 3: Validate length and format for Dutch numbers
+    # What still starts with 00 has too few digits for a number with a country code
+    if not re.fullmatch(r"\+?[0-9]+", phone) or phone.startswith("00"):
+        phone = ""
     if phone.startswith("06") and len(phone) == 10:  # Dutch mobile
         return phone
     elif phone.startswith("0") and len(phone) >= 9 and len(phone) <= 10:  # Dutch landline
@@ -178,6 +185,30 @@ def clean_phone_number(phone_number: str) -> str:
         # Invalid format - return empty string to skip this field
         frappe.logger().warning("Invalid phone number format during CSV import: %s", phone_number)
         return ""
+
+
+# What people write between two phone numbers
+_BETWEEN_PHONES = re.compile(r"[/;,|&\n]|\s-\s|\s(?:of|en|or|and)\s", re.IGNORECASE)
+
+
+def read_phone_cell(value: str) -> Tuple[str, bool]:
+    """
+    Read a cell that may hold more than one phone number.
+
+    Returns:
+        (number, other_text): the first valid number as clean_phone_number() writes it, or "", and whether
+        the cell holds something else than that number.
+    """
+    number = clean_phone_number(value)
+    if number or not value:
+        return number, False
+
+    parts = [part.strip() for part in _BETWEEN_PHONES.split(value) if part.strip()]
+    # Excel removes a 0 only from a cell that is one number. Nine digits next to something else can be the
+    # end of a number that was split: "+49/301234567".
+    numbers = ["" if re.fullmatch(r"[1-9][0-9]{8}", part) else clean_phone_number(part) for part in parts]
+    number = next(filter(None, numbers), "")
+    return number, any(other != number for other in numbers)
 
 
 def convert_membership_type(membership_type: str) -> str:

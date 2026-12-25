@@ -22,7 +22,7 @@ Usage:
 import re
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, Optional, Tuple
+from typing import Any, Dict, Generator, NamedTuple, Optional, Tuple
 
 import frappe
 from frappe import _
@@ -31,12 +31,13 @@ from frappe.utils import getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.member_lookup_service import get_member_lookup_service
-from verenigingen.utils.csv.data_transformers import clean_phone_number
+from verenigingen.utils.csv.data_transformers import read_phone_cell
 from verenigingen.utils.csv_import_processor import ensure_bulk_import_members_set
 from verenigingen.utils.member_import_provenance import mark_member_imported
 from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Advisory lock configuration defaults (can be overridden via site_config)
 # To override, add to site_config.json:
@@ -81,6 +82,14 @@ def _failure_status(error: Exception) -> str:
     return f"failed: {reason}" if reason else "failed"
 
 
+class StatusMeaning(NamedTuple):
+    """What a status text of MijnRood means. `termination_type` is None for a member who has not left."""
+
+    status: str
+    is_aspirant: bool
+    termination_type: Optional[str]
+
+
 class MemberImportService(StatelessService):
     """Service for creating/updating members during CSV import.
 
@@ -94,7 +103,7 @@ class MemberImportService(StatelessService):
 
     Attributes:
         STATUS_MAP: Mapping of membership types to (status, is_aspirant) tuples
-        TERMINATED_TYPES: Membership types that indicate terminated status
+        LEFT_STATUSES: Member statuses of who has left, with their termination type
     """
 
     # Mapping of membership type to (status, is_aspirant)
@@ -107,48 +116,62 @@ class MemberImportService(StatelessService):
         "opgezegd": ("Quit", False),
         "terminated": ("Quit", False),
         "uitgeschreven": ("Quit", False),
+        "quit": ("Quit", False),
         "geroyeerd": ("Banned", False),
         "expelled": ("Banned", False),
         "dubbel": ("Rejected", False),
         "geschorst": ("Suspended", False),
+        "suspended": ("Suspended", False),
     }
 
-    TERMINATED_TYPES = frozenset(
-        [
-            "opgezegd",
-            "terminated",
-            "uitgeschreven",
-            "geroyeerd",
-            "expelled",
-            "geschorst",
-            "overleden",
-            "deceased",
-        ]
-    )
+    # What a member who left gets, from the mildest to the strictest, with the termination type that means it
+    LEFT_STATUSES = {
+        "Quit": "Voluntary",
+        "Suspended": "Policy Violation",
+        "Banned": "Disciplinary Action",
+        "Deceased": "Deceased",
+    }
 
     def __init__(self):
         """Initialize the MemberImportService."""
         super().__init__(service_name="MemberImportService")
 
-    def determine_member_status(self, membership_type: Optional[str]) -> Tuple[str, bool]:
-        """Determine member status and aspirant flag from membership type.
+    def read_status_text(self, text: str) -> Optional[StatusMeaning]:
+        """What a status text of MijnRood means, or None if it is not known.
 
-        Maps CSV membership types (Dutch terms like 'lid', 'overleden', etc.)
-        to Member document status values.
-
-        Args:
-            membership_type: Membership type from CSV (e.g., 'lid', 'aspirant', 'opgezegd')
-
-        Returns:
-            Tuple of (status, is_aspirant) where:
-            - status: Member status ('Active', 'Quit', 'Deceased', etc.)
-            - is_aspirant: Boolean indicating if member is aspirant
+        The status table in MijnRood Sync Settings decides first, then STATUS_MAP. The table has no member
+        status, only whether the member is active and the termination type.
         """
-        if not membership_type:
-            return ("Active", False)
+        from verenigingen.mijnrood_sync.field_mapping import get_configured_status
 
-        normalized = membership_type.lower().strip()
-        return self.STATUS_MAP.get(normalized, ("Active", False))
+        known = self.STATUS_MAP.get(text.lower().strip())
+        configured = get_configured_status(text)
+        if configured and configured["is_active"]:
+            return StatusMeaning("Active", known[1] if known else "aspirant" in text.lower(), None)
+        if configured:
+            status = known[0] if known and known[0] in self.LEFT_STATUSES else "Quit"
+            termination_type = configured["termination_type"]
+            by_type = {"Expulsion": "Banned", **{value: key for key, value in self.LEFT_STATUSES.items()}}
+            # The text and the type can each say more than that the member left: 'Geroyeerd' as Administrative
+            strictness = list(self.LEFT_STATUSES)
+            status = max(status, by_type.get(termination_type, "Quit"), key=strictness.index)
+            if not termination_type:
+                # The sync uses Administrative for a status without a type too
+                termination_type = self.LEFT_STATUSES[status] if known else "Administrative"
+            return StatusMeaning(status, False, termination_type)
+        if known:
+            return StatusMeaning(*known, self.LEFT_STATUSES.get(known[0]))
+        if frappe.db.exists("Membership Type", text):
+            return StatusMeaning("Active", False, None)
+        return None
+
+    def determine_member_status(self, membership_type: Optional[str]) -> Tuple[str, bool]:
+        """(status, is_aspirant) for a status text; Active for an empty or unknown one.
+
+        The CSV import refuses a row with an unknown text before it comes here (#4827).
+        """
+        meaning = self.read_status_text(membership_type) if membership_type else None
+        return (meaning.status, meaning.is_aspirant) if meaning else ("Active", False)
 
     def update_member_fields(
         self,
@@ -180,12 +203,13 @@ class MemberImportService(StatelessService):
         # Clear application_id for CSV imported members
         member_doc.application_id = None
 
-        # Set status based on membership type
-        membership_type = (row_data.get("membership_type") or "").lower()
-        status, is_aspirant = self.determine_member_status(membership_type)
-        mark_doc_in_status_flow(member_doc, "member_import")
-        member_doc.status = status
-        member_doc.is_aspirant = 1 if is_aspirant else 0
+        # Set status based on membership type. Without one, a known member keeps the status it has.
+        status_text = row_data.get("status_text") or row_data.get("membership_type")
+        if (status_text or member_doc.is_new()) and not row_data.get("keep_status"):
+            status, is_aspirant = self.determine_member_status(status_text)
+            mark_doc_in_status_flow(member_doc, "member_import")
+            member_doc.status = status
+            member_doc.is_aspirant = 1 if is_aspirant else 0
 
         # Basic member information
         if row_data.get("member_id"):
@@ -201,7 +225,7 @@ class MemberImportService(StatelessService):
         if row_data.get("email"):
             member_doc.email = row_data["email"]
         if row_data.get("contact_number"):
-            cleaned_phone = clean_phone_number(row_data["contact_number"])
+            cleaned_phone, _other_text = read_phone_cell(row_data["contact_number"])
             if cleaned_phone:
                 member_doc.contact_number = cleaned_phone
         if row_data.get("member_since"):
@@ -237,14 +261,6 @@ class MemberImportService(StatelessService):
         # Address data - store for later creation
         if any(row_data.get(field) for field in ["address_line1", "city", "postal_code"]):
             member_doc._pending_address_data = row_data
-
-        # Termination data for terminated/deceased members
-        if membership_type in self.TERMINATED_TYPES:
-            member_doc._pending_termination_data = {
-                "membership_type": membership_type,
-                "member_since": row_data.get("member_since"),
-                "termination_reason": self._get_termination_reason(membership_type),
-            }
 
         # Chapter assignment
         if row_data.get("chapter"):
@@ -418,6 +434,7 @@ class MemberImportService(StatelessService):
             raise
         except frappe.ValidationError as e:
             rollback_to_savepoint(savepoint_name)
+            reraise_if_job_timeout(e)
             self.logger.error(f"Row {row_num}: Update validation error for {member_name} - {str(e)[:200]}")
             # A ValidationError here is frequently about something other than the
             # fields being imported (e.g. a pre-existing broken link elsewhere on
@@ -430,6 +447,7 @@ class MemberImportService(StatelessService):
 
         except Exception as e:
             rollback_to_savepoint(savepoint_name)
+            reraise_if_job_timeout(e)
             self.logger.error(f"Row {row_num}: Update failed for {member_name} - {str(e)[:200]}")
             frappe.log_error(title=f"CSV Import Update Error Row {row_num}", message=frappe.get_traceback())
             return _failure_status(e), member_name
@@ -640,6 +658,7 @@ class MemberImportService(StatelessService):
 
         except frappe.ValidationError as e:
             rollback_to_savepoint(savepoint_name)
+            reraise_if_job_timeout(e)
             self.logger.error(f"Row {row_num}: Validation error - {str(e)[:200]}")
             frappe.log_error(
                 title=f"CSV Import Validation Error Row {row_num}", message=frappe.get_traceback()
@@ -648,6 +667,7 @@ class MemberImportService(StatelessService):
 
         except Exception as e:
             rollback_to_savepoint(savepoint_name)
+            reraise_if_job_timeout(e)
             self.logger.error(f"Row {row_num}: Creation failed - {str(e)[:200]}")
             frappe.log_error(title=f"CSV Import Error Row {row_num}", message=frappe.get_traceback())
             return _failure_status(e), None
@@ -703,20 +723,6 @@ class MemberImportService(StatelessService):
                 member_doc.member_since = new_member_since
         elif not member_doc.member_since:
             member_doc.member_since = today()
-
-    def _get_termination_reason(self, membership_type: str) -> str:
-        """Get termination reason based on membership type."""
-        reason_map = {
-            "opgezegd": "Resigned",
-            "terminated": "Quit",
-            "uitgeschreven": "Unregistered",
-            "geroyeerd": "Expelled",
-            "expelled": "Expelled",
-            "geschorst": "Suspended",
-            "overleden": "Deceased",
-            "deceased": "Deceased",
-        }
-        return reason_map.get(membership_type.lower(), "Other")
 
 
 # Module-level singleton accessor

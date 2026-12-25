@@ -437,6 +437,12 @@ function statusClass(status) {
     return 'status-error';
 }
 
+// For the message about a wrong extension: the earlier file and its rows stay.
+function stillSelected(label) {
+    const name = label.textContent.replace('✓ ', '');
+    return name ? ` Still selected: ${esc(name)}` : '';
+}
+
 // Export functionality
 const exportDropzone = document.getElementById('export-dropzone');
 const exportFileInput = document.getElementById('export_csv_file');
@@ -473,26 +479,56 @@ exportDropzone.addEventListener('drop', (e) => {
 exportFileInput.addEventListener('change', (e) => {
     if (e.target.files.length > 0) {
         handleExportFile(e.target.files[0]);
+        // Without this, choosing the corrected file under the same name fires no change event.
+        e.target.value = '';
     }
 });
+
+// Goes up when a file is selected or exported, so that a late answer for an earlier file is dropped.
+let exportRun = 0;
+
+// The export of an earlier file may not stay usable (#4771).
+function clearExportResults() {
+    exportCsvOutput.value = '';
+    exportSummary.innerHTML = '';
+    exportResults.classList.add('hidden');
+}
 
 function handleExportFile(file) {
     if (!file.name.endsWith('.csv')) {
         frappe.msgprint({
             title: 'Invalid File',
-            message: 'Please upload a CSV file',
+            message: `Please upload a CSV file.${stillSelected(exportFileName)}`,
             indicator: 'red'
         });
         return;
     }
 
+    const run = ++exportRun;
+    exportCsvContent = null;
+    clearExportResults();
+    exportBtn.disabled = true;
+    document.getElementById('export_spinner').classList.add('hidden');
+    exportDropText.classList.add('hidden');
+    exportFileName.classList.remove('hidden');
+    exportFileName.textContent = `✓ ${file.name}`;
+
     const reader = new FileReader();
     reader.onload = (e) => {
+        if (run !== exportRun) return;
         exportCsvContent = e.target.result;
-        exportDropText.classList.add('hidden');
-        exportFileName.classList.remove('hidden');
-        exportFileName.textContent = `✓ ${file.name}`;
         exportBtn.disabled = false;
+    };
+    reader.onerror = () => {
+        if (run !== exportRun) return;
+        exportFileName.textContent = '';
+        exportFileName.classList.add('hidden');
+        exportDropText.classList.remove('hidden');
+        frappe.msgprint({
+            title: 'Error',
+            message: `Could not read ${esc(file.name)}. Please select the file again.`,
+            indicator: 'red'
+        });
     };
     reader.readAsText(file);
 }
@@ -501,6 +537,8 @@ function handleExportFile(file) {
 exportBtn.addEventListener('click', async () => {
     if (!exportCsvContent) return;
 
+    const run = ++exportRun;
+    clearExportResults();
     exportBtn.disabled = true;
     document.getElementById('export_spinner').classList.remove('hidden');
 
@@ -512,6 +550,7 @@ exportBtn.addEventListener('click', async () => {
             }
         });
 
+        if (run !== exportRun) return;
         if (response.message.status === 'error') {
             frappe.msgprint({
                 title: 'Export Error',
@@ -530,14 +569,17 @@ exportBtn.addEventListener('click', async () => {
         exportCsvOutput.value = response.message.csv_content;
 
     } catch (error) {
+        if (run !== exportRun) return;
         frappe.msgprint({
             title: 'Export Failed',
             message: esc(error.message || 'An error occurred'),
             indicator: 'red'
         });
     } finally {
-        exportBtn.disabled = false;
-        document.getElementById('export_spinner').classList.remove('hidden');
+        if (run === exportRun) {
+            exportBtn.disabled = false;
+            document.getElementById('export_spinner').classList.add('hidden');
+        }
     }
 });
 
@@ -582,26 +624,59 @@ dropzone.addEventListener('drop', (e) => {
 fileInput.addEventListener('change', (e) => {
     if (e.target.files.length > 0) {
         handleFile(e.target.files[0]);
+        // Without this, choosing the corrected file under the same name fires no change event.
+        e.target.value = '';
     }
 });
+
+// Goes up when a file is selected or validated, so that a late answer for an earlier file is dropped.
+let validationRun = 0;
+
+// The rows of an earlier file may not stay usable (#4771).
+function clearValidationResults() {
+    validationResults = [];
+    document.getElementById('validation_table_body').innerHTML = '';
+    document.getElementById('validation_summary').innerHTML = '';
+    document.getElementById('validation_results_card').classList.add('hidden');
+    document.getElementById('select_all').checked = false;
+    document.getElementById('recreate_btn').disabled = true;
+}
 
 function handleFile(file) {
     if (!file.name.endsWith('.csv')) {
         frappe.msgprint({
             title: 'Invalid File',
-            message: 'Please upload a CSV file',
+            message: `Please upload a CSV file.${stillSelected(fileName)}`,
             indicator: 'red'
         });
         return;
     }
 
+    const run = ++validationRun;
+    csvContent = null;
+    clearValidationResults();
+    validateBtn.disabled = true;
+    document.getElementById('validate_spinner').classList.add('hidden');
+    dropText.classList.add('hidden');
+    fileName.classList.remove('hidden');
+    fileName.textContent = `✓ ${file.name}`;
+
     const reader = new FileReader();
     reader.onload = (e) => {
+        if (run !== validationRun) return;
         csvContent = e.target.result;
-        dropText.classList.add('hidden');
-        fileName.classList.remove('hidden');
-        fileName.textContent = `✓ ${file.name}`;
         checkValidateButton();
+    };
+    reader.onerror = () => {
+        if (run !== validationRun) return;
+        fileName.textContent = '';
+        fileName.classList.add('hidden');
+        dropText.classList.remove('hidden');
+        frappe.msgprint({
+            title: 'Error',
+            message: `Could not read ${esc(file.name)}. Please select the file again.`,
+            indicator: 'red'
+        });
     };
     reader.readAsText(file);
 }
@@ -620,6 +695,8 @@ validateBtn.addEventListener('click', async () => {
     // Store description suffix for later use
     descriptionSuffix = document.getElementById('description_suffix').value.trim();
 
+    const run = ++validationRun;
+    clearValidationResults();
     validateBtn.disabled = true;
     document.getElementById('validate_spinner').classList.remove('hidden');
 
@@ -633,6 +710,7 @@ validateBtn.addEventListener('click', async () => {
             }
         });
 
+        if (run !== validationRun) return;
         console.log('Validation response:', response.message);
 
         if (response.message.status === 'error') {
@@ -649,16 +727,26 @@ validateBtn.addEventListener('click', async () => {
         displayValidationResults(response.message);
 
     } catch (error) {
+        if (run !== validationRun) return;
+        clearValidationResults();
         frappe.msgprint({
             title: 'Error',
             message: esc(error.message || 'Failed to validate CSV'),
             indicator: 'red'
         });
     } finally {
-        validateBtn.disabled = false;
-        document.getElementById('validate_spinner').classList.add('hidden');
+        if (run === validationRun) {
+            validateBtn.disabled = false;
+            document.getElementById('validate_spinner').classList.add('hidden');
+        }
     }
 });
+
+// Staff must see that a column was not used, such as a misspelled one (#4799).
+function unknownColumnsLine(data) {
+    const names = (data.unknown_columns || []).map(name => `<code>${esc(name)}</code>`).join(', ');
+    return names ? `<p style="margin: 0.5rem 0 0; color: #92400e;">Columns that were not used: ${names}</p>` : '';
+}
 
 function displayValidationResults(data) {
     const card = document.getElementById('validation_results_card');
@@ -678,6 +766,7 @@ function displayValidationResults(data) {
             <span style="color: #d97706;">⚠ Warnings: ${warningCount}</span> |
             <span style="color: #dc2626;">✗ Errors: ${errorCount}</span>
         </p>
+        ${unknownColumnsLine(data)}
     `;
 
     // Populate table
@@ -774,9 +863,11 @@ document.getElementById('recreate_btn').addEventListener('click', async () => {
         return;
     }
 
-    const confirmed = await frappe.confirm(
+    // The dialog can still be open when another file is selected.
+    const run = validationRun;
+    frappe.confirm(
         `You are about to recreate ${selectedSubs.length} subscription(s). This will cancel the old subscriptions and create new ones. Continue?`,
-        () => executeRecreation(selectedSubs)
+        () => run === validationRun && executeRecreation(selectedSubs)
     );
 });
 
@@ -816,7 +907,7 @@ async function executeRecreation(subscriptions) {
             indicator: 'red'
         });
     } finally {
-        btn.disabled = false;
+        updateRecreateButton();
         document.getElementById('recreate_spinner').classList.add('hidden');
     }
 }

@@ -267,6 +267,15 @@ def get_termination_type_map() -> dict:
     return dict(_DEFAULT_STATUS_ID_TO_TERMINATION_TYPE)
 
 
+def get_configured_status(text: str) -> dict | None:
+    """The row of the status table in MijnRood Sync Settings for a status text, or None if it has none."""
+    wanted = text.strip().casefold()
+    for row in (_get_cached_mapping() or {}).values():
+        if wanted and str(row["type_string"] or "").strip().casefold() == wanted:
+            return row
+    return None
+
+
 def get_verenigingen_membership_type_for_status_id(status_id: int) -> str | None:
     """Get the explicit Verenigingen Membership Type for a MijnRood status ID.
 

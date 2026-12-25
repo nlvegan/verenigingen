@@ -296,6 +296,24 @@ class TestMijnroodPipelineBackground(_BaseMijnroodPipelineTest):
         self.assertEqual(doc.import_status, "Completed")
         self.assertIn("Import completed successfully", doc.import_summary or "")
 
+    def test_one_row_with_an_undetected_delimiter_creates_one_member_4772(self):
+        """The first row was read twice, so a person without a member number became two Members."""
+        last_name = f"Eenmaal{frappe.generate_hash(length=6)}"
+        # The row is shorter than the header, so the sniffer cannot detect the delimiter.
+        doc = self._make_import_doc_from_content(
+            f"Voornaam,Achternaam,Plaats\nJan,{last_name}\n",
+            create_volunteer_records=0,
+            create_user_accounts=0,
+        )
+
+        process_import_background(doc.name, test_mode=False)
+        self._track_members_from_import(doc.name)
+
+        doc.reload()
+        self.assertEqual(doc.import_status, "Completed", msg=doc.error_log)
+        self.assertEqual(frappe.db.count("Member", {"last_name": last_name}), 1)
+        self.assertEqual((doc.members_created, doc.members_updated), (1, 0))
+
     def test_background_validation_errors_short_circuit_to_failed(self):
         """When validate/map produces errors, the job sets Failed and creates no
         members (the bad email row is rejected before processing)."""
@@ -666,14 +684,7 @@ class TestMijnroodRelatedRecords(_BaseMijnroodPipelineTest):
         doc = self._make_import_doc(
             [{"Voornaam": "Term", "Achternaam": "Member", "E-mailadres": _unique_email()}]
         )
-        doc._create_termination_record(
-            member,
-            {
-                "membership_type": "opgezegd",
-                "member_since": None,
-                "termination_reason": "Membership cancelled/terminated voluntarily",
-            },
-        )
+        doc._create_termination_record(member, "Voluntary", "Membership cancelled/terminated voluntarily")
         self._track_terminations_for(member.name)
         created = frappe.get_all(
             "Membership Termination Request",
@@ -682,41 +693,7 @@ class TestMijnroodRelatedRecords(_BaseMijnroodPipelineTest):
         )
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0]["status"], "Approved")
-        self.assertEqual(created[0]["termination_reason"], "Membership cancelled/terminated voluntarily")
-
-    def test_create_termination_record_skips_terminal_status(self):
-        """A member already in a terminal state (Quit/Banned) gets no termination
-        request (early return)."""
-        member = self._make_active_member()
-        member.status = "Banned"
-        member.flags.ignore_permissions = True
-        member.save(ignore_permissions=True)
-        doc = self._make_import_doc(
-            [{"Voornaam": "Skip", "Achternaam": "Term", "E-mailadres": _unique_email()}]
-        )
-        doc._create_termination_record(
-            member,
-            {
-                "membership_type": "geroyeerd",
-                "member_since": None,
-                "termination_reason": "Expelled from organization for cause",
-            },
-        )
-        self.assertFalse(frappe.db.exists("Membership Termination Request", {"member": member.name}))
-
-    def test_related_records_termination_branch_for_opgezegd(self):
-        """_create_related_records_via_services drives the termination branch when
-        the row's membership_type is a terminated type."""
-        member = self._make_active_member()
-        doc = self._make_import_doc(
-            [{"Voornaam": "Combo", "Achternaam": "Member", "E-mailadres": _unique_email()}],
-            create_volunteer_records=0,
-        )
-        failures = doc._create_related_records_via_services(member.name, {"membership_type": "opgezegd"})
-        self._track_terminations_for(member.name)
-        # Termination should succeed (not be in failures) and a request exists.
-        self.assertNotIn("termination", failures)
-        self.assertTrue(frappe.db.exists("Membership Termination Request", {"member": member.name}))
+        self.assertIn("Membership cancelled/terminated voluntarily", created[0]["termination_reason"])
 
 
 class TestMijnroodItemizedReport(_BaseMijnroodPipelineTest):

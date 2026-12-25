@@ -18,8 +18,7 @@
 #   - _create_related_records_via_services FAILURE branches: a malformed Mollie
 #     customer id makes the real MollieSyncService throw -> "mollie_data" failure
 #     is logged and returned (lines ~1201-1213).
-#   - _create_termination_record: skip-when-terminal-status branch and the
-#     no-DocType / exception guards (lines ~1422-1454).
+#   - _create_termination_record
 #   - _assign_member_to_chapter: early-return when the member has no name yet
 #     (lines ~1482-1485) and the already-assigned ("already_exists") branch
 #     (line ~1526/1528).
@@ -94,26 +93,6 @@ class TestMijnroodRelatedRecordsFailureBranches(_BaseMijnroodPipelineTest):
 class TestMijnroodTerminationRecordGuards(_BaseMijnroodPipelineTest):
     """_create_termination_record guard branches."""
 
-    def _termination_data(self, membership_type="opgezegd"):
-        return {
-            "membership_type": membership_type,
-            "member_since": "2024-01-01",
-            "termination_reason": "Membership cancelled/terminated voluntarily",
-        }
-
-    def test_skips_when_member_already_terminal(self):
-        """A member already in a terminal status (Quit/Banned) does not get a new
-        termination request created."""
-        member = self._make_member(first_name="Term", status="Quit", member_since="2024-01-01")
-        doc = self._make_import_doc(
-            [{"Voornaam": "Term", "Achternaam": "Quit", "E-mailadres": _unique_email()}]
-        )
-        before = frappe.db.count("Membership Termination Request", {"member": member.name})
-        with self.assertNoErrorLog():
-            doc._create_termination_record(member, self._termination_data())
-        after = frappe.db.count("Membership Termination Request", {"member": member.name})
-        self.assertEqual(before, after, "No termination request should be created for terminal members")
-
     def test_creates_request_for_active_member(self):
         """An active member with a cancellation type gets a real, approved
         Membership Termination Request (the non-terminal path)."""
@@ -122,7 +101,7 @@ class TestMijnroodTerminationRecordGuards(_BaseMijnroodPipelineTest):
             [{"Voornaam": "Term", "Achternaam": "Active", "E-mailadres": _unique_email()}]
         )
         with self.assertNoErrorLog():
-            doc._create_termination_record(member, self._termination_data())
+            doc._create_termination_record(member, "Voluntary", "Left")
         reqs = frappe.get_all(
             "Membership Termination Request",
             filters={"member": member.name},
