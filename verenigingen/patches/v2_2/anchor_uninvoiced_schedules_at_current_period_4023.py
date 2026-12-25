@@ -17,6 +17,7 @@ import frappe
 from frappe.utils import getdate, today
 
 from verenigingen.services.billing.running_period_anchor import running_period_start_containing
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 UNINVOICED_SCHEDULES = """
     SELECT d.name, d.billing_frequency, d.custom_frequency_number, d.custom_frequency_unit,
@@ -40,7 +41,25 @@ def execute():
     if not frappe.db.exists("DocType", "Membership Dues Schedule"):
         return
     on_date = getdate(today())
+    anchored, failed = 0, []
     for row in frappe.db.sql(UNINVOICED_SCHEDULES, (on_date,), as_dict=True):
+        if _anchor_row(row, on_date, failed):
+            anchored += 1
+    print(f"anchor_uninvoiced_schedules_4023: {anchored} anchored, {len(failed)} left unanchored")
+    if failed:
+        # One bad row must not stop the migrate, and must not pass unseen: it stays unanchored (so it
+        # is NOT protected from past billing) and is written to the Error Log for staff.
+        frappe.log_error(
+            title="Dues schedules left unanchored by the 4023 patch",
+            message="These schedules could not be anchored and would bill from the membership start:\n"
+            + "\n".join(failed),
+        )
+
+
+def _anchor_row(row, on_date, failed) -> bool:
+    savepoint = f"anchor_4023_{frappe.generate_hash(length=8)}"
+    frappe.db.savepoint(savepoint)
+    try:
         anchor = running_period_start_containing(
             row.start_date,
             on_date,
@@ -48,7 +67,15 @@ def execute():
             row.custom_frequency_number,
             row.custom_frequency_unit,
         )
-        if anchor > getdate(row.start_date):
-            frappe.db.set_value(
-                "Membership Dues Schedule", row.name, "coverage_anchor_date", anchor, update_modified=False
-            )
+        if anchor <= getdate(row.start_date):
+            return False
+        frappe.db.set_value(
+            "Membership Dues Schedule", row.name, "coverage_anchor_date", anchor, update_modified=False
+        )
+        return True
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        rollback_to_savepoint(savepoint)
+        failed.append(f"{row.name}: {type(e).__name__}: {e}")
+        return False

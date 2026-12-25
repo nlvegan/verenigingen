@@ -24,7 +24,8 @@ def running_period_start_containing(
 
     Rolls the way the invoice chain does (each period begins the day after the previous one ends),
     so the result is a date the chain would also reach. `start_date` itself when it is not before
-    `on_date`; a start that is still ahead is returned unchanged.
+    `on_date`; a start that is still ahead is returned unchanged. Raises ValueError when the
+    start is so far back that the roll runs out of steps (a wrong period is never guessed).
     """
     period_start, on_date = getdate(start_date), getdate(on_date)
     for _ in range(MAX_ANCHOR_ROLL_STEPS):
@@ -34,4 +35,7 @@ def running_period_start_containing(
         if period_end >= on_date:
             return period_start
         period_start = add_days(period_end, 1)
-    return period_start
+    raise ValueError(
+        f"No {billing_frequency} period from {getdate(start_date)} reaches {on_date} "
+        f"within {MAX_ANCHOR_ROLL_STEPS} periods"
+    )

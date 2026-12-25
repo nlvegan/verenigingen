@@ -18,7 +18,10 @@ from verenigingen.tests.utils.base import VereningingenTestCase
 
 # How far back a member starts so that the start lies before the calendar period that holds today,
 # per frequency (a month, a quarter, a year, plus slack).
-DAYS_BACK = {"Monthly": 40, "Quarterly": 200, "Annual": 400}
+DAYS_BACK = {"Daily": 5, "Weekly": 20, "Monthly": 40, "Quarterly": 200, "Annual": 400}
+# An import's start date, per frequency. They differ on purpose: one shared offset would give every
+# frequency the same day-of-month and let a grid computed for the wrong frequency pass.
+IMPORT_DAYS_BACK = {"Daily": 400, "Weekly": 1000, "Monthly": 1855, "Quarterly": 1861, "Annual": 1870}
 FIVE_YEARS = 365 * 5 + 30
 
 
@@ -76,6 +79,11 @@ class FirstInvoiceCase(VereningingenTestCase):
         membership_type = self.create_test_membership_type(minimum_amount=5.0)
         member.selected_membership_type = membership_type.name
         member.save()
+        # The schedule is created from the type's template, so the frequency must be on the template
+        # before approval: the import anchor is computed on that frequency's grid at creation.
+        frappe.db.set_value(
+            "Membership Dues Schedule", membership_type.dues_schedule_template, "billing_frequency", frequency
+        )
         service = MembershipCreationService()
         membership = service.create_membership_on_approval(
             member, start_date=start, create_invoice=False, is_csv_import=True
@@ -128,9 +136,9 @@ class TestApprovedMemberFirstInvoice(FirstInvoiceCase):
 
 class TestImportedMemberFirstInvoice(FirstInvoiceCase):
     def test_a_start_date_five_years_back_bills_only_the_current_running_period(self):
-        for frequency in ("Monthly", "Quarterly", "Annual"):
+        for frequency, days in IMPORT_DAYS_BACK.items():
             with self.subTest(frequency=frequency):
-                start = add_days(self.today, -FIVE_YEARS)
+                start = add_days(self.today, -days)
                 member, _membership, schedule = self._import_member(frequency, start)
 
                 invoice = self._generate_first_invoice(schedule)
@@ -146,6 +154,30 @@ class TestImportedMemberFirstInvoice(FirstInvoiceCase):
                     "Sales Invoice", {"customer": member.customer, "docstatus": ["<", 2]}, pluck="name"
                 )
                 self.assertEqual(len(invoices), 1)
+
+    def test_an_approved_member_with_a_late_first_invoice_gets_no_anchor(self):
+        """Only an import is held back from past periods; an approved member bills from the start.
+
+        An approval whose membership is still valid (Annual type) but whose Weekly schedule is
+        more than a period behind: an import would be anchored later than the start here.
+        """
+        member = self.create_test_member(auto_create_customer=True)
+        membership_type = self.create_test_membership_type(minimum_amount=5.0, billing_period="Annual")
+        member.selected_membership_type = membership_type.name
+        member.save()
+        frappe.db.set_value(
+            "Membership Dues Schedule", membership_type.dues_schedule_template, "billing_frequency", "Weekly"
+        )
+        start = add_days(self.today, -DAYS_BACK["Weekly"])
+        MembershipCreationService().create_membership_on_approval(
+            member, start_date=start, create_invoice=False
+        )
+        schedule = self._schedule_on(member, "Weekly")
+
+        self.assertEqual(schedule.billing_frequency, "Weekly")
+        self.assertIsNone(
+            frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        )
 
     def test_an_existing_anchor_is_kept(self):
         member = self.create_test_member(auto_create_customer=True)
@@ -212,6 +244,32 @@ class TestMembersImportedBeforeTheChange(FirstInvoiceCase):
         )
 
 
+class TestPatchIsolatesAFailingRow(FirstInvoiceCase):
+    def test_one_failing_row_does_not_stop_the_others_and_is_reported(self):
+        self.expectErrorLog("Dues schedules left unanchored by the 4023 patch")
+        _s, good_member, _ms, good = self._legacy(frequency="Monthly", days=FIVE_YEARS)
+        # A Daily start more than MAX_ANCHOR_ROLL_STEPS days back cannot be rolled to today.
+        _s, _bad_member, _ms, bad = self._legacy(frequency="Daily", days=10050)
+
+        patch.execute()  # must not raise
+
+        self.assertIsNotNone(
+            frappe.db.get_value("Membership Dues Schedule", good.name, "coverage_anchor_date")
+        )
+        self.assertIsNone(frappe.db.get_value("Membership Dues Schedule", bad.name, "coverage_anchor_date"))
+        logged = frappe.get_all(
+            "Error Log",
+            filters={"method": ["like", "Dues schedules left unanchored%"], "error": ["like", f"%{bad.name}%"]},
+            pluck="name",
+        )
+        self.assertTrue(logged, "the failing schedule must be written to the Error Log")
+
+    def _legacy(self, frequency, days):
+        start = add_days(self.today, -days)
+        member, membership, schedule = self._approved_member(frequency, start)
+        return start, member, membership, schedule
+
+
 class TestRunningPeriodStartContaining(VereningingenTestCase):
     def test_month_end_grid_matches_the_invoice_chain(self):
         # Monthly from 31 January: 31 Jan-27 Feb ... each period begins the day after the previous ends
@@ -227,6 +285,10 @@ class TestRunningPeriodStartContaining(VereningingenTestCase):
                 add_days(period_end, 1),
             )
             period_start = add_days(period_end, 1)
+
+    def test_a_start_too_far_back_is_refused_not_guessed(self):
+        with self.assertRaises(ValueError):
+            running_period_start_containing(add_days(getdate(today()), -10050), today(), "Daily")
 
     def test_a_start_still_ahead_is_returned_unchanged(self):
         ahead = add_days(getdate(today()), 10)
