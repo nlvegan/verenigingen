@@ -13,7 +13,10 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
-from verenigingen.utils.settings_utils import is_chapter_management_enabled as _is_chapter_management_enabled
+from verenigingen.utils.settings_utils import (
+    is_chapter_management_enabled as _is_chapter_management_enabled,
+    resolve_company,
+)
 from verenigingen.utils.status_transition_guard import (
     MEMBER_TERMINATION_FINAL_STATUS,
     refuse_unowned_member_status_change,
@@ -255,7 +258,7 @@ def add_manual_payment_record(
             )
 
     settings = frappe.get_single("Verenigingen Settings")
-    payment.company = settings.company or frappe.defaults.get_global_default("company")
+    payment.company = resolve_company()
 
     payment.paid_from = frappe.get_value("Company", payment.company, "default_receivable_account")
     # donation_debit_account is the asset account donations are debited into;

@@ -1752,6 +1752,7 @@ class UnifiedWebhookWrapperService:
         records for deadlocks. Code that commits internally cannot be wrapped in a
         savepoint, so the rollback has to be a real compensating write.
         """
+        from verenigingen.verenigingen_payments.services import journal_entry_booking_support
         from verenigingen.verenigingen_payments.services.bank_transaction_creator import (
             get_bank_transaction_creator,
         )
@@ -1769,6 +1770,10 @@ class UnifiedWebhookWrapperService:
             self.logger.error(f"❌ {message}")
             frappe.log_error(title="Mollie Reversal Booking Failed", message=message)
             return None
+
+        # The refund Journal Entry resolves its company this way; refuse HERE, before the
+        # Bank Transaction is written, so a refusal cannot strand a bank line (#3901).
+        journal_entry_booking_support.resolve_donation_company(donation_doc)
 
         party_type = party = bank_party_name = None
         if donation_doc.donor:

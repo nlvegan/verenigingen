@@ -22,6 +22,7 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.services.journal_entry_booking_support import (
     discard_unposted_journal_entry,
     reconcile_bank_transaction_with_journal_entry,
+    resolve_donation_company,
     resolve_journal_entry_by_reference,
 )
 
@@ -40,26 +41,6 @@ class DonationRefundJournalEntryCreator:
     def __init__(self):
         """Initialize with configuration from Mollie settings."""
         self._config = None
-
-    def _resolve_company(self, donation_doc: Any) -> Optional[str]:
-        """
-        Resolve company for donation refund journal entry.
-
-        Fallback order:
-        1. donation_doc.company (if set on donation)
-        2. Verenigingen Settings.company
-
-        Returns:
-            Company name or None if not resolvable
-        """
-        company = getattr(donation_doc, "company", None)
-        if not company:
-            settings = frappe.get_single("Verenigingen Settings")
-            company = settings.company
-            if not company:
-                frappe.logger().error("No company on donation and no default in Verenigingen Settings")
-                return None
-        return company
 
     def create_refund_journal_entry(
         self,
@@ -124,9 +105,7 @@ class DonationRefundJournalEntryCreator:
             config = forward
         else:
             # No forward Journal Entry on record: nothing to mirror, so today's settings.
-            company = self._resolve_company(donation_doc)
-            if not company:
-                return None
+            company = resolve_donation_company(donation_doc)
 
             config = self._get_config(company)
             if config.get("error"):
