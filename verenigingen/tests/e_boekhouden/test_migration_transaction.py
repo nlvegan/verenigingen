@@ -455,19 +455,22 @@ class TestMigrationTransactionRollback(unittest.TestCase):
         mock_rollback.assert_called_once_with("migration_start")
 
     def test_user_restored_after_exception(self):
-        """Test that original user is restored even after exception"""
-        from verenigingen.e_boekhouden.utils.security_helper import migration_transaction
+        """The shared function that gives the caller's session back is closed, also after an exception.
 
-        # Use non-admin user for this test - still configured in setUp context
-        self.mock_frappe.session.user = "test@example.com"
+        ``frappe`` is a mock here. With a real session:
+        tests/security/test_session_kept_after_own_user_switch_4955.py (#4955).
+        """
+        from verenigingen.e_boekhouden.utils import security_helper
 
-        try:
-            with migration_transaction(operation_type="account_creation"):
-                raise ValueError("Test error")
-        except ValueError:
-            pass
+        # Mock justified: Infrastructure - frappe is a mock in this class, so there is no session to restore
+        with patch.object(security_helper, "restoring_session_user") as restoring:
+            with self.assertRaises(ValueError):
+                with security_helper.migration_transaction(operation_type="account_creation"):
+                    restoring.return_value.__enter__.assert_called_once_with()
+                    restoring.return_value.__exit__.assert_not_called()
+                    raise ValueError("Test error")
 
-        self.mock_frappe.set_user.assert_called_with("test@example.com")
+        restoring.return_value.__exit__.assert_called_once_with(None, None, None)
 
 
 class TestMigrationTransactionPermissions(unittest.TestCase):

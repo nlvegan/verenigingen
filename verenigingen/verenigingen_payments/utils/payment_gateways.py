@@ -19,6 +19,7 @@ from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import save_as_system_user, secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
+from verenigingen.utils.service_user import restores_session_user
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -2146,6 +2147,7 @@ def mollie_webhook():
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
+@restores_session_user
 def mollie_subscription_webhook():
     """
     Handle Mollie subscription webhook notifications with security verification.

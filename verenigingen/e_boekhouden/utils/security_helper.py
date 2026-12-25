@@ -14,6 +14,7 @@ import frappe
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.flag_restore import restored_flags
+from verenigingen.utils.service_user import restoring_session_user
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -56,6 +57,8 @@ def migration_context(operation_type: str = "general", user: Optional[str] = Non
     # #3221: hand back the caller's flag values on exit, not False/None
     flag_guard = restored_flags("in_migration", "migration_operation", "migration_initiated_by")
     flag_guard.__enter__()
+    session_guard = restoring_session_user()  # the caller's whole session, not only the user (#4955)
+    session_guard.__enter__()
     try:
         # Check if current user has required roles (skip check if we're already using system user)
         if current_user != MIGRATION_SYSTEM_USER and not has_migration_permission(operation_type):
@@ -78,9 +81,7 @@ def migration_context(operation_type: str = "general", user: Optional[str] = Non
     finally:
         # First, so a raising set_user below cannot skip the flag restore (#3221)
         flag_guard.__exit__(None, None, None)
-        # Restore original user (only if we switched)
-        if current_user != migration_user:
-            frappe.set_user(current_user)
+        session_guard.__exit__(None, None, None)
 
 
 def has_migration_permission(operation_type: str) -> bool:
@@ -314,6 +315,8 @@ def migration_transaction(
         "in_migration_transaction", "migration_transaction_type", "migration_initiated_by"
     )
     flag_guard.__enter__()  # #3221: restored in the finally below
+    session_guard = restoring_session_user()  # the caller's whole session, not only the user (#4955)
+    session_guard.__enter__()
 
     # Transaction state - includes last_commit_time for time-based auto-commit
     transaction_state = {
@@ -493,8 +496,7 @@ def migration_transaction(
                     ),
                 )
 
-        # Restore original user
-        frappe.set_user(current_user)
+        session_guard.__exit__(None, None, None)
 
 
 # Set by a caller that runs one unit of work in a savepoint and commits it itself, so the atomic
@@ -520,6 +522,8 @@ def atomic_migration_operation(operation_type: str = "general"):
 
     flag_guard = restored_flags("in_atomic_migration", "atomic_operation_type", "atomic_initiated_by")
     flag_guard.__enter__()  # #3221: restored in the finally below
+    session_guard = restoring_session_user()  # the caller's whole session, not only the user (#4955)
+    session_guard.__enter__()
     savepoint_created = False  # defined before any raise so the except branches can read it
     try:
         # Check permissions
@@ -613,8 +617,7 @@ def atomic_migration_operation(operation_type: str = "general"):
         # Flags first, so a raising set_user cannot skip the restore (#3221)
         flag_guard.__exit__(None, None, None)
 
-        # Restore original user
-        frappe.set_user(current_user)
+        session_guard.__exit__(None, None, None)
 
 
 def ensure_migration_user_setup():

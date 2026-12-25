@@ -1,10 +1,12 @@
 import frappe
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.service_user import restores_session_user
 
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
+@restores_session_user
 def get_unmapped_accounts(company: str):
     """Get E-boekhouden accounts that don't have item mappings yet"""
     frappe.set_user("Administrator")
@@ -118,6 +120,7 @@ def suggest_item_name(account):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
+@restores_session_user
 def create_mapping(
     company: str, account_code: str, account_name: str, item_code: str, transaction_type: str = "Both"
 ):
