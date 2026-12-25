@@ -432,13 +432,11 @@ class DescriptionKeywordClassification(PaymentClassificationRule):
 
             keyword_map = {}
 
-            # Parse dues keywords
+            # Dues keywords: one parser for every reader; a blank value means the default word (#4680)
+            from verenigingen.utils.settings_utils import parse_dues_keywords
+
             dues_keywords_str = getattr(settings, "dues_keywords", "")
-            if dues_keywords_str:
-                # Split by comma, strip whitespace, filter empty strings, convert to lowercase
-                keyword_map[PaymentType.DUES] = [
-                    kw.strip().lower() for kw in dues_keywords_str.split(",") if kw.strip()
-                ]
+            keyword_map[PaymentType.DUES] = parse_dues_keywords(dues_keywords_str)
 
             # Parse donation keywords
             donation_keywords_str = getattr(settings, "donation_keywords", "")
@@ -446,14 +444,9 @@ class DescriptionKeywordClassification(PaymentClassificationRule):
                 keyword_map[PaymentType.DONATION] = [
                     kw.strip().lower() for kw in donation_keywords_str.split(",") if kw.strip()
                 ]
-
-            # If no keywords configured, use defaults
-            if not keyword_map:
-                frappe.logger().info(
-                    "No payment classification keywords configured in Verenigingen Payments Settings, "
-                    "using default keywords"
-                )
-                return self.DEFAULT_KEYWORD_MAP
+            elif not any(token.strip() for token in (dues_keywords_str or "").split(",")):
+                # Nothing configured at all: the donation defaults apply too, as before.
+                keyword_map[PaymentType.DONATION] = self.DEFAULT_KEYWORD_MAP[PaymentType.DONATION]
 
             return keyword_map
 

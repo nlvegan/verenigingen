@@ -414,6 +414,10 @@ Check the Error Log for detailed error messages:
 - Check certificate is not expired
 - Ensure private key matches certificate
 - Verify certificate is registered with Ibanity
+- With **Use Ibanity mTLS Authentication** ticked, Ponto connections are *refused* (no request is sent) when the
+  certificate or private key is missing, cannot be read, does not match, or an encrypted key has no or a wrong
+  passphrase. The error names the problem; the Error Log title starts with "Ponto". Fix the certificate and key, or
+  untick the setting. There is no fallback to a connection without certificates.
 
 **Signature Verification Failed**
 

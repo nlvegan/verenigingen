@@ -15,7 +15,7 @@ const SRC = fs.readFileSync(
 	'utf8'
 );
 
-function load({ confirmAnswer = true } = {}) {
+function load({ confirmAnswer = true, onCall = () => {} } = {}) {
 	const seen = { handlers: null, dialogs: [], confirms: [], msgprints: [], alerts: [] };
 	const sandbox = {
 		__: (s) => s,
@@ -45,7 +45,11 @@ function load({ confirmAnswer = true } = {}) {
 			},
 			msgprint: (m) => seen.msgprints.push(m),
 			show_alert: (a) => seen.alerts.push(a),
-			call: () => {}
+			call: (opts) => onCall(opts),
+			utils: {
+				escape_html: (t) =>
+					String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+			}
 		}
 	};
 	vm.runInNewContext(SRC, sandbox);
@@ -155,5 +159,37 @@ describe('ponto_settings.js key buttons', () => {
 		const frm = makeForm();
 		seen.handlers.use_ibanity_mtls(frm);
 		expect(frm.refreshed).toBe(1);
+	});
+});
+
+describe('ponto_settings.js authorization status', () => {
+	function statusHtml(message) {
+		let html = null;
+		const seen = load({
+			onCall: (opts) => {
+				if (opts.method.endsWith('check_authorization_status')) opts.callback({ message });
+			}
+		});
+		const frm = makeForm();
+		frm.fields_dict = { ibanity_authorization_status: { $wrapper: { html: (h) => (html = h) } } };
+		seen.handlers.update_ibanity_authorization_status(frm);
+		return html;
+	}
+
+	test('a failed check shows the returned reason, escaped, not "Not Authorized"', () => {
+		const html = statusHtml({ success: false, is_authorized: false, error: 'mTLS <b>key</b> unusable' });
+		expect(html).toContain('mTLS &lt;b&gt;key&lt;/b&gt; unusable');
+		expect(html).not.toContain('<b>key</b>');
+		expect(html).not.toContain('Not Authorized');
+	});
+
+	test('control: a plain "not authorized" answer still invites authorization', () => {
+		const html = statusHtml({ success: true, is_authorized: false });
+		expect(html).toContain('Not Authorized');
+		expect(html).toContain('Authorize with Ibanity');
+	});
+
+	test('control: an authorized answer still says Authorized', () => {
+		expect(statusHtml({ success: true, is_authorized: true })).toContain('Authorized');
 	});
 });
