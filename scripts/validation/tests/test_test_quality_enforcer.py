@@ -2117,5 +2117,62 @@ class SecurityTierClassificationTest(unittest.TestCase):
         )
 
 
+class ParseOncePerFileTest(unittest.TestCase):
+    """A file is parsed once however many rules and helpers read it, and a result
+    cached for one file's content is never served for another's."""
+
+    _PATTERNS = (
+        'patch("frappe.db.get_value")',
+        'patch.object(frappe, "get_all")',
+        "frappe.get_doc = spy",
+        'patch_db_attr("sql", fake)',
+    )
+
+    def _source(self, marker: str) -> str:
+        body = "\n".join(f"        {pat}" for pat in self._PATTERNS)
+        return (
+            "import frappe\nfrom unittest.mock import patch\n"
+            f"# {marker}\n\nclass T:\n    def test_a(self):\n{body}\n"
+        )
+
+    def _count_parses(self, src: str, name: str = "test_parse_once.py"):
+        from unittest import mock
+
+        real_parse = tqe.ast.parse
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / name
+            p.write_text(src)
+            enforcer = tqe.TestQualityEnforcer()
+            with mock.patch.object(tqe.ast, "parse", side_effect=real_parse) as spy:
+                enforcer.validate_file(str(p))
+        return spy.call_count, enforcer.findings
+
+    def test_a_file_with_several_patterns_is_parsed_once(self):
+        count, findings = self._count_parses(self._source("parse-once-unique-A"))
+        self.assertGreaterEqual(len(findings), 3, "the sample must exercise several rules")
+        self.assertEqual(1, count)
+
+    def test_the_result_for_one_content_is_not_served_for_another(self):
+        with_patterns = self._source("distinct-content-B")
+        _, first = self._count_parses(with_patterns)
+        clean = "import frappe\n# distinct-content-C\n\nclass T:\n    def test_a(self):\n        pass\n"
+        _, second = self._count_parses(clean)
+        _, third = self._count_parses(with_patterns)
+        self.assertTrue(first)
+        self.assertEqual([], second, "findings of the previous content leaked into this one")
+        self.assertEqual([(f.lineno, f.kind) for f in first], [(f.lineno, f.kind) for f in third])
+
+    def test_a_caller_mutating_a_result_cannot_change_the_next_answer(self):
+        src = self._source("mutation-isolation-D")
+        first = tqe._patch_targets(src)
+        self.assertTrue(first)
+        first.clear()
+        self.assertTrue(tqe._patch_targets(src))
+        spans = tqe._protected_spans(src)
+        spans.clear()
+        self.assertEqual(tqe._protected_spans(src), tqe._protected_spans(src))
+        self.assertTrue(tqe._protected_spans(src))
+
+
 if __name__ == "__main__":
     unittest.main()
