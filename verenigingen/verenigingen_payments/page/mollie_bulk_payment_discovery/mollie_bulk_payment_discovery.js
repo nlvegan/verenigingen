@@ -548,6 +548,11 @@ function process_bulk_payments(page) {
 	);
 }
 
+// The text, and under it what the server had to say about this payment
+function with_messages(text, detail) {
+	return [text, ...(detail.messages || [])].filter(Boolean).map(esc).join(' <br>');
+}
+
 function render_bulk_results(data) {
 	const stopped = data.stopped
 		? `<p class="bulk-stopped" style="color: #dc3545;">
@@ -587,8 +592,10 @@ function render_bulk_results(data) {
 			</table>
 	`;
 
-	// After an error (a stop is one too): which payments are booked, which failed and which were not tried
-	if (data.errors > 0 && data.details) {
+	// After an error (a stop is one too): which payments are booked, which failed and which were not tried.
+	// Also if a payment has a message.
+	const has_messages = (data.details || []).some((detail) => (detail.messages || []).length > 0);
+	if ((data.errors > 0 || has_messages) && data.details) {
 		const labels = {
 			success: __('Processed'),
 			already_processed: __('Already processed'),
@@ -603,7 +610,7 @@ function render_bulk_results(data) {
 					<td>${esc(labels[detail.status] || detail.status)}</td>
 					<td>${detail.booked ? __('Yes') : __('No')}</td>
 					<td style="font-family: monospace; font-size: 0.9em;">${esc(detail.payment_id)}</td>
-					<td style="color: #721c24;">${esc(reason)}</td>
+					<td style="color: #721c24;">${with_messages(reason, detail)}</td>
 				</tr>
 			`;
 		});
@@ -615,7 +622,7 @@ function render_bulk_results(data) {
 							<th>${__('Result')}</th>
 							<th>${__('Booked')}</th>
 							<th>${__('Payment ID')}</th>
-							<th>${__('Error')}</th>
+							<th>${__('Reason')}</th>
 						</tr>
 					</thead>
 					<tbody>${rows.join('')}</tbody>

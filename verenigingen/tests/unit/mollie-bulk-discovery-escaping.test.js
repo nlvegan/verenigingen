@@ -300,6 +300,44 @@ describe('render_bulk_results says what is booked, what failed and what was not 
 		expect(rows_of(box, '.bulk-payments')).toHaveLength(2);
 	});
 
+	test('messages of a payment are in its row, after the error', () => {
+		const { box } = show({
+			total: 2,
+			processed: 1,
+			errors: 1,
+			details: [
+				{ ...row('tr_1', 'success', true), messages: ['check this', SVG] },
+				{ ...row('tr_2', 'error', false, 'no'), messages: [IMG] }
+			]
+		});
+		expectNoInjection(box);
+		expect(rows_of(box, '.bulk-payments')).toEqual([
+			['Processed', 'Yes', 'tr_1', `check this ${SVG}`],
+			['Error', 'No', 'tr_2', `no ${IMG}`]
+		]);
+	});
+
+	test('a run without errors shows the list if a payment has a message', () => {
+		const { shown, box } = show({
+			total: 1,
+			processed: 1,
+			errors: 0,
+			details: [{ ...row('tr_1', 'success', true), messages: ['check this'] }]
+		});
+		expect(shown.title).toBe('Bulk Processing Completed Successfully');
+		expect(rows_of(box, '.bulk-payments')).toEqual([['Processed', 'Yes', 'tr_1', 'check this']]);
+	});
+
+	test('a run without errors and with empty messages shows no list', () => {
+		const { box } = show({
+			total: 1,
+			processed: 1,
+			errors: 0,
+			details: [{ ...row('tr_1', 'success', true), messages: [] }]
+		});
+		expect(box.querySelector('.bulk-payments')).toBeNull();
+	});
+
 	test('without an answer staff read that payments can be booked', () => {
 		const { fns, sinks } = load();
 		sinks.no_answer = true;

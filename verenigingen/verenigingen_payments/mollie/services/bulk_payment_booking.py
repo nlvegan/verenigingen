@@ -4,10 +4,13 @@ A deadlock (1213) undoes the whole transaction. While all payments shared one, a
 payment undid the earlier ones, and staff still read that those were processed.
 """
 
+from contextlib import contextmanager
+from html import unescape
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import frappe
 from frappe import _
+from frappe.utils import strip_html
 
 from verenigingen.utils.transaction_errors import release_savepoint_if_present
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import is_job_timeout
@@ -121,6 +124,32 @@ def _booked_payments(payment_ids: List[str]) -> Set[str]:
     return {*entries, *creator.find_mollie_bank_transactions(payment_ids, config=config, docstatus=1)}
 
 
+@contextmanager
+def separate_messages():
+    """Inside, ``frappe.local.message_log`` has only the messages of this block; after it, the earlier ones.
+
+    A message that stays in the log is sent with the answer. Frappe then closes the page's own dialog, so
+    staff would not see the results.
+    """
+    earlier, frappe.local.message_log = frappe.local.message_log, []
+    try:
+        yield
+    finally:
+        frappe.local.message_log = earlier
+
+
+def _message_texts(error: Optional[str]) -> List[str]:
+    """The messages as plain text, without the one that repeats the error."""
+
+    def plain(message) -> str:
+        if isinstance(message, (list, tuple)):
+            return " ".join(plain(part) for part in message)
+        return unescape(strip_html(str(message)))
+
+    texts = [plain(entry["message"]) for entry in frappe.local.message_log]
+    return [text for text in texts if text != plain(error)]
+
+
 def book_payments(payment_ids: List[str]) -> Dict[str, Any]:
     """Book the payments one by one, and answer from what is stored.
 
@@ -133,7 +162,9 @@ def book_payments(payment_ids: List[str]) -> Dict[str, Any]:
 
     details, stopped = [], None
     for payment_id in payment_ids:
-        detail, stopped = _book_one_payment(router, payment_id)
+        with separate_messages():
+            detail, stopped = _book_one_payment(router, payment_id)
+            detail["messages"] = _message_texts(detail.get("error"))
         details.append(detail)
         # The donation path answers Mollie's webhook with 503; the page would then show no result at all
         frappe.local.response.pop("http_status_code", None)
