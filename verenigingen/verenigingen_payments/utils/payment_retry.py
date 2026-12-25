@@ -382,22 +382,29 @@ def _invoice_in_open_batch(invoice_name):
     the database's ``CURDATE()``: the two name different days for hours of every day
     and ``before_submit`` judges on the site's (#628).
     """
-    return bool(
-        frappe.db.sql(
-            """
-            SELECT 1
-            FROM `tabDirect Debit Batch Invoice` ddi
-            JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
-            WHERE ddi.invoice = %(invoice)s
-              AND ddb.docstatus != 2
-              AND {stranded}
-            LIMIT 1
-            """.format(
-                stranded=stranded_batch_exclusion("ddb")
-            ),
-            {"invoice": invoice_name, "today": getdate(today())},
-        )
+    return bool(_open_batch_of_invoice(invoice_name))
+
+
+def _open_batch_of_invoice(invoice_name, other_than=""):
+    """The batch meant by ``_invoice_in_open_batch`` (name, batch_description), or None."""
+    batches = frappe.db.sql(
+        """
+        SELECT ddb.name, ddb.batch_description
+        FROM `tabDirect Debit Batch Invoice` ddi
+        JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
+        WHERE ddi.invoice = %(invoice)s
+          AND ddb.name != %(other_than)s
+          AND ddb.docstatus != 2
+          AND {stranded}
+        ORDER BY ddb.docstatus DESC, ddb.name
+        LIMIT 1
+        """.format(
+            stranded=stranded_batch_exclusion("ddb")
+        ),
+        {"invoice": invoice_name, "other_than": other_than, "today": getdate(today())},
+        as_dict=True,
     )
+    return batches[0] if batches else None
 
 
 # Cap for one daily sweep. See the comment at the query for why an unbounded
@@ -449,23 +456,53 @@ def _interruption_in(error):
     return next((e for e in exception_chain(error) if isinstance(e, interruptions)), None)
 
 
+def _made_by_a_retry(batch):
+    return (batch.batch_description or "").startswith(RETRY_BATCH_DESCRIPTION_PREFIX)
+
+
+def _may_be_at_the_bank(batch):
+    """True when a SEPA file was ever made for this batch.
+
+    A message id without a file counts as a file, as everywhere else (#4741).
+    """
+    return bool(
+        batch.sepa_file_generated
+        or batch.sepa_file
+        or batch.sepa_message_id
+        or batch.submitted_on
+        or frappe.db.exists("SEPA Batch Upload Log", {"batch_name": batch.name})
+    )
+
+
 def _batch_is_as_the_retry_left_it(batch, retry_doc):
     """True when this batch was made by this retry, never submitted, has no file, and nobody touched it.
 
-    A message id without a file counts as a file, as everywhere else (#4741). Both documents must have
-    been read with a lock.
+    Both documents must have been read with a lock.
     """
     return bool(
         retry_doc.status == "Retried"
         and batch.docstatus == 0
-        and not (batch.sepa_file_generated or batch.sepa_file or batch.sepa_message_id or batch.submitted_on)
-        and (batch.batch_description or "").startswith(RETRY_BATCH_DESCRIPTION_PREFIX)
+        and not _may_be_at_the_bank(batch)
+        and _made_by_a_retry(batch)
         and [row.invoice for row in batch.invoices] == [retry_doc.invoice]
         and retry_doc.last_retry_date
         and getdate(batch.batch_date) == getdate(retry_doc.last_retry_date)
         and batch.modified == batch.creation
-        and not frappe.db.exists("SEPA Batch Upload Log", {"batch_name": batch.name})
     )
+
+
+def _lock_batch_and_retry(batch_name, retry_name):
+    """Both documents, read with a lock. The batch is None when it no longer exists."""
+    # First the lock: an ordinary read would fix a snapshot from before a submit it then waits for.
+    batch = None
+    if frappe.db.get_value("Direct Debit Batch", batch_name, "name", for_update=True):
+        batch = frappe.get_doc("Direct Debit Batch", batch_name, for_update=True)
+    return batch, frappe.get_doc("SEPA Payment Retry", retry_name, for_update=True)
+
+
+def _cancel_unsubmitted_batch(batch):
+    batch.discard()
+    batch.db_set("status", "Cancelled")
 
 
 def _reopen_unsubmitted_retry(retry_name, batch_name, reason):
@@ -477,16 +514,11 @@ def _reopen_unsubmitted_retry(retry_name, batch_name, reason):
 
     The caller must start a new transaction first and commit afterwards.
     """
-    # First the lock: an ordinary read would fix a snapshot from before a submit it then waits for.
-    if not frappe.db.get_value("Direct Debit Batch", batch_name, "name", for_update=True):
-        return False
-    batch = frappe.get_doc("Direct Debit Batch", batch_name, for_update=True)
-    retry_doc = frappe.get_doc("SEPA Payment Retry", retry_name, for_update=True)
-    if not _batch_is_as_the_retry_left_it(batch, retry_doc):
+    batch, retry_doc = _lock_batch_and_retry(batch_name, retry_name)
+    if not batch or not _batch_is_as_the_retry_left_it(batch, retry_doc):
         return False
 
-    batch.discard()
-    batch.db_set("status", "Cancelled")
+    _cancel_unsubmitted_batch(batch)
 
     message = _(
         "The retry of {0} was interrupted and nothing was collected. Its Direct Debit Batch {1} was never "
@@ -494,6 +526,8 @@ def _reopen_unsubmitted_retry(retry_name, batch_name, reason):
     ).format(formatdate(retry_doc.last_retry_date), batch.name, reason)
     retry_doc.status = "Scheduled"
     retry_doc.last_retry_date = None
+    # Interrupted retries go last in the daily run, in the order of this date.
+    retry_doc.next_retry_date = today()
     retry_doc.last_error = message
     retry_doc.save()
     retry_doc.add_comment("Comment", message)
@@ -511,8 +545,8 @@ def _settle_interrupted_retry(retry_name, batch_name, error):
         # half-done submit is still open.
         frappe.db.rollback()
         if not _reopen_unsubmitted_retry(retry_name, batch_name, _error_text(error)):
-            retry_doc = frappe.get_doc("SEPA Payment Retry", retry_name, for_update=True)
-            if retry_doc.status == "Retried":
+            _batch, retry_doc = _lock_batch_and_retry(batch_name, retry_name)
+            if retry_doc.status == "Retried" and not _taken_over_by_another_run(batch_name, retry_doc):
                 retry_doc.status = "Error"
                 retry_doc.last_error = _retry_error_result(batch_name, error).error_message
                 retry_doc.save()
@@ -526,11 +560,79 @@ def _settle_interrupted_retry(retry_name, batch_name, error):
         )
 
 
-def _reopen_retries_that_stopped_halfway():
-    """Reopen the retries of an earlier day whose process died between the fence and the submit (#4732).
+def _taken_over_by_another_run(batch_name, retry_doc):
+    """True when the daily run cancelled the batch of this slow process and made a new one (#4732)."""
+    newer = _open_batch_of_invoice(retry_doc.invoice, other_than=batch_name)
+    return bool(newer and _made_by_a_retry(newer))
 
-    Only from an earlier day: a retry of today may still be running. An invoice that another batch holds is
-    left alone, and so is one that has been paid. Returns how many were reopened and how many failed.
+
+def _report_stopped_retry(retry_name, batch_name, held_by):
+    """Tell staff what to do with a stopped retry that cannot be tried again (#4732).
+
+    It becomes "Error" when its own batch collected nothing. When a file was made, the member may have been
+    debited: then only "Last Error" is written, once.
+    """
+    batch, retry_doc = _lock_batch_and_retry(batch_name, retry_name)
+    if not batch or batch.docstatus != 0 or retry_doc.status != "Retried":
+        return
+
+    retry_date = formatdate(retry_doc.last_retry_date)
+    if _may_be_at_the_bank(batch):
+        message = _(
+            "The retry of {0} was interrupted. Its Direct Debit Batch {1} is a draft, but a SEPA file was made "
+            "for it, so it may already be at the bank. Check that with the bank first, and do not collect "
+            "this invoice again before that."
+        ).format(retry_date, batch.name)
+        if retry_doc.last_error == message:
+            return
+    else:
+        message = _stopped_without_collecting(batch, retry_doc, retry_date, held_by)
+        retry_doc.status = "Error"
+    retry_doc.last_error = message
+    retry_doc.save()
+    retry_doc.add_comment("Comment", message)
+
+
+def _stopped_without_collecting(batch, retry_doc, retry_date, held_by):
+    """The message for staff. Cancels the draft when another batch holds the invoice and nobody changed it."""
+    if not held_by:
+        return _(
+            "The retry of {0} was interrupted and nothing was collected. Its Direct Debit Batch {1} is still a "
+            "draft and was changed afterwards. Submit that batch or discard it. After discarding it, set the "
+            "status of this retry to Scheduled to try again."
+        ).format(retry_date, batch.name)
+    if not _batch_is_as_the_retry_left_it(batch, retry_doc):
+        return _(
+            "The retry of {0} was interrupted and its Direct Debit Batch {1} was never submitted. The invoice is "
+            "in Direct Debit Batch {2}, which may collect it. Discard {1}, and check {2} before collecting again."
+        ).format(retry_date, batch.name, held_by)
+    _cancel_unsubmitted_batch(batch)
+    return _(
+        "The retry of {0} was interrupted. Its Direct Debit Batch {1} was never submitted and is now cancelled. "
+        "The invoice is in Direct Debit Batch {2}, which may collect it. Check {2} before collecting again."
+    ).format(retry_date, batch.name, held_by)
+
+
+def _repair_stopped_retry(row):
+    """Returns whether the retry was reopened. Every step is a new transaction, so it sees the latest rows."""
+    frappe.db.commit()
+    held_by = _open_batch_of_invoice(row.invoice, other_than=row.batch)
+    frappe.db.commit()
+    reopened = not held_by and _reopen_unsubmitted_retry(
+        row.name, row.batch, _("the process stopped halfway")
+    )
+    if not reopened:
+        _report_stopped_retry(row.name, row.batch, held_by.name if held_by else None)
+    frappe.db.commit()
+    return reopened
+
+
+def _repair_retries_that_stopped_halfway():
+    """Repair the retries of an earlier day whose process died between the fence and the submit (#4732).
+
+    Only from an earlier day: a retry of today may still be running. One whose invoice has been paid is left
+    alone. The draft is recognised by its creation, as staff can change its date; a retry with a submitted
+    batch of its own did not stop. Returns how many were reopened and how many failed.
     """
     stranded = frappe.db.sql(
         """
@@ -543,11 +645,20 @@ def _reopen_retries_that_stopped_halfway():
           AND retry.last_retry_date < %(today)s
           AND si.docstatus = 1 AND si.outstanding_amount > 0
           AND ddb.docstatus = 0
-          AND ddb.batch_date = retry.last_retry_date
+          AND ddb.creation >= retry.last_retry_date
           AND ddb.batch_description LIKE %(description)s
-          AND IFNULL(ddb.sepa_file_generated, 0) = 0
-          AND IFNULL(ddb.sepa_message_id, '') = ''
-        ORDER BY retry.last_retry_date, retry.name
+          AND NOT EXISTS (
+            SELECT 1
+            FROM `tabDirect Debit Batch Invoice` own_row
+            JOIN `tabDirect Debit Batch` own ON own.name = own_row.parent
+            WHERE own_row.invoice = retry.invoice
+              AND own.docstatus = 1
+              AND own.creation >= retry.last_retry_date
+              AND own.batch_description LIKE %(description)s
+          )
+        ORDER BY
+          (IFNULL(ddb.sepa_file_generated, 0) = 1 OR IFNULL(ddb.sepa_message_id, '') != ''),
+          retry.last_retry_date, retry.name
         LIMIT %(limit)s
         """,
         {
@@ -560,18 +671,13 @@ def _reopen_retries_that_stopped_halfway():
     reopened = errors = 0
     for row in stranded:
         try:
-            # A new transaction per record, so that the locking reads see the latest rows.
-            frappe.db.commit()
-            if not _invoice_in_open_batch(row.invoice):
-                frappe.db.commit()
-                reopened += _reopen_unsubmitted_retry(row.name, row.batch, _("the process stopped halfway"))
-                frappe.db.commit()
+            reopened += _repair_stopped_retry(row)
         except Exception as e:  # non-resumable-ok: one record per transaction, and it is rolled back here
             frappe.db.rollback()
             reraise_if_job_timeout(e)
             errors += 1
             frappe.log_error(
-                title=f"Stopped payment retry not reopened: {row.name}",
+                title=f"Stopped payment retry not repaired: {row.name}",
                 message=frappe.get_traceback(with_context=True),
             )
     return reopened, errors
@@ -585,20 +691,33 @@ def _retry_error_result(batch_name, error):
     """
     reason = _error_text(error)
     # Locked, so that it sees a submit by a person that was committed after this transaction's snapshot.
-    docstatus = (
-        frappe.db.get_value("Direct Debit Batch", batch_name, "docstatus", for_update=True)
+    batch = (
+        frappe.db.get_value(
+            "Direct Debit Batch",
+            batch_name,
+            ["name", "docstatus", "sepa_file_generated", "sepa_file", "sepa_message_id", "submitted_on"],
+            as_dict=True,
+            for_update=True,
+        )
         if batch_name
         else None
     )
-    if docstatus is None:
+    if not batch:
         message = _("The retry failed and no Direct Debit Batch was created. Reason: {0}").format(reason)
         return OperationResult.fail(message, error_code="RETRY_ERROR_NO_BATCH")
-    if docstatus == 0:
+    if batch.docstatus == 0:
         message = _(
             "The retry failed: Direct Debit Batch {0} was created but not submitted, and is left as a draft. "
             "Reason: {1}"
         ).format(batch_name, reason)
         return OperationResult.fail(message, error_code="RETRY_ERROR_DRAFT_BATCH", batch=batch_name)
+    if batch.docstatus == 2 and not _may_be_at_the_bank(batch):
+        message = _(
+            "The retry failed and nothing was collected: Direct Debit Batch {0} was cancelled before it was "
+            "submitted. To try again, set the status of this retry to Scheduled; it then runs from tomorrow. "
+            "Reason: {1}"
+        ).format(batch_name, reason)
+        return OperationResult.fail(message, error_code="RETRY_ERROR_BATCH_CANCELLED", batch=batch_name)
     message = _(
         "An error occurred, but Direct Debit Batch {0} is no longer a draft and may be collected. "
         "Check that batch before retrying. Reason: {1}"
@@ -674,6 +793,7 @@ def execute_payment_retry(retry_record=None):
         choice = unambiguous_active_mandate(member.name, "Payment retry mandate resolution")
         if not choice:
             retry_doc.status = "Failed"
+            retry_doc.last_error = None  # it can still promise another try (#4732)
             # A refusal is not "none found". Collapsing the two is how #581 billed a
             # member a third period: an operator reading "no mandate" creates one,
             # which makes the ambiguity worse rather than resolving it.
@@ -714,6 +834,7 @@ def execute_payment_retry(retry_record=None):
         if _invoice_in_open_batch(invoice.name):
             retry_doc.last_retry_date = today()
             retry_doc.status = "Failed"
+            retry_doc.last_error = None
             retry_doc.add_comment(
                 "Comment",
                 "Invoice already present in an open Direct Debit Batch; "
@@ -857,7 +978,7 @@ def execute_scheduled_payment_retries():
     ``execute_payment_retry``. Without this sweep the only path that reaches the
     body is a human pressing "Retry Payment Now" on each record.
     """
-    reopened, errors = _reopen_retries_that_stopped_halfway()
+    reopened, errors = _repair_retries_that_stopped_halfway()
 
     due = frappe.get_all(
         "SEPA Payment Retry",
@@ -867,7 +988,7 @@ def execute_scheduled_payment_retries():
             # different calendar day (#628).
             "next_retry_date": ["<=", getdate(today())],
         },
-        pluck="name",
+        fields=["name", "last_error"],
         order_by="next_retry_date asc, creation asc",
         # frappe.get_all forces limit_page_length=0 (unlimited) when it is not given,
         # despite its own docstring. A Daily scheduler entry runs on the `default`
@@ -887,7 +1008,9 @@ def execute_scheduled_payment_retries():
             "cap; the remainder is picked up by the next daily run."
         )
 
-    for name in due:
+    # A lock error stops this run, so one that was interrupted before must not come before the others (#4732).
+    due.sort(key=lambda retry: bool(retry.last_error))
+    for name in [retry.name for retry in due]:
         try:
             execute_payment_retry(retry_record=name)
             # Make each record atomic: an outcome other than a submitted batch (which
