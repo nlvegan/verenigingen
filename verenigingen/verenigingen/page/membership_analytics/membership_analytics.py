@@ -412,27 +412,31 @@ def _get_direct_dues_payments(year_start, year_end, payments_settings):
     Two parts of a received Payment Entry, which never overlap:
     1. What is still unallocated on the member's customer, when the remarks contain a dues
        keyword. The allocated part counts through its invoice, if that is a dues invoice.
-    2. What the payment itself books on the dues income account (a deduction row): ERPNext
-       leaves that out of unallocated_amount.
+    2. What the payment itself books as income (a deduction row): ERPNext leaves that out of
+       unallocated_amount. With a dues income account set, only that account counts, also
+       without a keyword. Without one, a keyword makes every income account count.
     """
     period = {"year_start": year_start, "year_end": year_end}
     keywords = parse_dues_keywords(payments_settings.dues_keywords)
     keyword_params = {f"kw{i}": f"%{escape_sql_like_wildcards(kw)}%" for i, kw in enumerate(keywords)}
     keyword_conditions = " OR ".join(f"LOWER(pe.remarks) LIKE %({key})s" for key in keyword_params)
     # EXISTS, not JOIN: a customer can belong to more than one member.
+    is_dues_payment = f"""
+        pe.docstatus = 1
+        AND pe.payment_type = 'Receive'
+        AND pe.posting_date BETWEEN %(year_start)s AND %(year_end)s
+        AND ({keyword_conditions})
+        AND (
+            (pe.party_type = 'Customer'
+                AND EXISTS (SELECT 1 FROM `tabMember` m WHERE m.customer = pe.party))
+            OR pe.party_type = 'Member'
+        )
+    """
     rows = frappe.db.sql(
         f"""
             SELECT pe.party_type, pe.party, SUM(pe.unallocated_amount * pe.source_exchange_rate) AS amount
             FROM `tabPayment Entry` pe
-            WHERE pe.docstatus = 1
-                AND pe.payment_type = 'Receive'
-                AND pe.posting_date BETWEEN %(year_start)s AND %(year_end)s
-                AND ({keyword_conditions})
-                AND (
-                    (pe.party_type = 'Customer'
-                        AND EXISTS (SELECT 1 FROM `tabMember` m WHERE m.customer = pe.party))
-                    OR pe.party_type = 'Member'
-                )
+            WHERE {is_dues_payment}
             GROUP BY pe.party_type, pe.party
         """,
         {**period, **keyword_params},
@@ -455,6 +459,22 @@ def _get_direct_dues_payments(year_start, year_end, payments_settings):
                 GROUP BY pe.name, pe.party_type, pe.party
             """,
             {**period, "dues_income_account": payments_settings.dues_income_account},
+            as_dict=True,
+        )
+    else:
+        # ERPNext does not subtract an exchange gain from unallocated_amount: it is no payment.
+        rows += frappe.db.sql(
+            f"""
+                SELECT pe.party_type, pe.party, GREATEST(-SUM(ped.amount), 0) AS amount
+                FROM `tabPayment Entry` pe
+                JOIN `tabPayment Entry Deduction` ped ON ped.parent = pe.name
+                JOIN `tabAccount` acc ON acc.name = ped.account
+                WHERE {is_dues_payment}
+                    AND acc.root_type = 'Income'
+                    AND ped.is_exchange_gain_loss = 0
+                GROUP BY pe.name, pe.party_type, pe.party
+            """,
+            {**period, **keyword_params},
             as_dict=True,
         )
 

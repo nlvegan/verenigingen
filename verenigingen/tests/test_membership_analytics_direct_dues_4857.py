@@ -58,7 +58,7 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
     def _direct_4857(self, **settings):
         return self._revenue_4857(**settings)["breakdown"]["direct_payments"]
 
-    def _pay_4857(self, amount=10, remarks=DUES_REMARK, booked_as_income=0, **fields):
+    def _pay_4857(self, amount=10, remarks=DUES_REMARK, booked_as_income=0, booked_on=None, **fields):
         payment = frappe.get_doc(
             {
                 "doctype": "Payment Entry",
@@ -81,7 +81,11 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         if booked_as_income:
             payment.append(
                 "deductions",
-                {"account": self.income, "cost_center": self.cost_center, "amount": -booked_as_income},
+                {
+                    "account": booked_on or self.income,
+                    "cost_center": self.cost_center,
+                    "amount": -booked_as_income,
+                },
             )
         payment.insert()
         payment.submit()
@@ -253,17 +257,21 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
                 self.assertEqual(after["actual_revenue"] - before["actual_revenue"], 10)
 
     def test_write_off_on_the_income_account_is_not_a_negative_payment(self):
-        invoice = self._invoice_4857(25)
-        before = self._direct_4857(income_account=self.income)
-        self._pay_4857(24, references=self._reference_4857(invoice, 25), booked_as_income=-1)
-        self.assertEqual(self._direct_4857(income_account=self.income), before)
+        for income_account in (self.income, None):
+            with self.subTest(income_account=income_account):
+                invoice = self._invoice_4857(25)
+                before = self._direct_4857(income_account=income_account)
+                self._pay_4857(24, references=self._reference_4857(invoice, 25), booked_as_income=-1)
+                self.assertEqual(self._direct_4857(income_account=income_account), before)
 
     def test_write_off_does_not_lower_another_payment(self):
-        invoice = self._invoice_4857(25)
-        before = self._direct_4857(income_account=self.income)
-        self._pay_4857(24, references=self._reference_4857(invoice, 25), booked_as_income=-1)
-        self._pay_4857(10, booked_as_income=10)
-        self.assertEqual(self._direct_4857(income_account=self.income) - before, 10)
+        for income_account in (self.income, None):
+            with self.subTest(income_account=income_account):
+                invoice = self._invoice_4857(25)
+                before = self._direct_4857(income_account=income_account)
+                self._pay_4857(24, references=self._reference_4857(invoice, 25), booked_as_income=-1)
+                self._pay_4857(10, booked_as_income=10)
+                self.assertEqual(self._direct_4857(income_account=income_account) - before, 10)
 
     def test_only_receipts_of_the_year_count_on_the_income_account(self):
         last_year = getdate().year - 1
@@ -281,6 +289,57 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         self._pay_4857(10, remarks="Bank transfer", booked_as_income=10)
         self.assertEqual(self._direct_4857(income_account=self.income) - before, 10)
         self.assertEqual(self._direct_4857(income_account=self.income, year=last_year), before_last_year)
+
+    def _account_4857(self, like, **fields):
+        """A new account next to the account `like`."""
+        return (
+            frappe.get_doc(
+                {
+                    "doctype": "Account",
+                    "account_name": f"T4857 {frappe.generate_hash(length=6)}",
+                    "company": self.company,
+                    "parent_account": frappe.db.get_value("Account", like, "parent_account"),
+                    **fields,
+                }
+            )
+            .insert()
+            .name
+        )
+
+    def test_keyword_payment_booked_as_income_counts_when_no_account_is_set(self):
+        """Without a dues income account only the keyword says what is dues."""
+        for party in ({}, {"party_type": "Member", "party": self.member.name}):
+            for booked_as_income in (30, 10):
+                with self.subTest(party=party, booked_as_income=booked_as_income):
+                    before = self._direct_4857()
+                    self._pay_4857(30, booked_as_income=booked_as_income, **party)
+                    self.assertEqual(self._direct_4857() - before, 30)
+
+    def test_part_on_an_invoice_and_part_booked_as_income_without_an_account(self):
+        before = self._revenue_4857()
+        invoice = self._invoice_4857(10)
+        payment = self._pay_4857(30, references=self._reference_4857(invoice, 10), booked_as_income=15)
+        self.assertEqual(flt(payment.unallocated_amount), 5, "control: the rest stays on the customer")
+        after = self._revenue_4857()
+        self.assertEqual(
+            after["breakdown"]["direct_payments"] - before["breakdown"]["direct_payments"], 20
+        )
+        self.assertEqual(after["actual_revenue"] - before["actual_revenue"], 30)
+
+    def test_part_booked_on_another_account_than_the_dues_income_account_is_not_dues(self):
+        other_income = self._account_4857(self.income)
+        before = self._direct_4857(income_account=self.income)
+        self._pay_4857(30, booked_as_income=10, booked_on=other_income)
+        self.assertEqual(self._direct_4857(income_account=self.income) - before, 20)
+
+    def test_part_booked_on_an_account_that_is_not_income_is_not_dues(self):
+        liability = self._account_4857(
+            frappe.db.get_value("Company", self.company, "default_payable_account")
+        )
+        self.assertEqual(frappe.db.get_value("Account", liability, "root_type"), "Liability")
+        before = self._direct_4857()
+        self._pay_4857(30, booked_as_income=10, booked_on=liability)
+        self.assertEqual(self._direct_4857() - before, 20)
 
     # --- the estimate for uncovered periods ---------------------------------------------
     def _owes_4857(self, member, rate):
@@ -385,6 +444,18 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         after = [self._direct_4857(keywords=keywords) for keywords in cases]
         self.assertEqual([new - old for new, old in zip(after, before)], [10, 10, 10, 10])
 
+    def test_other_conditions_hold_for_every_keyword(self):
+        keywords = "jaarbijdrage, contributie"
+        stranger = self.factory.create_test_customer().name
+        before = self._direct_4857(keywords=keywords)
+        for word in ("Jaarbijdrage", "Contributie"):
+            self._pay_4857(10, remarks=word).cancel()
+            self._pay_4857(10, remarks=word, party=stranger)
+        self.assertEqual(self._direct_4857(keywords=keywords), before)
+        self._pay_4857(10, remarks="Jaarbijdrage")
+        self._pay_4857(10, remarks="Contributie")
+        self.assertEqual(self._direct_4857(keywords=keywords) - before, 20, "control: both words match")
+
     # --- currency ---------------------------------------------------------------------
     def test_foreign_currency_payment_counts_in_company_currency(self):
         usd_receivable = frappe.get_doc(
@@ -402,4 +473,18 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
             10, paid_from=usd_receivable.name, source_exchange_rate=0.8, received_amount=8
         )
         self.assertEqual(flt(payment.base_paid_amount), 8, "control: 10 USD is 8 EUR")
+        self.assertAlmostEqual(self._direct_4857() - before, 8, places=2)
+
+    def test_exchange_gain_is_not_a_payment(self):
+        usd_receivable = self._account_4857(
+            self.receivable, account_type="Receivable", account_currency="USD"
+        )
+        frappe.db.set_value("Company", self.company, "exchange_gain_loss_account", self.income)
+        before = self._direct_4857()
+        payment = self._pay_4857(10, paid_from=usd_receivable, source_exchange_rate=0.8, received_amount=9)
+        self.assertEqual(
+            [(row.account, flt(row.amount), row.is_exchange_gain_loss) for row in payment.deductions],
+            [(self.income, -1, 1)],
+            "control: ERPNext books the gain as income",
+        )
         self.assertAlmostEqual(self._direct_4857() - before, 8, places=2)
