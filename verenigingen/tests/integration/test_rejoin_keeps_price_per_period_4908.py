@@ -16,6 +16,7 @@ from frappe.utils import add_days, add_months, flt, getdate, today
 from verenigingen.api.membership_application_review import approve_application, get_application_changes
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
 from verenigingen.services.member.approval.approval_amount import parse_agreed_amount
+from verenigingen.templates.pages.membership_application import get_dues_schedules_for_membership_type
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
 from verenigingen.tests.support.termination_request import execute_real_termination
 
@@ -70,11 +71,16 @@ class Rejoin4908(ApprovalCase):
         )
 
     def _apply_4908(self, membership_type, amount=None, template=None, **values):
-        values.update(selected_membership_type=membership_type.name)
-        if template:
-            values["selected_dues_schedule"] = template.name
-        if amount is not None:
-            values.update(custom_contribution_fee=amount, uses_custom_amount=1)
+        """The payload of the real form: without a choice it sends the amount that it shows."""
+        plan = template.name if template else membership_type.dues_schedule_template
+        plans = get_dues_schedules_for_membership_type(membership_type.name)["schedules"]
+        shown = {row["name"]: row["amount"] for row in plans}.get(plan, 0)
+        values.update(
+            selected_membership_type=membership_type.name,
+            selected_dues_schedule=plan,
+            custom_contribution_fee=shown if amount is None else amount,
+            uses_custom_amount=False,
+        )
         return self._stage_and_confirm(**values)
 
     def _former_member_4908(self, membership_type, amount=None, template=None):
@@ -181,6 +187,19 @@ class TestApplicationIsTheAgreement4908(Rejoin4908):
         amounts = frappe.get_all("Sales Invoice", {"member": result["member"]}, pluck="grand_total")
         self.assertEqual([flt(amount) for amount in amounts], [15.0])
 
+    def test_the_first_invoice_ignores_an_ended_schedule(self):
+        member = self._former_member_4908(self.monthly, 31)
+        ended = frappe.copy_doc(frappe.get_doc(SCHEDULE, {"member": member, "is_template": 0}))
+        ended.schedule_name = f"Ended 4908 {member}"
+        ended.insert()
+        # Shortcut: ended before the other one, but the first that a lookup without a status finds
+        values = {"status": "Cancelled", "dues_rate": 44, "modified": add_days(today(), -400)}
+        values.update(next_invoice_date=values["modified"], creation=add_days(today(), 1))
+        frappe.db.set_value(SCHEDULE, ended.name, values, update_modified=False)
+        self._approve_as(self._apply_4908(self.yearly), create_invoice=True)
+        amounts = frappe.get_all("Sales Invoice", {"member": member}, pluck="grand_total")
+        self.assertEqual([flt(amount) for amount in amounts], [120.0])
+
     def test_two_rejoins_in_a_row_leave_one_live_schedule(self):
         member = self._former_member_4908(self.monthly, 31)
         self._approve_as(self._apply_4908(self.yearly, 200))
@@ -283,6 +302,7 @@ class TestReviewerApprovesSomethingElse4908(Rejoin4908):
         member = frappe.get_doc("Member", result["member"])
         self.assertEqual((flt(member.dues_rate), member.fee_override_by), (150.0, self.admin_user.email))
         self.assertIn("approval", member.fee_override_reason)
+        self.assertEqual(member.application_dues_schedule, self.yearly.dues_schedule_template)
 
     def test_another_frequency_of_the_same_type_stops_too(self):
         """The chosen plan belongs to another type, so approval falls back to the plan of the approved one."""
@@ -292,6 +312,26 @@ class TestReviewerApprovesSomethingElse4908(Rejoin4908):
             self._approve_as(name)
         result = self._approve_as(name, agreed_amount=6)
         self.assert_bills_4908(result["member"], 6, "Monthly", self.monthly)
+
+    def test_a_custom_frequency_of_another_length_stops_too(self):
+        custom = {"custom_frequency_unit": "Months", "minimum": 5}
+        three = self._type_4908("Three months 4908", "Custom", 50, custom_frequency_number=3, **custom)
+        six = self._type_4908("Six months 4908", "Custom", 90, custom_frequency_number=6, **custom)
+        plan = frappe.get_doc(SCHEDULE, three.dues_schedule_template)
+        with self.assertRaises(AgreedDuesUnclear):
+            self._approve_as(self._apply_4908(six, 60, plan))
+
+    def test_the_amount_of_the_reviewer_goes_on_a_schedule_that_is_still_live(self):
+        for approved, amount, frequency in ((self.monthly, 22, "Monthly"), (self.yearly, 150, "Annual")):
+            with self.subTest(frequency=frequency):
+                self.email = self._fresh_applicant_email()
+                member = self._former_member_4908(self.monthly)
+                schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
+                frappe.db.set_value(SCHEDULE, schedule, "status", "Active")  # shortcut: it was left live
+                name = self._apply_4908(self.monthly)
+                self._approve_as(name, membership_type=approved.name, agreed_amount=amount)
+                live = self._live_4908(member)
+                self.assertEqual([(flt(s.dues_rate), s.billing_frequency) for s in live], [(amount, frequency)])
 
     def test_another_type_of_the_same_frequency_stops_too(self):
         other = self._type_4908("Other monthly 4908", "Monthly", 25, 5)
@@ -402,7 +442,10 @@ class TestStaffForm4908(Rejoin4908):
 
     def test_another_type_makes_no_schedule_and_tells_staff(self):
         member = self._former_member_4908(self.monthly, 31)
+        frappe.clear_messages()
         membership, alerts = self._staff_form_4908(member, self.yearly)
+        shown = [str(message) for message in frappe.get_message_log()]
+        self.assertTrue([text for text in shown if "No dues are invoiced for this membership yet" in text], shown)
         self.assertEqual(self._live_4908(member), [])
         self.assertEqual(frappe.db.get_value("Membership", membership.name, ["status", "docstatus"]), ("Active", 1))
         self.assertEqual([a["member_name"] for a in alerts], [member])
@@ -465,33 +508,78 @@ class TestStaffForm4908(Rejoin4908):
 
 
 class TestMemberWhoNeverLeft4908(Rejoin4908):
-    def _changes_type_4908(self, new_type, amount=None):
-        name = self._apply_4908(self.monthly, amount)
-        member = self._approve_as(name)["member"]
+    def test_amount_and_frequency_stay_together(self):
+        """What the schedule does with another type is decided in #4864; the number alone never moves."""
+        member = self._approve_as(self._apply_4908(self.monthly, 31))["member"]
         old = frappe.get_doc("Membership", {"member": member, "docstatus": 1})
         old.db_set("status", "Cancelled")  # shortcut: only the membership ends, the schedule stays live
-        _membership, alerts = self._staff_form_4908(member, new_type)
-        return member, alerts
+        self._staff_form_4908(member, self.yearly)
+        live = self._live_4908(member)
+        self.assertEqual([(flt(s.dues_rate), s.billing_frequency) for s in live], [(31.0, "Monthly")])
 
-    def test_the_old_number_does_not_move_to_another_type_and_is_not_invoiced(self):
-        member, alerts = self._changes_type_4908(self.yearly, 31)
-        schedule = self.assert_bills_4908(member, 31, "Monthly", self.monthly)
-        self.assertEqual([a["member_name"] for a in alerts], [member])
-        can, reason = frappe.get_doc(SCHEDULE, schedule.name).can_generate_invoice()
-        self.assertFalse(can, reason)
-        self.assertIn("mismatch", reason.lower())
 
-    def test_the_same_number_at_another_frequency_is_another_price(self):
-        yearly = self._type_4908("Yearly same number 4908", "Annual", 15, 5)
-        member, alerts = self._changes_type_4908(yearly)
-        self.assert_bills_4908(member, 15, "Monthly", self.monthly)
-        self.assertEqual(len(alerts), 1)
+class TestWhatTheFormsSend4908(Rejoin4908):
+    """/apply_for_membership sends the amount it shows, also if nobody chose it."""
 
-    def test_a_type_with_the_same_price_and_frequency_takes_the_schedule_over(self):
-        same = self._type_4908("Same 4908", "Monthly", 15, 5)
-        member, alerts = self._changes_type_4908(same)
-        self.assert_bills_4908(member, 15, "Monthly", same)
-        self.assertEqual(alerts, [])
+    def test_the_shown_standard_amount_is_no_choice(self):
+        name = self._apply_4908(self.monthly)
+        payload = json.loads(frappe.db.get_value(SUBMISSION, name, "payload"))
+        self.assertEqual(flt(payload["custom_contribution_fee"]), 15, "fixture: the form sends the amount")
+        result = self._approve_as(name, membership_type=self.yearly.name)
+        self.assert_bills_4908(result["member"], 120, "Annual", self.yearly)
+        self.assertFalse(frappe.db.get_value("Member", result["member"], "application_custom_fee"))
+
+    def test_the_standard_amount_of_another_plan_of_the_type(self):
+        template = self._template_4908(self.monthly, "Quarterly", 40)
+        result = self._approve_as(self._apply_4908(self.monthly, template=template))
+        self.assert_bills_4908(result["member"], 40, "Quarterly", self.monthly)
+        self.email = self._fresh_applicant_email()
+        name = self._apply_4908(self.monthly, 15, template)  # 15 is the standard per month, not per quarter
+        with self.assertRaises(AgreedDuesUnclear):
+            self._approve_as(name, membership_type=self.yearly.name)
+
+    def test_zero_for_a_paid_type_is_a_choice_the_reviewer_must_confirm(self):
+        name = self._apply_4908(self.monthly, 0)
+        for approved in (self.monthly, self.yearly):
+            with self.subTest(approved=approved.name), self.assertRaises(AgreedDuesUnclear):
+                self._approve_as(name, membership_type=approved.name)
+        result = self._approve_as(name, agreed_amount=15)
+        self.assert_bills_4908(result["member"], 15, "Monthly", self.monthly)
+
+    def test_a_plan_without_a_rate_shows_zero_and_that_is_no_choice(self):
+        """Approval then takes the suggested amount, which the form does not show."""
+        frappe.db.set_value(SCHEDULE, self.monthly.dues_schedule_template, {"dues_rate": 0, "suggested_amount": 11})
+        name = self._apply_4908(self.monthly)
+        self.assert_bills_4908(self._approve_as(name)["member"], 11, "Monthly", self.monthly)
+
+    def test_a_free_type_on_the_full_form(self):
+        result = self._approve_as(self._apply_4908(self.free))
+        self.assert_bills_4908(result["member"], 0, "Annual", self.free)
+        self.email = self._fresh_applicant_email()
+        result = self._approve_as(self._apply_4908(self.free), membership_type=self.monthly.name)
+        self.assert_bills_4908(result["member"], 15, "Monthly", self.monthly)
+
+    def test_the_free_housemate_form(self):
+        for approved, amount, frequency in ((None, 0, "Annual"), (self.monthly, 15, "Monthly")):
+            with self.subTest(approved=approved and approved.name):
+                self.email = self._fresh_applicant_email()
+                name = self._stage_short_and_confirm(
+                    door_fields={
+                        "form_shape": "Housemate",
+                        "monthly_dues_template": None,
+                        "membership_type": self.free.name,
+                    },
+                    housemate_of_name="Piet Payer",
+                    housemate_confirmed="1",
+                    amount="",
+                    iban="",
+                    consent="",
+                    magazine_delivery="",
+                    starter_guide_delivery="",
+                )
+                other = {"membership_type": approved.name} if approved else {}
+                result = self._approve_as(name, **other)
+                self.assert_bills_4908(result["member"], amount, frequency, approved or self.free)
 
 
 class TestPreview4908(Rejoin4908):

@@ -83,6 +83,14 @@ class TestMijnRoodPricePerPeriod4908(MijnRoodApplicationCase):
         self.email = first_email
         self.assert_stopped_4908(stopped, application)
 
+    def test_the_number_of_the_yearly_standard_per_month_is_a_choice(self):
+        """120 a year is the standard; 120 a month is not."""
+        application, _name = self._stage(contribution_period=0, contribution_per_period_in_cents=12000)
+        event = self._approved_event(application)
+        self._apply_sync_event(event)
+        self.assertEqual(frappe.db.get_value(EVENT, event, "status"), "Approved")
+        self.assertEqual(self._members_of_email(), [])
+
     def test_after_the_reviewer_filled_in_the_amount_a_new_run_finishes_it(self):
         event, application = self._monthly_event_4908()
         self._apply_sync_event(event)

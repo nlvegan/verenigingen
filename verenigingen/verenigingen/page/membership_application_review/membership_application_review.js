@@ -836,6 +836,7 @@ class MembershipApplicationReview {
 			});
 		}
 
+		let amountFor = app.membership_type;
 		dialogFields.push(
 			{
 				fieldtype: 'Link',
@@ -844,7 +845,15 @@ class MembershipApplicationReview {
 				options: 'Membership Type',
 				reqd: 1,
 				default: app.membership_type,
-				get_query: () => ({ filters: { is_active: 1 } })
+				get_query: () => ({ filters: { is_active: 1 } }),
+				onchange: () => {
+					// The amount was filled in for the type that was there before (#4908)
+					const type = dialog.get_value('membership_type');
+					if (type !== amountFor) {
+						amountFor = type;
+						dialog.set_value('agreed_amount', null);
+					}
+				}
 			},
 			{
 				fieldtype: 'Currency',

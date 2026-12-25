@@ -251,32 +251,6 @@ def _require_same_type(last, membership_type, period, standard_rate):
     )
 
 
-def refuse_schedule_of_another_type(schedule, membership_type, template_name):
-    """The member never left and gets another type: the live ``schedule`` may only follow if it is right as it is.
-
-    Its amount was agreed for the old type. Invoicing refuses a schedule of another type than the membership,
-    so nothing is billed until staff have changed it (#4908).
-    """
-    period, standard_rate = template_terms(template_name) if template_name else (None, 0)
-    if period == billing_period(schedule) and _same_amount(schedule.dues_rate, standard_rate):
-        return
-    raise AgreedDuesUnclear(
-        _(
-            "the dues schedule {0} is {1} ({2}) for {3}, but the member now has {4} with standard amount {5} "
-            "({6}). No invoices are made until the membership type, the amount and the frequency of this "
-            "schedule are changed"
-        ).format(
-            schedule.name,
-            fmt_money(schedule.dues_rate),
-            period_label(billing_period(schedule)),
-            schedule.membership_type,
-            membership_type,
-            fmt_money(standard_rate),
-            period_label(period) if period else _("no frequency"),
-        )
-    )
-
-
 def require_same_period(amount, agreed_period, period, standard_rate=0):
     if agreed_period == period:
         return

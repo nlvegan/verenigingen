@@ -58,19 +58,18 @@ def amount_for_approval(application, data, membership_type, agreed_amount):
     if not template:
         return agreed_amount  # the approval refuses this type itself, with its own message
 
-    chosen = _chosen_amount(data)
-    if chosen:
+    chosen = chosen_amount(data)
+    if chosen is not None:
         applicant = escape_html(application.applicant_name)  # typed by a guest; the message is shown as HTML
         period, standard_rate = template_terms(template)
-        applied_period = _applied_period(data, applied_type)
-        if (applied_type, applied_period) == (approved_type, period):
+        applied_period = _applied_period(data)
+        # Nobody gets a paid type for nothing on the word of a guest: a chosen 0 is for the reviewer to confirm
+        if chosen and (applied_type, applied_period) == (approved_type, period):
             if agreed_amount is not None and agreed_amount != flt(chosen, 2):
                 frappe.throw(
                     _(
                         "{0} chose {1} ({2}) for {3}, and that is what you approve. Leave the amount empty."
-                    ).format(
-                        applicant, fmt_money(chosen), period_label(period), approved_type
-                    )
+                    ).format(applicant, fmt_money(chosen), period_label(period), approved_type)
                 )
             return None
         if agreed_amount is None:
@@ -129,11 +128,26 @@ def _terms_label(amount, period, membership_type):
     return f"{fmt_money(amount)} ({period_label(period)}), {membership_type}"
 
 
-def _chosen_amount(data):
+def chosen_amount(data):
+    """The amount the applicant chose, also 0; None if they chose none.
+
+    /apply_for_membership always sends the amount it shows as ``custom_contribution_fee``. So the standard
+    amount of the type and frequency applied for is no choice.
+    """
+    sent = data.get("custom_contribution_fee")
     try:
-        return max(float(data.get("custom_contribution_fee") or 0), 0)
+        amount = max(flt(float(sent), 2), 0) if sent not in (None, "") else None
     except (TypeError, ValueError):
-        return 0  # as the approval reads it
+        return None  # as the approval reads it
+    template = _applied_template(data)
+    if amount is None or not template:
+        return amount or None
+    period, standard_rate = template_terms(template)
+    # The form shows the rate also where it is 0 and approval takes the suggested amount
+    shown_rate = frappe.db.get_value("Membership Dues Schedule", template, "dues_rate")
+    if _applied_period(data) == period and amount in (flt(standard_rate, 2), flt(shown_rate, 2)):
+        return None
+    return amount
 
 
 def plan_template(membership_type, selected_template):
@@ -149,12 +163,18 @@ def plan_template(membership_type, selected_template):
     )
 
 
-def _applied_period(data, applied_type):
-    """The frequency that MijnRood sent, or the template that the applicant saw, else the plan of the type."""
-    if data.get("custom_amount_frequency"):
-        return (data["custom_amount_frequency"], None, None)
+def _applied_template(data):
+    """The template that the applicant saw, else the plan of the type they applied for."""
     selected = data.get("selected_dues_schedule")
     if selected and frappe.db.exists("Membership Dues Schedule", selected):
-        return template_terms(selected)[0]
-    template = applied_type and frappe.db.get_value("Membership Type", applied_type, "dues_schedule_template")
+        return selected
+    applied_type = data.get("selected_membership_type")
+    return applied_type and frappe.db.get_value("Membership Type", applied_type, "dues_schedule_template")
+
+
+def _applied_period(data):
+    """The frequency that MijnRood sent, else the one of the template."""
+    if data.get("custom_amount_frequency"):
+        return (data["custom_amount_frequency"], None, None)
+    template = _applied_template(data)
     return template_terms(template)[0] if template else None

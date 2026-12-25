@@ -8,7 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
-from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, refuse_schedule_of_another_type
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
@@ -157,12 +157,9 @@ class Membership(Document):
             try:
                 schedule = frappe.get_doc("Membership Dues Schedule", existing_schedule)
                 if schedule.membership_type != self.membership_type:
+                    schedule.membership_type = self.membership_type
                     # Get template from membership type if available
                     membership_type_doc = frappe.get_doc("Membership Type", self.membership_type)
-                    refuse_schedule_of_another_type(
-                        schedule, self.membership_type, membership_type_doc.dues_schedule_template
-                    )
-                    schedule.membership_type = self.membership_type
                     if membership_type_doc.dues_schedule_template:
                         template = frappe.get_doc(
                             "Membership Dues Schedule", membership_type_doc.dues_schedule_template
@@ -177,8 +174,6 @@ class Membership(Document):
                         )
                         schedule.suggested_amount = template.suggested_amount
                     schedule.save()
-            except AgreedDuesUnclear as e:
-                self._ask_staff_about_dues(e)
             except Exception as e:
                 self._handle_dues_schedule_error(e, "update", existing_schedule)
         else:

@@ -9,6 +9,7 @@ from frappe import _
 from frappe.utils import flt, now_datetime, today
 
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
+from verenigingen.services.member.approval.approval_amount import chosen_amount
 from verenigingen.utils.dutch_name_utils import format_dutch_full_name
 from verenigingen.utils.member_utils import get_orphan_volunteer_for_email
 from verenigingen.utils.select_options import coerce_select_option
@@ -562,7 +563,8 @@ def _apply_custom_contribution_fee(member, data, context_label="application", qu
                 )
                 custom_contribution_fee = 0
 
-        if custom_contribution_fee > 0:
+        # The form also sends the standard amount, which nobody chose (#4908)
+        if custom_contribution_fee > 0 and chosen_amount(data):
             member.dues_rate = custom_contribution_fee
             member.fee_override_reason = (
                 f"Custom amount selected during {context_label}: "

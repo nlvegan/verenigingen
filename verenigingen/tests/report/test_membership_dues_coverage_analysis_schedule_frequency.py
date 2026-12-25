@@ -89,6 +89,10 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         membership = self.create_test_membership(member=member.name, membership_type=mtype.name)
         membership.start_date = add_days(today(), start_offset_days)
         membership.submit()
+        if not self._live_schedule(member):
+            # The member comes back to another type: nobody agreed on an amount for it, so staff make the
+            # schedule by hand (#4908)
+            self._insert_schedule(member, membership, frequency, "Active")
         return membership
 
     def _insert_schedule(self, member, membership, frequency, status):
@@ -164,8 +168,8 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         self.assertEqual(self._frequency_over(member, -100, 0), "Monthly", "current period: live schedule")
 
     def test_new_membership_after_cancel_is_reported_by_its_own_schedule(self):
-        """#1938 fixed, real flow: cancel_membership cancels the old schedule and the new
-        Membership gets its own Annual one, so the current period is Annual and the old
+        """#1938 fixed: cancel_membership cancels the old schedule and staff make an Annual one
+        for the new Membership (#4908), so the current period is Annual and the old
         period (its schedule is Cancelled) falls back to its own Type."""
         member = self._covfreq_member()
         old = self._covfreq_submit_membership(member, "Monthly", -300)
@@ -178,8 +182,8 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         self.assertEqual(self._frequency_over(member, -100, 0), "Annual", "current period: own schedule")
 
     def test_older_period_without_its_own_schedule_uses_its_type(self):
-        """(c): cancel_membership cancels the old Membership's schedule and the new
-        Membership gets its own Annual one (#1938). The OLD period is not current and the
+        """(c): cancel_membership cancels the old Membership's schedule and staff make an Annual
+        one for the new Membership (#1938, #4908). The OLD period is not current and the
         live schedule is linked to the new Membership, so the old period must use its own
         Type."""
         member = self._covfreq_member()

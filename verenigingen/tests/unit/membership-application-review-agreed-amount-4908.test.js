@@ -88,6 +88,22 @@ describe('the amount in the approve dialog', () => {
 		expect(state.sent.map((args) => args.agreed_amount)).toEqual([0, null, 12.5]);
 	});
 
+	test('another membership type clears the amount, the same one does not', async () => {
+		const { page, state } = loadPage(approved);
+		await page.approve_application('APP-A');
+		const values = { membership_type: 'T', agreed_amount: 150 };
+		state.dialog.get_value = (name) => values[name];
+		state.dialog.set_value = (name, value) => {
+			values[name] = value;
+		};
+		const { onchange } = state.dialog.fields.find((f) => f.fieldname === 'membership_type');
+		onchange();
+		expect(values.agreed_amount).toBe(150);
+		values.membership_type = 'U';
+		onchange();
+		expect(values.agreed_amount).toBeNull();
+	});
+
 	test('a refused approval shows the reason of the server', async () => {
 		const { page, state } = loadPage(refusal);
 		await page.approve_application('APP-A');
