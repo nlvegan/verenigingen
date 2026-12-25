@@ -15,7 +15,10 @@ from verenigingen.services.billing.billing_period_calculator import (
     require_known_billing_frequency,
 )
 from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
-from verenigingen.utils.member_utils import member_solely_holds_customer
+from verenigingen.services.billing.never_invoiced_rule import (
+    has_own_submitted_invoice,
+    unattributed_coverage,
+)
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -342,7 +345,7 @@ def should_include_row(row, filters):
             return False
 
     # Show only members whose past periods were decided not to be billed (the treasurer's list)
-    if filters.get("show_only_not_billed") and not row["periods_not_billed"]:
+    if filters.get("show_only_not_billed") and not row["on_not_billed_list"]:
         return False
 
     return True
@@ -883,13 +886,21 @@ def identify_billing_pattern_issues(coverage_map, period_start, period_end, memb
 
 
 def get_held_back_span(member_name):
-    """The periods before a schedule's anchor that are decided NOT to be billed, or None.
+    """What the schedule's anchor keeps from being billed, or None.
 
-    Applies to a member with no invoice before the anchor whose current membership started before it
-    (an imported member, or a plan that waives the months before a fixed date). Derived live from the
-    anchor and the membership: nothing is stored. A rejoiner's anchor is its new membership's start,
-    so no period lies before it and nothing applies. `listed` is False for a fixed-date plan, which
-    is held back the same way but is not part of the treasurer's list.
+    The anchor means "never bill before this date", for every route (daily run, the generate button,
+    gap fill). `first_billed_period` is the anchor; the button takes nothing earlier.
+
+    Periods of a member who was never invoiced (see `never_invoiced_rule`) that began before today
+    and before the anchor are "not billed (decided)" and go on the treasurer's list. For an anchor
+    still ahead that is the periods up to today: the wait from today to the anchor is not past.
+    An invoiced member's anchor still stops the button when it is ahead (periods 0, not listed); a
+    reached anchor of an invoiced member, or of a rejoiner, holds nothing back.
+
+    Invoices on a shared Customer that name no member are neither proven theirs nor somebody else's:
+    only periods after the last day they cover are counted and the row says to check them
+    (`unattributed`); a member with nothing left to count stays on the list for that check.
+    `listed` is False for a fixed-date plan, which is held back the same way but silently.
     """
     schedule = frappe.db.get_value(
         "Membership Dues Schedule",
@@ -907,56 +918,58 @@ def get_held_back_span(member_name):
     if not schedule or not schedule.coverage_anchor_date or not schedule.billing_frequency:
         return None
     anchor = getdate(schedule.coverage_anchor_date)
-    if anchor > getdate(today()):
-        return None  # a member waiting for a date, not periods decided not to be billed
+    ahead = anchor > getdate(today())
     start = frappe.db.get_value(
         "Membership",
         {"member": member_name, "status": "Active", "docstatus": 1, "start_date": ["<", anchor]},
         "start_date",
         order_by="start_date desc",
     )
-    member = frappe.db.get_value("Member", member_name, ["customer", "application_door"], as_dict=True)
-    if not start or not member:
+    member = frappe.db.get_value("Member", member_name, "customer")
+    if not start:
         return None
-    if _has_own_invoice_before(member_name, member.customer, anchor):
-        return None  # an earlier invoice: the chain is not new, nothing is held back
-    periods = _count_periods_before(start, anchor, schedule)
-    if not periods:
-        return None
+    if has_own_submitted_invoice(member_name, member, before=anchor):
+        return _clamp_only(start, anchor) if ahead else None
+    cutoff = min(anchor, getdate(today()))
+    check = unattributed_coverage(member_name, member, before=anchor)
+    counted_from, periods = _count_periods_before(start, cutoff, schedule, after=check and check["end"])
+    fixed = _is_fixed_date_plan(member_name, schedule.template_reference)
+    if not periods and not check:
+        return _clamp_only(start, anchor) if ahead else None
+    return {
+        "start": counted_from or getdate(start),
+        "end": add_days(cutoff, -1),
+        "first_billed_period": anchor,
+        "periods": periods,
+        "amount": flt(schedule.dues_rate) * periods,
+        "unattributed": check,
+        "listed": not fixed,
+    }
+
+
+def _clamp_only(start, anchor):
+    """The anchor stops billing before it; nothing is listed."""
     return {
         "start": getdate(start),
         "end": add_days(anchor, -1),
         "first_billed_period": anchor,
-        "periods": periods,
-        "amount": flt(schedule.dues_rate) * periods,
-        "listed": not _is_fixed_date_plan(member_name, schedule.template_reference),
+        "periods": 0,
+        "amount": 0,
+        "unattributed": None,
+        "listed": False,
     }
 
 
-def _has_own_invoice_before(member_name, customer, anchor):
-    """Whether the member has an invoice that covers a period before `anchor`.
-
-    On a Customer of its own every invoice is the member's. On a Customer shared with another
-    Member only an invoice that names this member counts: a row with no member is not proven to
-    be theirs (the same rule as `member_solely_holds_customer` everywhere else).
-    """
-    if not customer:
-        return False
-    filters = {
-        "customer": customer,
-        "docstatus": ["!=", 2],
-        "custom_coverage_start_date": ["<", anchor],
-    }
-    if not member_solely_holds_customer(member_name, customer):
-        filters["member"] = member_name
-    return bool(frappe.db.exists("Sales Invoice", filters))
-
-
-def _count_periods_before(start, anchor, schedule):
-    """Running periods from `start` that begin before `anchor`."""
-    count, period_start = 0, getdate(start)
-    while period_start < anchor and count < MAX_ANCHOR_ROLL_STEPS:
-        count += 1
+def _count_periods_before(start, cutoff, schedule, after=None):
+    """(start of the first period counted, number of running periods) from `start` that begin before
+    `cutoff` and, when `after` is given, on a later day than `after`."""
+    count, first, period_start = 0, None, getdate(start)
+    steps = 0
+    while period_start < cutoff and steps < MAX_ANCHOR_ROLL_STEPS:
+        steps += 1
+        if after is None or period_start > getdate(after):
+            first = first or period_start
+            count += 1
         period_start = add_days(
             calculate_coverage_end(
                 schedule.billing_frequency,
@@ -966,7 +979,7 @@ def _count_periods_before(start, anchor, schedule):
             ),
             1,
         )
-    return count
+    return first, count
 
 
 def _is_fixed_date_plan(member_name, template_name):
@@ -1428,6 +1441,7 @@ def build_member_row(member_data, coverage_analysis):
         "catchup_amount": catchup["total_amount"],
         "catchup_periods": catchup_periods_text,
         "first_billed_period": listed["first_billed_period"] if listed else None,
+        "on_not_billed_list": 1 if listed else 0,
         "periods_not_billed": listed["periods"] if listed else 0,
         "not_billed_amount": listed["amount"] if listed else 0,
     }
@@ -1473,12 +1487,26 @@ def _catchup_periods_and_conflicts_text(catchup):
 
 
 def _not_billed_text(held_back):
-    """The one 'not billed, decided' line: span, number of periods and amount."""
+    """The 'not billed, decided' line (span, number of periods, amount) and, when invoices on a shared
+    customer name no member, the instruction to check them."""
     if not held_back or not held_back["listed"]:
         return ""
-    return _("Not billed (decided): {0} to {1}, {2} period(s), €{3}").format(
-        held_back["start"], held_back["end"], held_back["periods"], held_back["amount"]
-    )
+    parts = []
+    if held_back["periods"]:
+        parts.append(
+            _("Not billed (decided): {0} to {1}, {2} period(s), €{3}").format(
+                held_back["start"], held_back["end"], held_back["periods"], held_back["amount"]
+            )
+        )
+    check = held_back.get("unattributed")
+    if check:
+        parts.append(
+            _(
+                "Check: invoices without a member name on this customer cover {0} to {1}; they may "
+                "belong to this member or to the other member. Periods up to {1} are not counted above."
+            ).format(check["start"], check["end"])
+        )
+    return " | ".join(parts)
 
 
 def _uncovered_dates(conflict):

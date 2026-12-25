@@ -23,11 +23,13 @@ from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
 RATE = 12.0
 
 
-def _periods_before(start, anchor, frequency):
-    """Running periods from `start` that begin before `anchor`, rolled independently of the report."""
+def _periods_before(start, anchor, frequency, after=None):
+    """Running periods from `start` that begin before `anchor` (and after the day `after`, when given),
+    rolled independently of the report."""
     count, period_start = 0, getdate(start)
     while period_start < getdate(anchor):
-        count += 1
+        if after is None or period_start > getdate(after):
+            count += 1
         period_start = add_days(calculate_coverage_end(frequency, period_start), 1)
     return count
 
@@ -225,16 +227,19 @@ class TestSharedCustomer(ReportCase):
         self.assertTrue(getdate(invoice.custom_coverage_start_date) < anchor, "precondition: A's invoice is earlier")
         return member_a, member_b, start, anchor
 
-    def _assert_held_back(self, member_b, start, anchor):
+    def _assert_held_back(self, member_b, start, anchor, after=None):
         held = report.get_held_back_span(member_b.name)
-        expected = _periods_before(start, anchor, "Monthly")
+        expected = _periods_before(start, anchor, "Monthly", after=after)
         self.assertIsNotNone(held, "B has no invoice of its own: the periods before the anchor stay held back")
         self.assertEqual(held["periods"], expected)
         self.assertEqual(held["amount"], self.SHARED_RATE * expected)
 
     def test_an_invoice_with_no_member_on_a_shared_customer_is_not_proven_to_be_bs(self):
-        _a, member_b, start, anchor = self._household(lambda a: None)
-        self._assert_held_back(member_b, start, anchor)
+        member_a, member_b, start, anchor = self._household(lambda a: None)
+        a_end = frappe.db.get_value(
+            "Sales Invoice", {"customer": member_a.customer, "docstatus": 1}, "custom_coverage_end_date"
+        )
+        self._assert_held_back(member_b, start, anchor, after=a_end)
 
     def test_an_invoice_that_names_the_other_member_is_not_bs(self):
         _a, member_b, start, anchor = self._household(lambda a: a.name)
@@ -274,15 +279,18 @@ class TestSharedCustomer(ReportCase):
 
 
 class TestAnchorInTheFuture(ReportCase):
-    def test_an_anchor_ahead_of_today_lists_nobody(self):
-        """A hand-set future anchor is a member waiting for a date, not periods decided not to be billed."""
-        _start, member, schedule, _anchor = self._imported_monthly()
-        frappe.db.set_value(
-            "Membership Dues Schedule", schedule.name, "coverage_anchor_date", add_days(self.today, 30)
-        )
+    def test_an_anchor_ahead_of_today_still_stops_billing_before_it(self):
+        """The anchor is "never bill before this date" whether or not it is reached yet; the unbilled
+        past (up to today, not the wait until the anchor) is listed."""
+        start, member, schedule, _anchor = self._imported_monthly()
+        ahead = add_days(self.today, 30)
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date", ahead)
 
-        self.assertIsNone(report.get_held_back_span(member.name))
-        self.assertEqual(self._row(member, self._window_start(), show_only_not_billed=1), [])
+        held = report.get_held_back_span(member.name)
+
+        self.assertEqual(getdate(held["first_billed_period"]), ahead)
+        self.assertEqual(held["periods"], _periods_before(start, self.today, "Monthly"))
+        self.assertEqual(len(self._row(member, self._window_start(), show_only_not_billed=1)), 1)
 
     def test_an_anchor_of_today_is_still_listed(self):
         """Control: the boundary is inclusive, so the check cannot be an always-None."""
