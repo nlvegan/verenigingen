@@ -299,4 +299,5 @@ _allow("activity feed that shows each row's status", 'templates/pages/chapter_da
 _allow('feeds the can_view_member_payments permission gate; changing it widens a finance gate', 'verenigingen/doctype/member/mixins/payment_mixin.py', 'PaymentMixin.get_member_chapters')
 _allow('the reference rule: status != Pending, enabled=0 kept for goal growth history', 'verenigingen/doctype/membership_goal/membership_goal.py', 'MembershipGoal._chapter_member_names')
 _allow("report listing that shows each row's enabled/status columns", 'verenigingen/report/chapter_members/chapter_members.py', 'execute')
+_allow('states the rule through CHAPTER_ROW_SQL, a constant, invisible to the scan; it adds the last chapter of who left', 'verenigingen/page/membership_analytics/membership_analytics.py', 'build_filter_conditions', 'get_chapter_growth_over_time', 'get_chapter_segmentation')
 _allow('Active gate; the conditions are appended as Python strings, invisible to the scan', 'verenigingen/report/members_without_active_memberships/members_without_active_memberships.py', 'get_data')

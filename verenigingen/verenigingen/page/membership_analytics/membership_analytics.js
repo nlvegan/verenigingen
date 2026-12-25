@@ -301,23 +301,28 @@ class MembershipAnalytics {
 
 		// Regions are hardcoded based on postal codes
 		const regions = [
-			'Noord-Holland',
-			'Zuid-Holland',
-			'Utrecht',
+			'Drenthe',
+			'Flevoland',
+			'Fryslân',
 			'Gelderland',
-			'Noord-Brabant',
+			'Groningen',
 			'Limburg',
-			'Zeeland',
+			'Noord-Brabant',
+			'Noord-Holland',
 			'Overijssel',
-			'Groningen'
+			'Utrecht',
+			'Zeeland',
+			'Zuid-Holland',
+			'Abroad',
+			'Unknown postcode'
 		];
 		const regionSelect = $('#filter-region');
 		regions.forEach((region) => {
-			regionSelect.append(`<option value="${region}">${region}</option>`);
+			regionSelect.append(`<option value="${region}">${__(region)}</option>`);
 		});
 
 		// Age groups are predefined
-		const ageGroups = ['Under 20', '20-25', '25-34', '35-44', '45-54', '55-64', '65+'];
+		const ageGroups = ['Under 20', '20-24', '25-34', '35-44', '45-54', '55-64', '65+'];
 		const ageSelect = $('#filter-age-group');
 		ageGroups.forEach((age) => {
 			ageSelect.append(`<option value="${age}">${age}</option>`);
@@ -453,6 +458,7 @@ class MembershipAnalytics {
 	update_filter_notes() {
 		$('.filter-note[data-note="members"]').toggle(this.has_member_filter());
 		$('.filter-note[data-note="period"]').toggle(this.filters.period !== 'year');
+		$('.filter-note[data-note="past-year"]').toggle(Number(this.filters.year) < new Date().getFullYear());
 	}
 
 	/** A name for a chart, that looks the same on the axis and in the tooltip. */
@@ -526,6 +532,21 @@ class MembershipAnalytics {
 
 		// Net Growth
 		$('#net-growth').html(this.format_growth_number(summary.net_growth));
+		$('#net-growth-parts').text(
+			__('{0} new, {1} left, {2} died', [
+				summary.new_members,
+				summary.lost_members - summary.deceased_members,
+				summary.deceased_members
+			])
+		);
+		$('#left-without-date')
+			.text(
+				__(
+					'{0} people left, but the date is not known. They are missing from past years, from who left, and from the cohorts. The report Member End Date Reconstruction can help to find the dates.',
+					[summary.left_without_date]
+				)
+			)
+			.toggle(summary.left_without_date > 0);
 
 		// Growth Rate
 		$('#growth-rate').text(`${summary.growth_rate.toFixed(1)}%`);
@@ -596,8 +617,13 @@ class MembershipAnalytics {
 					chartType: 'bar'
 				},
 				{
-					name: __('Lost Members'),
-					values: data.map((d) => -d.lost_members),
+					name: __('Members Who Left'),
+					values: data.map((d) => d.deceased_members - d.lost_members),
+					chartType: 'bar'
+				},
+				{
+					name: __('Deceased'),
+					values: data.map((d) => -d.deceased_members),
 					chartType: 'bar'
 				},
 				{
@@ -610,7 +636,7 @@ class MembershipAnalytics {
 
 		// Calculate dynamic y-axis max (20% above highest value)
 		const maxValue = Math.max(...data.map((d) => d.new_members), ...data.map((d) => d.net_growth));
-		const minValue = Math.min(...data.map((d) => -d.lost_members), 0);
+		const minValue = Math.min(...chart_data.datasets.flatMap((set) => set.values), 0);
 		const yMax = Math.ceil(maxValue * 1.2);
 		const yMin = Math.floor(minValue * 1.2);
 
@@ -618,7 +644,7 @@ class MembershipAnalytics {
 			data: chart_data,
 			type: 'axis-mixed',
 			height: 300,
-			colors: ['#5e64ff', '#ff4757', '#2ecc71'],
+			colors: ['#5e64ff', '#ff4757', '#6c757d', '#2ecc71'],
 			axisOptions: {
 				xAxisMode: 'tick',
 				xIsSeries: true,
@@ -1251,7 +1277,7 @@ class MembershipAnalytics {
 			});
 
 			// Build values array matching sortedDates
-			const values = sortedDates.map((date) => dataMap[date] || null);
+			const values = sortedDates.map((date) => dataMap[date] ?? null);
 
 			datasets.push({
 				name: this.chart_text(chapter),

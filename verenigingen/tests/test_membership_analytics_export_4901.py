@@ -122,6 +122,8 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                         ["Total Members", summary["total_members"]],
                         ["New Members", summary["new_members"]],
                         ["Lost Members", summary["lost_members"]],
+                        ["Of Whom Deceased", summary["deceased_members"]],
+                        ["Left Without a Date", summary["left_without_date"]],
                         ["Net Growth", summary["net_growth"]],
                         ["Growth Rate", summary["growth_rate"] / 100],
                         ["Current Year Revenue", flt(revenue["actual_revenue"], 2)],
@@ -131,14 +133,15 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                 )
 
                 self.assertEqual(
-                    sheets["Growth Trend"][0], ["Period", "New Members", "Lost Members", "Net Growth"]
+                    sheets["Growth Trend"][0],
+                    ["Period", "New Members", "Lost Members", "Of Whom Deceased", "Net Growth"],
                 )
                 self.assertEqual(len(sheets["Growth Trend"]), 1 + len(page["growth_trend"]))
                 self.assertGreaterEqual(len(page["growth_trend"]), 12)
                 self._assert_rows_4901(
                     sheets["Growth Trend"][1:],
                     [
-                        [m["period"], m["new_members"], m["lost_members"], m["net_growth"]]
+                        [m["period"], m["new_members"], m["lost_members"], m["deceased_members"], m["net_growth"]]
                         for m in page["growth_trend"]
                     ],
                 )
@@ -189,7 +192,15 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                 "period": "2026-01-01 to 2026-12-31",
             },
             "current_year_revenue": {"actual_revenue": 1234.5, "estimated_remaining": 60.49},
-            "growth_trend": [{"period": name, "new_members": 3, "lost_members": 8, "net_growth": -5}],
+            "growth_trend": [
+                {
+                    "period": name,
+                    "new_members": 3,
+                    "lost_members": 8,
+                    "deceased_members": 2,
+                    "net_growth": -5,
+                }
+            ],
             "segmentation": {
                 "by_chapter": [{"name": name, "total_members": 2, "new_members": 1, "avg_fee": 12.5}],
                 "by_age": [{"name": "<15", "total_members": 2, "avg_fee": 12.5}],
@@ -248,7 +259,7 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
 
     def test_the_csv_neutralises_text_but_not_negative_figures(self):
         rows = self._csv_rows_4901(analytics.export_to_csv, self._sample_4901("=1+1"))
-        self.assertIn(["'=1+1", "3", "8", "-5"], rows)
+        self.assertIn(["'=1+1", "3", "8", "2", "-5"], rows)
         self.assertIn(["Net Growth", "-5"], rows)
         self.assertIn(["Growth Rate", "-5.5%"], rows)
         self.assertIn(["Current Year Revenue", "1234.5"], rows)
@@ -273,7 +284,8 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
         self.assertEqual(book.sheetnames, SHEETS)
         self.assertEqual(self._rows_4901(book["Cohort Analysis"]), [["Cohort", "Initial Count"]])
         self.assertEqual(
-            self._rows_4901(book["Growth Trend"]), [["Period", "New Members", "Lost Members", "Net Growth"]]
+            self._rows_4901(book["Growth Trend"]),
+            [["Period", "New Members", "Lost Members", "Of Whom Deceased", "Net Growth"]],
         )
         segmentation = self._rows_4901(book["Segmentation"])
         for title in ("By Chapter", "By Age Group", "Volunteer Participation by Chapter"):

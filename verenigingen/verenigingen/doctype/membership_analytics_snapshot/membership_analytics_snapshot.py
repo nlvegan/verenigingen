@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import json
+from collections import Counter
 from datetime import datetime, timedelta
 
 import frappe
@@ -10,6 +11,7 @@ from frappe.model.document import Document
 from frappe.utils import add_days, add_months, flt, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.utils.dutch_provinces import region_of
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
 
@@ -208,30 +210,17 @@ def calculate_segmentation_data(snapshot, period):
 
     snapshot.by_chapter = json.dumps(chapter_data)
 
-    # By Region (derived from postal codes)
-    region_data = frappe.db.sql(
+    # By Region, from the postcode. A snapshot from before #4938 keeps the wrong regions of its time.
+    addresses = frappe.db.sql(
         """
-        SELECT
-            CASE
-                WHEN LEFT(a.pincode, 2) BETWEEN '10' AND '19' THEN 'Noord-Holland'
-                WHEN LEFT(a.pincode, 2) BETWEEN '20' AND '29' THEN 'Zuid-Holland'
-                WHEN LEFT(a.pincode, 2) BETWEEN '30' AND '39' THEN 'Utrecht'
-                WHEN LEFT(a.pincode, 2) BETWEEN '40' AND '49' THEN 'Gelderland'
-                WHEN LEFT(a.pincode, 2) BETWEEN '50' AND '59' THEN 'Noord-Brabant'
-                WHEN LEFT(a.pincode, 2) BETWEEN '60' AND '69' THEN 'Limburg'
-                WHEN LEFT(a.pincode, 2) BETWEEN '70' AND '79' THEN 'Zeeland'
-                WHEN LEFT(a.pincode, 2) BETWEEN '80' AND '89' THEN 'Overijssel'
-                WHEN LEFT(a.pincode, 2) BETWEEN '90' AND '99' THEN 'Groningen'
-                ELSE 'Other'
-            END as region,
-            COUNT(DISTINCT m.name) as member_count
+        SELECT a.pincode, a.country
         FROM `tabMember` m
         LEFT JOIN `tabAddress` a ON m.primary_address = a.name
         WHERE m.status = 'Active'
-        GROUP BY region
-    """,
-        as_dict=True,
+    """
     )
+    region_counts = Counter(region_of(pincode, country) for pincode, country in addresses)
+    region_data = [{"region": region, "member_count": count} for region, count in region_counts.items()]
 
     snapshot.by_region = json.dumps(region_data)
 
