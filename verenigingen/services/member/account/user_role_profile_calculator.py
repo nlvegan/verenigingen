@@ -1234,7 +1234,7 @@ def _sync_failed(user: str, e: Exception) -> dict:
         message=f"Error syncing role profile for {user}: {e}",
         title="Role Profile Sync Failed",
     )
-    return {"success": False, "error": str(e), "user": user}
+    return {"success": False, "error": str(e), "user": user, "failed": True}
 
 
 def _direct_roles(user: str, old_profiles: list) -> list:
@@ -1443,6 +1443,54 @@ def auto_sync_on_role_change(user: str):
         raise
     except Exception as e:
         frappe.logger().error(f"Error in auto-sync for {user}: {str(e)}")
+
+
+class RoleProfileWithdrawalError(frappe.ValidationError):
+    """A user's roles could not be recalculated after they lost a seat."""
+
+
+def withdraw_access_sync(user: str) -> dict:
+    """Recalculate a user's profiles after they LOST a seat (team, lead, active volunteer).
+
+    Unlike ``auto_sync_on_role_change`` this does not log and carry on: if the recalculation
+    fails the user would keep the roles of the seat, so the caller's save is refused (it rolls
+    back, and the same save can be repeated) and staff get a System Alert. A 1213/1205 still
+    propagates untouched (#1888).
+    """
+    try:
+        result = sync_user_role_profile(user, dry_run=False)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        result = _sync_failed(user, e)
+    if result.get("failed"):
+        _alert_staff_after_rollback(user, result.get("error"))
+        frappe.throw(
+            _(
+                "The access of {0} could not be withdrawn, so nothing was saved. Staff have been alerted."
+            ).format(user),
+            RoleProfileWithdrawalError,
+        )
+    return result
+
+
+def _alert_staff_after_rollback(user: str, error) -> None:
+    """One System Alert per user, written after the refused save's rollback (a write made before it
+    would be rolled back too). SystemAlert.create_alert re-fires the unresolved alert of the same type
+    instead of adding a row, so repeated attempts do not repeat the alert."""
+
+    def send():
+        from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
+
+        SystemAlert.create_alert(
+            f"role_profile_withdrawal_failed:{user}",
+            "HIGH",
+            _("The roles of {0} could not be recalculated after a seat was removed.").format(user),
+            {"user": user, "error": str(error)[:500]},
+        )
+        frappe.db.commit()  # the re-raise that follows ends in a rollback that would take the alert back
+
+    frappe.db.after_rollback.add(send)
 
 
 @frappe.whitelist()

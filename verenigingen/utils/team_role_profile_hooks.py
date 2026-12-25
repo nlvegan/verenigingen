@@ -46,11 +46,14 @@ def on_team_lead_change(doc, method):
     old_lead = doc._doc_before_save.team_lead if getattr(doc, "_doc_before_save", None) else None
     new_lead = doc.team_lead
 
-    from verenigingen.utils.user_role_profile_calculator import auto_sync_on_role_change
+    from verenigingen.utils.user_role_profile_calculator import (
+        auto_sync_on_role_change,
+        withdraw_access_sync,
+    )
 
     # Recalculate for old team lead (may lose Team Leader profile and role)
     if old_lead:
-        auto_sync_on_role_change(old_lead)
+        withdraw_access_sync(old_lead)
         _sync_team_lead_role(old_lead)
 
     # Recalculate for new team lead (may gain Team Leader profile and role)
@@ -109,7 +112,10 @@ def on_team_members_change(doc, method):
     if not doc.has_value_changed("team_members"):
         return
 
-    from verenigingen.utils.user_role_profile_calculator import auto_sync_on_role_change
+    from verenigingen.utils.user_role_profile_calculator import (
+        auto_sync_on_role_change,
+        withdraw_access_sync,
+    )
 
     # Get old active team member identifiers
     old_active_members = set()
@@ -130,35 +136,16 @@ def on_team_members_change(doc, method):
     # Detect members who GAINED active status (added OR status changed to Active)
     members_gained_active = current_active_members - old_active_members
 
-    # Recalculate for members who lost active status
-    if members_lost_active:
-        for volunteer_name in members_lost_active:
-            try:
-                # Get member and user for this volunteer
-                member = frappe.db.get_value("Volunteer", volunteer_name, "member")
-                if member:
-                    user = frappe.db.get_value("Member", member, "user")
-                    if user:
-                        frappe.logger().info(
-                            f"Recalculating role profile for inactive/removed team member: {volunteer_name} (user: {user})"
-                        )
-                        auto_sync_on_role_change(user)
-                    else:
-                        frappe.logger().debug(
-                            f"Skipping role profile recalculation for {volunteer_name} - no user account"
-                        )
-                else:
-                    frappe.logger().warning(
-                        f"Skipping role profile recalculation for {volunteer_name} - no member record"
-                    )
-            except NON_RESUMABLE_DB_ERRORS:
-                raise  # #1888
-            except Exception as e:
-                frappe.logger().error(
-                    f"Error recalculating role profile for inactive/removed team member {volunteer_name}: {str(e)}"
-                )
-                # Continue processing other members
-                continue
+    # Recalculate for members who lost active status. A failure refuses the save: the user
+    # would otherwise keep the roles of the seat (withdraw_access_sync).
+    for volunteer_name in members_lost_active:
+        member = frappe.db.get_value("Volunteer", volunteer_name, "member")
+        user = frappe.db.get_value("Member", member, "user") if member else None
+        if user:
+            frappe.logger().info(
+                f"Recalculating role profile for inactive/removed team member: {volunteer_name} (user: {user})"
+            )
+            withdraw_access_sync(user)
 
     # Recalculate for members who gained active status
     if members_gained_active:
