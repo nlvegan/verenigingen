@@ -83,6 +83,20 @@ def payments_settings_unavailable_message() -> str:
     return _("Payments settings could not be read; see Error Log")
 
 
+DEFAULT_DUES_KEYWORDS = ("contributie",)  # equals the DocType default of dues_keywords
+
+
+def parse_dues_keywords(value: Optional[str]) -> list:
+    """The ONE reading of ``Verenigingen Payments Settings.dues_keywords`` (#4680).
+
+    Comma-separated, stripped, lower-cased, empty tokens dropped (an empty keyword is a
+    substring of every text). A value with no usable token (None, "", " ", ",,") means the
+    default word, so every reader agrees on what a blank setting means.
+    """
+    keywords = [token.strip().lower() for token in (value or "").split(",") if token.strip()]
+    return keywords or list(DEFAULT_DUES_KEYWORDS)
+
+
 def get_payments_settings() -> Optional[Any]:
     """
     Get Verenigingen Payments Settings with error handling.

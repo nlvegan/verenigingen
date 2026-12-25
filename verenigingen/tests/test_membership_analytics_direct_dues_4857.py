@@ -88,9 +88,12 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         self.assertEqual(payment.remarks, remarks, "control: ERPNext must not rewrite the remarks")
         return payment
 
-    def _invoice_4857(self, amount):
+    def _invoice_4857(self, amount, is_membership_invoice=1):
         invoice = self.create_test_sales_invoice(
-            self.member.name, company=self.company, grand_total=amount, is_membership_invoice=1
+            self.member.name,
+            company=self.company,
+            grand_total=amount,
+            is_membership_invoice=is_membership_invoice,
         )
         if invoice.docstatus == 0:
             invoice.submit()
@@ -182,6 +185,14 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         )
         self.assertEqual(after["actual_revenue"] - before["actual_revenue"], 30)
 
+    def test_part_for_an_invoice_that_is_not_for_dues_is_no_revenue(self):
+        """#4680: only invoices with the dues flag are revenue; a payment does not change that."""
+        before = self._revenue_4857()
+        invoice = self._invoice_4857(10, is_membership_invoice=0)
+        self.assertEqual(invoice.is_membership_invoice, 0, "control: not a dues invoice")
+        self._pay_4857(30, references=self._reference_4857(invoice, 10))
+        self.assertEqual(self._revenue_4857()["actual_revenue"] - before["actual_revenue"], 20)
+
     def test_reconciling_a_payment_later_moves_it_to_the_invoice(self):
         before = self._revenue_4857()
         invoice = self._invoice_4857(10)
@@ -226,6 +237,20 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         payment = self._pay_4857(10, booked_as_income=4)
         self.assertEqual(flt(payment.unallocated_amount), 6, "control: the rest stays on the customer")
         self.assertEqual(self._direct_4857(income_account=self.income) - before, 10)
+
+    def test_payment_that_the_rules_of_4680_and_4857_both_match_counts_once(self):
+        """Member as party and a keyword (#4680), nothing on an invoice (#4857)."""
+        for income_account, booked_as_income in ((None, 0), (self.income, 0), (self.income, 4)):
+            with self.subTest(income_account=income_account, booked_as_income=booked_as_income):
+                before = self._revenue_4857(income_account=income_account)
+                self._pay_4857(
+                    10,
+                    party_type="Member",
+                    party=self.member.name,
+                    booked_as_income=booked_as_income,
+                )
+                after = self._revenue_4857(income_account=income_account)
+                self.assertEqual(after["actual_revenue"] - before["actual_revenue"], 10)
 
     def test_write_off_on_the_income_account_is_not_a_negative_payment(self):
         invoice = self._invoice_4857(25)
@@ -356,9 +381,9 @@ class TestMembershipAnalyticsDirectDues4857(EnhancedTestCase):
         self._pay_4857(7, remarks="Donatie voorjaar")
         self.assertEqual([self._direct_4857(keywords=keywords) for keywords in cases], before)
         self._pay_4857(10)
-        # An empty setting means the default "contributie"; only separators means no keyword.
+        # A setting without any keyword means the default "contributie" (#4680).
         after = [self._direct_4857(keywords=keywords) for keywords in cases]
-        self.assertEqual([new - old for new, old in zip(after, before)], [10, 10, 10, 0])
+        self.assertEqual([new - old for new, old in zip(after, before)], [10, 10, 10, 10])
 
     # --- currency ---------------------------------------------------------------------
     def test_foreign_currency_payment_counts_in_company_currency(self):

@@ -20,6 +20,7 @@ from verenigingen.tests.fixtures.ponto_test_data_factory import (
     TestIBAN,
 )
 from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
+from verenigingen.tests.payment.test_ponto_secure_cert_manager import _generate_cert_and_key
 
 
 class TestPontoClient(FrappeTestCase):
@@ -729,8 +730,8 @@ class TestPontoClient(FrappeTestCase):
         # Configure mTLS
         settings = frappe.get_single("Ponto Settings")
         settings.use_ibanity_mtls = 1
-        settings.ibanity_certificate = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
-        settings.ibanity_private_key = "-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----"
+        # a real throwaway pair: placeholder PEM is refused now that mTLS needs a usable key (2026-12-22)
+        settings.ibanity_certificate, settings.ibanity_private_key = _generate_cert_and_key()
         settings.save()
 
         try:
@@ -756,8 +757,8 @@ class TestPontoClient(FrappeTestCase):
         original_mtls = settings.use_ibanity_mtls
 
         settings.use_ibanity_mtls = 1
-        settings.ibanity_certificate = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
-        settings.ibanity_private_key = "-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----"
+        # a real throwaway pair: placeholder PEM is refused now that mTLS needs a usable key (2026-12-22)
+        settings.ibanity_certificate, settings.ibanity_private_key = _generate_cert_and_key()
         settings.ibanity_api_url = "https://api.ibanity.com"
         settings.save()
 
