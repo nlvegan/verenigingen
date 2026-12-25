@@ -81,6 +81,10 @@ class Elements {
 		return this.each_((element) => (element.style.display = shown ? '' : 'none'));
 	}
 
+	css(name, value) {
+		return this.each_((element) => (element.style[name] = value));
+	}
+
 	first() {
 		return new Elements(this.elements.slice(0, 1));
 	}
@@ -138,6 +142,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 	let page;
 	let charts;
 	let calls;
+	let destroyed;
 	let $;
 
 	const refreshes = () => calls.filter((call) => call.method.endsWith('get_dashboard_data'));
@@ -151,6 +156,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		document.body.innerHTML = html;
 		$ = (what) => new Elements(what);
 		calls = [];
+		destroyed = [];
 		charts = {};
 		frappe = {
 			pages: { 'membership-analytics': {} },
@@ -165,13 +171,16 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 			datetime: { str_to_user: (text) => text },
 			defaults: { get_default: () => 'EUR' },
 			utils: { escape_html: escapeHtml },
+			msgprint: jest.fn(),
 			Chart: class {
 				constructor(selector, options) {
 					$(selector).html('<svg></svg>');
 					charts[selector] = options;
 				}
 
-				destroy() {}
+				destroy() {
+					destroyed.push(this);
+				}
 			}
 		};
 		jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -187,7 +196,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		)(
 			frappe,
 			$,
-			(text) => text,
+			(text, values = []) => text.replace(/{(\d)}/g, (_match, index) => values[index]),
 			(amount) => `€ ${amount}`
 		);
 		page = new PageClass({});
@@ -337,5 +346,112 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(page.build_predictive_html({})).not.toContain('do not apply');
 		page.filters.chapter = 'Utrecht';
 		expect(page.build_predictive_html({})).toContain('do not apply');
+	});
+
+	test('goals, cohorts, forecasts and errors are shown as they are written', () => {
+		const goal = {
+			name: ODD_NAME,
+			goal_name: ODD_NAME,
+			goal_type: 'Member Count Growth',
+			achievement_percentage: 50,
+			current_value: 1,
+			target_value: 2
+		};
+		page.render_dashboard(
+			dashboard({
+				goals: [goal],
+				cohort_analysis: [{ cohort: ODD_NAME, initial: 3, retention: [{ month: 0, rate: 100, count: 3 }] }]
+			})
+		);
+		expect($('#goals-progress strong').text()).toBe(ODD_NAME);
+		const names = $('#goals-progress [data-goal-name]').toArray();
+		expect(names.map((element) => element.dataset.goalName)).toEqual([ODD_NAME, ODD_NAME, ODD_NAME]);
+		expect($('#cohort-heatmap tbody strong').text()).toBe(ODD_NAME);
+
+		const error = { error: ODD_NAME };
+		const errors = $(page.build_predictive_html({ member_growth_forecast: error, revenue_forecast: error }));
+		const alerts = errors.find('.alert-warning').toArray();
+		expect(alerts.map((element) => element.textContent.includes(ODD_NAME))).toEqual([true, true]);
+
+		const projections = { year_1: { members: 1, revenue: 1 }, year_3: { members: 1 } };
+		const scenarios = { one: { name: ODD_NAME, description: ODD_NAME, growth_rate: 1, projections } };
+		const card = $(page.build_scenarios_html({ scenarios }));
+		expect(card.find('h5').text()).toBe(ODD_NAME);
+		expect(card.find('p').text()).toBe(ODD_NAME);
+		page.render_scenarios_chart({ scenarios });
+		expect(charts['#scenarios-chart'].data.labels).toEqual(['Noord & "Oost" ‹Jong›']);
+
+		const cells = $(
+			page.build_risk_members_html([
+				{ member_name: 'x', risk_score: 0.9, risk_factors: [ODD_NAME, 'y'], recommended_action: ODD_NAME }
+			])
+		)
+			.find('tbody td')
+			.toArray();
+		expect(cells[2].textContent).toBe(`${ODD_NAME}, y`);
+		expect(cells[3].textContent).toBe(ODD_NAME);
+
+		const advice = $(
+			page.build_recommendations_html([
+				{ recommendation: ODD_NAME, priority: ODD_NAME, impact: ODD_NAME, actions: [ODD_NAME] }
+			])
+		);
+		['h5', 'span', 'p', 'li'].forEach((part) => expect(advice.find(part).text()).toBe(ODD_NAME));
+		expect(advice.find('span').toArray()[0].getAttribute('class')).toContain(ODD_NAME.toLowerCase());
+	});
+
+	test('the details of an error in the revenue are shown as they are written', () => {
+		page.render_dashboard(dashboard({ current_year_revenue: { error: ODD_NAME } }));
+		$('#current-year-revenue').parent().trigger('click');
+		const { message } = frappe.msgprint.mock.calls[0][0];
+		expect($('<div>').html(message).text()).toContain(ODD_NAME);
+	});
+
+	test('after a failed refresh the page says that the figures are of an earlier choice', () => {
+		const shown = () => $('#old-figures').toArray()[0].style.display !== 'none';
+		const answer = (response) => {
+			page.refresh_dashboard();
+			const { callback, always } = refreshes().pop();
+			if (response?.message) {
+				callback(response);
+			}
+			always(response);
+		};
+		expect(shown()).toBe(false);
+		answer({ message: dashboard() });
+		expect(shown()).toBe(false);
+		// Not every failed request calls "error"; "always" is called for each.
+		answer({ exc_type: 'QueryTimeoutError' });
+		expect(shown()).toBe(true);
+		answer({ message: dashboard() });
+		expect(shown()).toBe(false);
+		answer(null);
+		expect(shown()).toBe(true);
+		expect(frappe.dom.unfreeze).toHaveBeenCalledTimes(frappe.dom.freeze.mock.calls.length);
+	});
+
+	test('a new choice removes the chart of the previous one', () => {
+		page.render_dashboard(dashboard());
+		const drawn = Object.keys(page.charts);
+		expect(drawn).toHaveLength(6);
+		const [growth] = [page.charts['growth-trend-chart']];
+		page.render_dashboard(dashboard({ growth_trend: [] }));
+		expect(destroyed).toHaveLength(6);
+		expect(destroyed).toContain(growth);
+		expect(page.charts).not.toHaveProperty('growth-trend-chart');
+		page.render_dashboard(dashboard());
+		expect(destroyed).toHaveLength(11);
+	});
+
+	test('the growth trend has bars for who came and who left, and a line for the net growth', () => {
+		page.render_dashboard(
+			dashboard({ growth_trend: [{ period: 'May', new_members: 5, lost_members: 2, net_growth: 3 }] })
+		);
+		const { datasets } = charts['#growth-trend-chart'].data;
+		expect(datasets.map((set) => [set.name, set.chartType, set.values])).toEqual([
+			['New Members', 'bar', [5]],
+			['Lost Members', 'bar', [-2]],
+			['Net Growth', 'line', [3]]
+		]);
 	});
 });

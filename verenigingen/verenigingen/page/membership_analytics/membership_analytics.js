@@ -428,14 +428,17 @@ class MembershipAnalytics {
 			},
 			callback: (r) => {
 				console.log('Dashboard data received:', r.message);
-				frappe.dom.unfreeze();
 				if (r.message) {
 					this.render_dashboard(r.message);
 				}
 			},
 			error: () => {
-				frappe.dom.unfreeze();
 				frappe.msgprint(__('Error loading dashboard data'));
+			},
+			// Also after a failure that does not call "error".
+			always: (r) => {
+				frappe.dom.unfreeze();
+				$('#old-figures').toggle(!r?.message);
 			}
 		});
 	}
@@ -452,7 +455,7 @@ class MembershipAnalytics {
 		$('.filter-note[data-note="period"]').toggle(this.filters.period !== 'year');
 	}
 
-	/** Text for a chart. frappe-charts shows it as text on the axis and as HTML in the tooltip. */
+	/** A name for a chart, that looks the same on the axis and in the tooltip. */
 	chart_text(text) {
 		return String(text).replace(/</g, '‹').replace(/>/g, '›');
 	}
@@ -538,7 +541,9 @@ class MembershipAnalytics {
 					.on('click', () => {
 						frappe.msgprint({
 							title: __('Revenue Calculation Error'),
-							message: __('Error loading current year revenue: {0}', [current_year_revenue.error]),
+							message: __('Error loading current year revenue: {0}', [
+								frappe.utils.escape_html(current_year_revenue.error)
+							]),
 							indicator: 'red'
 						});
 					});
@@ -670,16 +675,17 @@ class MembershipAnalytics {
 						? 'progress-bar-warning'
 						: 'progress-bar-danger';
 
+			const goal_id = frappe.utils.escape_html(goal.name);
 			const goal_html = `
-                <div class="goal-item mb-3" data-goal-name="${goal.name}">
+                <div class="goal-item mb-3" data-goal-name="${goal_id}">
                     <div class="d-flex justify-content-between mb-1">
-                        <strong>${goal.goal_name}</strong>
+                        <strong>${frappe.utils.escape_html(goal.goal_name)}</strong>
                         <div>
                             <span class="mr-2">${goal.achievement_percentage.toFixed(1)}%</span>
-                            <a href="#" class="btn-edit-goal text-muted" data-goal-name="${goal.name}" title="${__('Edit Goal')}">
+                            <a href="#" class="btn-edit-goal text-muted" data-goal-name="${goal_id}" title="${__('Edit Goal')}">
                                 <i class="fa fa-pencil"></i>
                             </a>
-                            <a href="#" class="btn-delete-goal text-muted ml-1" data-goal-name="${goal.name}" title="${__('Delete Goal')}">
+                            <a href="#" class="btn-delete-goal text-muted ml-1" data-goal-name="${goal_id}" title="${__('Delete Goal')}">
                                 <i class="fa fa-trash"></i>
                             </a>
                         </div>
@@ -1367,7 +1373,7 @@ class MembershipAnalytics {
 		// Add cohort rows
 		cohortData.forEach((cohort) => {
 			tableHtml += `<tr>
-                <td><strong>${cohort.cohort}</strong></td>
+                <td><strong>${frappe.utils.escape_html(cohort.cohort)}</strong></td>
                 <td>${cohort.initial}</td>`;
 
 			for (let i = 0; i < maxPeriods; i++) {
@@ -1543,7 +1549,7 @@ class MembershipAnalytics {
                 <div class="section">
                     <h4>${__('Member Growth Forecast')}</h4>
                     <div class="alert alert-warning">
-                        <i class="fa fa-exclamation-triangle"></i> ${data.member_growth_forecast.error}
+                        <i class="fa fa-exclamation-triangle"></i> ${frappe.utils.escape_html(data.member_growth_forecast.error)}
                         <br><small>Please ensure you have at least 12 months of historical member data.</small>
                     </div>
                 </div>`;
@@ -1591,7 +1597,7 @@ class MembershipAnalytics {
                 <div class="section mt-4">
                     <h4>${__('Revenue Forecast')}</h4>
                     <div class="alert alert-warning">
-                        <i class="fa fa-exclamation-triangle"></i> ${data.revenue_forecast.error}
+                        <i class="fa fa-exclamation-triangle"></i> ${frappe.utils.escape_html(data.revenue_forecast.error)}
                     </div>
                 </div>`;
 		} else if (data.revenue_forecast && data.revenue_forecast.annual_projection !== undefined) {
@@ -1800,8 +1806,8 @@ class MembershipAnalytics {
 		for (const [, scenario] of Object.entries(scenarios.scenarios)) {
 			html += `
                 <div class="scenario-card">
-                    <h5>${scenario.name}</h5>
-                    <p class="text-muted small">${scenario.description}</p>
+                    <h5>${frappe.utils.escape_html(scenario.name)}</h5>
+                    <p class="text-muted small">${frappe.utils.escape_html(scenario.description)}</p>
                     <div class="scenario-stats">
                         <div><strong>${__('Growth Rate')}:</strong> ${scenario.growth_rate.toFixed(1)}%</div>
                         <div><strong>${__('Year 1')}:</strong> ${this.format_number(scenario.projections.year_1.members)} members</div>
@@ -1825,8 +1831,8 @@ class MembershipAnalytics {
                 <tr>
                     <td>${frappe.utils.escape_html(member.member_name)}</td>
                     <td>${(member.risk_score * 100).toFixed(0)}%</td>
-                    <td>${member.risk_factors.join(', ')}</td>
-                    <td><small>${member.recommended_action}</small></td>
+                    <td>${frappe.utils.escape_html(member.risk_factors.join(', '))}</td>
+                    <td><small>${frappe.utils.escape_html(member.recommended_action)}</small></td>
                 </tr>
             `;
 		});
@@ -1840,13 +1846,13 @@ class MembershipAnalytics {
 			html += `
                 <div class="recommendation-item">
                     <div class="d-flex justify-content-between align-items-start mb-2">
-                        <h5>${rec.recommendation}</h5>
-                        <span class="priority-badge priority-${rec.priority.toLowerCase()}">${rec.priority}</span>
+                        <h5>${frappe.utils.escape_html(rec.recommendation)}</h5>
+                        <span class="priority-badge priority-${frappe.utils.escape_html(rec.priority.toLowerCase())}">${frappe.utils.escape_html(rec.priority)}</span>
                     </div>
-                    <p class="text-muted">${rec.impact}</p>
+                    <p class="text-muted">${frappe.utils.escape_html(rec.impact)}</p>
                     <h6>${__('Actions')}:</h6>
                     <ul class="mb-0">
-                        ${rec.actions.map((action) => `<li>${action}</li>`).join('')}
+                        ${rec.actions.map((action) => `<li>${frappe.utils.escape_html(action)}</li>`).join('')}
                     </ul>
                 </div>
             `;
@@ -1927,7 +1933,7 @@ class MembershipAnalytics {
 		const year3Values = [];
 
 		for (const [, scenario] of Object.entries(scenarios.scenarios)) {
-			labels.push(scenario.name);
+			labels.push(this.chart_text(scenario.name));
 			year1Values.push(scenario.projections.year_1.members);
 			year3Values.push(scenario.projections.year_3.members);
 		}

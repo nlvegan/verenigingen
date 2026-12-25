@@ -18,6 +18,7 @@ from frappe.utils import add_days, add_months, add_years, flt, get_last_day, get
 from openpyxl import load_workbook
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
 from verenigingen.tests.support.sepa_test_company import ensure_default_gl_bank_account, get_eur_test_company
 from verenigingen.verenigingen.page.membership_analytics import membership_analytics as analytics
 
@@ -610,3 +611,197 @@ class TestFilters4914(AnalyticsFigures4914):
                     ],
                 )
                 self.assertEqual(sum(row[1] for row in trend), summary["New Members"])
+
+
+class TestEdgesOfTheFigures4914(AnalyticsFigures4914):
+    def test_the_card_counts_on_today_or_on_the_last_day_of_a_past_year(self):
+        chapter = self._chapter_4914()
+        year = getdate().year
+        self._member_4914([chapter], member_since=f"{year - 1}-12-31")
+        self._member_4914([chapter])
+        for _ in range(2):
+            self._member_4914([chapter], member_since=add_days(getdate(), 1))
+        for days in (0, 1):  # an end today no longer counts, an end tomorrow does
+            self._member_4914(
+                [chapter],
+                member_since=f"{year - 2}-03-10",
+                status="Suspended",
+                member_end_date=add_days(getdate(), days),
+            )
+        totals = [
+            analytics.get_summary_metrics(y, filters={"chapter": chapter})["total_members"]
+            for y in (year, year - 1, year - 2)
+        ]
+        self.assertEqual(totals, [3, 3, 2])
+
+    def test_a_request_to_join_a_chapter_does_not_count_there(self):
+        chapter = self._chapter_4914()
+        member = self._member_4914()
+        self._chapter_row_4914(chapter, member, status="Pending")
+        year = getdate().year
+
+        def counts():
+            segments = analytics.get_segmentation_data(year)
+            return (
+                analytics.get_summary_metrics(year, filters={"chapter": chapter})["total_members"],
+                sum(r["total_members"] for r in segments["by_chapter"] if r["name"] == chapter),
+                sum(
+                    r["total_members"]
+                    for r in segments["volunteer_participation_by_chapter"]
+                    if r["chapter"] == chapter
+                ),
+                segments["chapter_growth_over_time"]["chapters"].count(chapter),
+            )
+
+        self.assertEqual(counts(), (0, 0, 0, 0))
+        frappe.db.set_value("Chapter Member", {"parent": chapter, "member": member}, "status", "Active")
+        self.assertEqual(counts(), (1, 1, 1, 1), "control: an accepted request does count")
+
+    def test_a_chapter_where_everyone_left_is_shown_only_with_new_members(self):
+        empty, busy = self._chapter_4914("Empty"), self._chapter_4914("Busy")
+        self._leave_4914(self._member_4914([empty], member_since=f"{getdate().year - 1}-03-10"))
+        self._leave_4914(self._member_4914([busy]))
+        rows = {
+            r["name"]: (r["total_members"], r["new_members"])
+            for r in analytics.get_segmentation_data(getdate().year)["by_chapter"]
+        }
+        self.assertNotIn(empty, rows)
+        self.assertEqual(rows.get(busy), (0, 1))
+
+    def test_the_previous_period_is_the_same_period_a_year_earlier(self):
+        chapter = self._chapter_4914()
+        this_month = getdate().replace(day=1)
+        for joined, times in ((add_months(this_month, -12), 2), (add_months(this_month, -15), 1), (this_month, 3)):
+            for _ in range(times):
+                self._member_4914([chapter], member_since=joined)
+        data = analytics.get_dashboard_data(
+            getdate().year, "month", compare_previous=True, filters={"chapter": chapter}
+        )
+        self.assertEqual((data["summary"]["new_members"], data["previous_period"]["new_members"]), (3, 2))
+        self.assertNotIn(
+            "previous_period", analytics.get_dashboard_data(getdate().year, filters={"chapter": chapter})
+        )
+
+    def test_who_leaves_on_the_first_day_of_the_year_still_belongs_to_that_year(self):
+        chapter = self._chapter_4914()
+        year = getdate().year
+        filters = {"chapter": chapter}
+        before = {"member_since": f"{year - 2}-03-10"}
+        self._leave_4914(self._member_4914([chapter], **before), on=f"{year}-01-01")
+        suspended = self._member_4914([chapter], **before)
+        self.create_test_membership(suspended, skip_dues_schedule_creation=True, sync_member_since=False)
+        for end, total in ((f"{year}-01-01", 1), (f"{year - 1}-12-31", 0)):
+            frappe.db.set_value("Member", suspended, {"status": "Suspended", "member_end_date": end, **before})
+            with self.subTest(end=end):
+                segments = analytics.get_segmentation_data(year, filters=filters)
+                self.assertEqual(sum(r["total_members"] for r in segments["by_chapter"]), total)
+                self.assertEqual(sum(r["total_members"] for r in segments["by_age"]), total)
+                self.assertEqual(sum(r["total_members"] for r in segments["by_join_year"]), total)
+                volunteers = segments["volunteer_participation_by_chapter"]
+                self.assertEqual(sum(r["total_members"] for r in volunteers), total)
+                breakdown = analytics.get_membership_breakdown(year, filters)
+                self.assertEqual(sum(r["count"] for r in breakdown), total)
+                lost = analytics.get_summary_metrics(year, filters=filters)["lost_members"]
+                trend = analytics.get_growth_trend(year, filters=filters)
+                self.assertEqual((lost, trend[0]["lost_members"]), (1 + total, 1 + total))
+
+
+class TestRightsAndGoals4914(MemberOwnershipProbeMixin, AnalyticsFigures4914):
+    """The filters follow the rights of the user."""
+
+    def _calls_4914(self, filters):
+        year = getdate().year
+        return {
+            "get_summary_metrics": lambda: analytics.get_summary_metrics(year, filters=filters),
+            "get_growth_trend": lambda: analytics.get_growth_trend(year, filters=filters),
+            "get_membership_breakdown": lambda: analytics.get_membership_breakdown(year, filters=filters),
+            "get_top_insights": lambda: analytics.get_top_insights(year, filters=filters),
+            "get_revenue_projection": lambda: analytics.get_revenue_projection(year, filters=filters),
+            "get_segmentation_data": lambda: analytics.get_segmentation_data(year, filters=filters),
+            "get_cohort_analysis": lambda: analytics.get_cohort_analysis(filters=filters),
+            "get_dashboard_data": lambda: analytics.get_dashboard_data(year, filters=filters),
+            "export_dashboard_data": lambda: analytics.export_dashboard_data(year, format="json", filters=filters),
+        }
+
+    def _filters_4914(self):
+        chapter = self._chapter_4914()
+        self._member_4914([chapter])
+        return [
+            {"chapter": chapter},
+            {"region": "Utrecht"},
+            {"membership_type": self.create_test_membership_type().name},
+            {"age_group": "35-44"},
+        ]
+
+    def test_a_filter_needs_a_role_of_the_page(self):
+        users = [
+            self._user_linked_to_own_member(f"Rights{number}", "Verenigingen Member", profile)[0]
+            for number, profile in enumerate(("Verenigingen Volunteer", "Verenigingen Auditor"))
+        ]
+        users.append(self.create_test_board_member(self._chapter_4914()).user)
+        for filters in self._filters_4914():
+            for name, call in self._calls_4914(filters).items():
+                for user in users:
+                    with self.subTest(user=user, endpoint=name, filter=next(iter(filters))):
+                        with self.set_user(user), self.assertRaises(frappe.PermissionError):
+                            call()
+
+    def test_without_a_filter_the_figures_are_the_same_for_everyone(self):
+        names = ("get_summary_metrics", "get_growth_trend", "get_membership_breakdown", "get_top_insights")
+        users = [
+            self._user_linked_to_own_member("RightsNone", "Verenigingen Member", "Verenigingen Volunteer")[0],
+            self.create_test_board_member(self._chapter_4914()).user,
+        ]
+        no_filters = {"chapter": None, "region": None, "membership_type": "", "age_group": None, "year": 2026}
+        for name in names:
+            expected = self._calls_4914(None)[name]()
+            for user in users:
+                for filters in (None, no_filters):
+                    with self.subTest(user=user, endpoint=name, filters=filters), self.set_user(user):
+                        self.assertEqual(self._calls_4914(filters)[name](), expected)
+
+    def test_the_roles_of_the_page_can_use_every_filter(self):
+        all_filters = self._filters_4914()
+        for number, profile in enumerate(
+            ("Verenigingen Staff", "Verenigingen National Board Member", "Verenigingen Administrator")
+        ):
+            user = self._user_linked_to_own_member(f"Page{number}", "Verenigingen Member", profile)[0]
+            for filters in all_filters:
+                for name, call in self._calls_4914(filters).items():
+                    with self.subTest(profile=profile, endpoint=name, filter=next(iter(filters))):
+                        with self.set_user(user):
+                            result = call()
+                        if name == "get_summary_metrics" and "chapter" in filters:
+                            self.assertEqual(result["total_members"], 1)
+
+    def test_reading_the_page_saves_no_goal_and_keeps_the_session(self):
+        chapter = self._chapter_4914()
+        self._member_4914([chapter])
+        goal = frappe.get_doc(
+            {
+                "doctype": "Membership Goal",
+                "goal_name": "Growth T4914",
+                "goal_type": "Member Count Growth",
+                "goal_year": getdate().year,
+                "start_date": today(),
+                "end_date": today(),
+                "target_value": 4,
+                "applies_to_all_chapters": 0,
+                "chapter": chapter,
+                "status": "Active",
+            }
+        ).insert()
+        for _ in range(3):
+            self._member_4914([chapter])
+        stored = frappe.db.get_value("Membership Goal", goal.name, "*", as_dict=True)
+        self.assertEqual(stored.current_value, 1)
+        user = self._user_linked_to_own_member("GoalReader", "Verenigingen Member", "Verenigingen Staff")[0]
+        with self.set_user(user):
+            frappe.session.data.csrf_token = "one token"
+            frappe.session.sid = "one session"
+            data = analytics.get_dashboard_data(getdate().year, filters={"chapter": chapter})
+            session = (frappe.session.user, frappe.session.sid, frappe.session.data.csrf_token)
+        self.assertEqual(session, (user, "one session", "one token"))
+        [row] = [g for g in data["goals"] if g["name"] == goal.name]
+        self.assertEqual((row["current_value"], row["achievement_percentage"], row["status"]), (4, 100, "Achieved"))
+        self.assertEqual(frappe.db.get_value("Membership Goal", goal.name, "*", as_dict=True), stored)

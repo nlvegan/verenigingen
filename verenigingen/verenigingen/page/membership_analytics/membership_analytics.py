@@ -17,7 +17,6 @@ from verenigingen.utils.constants import (
     get_year_date_range,
 )
 from verenigingen.utils.csv_safety import neutralise_csv_cell
-from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -721,22 +720,10 @@ def get_goals_progress(year):
         ],
     )
 
-    # Update achievement for each goal
+    # The figures of now. Reading the page saves nothing; update_all_goals stores them every day.
     for goal in goals:
         goal_doc = frappe.get_doc("Membership Goal", goal.name)
         goal_doc.update_achievement()
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-        save_result = secure_document_operation(
-            operation="save",
-            doc=goal_doc,
-            justification=f"Update achievement for membership goal {goal_doc.name} in analytics dashboard",
-            required_permissions=["Membership Goal:write"],
-        )
-
-        if not save_result.success:
-            frappe.log_error(f"Could not update goal {goal_doc.name}: Permission denied")
-            continue
-
         goal.current_value = goal_doc.current_value
         goal.achievement_percentage = goal_doc.achievement_percentage
         goal.status = goal_doc.status
@@ -883,10 +870,18 @@ def get_segmentation_data(year, period="year", filters: dict | None = None):
 def build_filter_conditions(filters):
     """Build SQL conditions on Member (m) from filters, see MEMBER_FILTERS.
 
+    The filters follow the rights of the user: they need a role of the page.
+
     Returns:
         tuple: (conditions_string, params_list) where conditions_string uses %s placeholders
                and params_list contains the corresponding parameter values.
     """
+    if (
+        any(filters.get(name) for name in MEMBER_FILTERS)
+        and not frappe.get_doc("Page", "membership-analytics").is_permitted()
+    ):
+        frappe.throw(_("You are not permitted to use these filters"), frappe.PermissionError)
+
     conditions = []
     params = []
 
