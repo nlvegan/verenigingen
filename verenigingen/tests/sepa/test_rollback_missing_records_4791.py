@@ -19,7 +19,6 @@ from verenigingen.verenigingen_payments.utils import sepa_rollback_manager as sr
 
 AUDIT = "INSERT INTO `tabSEPA_Rollback_Audit`"
 COMPENSATION = "INSERT INTO `tabSEPA_Compensation_Transaction`"
-COMPENSATION_STATUS = "UPDATE `tabSEPA_Compensation_Transaction`"
 OPERATION_STATUS = "UPDATE `tabSEPA_Rollback_Operation`"
 # 1213 undoes the open transaction, as MariaDB does.
 LOCK_ERRORS = ({"code": 1213, "rollback_sql": "ROLLBACK"}, {"code": 1020}, {"code": 1205})
@@ -106,18 +105,17 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
                     self.assertEqual(seen.operation, ["completed"])
 
     def test_the_other_records_are_written_at_the_second_attempt(self):
-        for statement in (OPERATION_STATUS, COMPENSATION, COMPENSATION_STATUS):
+        for statement in (OPERATION_STATUS, COMPENSATION):
             for error in LOCK_ERRORS:
                 with self.subTest(statement=statement, code=error["code"]):
                     seen = self._rolled_back_4791(match=statement, **error)
                     self._assert_finished_4791(seen)
-                    self.assertEqual((seen.operation, seen.compensation), (["completed"], ["completed"]))
+                    self.assertEqual((seen.operation, seen.compensation), (["completed"], ["requires_manual_action"]))
 
     def test_the_other_records_are_named_when_the_second_attempt_fails_too(self):
         for statement, name, operation, compensation in (
-            (OPERATION_STATUS, "status of rollback operation", ["pending"], ["completed"]),
+            (OPERATION_STATUS, "status of rollback operation", ["pending"], ["requires_manual_action"]),
             (COMPENSATION, "compensation row of invoice", ["completed"], []),
-            (COMPENSATION_STATUS, "status of the compensation row of invoice", ["completed"], ["pending"]),
         ):
             for error in LOCK_ERRORS[:1]:  # the test above has every code
                 with self.subTest(statement=statement, code=error["code"]):
@@ -125,35 +123,17 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
                     self._assert_finished_4791(seen, name)
                     self.assertEqual((seen.operation, seen.compensation), (operation, compensation))
 
-    def test_an_action_that_failed_is_named(self):
-        seen = self._rolled_back_4791(match=COMPENSATION_STATUS, code=1146, error_class=ProgrammingError)
-        self._assert_finished_4791(seen, "status of the compensation row of invoice")
-        self.assertEqual(seen.compensation, ["failed"])
-
-    def test_an_action_that_succeeds_at_the_second_attempt_is_not_named(self):
-        """The first attempt fails, and so does storing that it failed."""
-        failed = {"match": COMPENSATION_STATUS, "code": 1146, "error_class": ProgrammingError}
-        for fault in (
-            {"match": COMPENSATION_STATUS},
-            {"frames": {"execute_action"}, "predicate": _is_commit},
-        ):
-            with self.subTest(fault=fault):
-                seen = self._rolled_back_4791(first=failed, code=1205, **fault)
-                self._assert_finished_4791(seen)
-                self.assertEqual(seen.compensation, ["completed"])
-
     def test_an_error_on_the_commit(self):
         for frame, missing in (
             ("_create_audit_entry", ["rollback_initiated"]),
             ("_update_operation_status", []),
             ("store_row", []),
-            ("execute_action", []),
         ):
             for error in LOCK_ERRORS[::2]:  # 1205 leaves the row in the open transaction
                 with self.subTest(frame=frame, code=error["code"]):
                     seen = self._rolled_back_4791(frames={frame}, predicate=_is_commit, **error)
                     self._assert_finished_4791(seen, *missing)
-                    self.assertEqual((seen.operation, seen.compensation), (["completed"], ["completed"]))
+                    self.assertEqual((seen.operation, seen.compensation), (["completed"], ["requires_manual_action"]))
                     self.assertEqual("rollback_initiated" in seen.audit, not missing)
 
     def test_a_commit_that_did_store_the_row_gives_no_second_row(self):
@@ -161,7 +141,7 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
             frames={"store_row"}, predicate=_is_commit, code=1213, rollback_sql="COMMIT"
         )
         self._assert_finished_4791(seen)
-        self.assertEqual(seen.compensation, ["completed"])
+        self.assertEqual(seen.compensation, ["requires_manual_action"])
 
     def test_a_lock_error_while_the_batch_is_read_is_not_batch_not_found(self):
         seen = self._rolled_back_4791(frames={"_get_batch_info"}, code=1205)
@@ -170,7 +150,7 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
     def test_every_invoice_gets_its_own_row(self):
         seen = self._rolled_back_4791(invoices=2, match=COMPENSATION, **LOCK_ERRORS[0])
         self._assert_finished_4791(seen)
-        self.assertEqual(seen.compensation, ["completed", "completed"])
+        self.assertEqual(seen.compensation, ["requires_manual_action"] * 2)
 
     def test_every_invoice_without_a_row_is_named(self):
         seen = self._rolled_back_4791(invoices=2, match=COMPENSATION, persistent=True, **LOCK_ERRORS[0])
