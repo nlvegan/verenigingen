@@ -35,6 +35,11 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     batch_submitted_sql_condition,
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
+    NOT_IN_FILE,
+    check_rows_against_file,
+    why_not_booked,
+)
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -2196,6 +2201,7 @@ class PaymentReconciliationManager:
             frappe.throw(_("Direct Debit Batch {0} has no invoices to reconcile").format(batch_name))
 
         payment_entries = []
+        verdicts = check_rows_against_file(batch, batch.invoices)
         for row in batch.invoices:
             # F2: only book rows that were actually collected at the bank.
             if (row.status or "Pending") not in self.COLLECTED_BATCH_ROW_STATUSES:
@@ -2204,6 +2210,13 @@ class PaymentReconciliationManager:
             # F3: idempotency guard — skip if a submitted Payment Entry already
             # references this invoice, so re-running does not duplicate the PE.
             if self._invoice_has_submitted_payment_entry(row.invoice):
+                continue
+
+            # #4900: a wrong booking that staff cancelled leaves the row Successful.
+            if verdicts[row.name] == NOT_IN_FILE:
+                self._add_comment_without_failing(
+                    bank_trans, why_not_booked(batch_name, row.invoice, NOT_IN_FILE)
+                )
                 continue
 
             payment_entry = payment_entry_service.create_payment_entry_from_invoice(

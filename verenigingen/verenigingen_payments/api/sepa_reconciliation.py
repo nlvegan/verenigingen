@@ -106,6 +106,12 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     row_left_out_of_file,
     row_returned_by_bank,
 )
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
+    DOUBTFUL,
+    NOT_IN_FILE,
+    check_rows_against_file,
+    why_not_booked,
+)
 
 # ========================
 # PHASE 1: CONSERVATIVE APPROACH
@@ -633,6 +639,36 @@ def _refuse_batch_booked_by_mark_as_processed(batch_name, batch_items, booked_in
     }
 
 
+def _refuse_batch_with_rows_not_in_file(sepa_batch, batch_items) -> Dict[str, Any] | None:
+    """The deposit equals the total of the batch, but the bank was not asked for every row (#4900).
+
+    So it is not clear what the deposit paid, and nothing is booked.
+    """
+    verdicts = check_rows_against_file(sepa_batch, batch_items)
+    errors = [
+        {"invoice": item.invoice, "error": why_not_booked(sepa_batch.name, item.invoice, verdicts[item.name])}
+        for item in batch_items
+        if verdicts[item.name] in (NOT_IN_FILE, DOUBTFUL)
+    ]
+    if not errors:
+        return None
+    message = _(
+        "Nothing was booked for batch {0}, because the deposit equals a total that has invoices the bank "
+        "may not have been asked for. {1} Compare the deposit with the SEPA file. Then use Mark as Processed "
+        "for the invoices in the file, and link the Bank Transaction to their Payment Entries by hand."
+    ).format(sepa_batch.name, " ".join(error["error"] for error in errors))
+    return {
+        "type": "validation_failed",
+        "reason": "rows_not_in_file",
+        "total_items": len(batch_items),
+        "reconciled_count": 0,
+        "failed_count": len(errors),
+        "error": message,
+        "validation_errors": errors,
+        "details": errors,
+    }
+
+
 def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) -> Dict[str, Any]:
     """
     Reconcile all items in SEPA batch atomically with transaction boundaries.
@@ -689,6 +725,10 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) 
     booked = get_invoices_booked_by_mark_as_processed(sepa_batch.name, [i.invoice for i in batch_items])
     if booked:
         return _refuse_batch_booked_by_mark_as_processed(sepa_batch.name, batch_items, booked)
+
+    refusal = _refuse_batch_with_rows_not_in_file(sepa_batch, batch_items)
+    if refusal:
+        return refusal
 
     validation_errors = _validate_batch_reconciliation(batch_items, bank_transaction)
 

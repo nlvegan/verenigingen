@@ -16,9 +16,19 @@ from verenigingen.verenigingen_payments.services.batch_validation_service import
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
+    ROW_NOT_IN_FILE_CODE,
     ROW_RETURNED_CODE,
     batch_is_submitted,
     row_left_out_of_file,
+    row_returned_by_bank,
+)
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
+    DOUBTFUL,
+    NOT_CHECKED,
+    NOT_IN_FILE,
+    WRONGLY_MARKED,
+    check_rows_against_file,
+    why_not_booked,
 )
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
@@ -91,20 +101,25 @@ class BatchProcessingService:
         already_collected = 0
         left_out = 0
         differences = []
+        file_notes = []
+        not_checked = []
+        verdicts = check_rows_against_file(batch_doc, batch_doc.invoices)
 
         for invoice_item in batch_doc.invoices:
-            # #2839: the generated file does not contain this row, so the bank was never asked
-            # for this debit. Booking it would mark the invoice Paid without a collection.
-            if row_left_out_of_file(invoice_item.status, invoice_item.result_code):
-                left_out += 1
-                continue
-
             # #2573: a row is set Successful only after its Payment Entry was created
             # (same transaction), so Successful means "this batch already collected it".
             # Re-entering would make ERPNext reject the duplicate and overwrite the row
             # (and the batch) as Failed although the Payment Entry exists.
             if invoice_item.status == "Successful":
                 already_collected += 1
+                continue
+
+            # #2839, #4900: the bank was not asked for this debit, or that is in doubt. Booking it
+            # would mark the invoice Paid without a collection.
+            verdict = verdicts[invoice_item.name]
+            if verdict in (NOT_IN_FILE, WRONGLY_MARKED, DOUBTFUL):
+                left_out += 1
+                file_notes += self._leave_unbooked(batch_doc.name, invoice_item, verdict)
                 continue
 
             invoice = None
@@ -146,6 +161,8 @@ class BatchProcessingService:
                 self._mark_mandate_usage_collected(invoice_item.invoice)
 
                 success_count += 1
+                if verdict == NOT_CHECKED:
+                    not_checked.append(invoice_item.invoice)
 
             except Exception as e:
                 difference = invoice and self._describe_amount_difference(
@@ -175,9 +192,45 @@ class BatchProcessingService:
             + (f" ({left_out} not in the SEPA file, skipped)" if left_out else ""),
         )
         self._report_amount_differences(batch_doc, differences)
+        self._report_file_check(batch_doc, file_notes, not_checked)
         batch_doc.db_set("batch_log", batch_doc.batch_log, update_modified=False)
 
         return success_count
+
+    def _leave_unbooked(self, batch_name, row, verdict) -> list[str]:
+        """What staff must read about a row that is not booked because of the file (#4900).
+
+        A row that the file does not ask for is marked like one that the file left out, so its invoice can be
+        collected in a new batch. A row that already had that mark was reported when the file was made.
+        """
+        if verdict == NOT_IN_FILE and row_left_out_of_file(row.status, row.result_code):
+            return []
+        note = why_not_booked(batch_name, row.invoice, verdict)
+        if verdict == NOT_IN_FILE and not row_returned_by_bank(row.status, row.result_code):
+            note += " " + _("Collect it in a new batch.")
+            self._set_invoice_status_after_submit(row, "Failed", ROW_NOT_IN_FILE_CODE, note)
+        return [note]
+
+    @staticmethod
+    def _report_file_check(batch_doc, notes, not_checked) -> None:
+        """Tell the user now, and keep it in the batch log (#4900)."""
+        if not_checked:
+            notes = notes + [
+                _(
+                    "The SEPA file of batch {0} could not be read, so it was not checked that the file asks "
+                    "the bank for these invoices. They are booked: {1}. Compare them with the file that went "
+                    "to the bank."
+                ).format(batch_doc.name, ", ".join(not_checked))
+            ]
+        if not notes:
+            return
+        for note in notes:
+            BatchLoggingUtilities.add_to_document_batch_log(batch_doc, note)
+        frappe.msgprint(
+            "<br>".join(frappe.utils.escape_html(note) for note in notes),
+            title=_("Compare with the SEPA file"),
+            indicator="orange",
+        )
 
     @staticmethod
     def _describe_amount_difference(row, outstanding, booked) -> str | None:
