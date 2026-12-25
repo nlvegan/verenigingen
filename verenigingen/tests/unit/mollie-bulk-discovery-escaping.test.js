@@ -384,6 +384,22 @@ describe('the answer for one payment (#4944)', () => {
 		expect(shown.indicator).toBe('red');
 	});
 
+	test('messages of the payment are under the text, for each kind of answer', () => {
+		const messages = ['check this', SVG];
+		const text = `check this ${SVG}`;
+		const cases = [
+			[{ status: 'success', booked: true, messages }, true, `Payment processed successfully ${text}`],
+			[{ status: 'error', booked: false, error: 'no', messages }, false, `no ${text}`],
+			[{ status: 'error', booked: true, error: 'no', messages }, false, `This payment is booked.no ${text}`],
+			[{ status: 'already_processed', booked: true, messages }, false, `This payment is booked.${text}`]
+		];
+		cases.forEach(([data, success, expected]) => {
+			const { box } = process(data, success);
+			expectNoInjection(box);
+			expect(box.textContent).toBe(expected);
+		});
+	});
+
 	test('a success stays a success', () => {
 		const { shown } = process({ status: 'success', booked: true }, true);
 		expect(shown.message).toBe('Payment processed successfully');

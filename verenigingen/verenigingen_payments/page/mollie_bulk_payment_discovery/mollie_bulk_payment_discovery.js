@@ -447,7 +447,7 @@ function process_single_payment(payment_id, page) {
 				if (r.message && r.message.success) {
 					frappe.msgprint({
 						title: __('Success'),
-						message: __('Payment processed successfully'),
+						message: with_messages(__('Payment processed successfully'), r.message.data || {}),
 						indicator: 'green'
 					});
 					// Refresh the results
@@ -476,7 +476,7 @@ function show_single_failure(answer) {
 	if (!data.booked) {
 		frappe.msgprint({
 			title: __('Processing Failed'),
-			message: esc(error || 'Unknown error'),
+			message: with_messages(error || 'Unknown error', data),
 			indicator: 'red'
 		});
 		return;
@@ -484,9 +484,10 @@ function show_single_failure(answer) {
 	// A donation can be booked while a later step failed; another process can have booked it too
 	const name = data.payment_entry || data.bank_transaction;
 	const booked = name ? __('This payment is booked: {0}.', [esc(name)]) : __('This payment is booked.');
+	const rest = with_messages(error, data);
 	frappe.msgprint({
 		title: __('Payment Is Booked'),
-		message: `<p>${booked}</p>${error ? `<p>${esc(error)}</p>` : ''}`,
+		message: `<p>${booked}</p>${rest ? `<p>${rest}</p>` : ''}`,
 		indicator: 'orange'
 	});
 }

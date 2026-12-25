@@ -153,11 +153,27 @@ class TestSingleProcess4944(_Single4944Mixin, _bulk.TestBulkProcessing4935):
         self.assertFalse(answer["success"], answer)
         self.assertIn("Mollie does not answer", self._shown_4944(answer))
 
+    def test_the_message_of_an_error_does_not_replace_the_dialog_of_the_page(self):
+        """Frappe closes that dialog when the answer has messages (#4935)."""
+        self._create_open_invoice_4935()
+        payment = self.dues[0]
+        for name, fault in (("ordinary", _bulk.ORDINARY_4935), ("deadlock", _bulk.DEADLOCK_4935)):
+            with self.subTest(name):
+                frappe.clear_messages()
+                frappe.msgprint("from before")
+                selected = _bulk._writes_4935("INSERT INTO", "Payment Entry", payment.id)
+                answer = self._process_4944(payment, {**fault, "predicate": selected})
+                self.assertFalse(answer["success"], answer)
+                self.assertIn("creating payment entry", self._shown_4944(answer))
+                self.assertEqual(self._server_messages_4935(answer), ["from before"])
+
     def test_without_a_mollie_account_the_answer_has_the_usual_form(self):
+        frappe.clear_messages()
         _bulk.pin_mollie_clearing_account(self, "")
         answer = self._process_4944(self.orders[0])
         self.assertFalse(answer["success"], answer)
         self.assertTrue(self._shown_4944(answer), answer)
+        self.assertEqual(self._server_messages_4935(answer), [])
 
     def test_a_link_or_a_visitor_cannot_book(self):
         allowed = frappe.allowed_http_methods_for_whitelisted_func[page.process_payment]

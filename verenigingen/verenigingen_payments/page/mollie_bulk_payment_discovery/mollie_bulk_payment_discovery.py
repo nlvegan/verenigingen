@@ -79,10 +79,14 @@ def process_payment(payment_id: str):
     Returns:
         dict: Processing result, checked against what is stored (see ``book_payments``)
     """
-    from verenigingen.verenigingen_payments.mollie.services.bulk_payment_booking import book_payments
+    from verenigingen.verenigingen_payments.mollie.services.bulk_payment_booking import (
+        book_payments,
+        separate_messages,
+    )
 
     try:
-        (result,) = book_payments([payment_id])["details"]
+        with separate_messages():  # the text of an error is in the answer
+            (result,) = book_payments([payment_id])["details"]
         return {
             "success": result["status"] == "success",
             "data": result,
