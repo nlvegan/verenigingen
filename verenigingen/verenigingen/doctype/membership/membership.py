@@ -45,6 +45,10 @@ from verenigingen.utils.validation_utilities import DateRangeValidator
 LOCKED_ROW_ATTEMPTS = 10
 LOCKED_ROW_PAUSE = 0.5
 
+# A submitted membership with another status is live.
+ENDED_STATUSES = ("Cancelled", "Expired")
+MEMBERSHIP_FIELDS = ["name", "membership_type", "docstatus", "status", "start_date", "creation"]
+
 
 class Membership(Document):
     def before_insert(self) -> None:
@@ -125,6 +129,18 @@ class Membership(Document):
         self.update_member_current_membership_plan()
         self.update_member_duration()
 
+    def save(self, *args, **kwargs):
+        """The end of a membership looks at the member's other ones, so lock them all before Frappe locks this
+        one. `_cancel` does the same: two endings at the same time then wait and do not deadlock (#4904)."""
+        if self.docstatus == 1 and self.status in ENDED_STATUSES:
+            _lock_memberships(self.member)
+        return super().save(*args, **kwargs)
+
+    def on_update_after_submit(self) -> None:
+        """Every ending that keeps docstatus 1: cancel_membership, a termination, both expiry jobs."""
+        if self.status in ENDED_STATUSES:
+            _name_current_membership(self.member, self.name)
+
     def _cancel(self):
         """Lock the member's memberships before Frappe locks only this one (#4864)."""
         _lock_memberships(self.member)
@@ -143,13 +159,21 @@ class Membership(Document):
     def on_cancel(self) -> None:
         """Cancel the member's dues schedule with the membership (#2134), as cancel_membership does."""
         _cancel_linked_dues_schedule(self.name, member=self.member)
+        _name_current_membership(self.member, self.name)
 
     def on_discard(self) -> None:
         """Discard gives a draft docstatus 2 without a cancel, so without before_cancel."""
         self.db_set("status", "Cancelled")
+        self._leave_member()
+
+    def _leave_member(self) -> None:
+        """A draft or an ended membership goes: only a member that still names it has to change."""
+        if self.member and frappe.db.get_value("Member", self.member, "current_membership_plan") == self.name:
+            _name_current_membership(self.member, self.name)
 
     def on_trash(self) -> None:
         """Clean up Membership Dues Schedules linked to this membership"""
+        self._leave_member()
         from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule_hooks import (
             delete_dues_schedule_with_backlink_cleanup,
         )
@@ -454,7 +478,7 @@ class Membership(Document):
                 if attempt == LOCKED_ROW_ATTEMPTS:
                     raise
                 time.sleep(LOCKED_ROW_PAUSE)
-        return [m for m in submitted if m.status not in ("Cancelled", "Expired")]
+        return [m for m in submitted if m.status not in ENDED_STATUSES]
 
     def _refuse_second_membership(self, existing_memberships: list) -> None:
         if not existing_memberships:
@@ -853,7 +877,8 @@ class Membership(Document):
             return
 
         try:
-            member_doc = frappe.get_doc("Member", self.member)
+            # Locked, so read as it is now: a stale copy is refused on save, which is only logged (#4904)
+            member_doc = frappe.get_doc("Member", self.member, for_update=True)
             member_doc.current_membership_plan = self.name
             # Mark as system update to bypass fee override validation
             member_doc._system_update = True
@@ -1068,7 +1093,7 @@ def _keep_dues_schedule_for(kept, membership_name, others):
 
     A fault in the remaining membership never stops the ending of this one: the schedule is then paused.
     """
-    owner = next((other for other in others if other.name == kept.membership), others[0])
+    owner = _live_membership_that_bills(others, kept.membership)
     require_schedule_still_live(kept.name)
     messages_before = len(frappe.local.message_log)
     try:
@@ -1170,13 +1195,55 @@ def cancel_dues_schedule_if_end_of_period_cancelled(membership):
         _cancel_linked_dues_schedule(membership.name, member=membership.member)
 
 
+def _live_membership_that_bills(live, linked):
+    """The one that the schedule is linked to if that is live, else the first; None without a live one."""
+    return next((m for m in live if m.name == linked), live[0] if live else None)
+
+
+def _name_current_membership(member, ended):
+    """Let the member name the live membership that is billed now that ``ended`` is over, or none (#4904).
+
+    Runs after the dues schedule was handed over, so that both name the same one. A save of the Member would
+    copy the type; this is no save, so it is written here. It stays when nothing is live: the repair of the
+    health check and late Mollie payments read it.
+    """
+    if not member:
+        return
+    live = _get_other_live_memberships(member, ended)
+    linked = frappe.db.get_value(
+        "Membership Dues Schedule",
+        {"member": member, "is_template": 0, "status": ["in", LIVE_SCHEDULE_STATUSES]},
+        "membership",
+    )
+    current = _live_membership_that_bills(live, linked)
+    named = frappe.db.get_value("Member", member, "current_membership_plan", for_update=True)
+    if current and current.name != named:
+        frappe.db.set_value(
+            "Member",
+            member,
+            {"current_membership_plan": current.name, "current_membership_type": current.membership_type},
+        )
+    elif named and not current:
+        frappe.db.set_value("Member", member, "current_membership_plan", None)
+
+
+def get_billed_membership(member, linked):
+    """The live membership to name on an invoice of a dues schedule that is linked to ``linked`` (#4904).
+
+    A schedule that was taken over before #4864 can still be linked to a membership that ended, or to none.
+    """
+    rows = frappe.get_all("Membership", filters={"member": member}, fields=MEMBERSHIP_FIELDS)
+    current = _live_membership_that_bills(_live_memberships(rows), linked)
+    return current.name if current else None
+
+
 def _get_other_live_memberships(member, membership_name) -> list:
     """The member's other submitted memberships that are not finished; Active ones first, then the newest."""
-    others = [
-        m
-        for m in _lock_memberships(member)
-        if m.name != membership_name and m.docstatus == 1 and m.status not in ("Cancelled", "Expired")
-    ]
+    return _live_memberships(m for m in _lock_memberships(member) if m.name != membership_name)
+
+
+def _live_memberships(memberships) -> list:
+    others = [m for m in memberships if m.docstatus == 1 and m.status not in ENDED_STATUSES]
     others.sort(key=lambda m: (m.start_date, m.creation), reverse=True)
     return sorted(others, key=lambda m: m.status)
 
@@ -1191,7 +1258,7 @@ def _lock_memberships(member) -> list:
     return frappe.db.get_values(
         "Membership",
         {"member": member},
-        ["name", "membership_type", "docstatus", "status", "start_date", "creation"],
+        MEMBERSHIP_FIELDS,
         as_dict=True,
         order_by="name",
         for_update=True,

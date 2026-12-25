@@ -1541,7 +1541,7 @@ def _invoices_of_this_membership(member, membership, docstatus=None):
 
     A rejoining member keeps the same Customer and its older (often paid) invoices, so the Customer alone says
     nothing. The key is the invoice's own `membership` link: approval sets it (`create_membership_invoice_with_
-    amount`) and so does the dues generator (`invoice.membership = member.current_membership_plan`), and a
+    amount`) and so does the dues generator (the live membership that its schedule bills), and a
     rejoin creates a NEW Membership. An invoice with no `membership` link is attributed by its coverage start
     (on or after this membership's start); one with neither a link nor a coverage start cannot be attributed
     and is ignored, so it cannot make a retry mail an old invoice or refuse on an old draft.

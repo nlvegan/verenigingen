@@ -40,7 +40,13 @@ FIELDS = ["name", "status", "membership", "membership_type", "dues_rate", "billi
 class _TwoMemberships4864(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
     def setUp(self):
         super().setUp()
+        self._new_member()
+
+    def _new_member(self):
         self.member = self._create_schedule_test_member("Old4864")
+
+    def _type_of(self, membership):
+        return frappe.db.get_value("Membership", membership, "membership_type")
 
     def _membership(self, start_offset_days=-30, period="Monthly", second=False):
         frappe.flags.allow_multiple_memberships = second  # what "Create Anyway" sets
@@ -139,9 +145,6 @@ ROUTES = ("_button", "_endpoint", "_expiry_job", "_expiry_scheduler")
 
 
 class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
-    def _new_member(self):
-        self.member = self._create_schedule_test_member("Old4864")
-
     def test_a_new_membership_takes_over_the_link_of_the_schedule(self):
         old, new = self._expired_and_active()
         self.assertNotEqual(old, new)
@@ -202,9 +205,6 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
         schedule = self._schedule()
         self.assertEqual((schedule.status, schedule.membership), ("Active", membership))
         return schedule.dues_rate
-
-    def _type_of(self, membership):
-        return frappe.db.get_value("Membership", membership, "membership_type")
 
     def test_staff_read_what_happened_to_the_schedule(self):
         for route in ("_button", "_endpoint"):
