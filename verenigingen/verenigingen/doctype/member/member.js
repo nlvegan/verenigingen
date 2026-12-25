@@ -1631,7 +1631,7 @@ function show_fee_details_dialog(frm) {
                 `;
 
 				if (fee_info.source === 'custom_override' && fee_info.reason) {
-					html += `<tr><td><strong>Override Reason:</strong></td><td>${fee_info.reason}</td></tr>`;
+					html += `<tr><td><strong>Override Reason:</strong></td><td>${verenigingen.utils.escapeTextOnce(fee_info.reason)}</td></tr>`;
 				}
 
 				if (fee_info.membership_type) {
@@ -2264,7 +2264,7 @@ function display_amendment_status(frm) {
                                 <div class="col-md-8">
                                     <h6 style="margin: 0 0 5px 0;"><i class="fa fa-edit"></i> ${amendment.amendment_type}</h6>
                                     <p style="margin: 0;"><strong>Amount:</strong> ${frappe.format(amendment.requested_amount, { fieldtype: 'Currency' })}</p>
-                                    <p style="margin: 5px 0 0 0;"><small><strong>Reason:</strong> ${amendment.reason}</small></p>
+                                    <p style="margin: 5px 0 0 0;"><small><strong>Reason:</strong> ${verenigingen.utils.escapeTextOnce(amendment.reason)}</small></p>
                                 </div>
                                 <div class="col-md-4 text-right">
                                     <span class="badge badge-${status_color} badge-lg" style="font-size: 12px; padding: 4px 8px;">${amendment.status}</span>
