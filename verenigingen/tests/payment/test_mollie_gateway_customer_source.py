@@ -9,9 +9,10 @@ Shortcut, disclosed: the Donation's stored customer id is written with ``db.set_
 place of the checkout flow that normally stores it.
 """
 
-import frappe
-
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.payment.test_payment_gateways_coverage import (
@@ -19,6 +20,9 @@ from verenigingen.tests.payment.test_payment_gateways_coverage import (
     _CreatePayments,
     _StubClient,
     _StubPayment,
+)
+from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
+    CompletePaymentService,
 )
 from verenigingen.verenigingen_payments.utils import payment_gateways as pg
 
@@ -82,3 +86,41 @@ class TestMollieGatewayCustomerSource(EnhancedTestCase):
         self.assertNotIn("customerId", sent)
         self.assertNotIn("sequenceType", sent)
         self.assertEqual(sent["metadata"]["reference_docname"], donation.name)
+
+
+class TestFirstPaymentCarriesTheSubscriptionCurrency(EnhancedTestCase):
+    """The webhook builds the subscription from the first payment's metadata, amount AND currency.
+    ``CompletePaymentService`` is the only flow that writes that metadata."""
+
+    def test_the_metadata_names_the_currency_of_the_first_payment(self):
+        sent = []
+
+        class _Client:
+            def create_customer(self, data):
+                return SimpleNamespace(id="cst_currencyProbe")
+
+            def create_payment(self, data):
+                sent.append(data)
+                return SimpleNamespace(
+                    id="tr_currencyProbe", checkout_url="https://mollie.example/checkout", amount=data["amount"]
+                )
+
+            def get_webhook_url(self):
+                return "https://example.com/webhook"
+
+        service = object.__new__(CompletePaymentService)
+        service.client = _Client()
+        donation = self.create_test_donation(amount=15.0, mode_of_payment="Mollie", paid=0)
+        service.create_recurring_donation_payment(
+            donation,
+            {
+                "amount": 15.0,
+                "currency": "USD",  # not the reader's EUR fallback
+                "return_url": "https://example.com/return",
+                "donor_email": f"currency-{frappe.generate_hash(length=8)}@example.com",
+                "donor_name": "Currency Probe",
+                "subscription_interval": "1 month",
+            },
+        )
+        self.assertEqual(sent[0]["amount"]["currency"], "USD")  # control: the payment itself
+        self.assertEqual(sent[0]["metadata"].get("subscription_currency"), "USD")
