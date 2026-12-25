@@ -2177,7 +2177,7 @@ function show_data_quality_report(frm, report) {
 				if (rec.impact) {
 					recText += ` <em>(${frappe.utils.escape_html(rec.impact)})</em>`;
 				}
-				report_html += `<li style="margin-bottom: 8px;">${recText || JSON.stringify(rec)}</li>`;
+				report_html += `<li style="margin-bottom: 8px;">${recText || frappe.utils.escape_html(JSON.stringify(rec))}</li>`;
 			}
 		});
 		report_html += '</ol>';

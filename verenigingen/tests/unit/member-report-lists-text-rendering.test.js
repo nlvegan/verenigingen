@@ -137,6 +137,15 @@ describe('expulsion report shows member text as text', () => {
 		expect(cells[3].textContent).toBe(TYPED);
 	});
 
+	test.each(['chapter_involved', 'initiated_by', 'approved_by'])(
+		'control: %s stored already entity-encoded reads as typed, not double-escaped',
+		(field) => {
+			const root = expulsionReport({ [field]: 'O&#x27;Brien &amp; Sons' });
+			expect(root.textContent).toContain("O'Brien & Sons");
+			expect(root.textContent).not.toContain('&amp;');
+		}
+	);
+
 	test('control: a name stored already entity-encoded reads as typed, not double-escaped', () => {
 		const root = expulsionReport({ member_name: 'O&#x27;Brien &amp; Sons' });
 		expect(root.querySelector('td').textContent).toBe("O'Brien & Sons");

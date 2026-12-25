@@ -424,7 +424,7 @@ describe('E-Boekhouden Migration form shows API text as text', () => {
 					company: v,
 					issues: [{ type: v, description: v, count: v, examples: [v] }],
 					statistics: { [v]: v },
-					recommendations: [v, { priority: v, action: v, description: v, impact: v }]
+					recommendations: [v, { priority: v, action: v, description: v, impact: v }, { note: v }]
 				});
 			}
 		]
