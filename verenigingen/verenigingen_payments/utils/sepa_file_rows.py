@@ -35,7 +35,7 @@ def _check_row(row, ids) -> str:
         if left_out:
             return NOT_IN_FILE
         return DOUBTFUL if row.result_code == ROW_NOT_IN_FILE_CODE else NOT_CHECKED
-    if ids.isdisjoint(_ids_of(row.invoice)):
+    if not _file_asks_for(row.invoice, ids):
         return NOT_IN_FILE
     return WRONGLY_MARKED if left_out else IN_FILE
 
@@ -54,17 +54,35 @@ def why_not_booked(batch_name, invoice, verdict) -> str:
         reason = _(
             "Invoice {0} was not booked: an earlier SEPA file of batch {1} left it out, and the current file "
             "could not be read. Look in the file that went to the bank. If it asks for this invoice, book "
-            "the payment by hand, with {1} in the field 'SEPA Batch'. If not, take the row out of the batch."
+            "the payment by hand, with {1} in the field 'SEPA Batch'. If not, do not put it in a new batch, "
+            "which would be refused: ask the member to pay by bank transfer."
         )
     return reason.format(invoice, batch_name)
 
 
+def not_checked_message(batch_name, invoices) -> str:
+    """For staff, about rows that are booked although the file cannot be read."""
+    return _(
+        "The SEPA file of batch {0} could not be read, so it was not checked that the file asks the bank for "
+        "these invoices. They are booked: {1}. Compare them with the file that went to the bank."
+    ).format(batch_name, ", ".join(invoices))
+
+
+def _file_asks_for(invoice, ids) -> bool:
+    """Also under the number that an amended invoice had when the file was made: it is the same debt."""
+    while invoice:
+        if not ids.isdisjoint(_ids_of(invoice)):
+            return True
+        invoice = frappe.db.get_value("Sales Invoice", invoice, "amended_from")
+    return False
+
+
 def _ids_of(invoice) -> set:
-    """The EndToEndIds that the app has given to this invoice: today's, and those of files before #4002."""
-    ids = {build_end_to_end_id(invoice), f"E2E-{invoice}"}
-    if invoice.startswith("INV-"):
-        ids.add(invoice)
-    return ids
+    """The EndToEndIds that the app has given to this invoice: today's, and those of files before #4002.
+
+    The bare name was used when it already starts with INV-.
+    """
+    return {build_end_to_end_id(invoice), f"E2E-{invoice}", invoice}
 
 
 def _ids_in_file(batch) -> set | None:

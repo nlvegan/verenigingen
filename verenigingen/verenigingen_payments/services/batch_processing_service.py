@@ -28,6 +28,7 @@ from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
     NOT_IN_FILE,
     WRONGLY_MARKED,
     check_rows_against_file,
+    not_checked_message,
     why_not_booked,
 )
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
@@ -215,13 +216,7 @@ class BatchProcessingService:
     def _report_file_check(batch_doc, notes, not_checked) -> None:
         """Tell the user now, and keep it in the batch log (#4900)."""
         if not_checked:
-            notes = notes + [
-                _(
-                    "The SEPA file of batch {0} could not be read, so it was not checked that the file asks "
-                    "the bank for these invoices. They are booked: {1}. Compare them with the file that went "
-                    "to the bank."
-                ).format(batch_doc.name, ", ".join(not_checked))
-            ]
+            notes = notes + [not_checked_message(batch_doc.name, not_checked)]
         if not notes:
             return
         for note in notes:

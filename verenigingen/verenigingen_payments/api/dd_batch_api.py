@@ -808,7 +808,8 @@ def _refuse_refill_of_row_not_in_file(entry):
     """A refill makes the row Pending, as if the bank was asked for it (#4900).
 
     The advice for a draft is to take the row out: with it, the batch cannot be submitted once the mandate has
-    another IBAN or a new batch has the invoice. In a submitted batch the row can stay.
+    another IBAN or a new batch has the invoice. In a submitted batch the row can stay, but one that is
+    not marked as left out keeps the invoice out of a new batch until the batch is marked as processed.
     """
     batch = frappe.db.get_value(
         "Direct Debit Batch",
@@ -828,10 +829,15 @@ def _refuse_refill_of_row_not_in_file(entry):
             "Take the row out of this batch ('Exclude from batch'), solve the reason, for example by "
             "correcting the member's mandate, and collect the invoice in a new batch."
         )
-    else:
+    elif row_left_out_of_file(entry.status, entry.result_code):
         message += " " + _(
             "Solve the reason, for example by correcting the member's mandate, and collect the invoice in a "
             "new batch. The row can stay in this batch."
+        )
+    else:
+        message += " " + _(
+            "When the bank has collected the file, mark this batch as processed: that does not book this "
+            "invoice. After that, collect it in a new batch."
         )
     raise ValidationError(message.format(batch.name, entry.invoice, entry.result_message))
 
