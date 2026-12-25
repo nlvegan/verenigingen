@@ -17,9 +17,11 @@ from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
     DATABASE_ERROR,
     NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     insert_and_submit_atomically,
 )
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 from verenigingen.verenigingen_payments.utils import bank_transaction_reference_key, bank_transaction_status
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
@@ -44,6 +46,7 @@ from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
     why_not_booked,
 )
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
+from verenigingen.verenigingen_payments.utils.staff_text import staff_text
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
 #:
@@ -1332,73 +1335,78 @@ class PaymentReconciliationManager:
                 try:
                     if self._hold_batch_with_pending_rows(transaction, match["reference"]):
                         return False
-                    created_entries = self.create_payment_entries_from_batch(bank_trans, match["reference"])
-
-                    # S2: only mark Reconciled if the allocated Payment Entries fully
-                    # cover the deposit. If failed/uncollected rows mean the booked
-                    # total falls short of the deposit, leave the transaction
-                    # Unreconciled so an operator can see and resolve the discrepancy.
-                    # Summed from allocated_amount, NOT paid_amount. The two are equal
-                    # on this path today - it does not pass cash_received, so nothing
-                    # lands in unallocated_amount - but the gate asks "was the whole
-                    # deposit ALLOCATED to invoices?", and paid_amount answers "was it
-                    # received?". Should this path ever record cash above an invoice's
-                    # outstanding, paid_amount would satisfy the check precisely
-                    # because of the excess, defeating the shortfall detection it
-                    # exists to perform.
-                    #
-                    # #3727: only SUBMITTED entries count. A user without Payment Entry
-                    # submit permission gets DRAFTS back (allow_draft_on_permission_failure);
-                    # a draft is on no ledger, so summing it reported a fully reconciled
-                    # deposit with nothing booked. Drafts fall to the shortfall path below
-                    # (terminal "Reconciliation Failed", visible to staff, and out of the
-                    # pool so a retry cannot stack a second draft per row).
-                    draft_entries = [pe for pe in created_entries if pe.docstatus != 1]
-                    allocated_total = sum(
-                        Decimal(str(ref.allocated_amount))
-                        for pe in created_entries
-                        if pe.docstatus == 1
-                        for ref in pe.references
-                    )
-                    deposit_total = Decimal(str(bank_trans.deposit or 0))
-
-                    # #521: the booked entries are on the ledger whether or not the deposit
-                    # is fully covered, so link them now; the shortfall path below reloads
-                    # the document, hence the save before it. NOT when they total MORE than
-                    # the deposit: unallocated would go negative, and ERPNext reads anything
-                    # not > 0 as Reconciled once staff submit the draft.
-                    if allocated_total <= deposit_total:
-                        self._allocate_submitted_payment_entries(bank_trans, created_entries)
-
-                    if created_entries and allocated_total == deposit_total:
-                        bank_trans.add_comment(
-                            "Comment",
-                            f'Auto-reconciled: {match["match_reason"]} '
-                            f'(Confidence: {match["confidence"]:.0%})',
+                    # #4922: all or nothing. Entries that stay behind after an error are linked to no Bank
+                    # Transaction, and they block the deposit when staff match it with the batch later.
+                    with atomic_status_transition("bt_batch"):
+                        created_entries = self.create_payment_entries_from_batch(
+                            bank_trans, match["reference"]
                         )
-                        bank_trans.save()
-                        bank_transaction_status.record_pool_outcome(
-                            bank_trans, bank_transaction_status.RECONCILED
-                        )
-                        return True
 
-                    if bank_trans.payment_entries:
-                        bank_trans.save()
-                    self._mark_transaction_unreconciled(
-                        transaction,
-                        f"Batch reconciliation incomplete: booked {allocated_total} of "
-                        f"deposit {deposit_total} from {len(created_entries) - len(draft_entries)} "
-                        f"collected invoice(s)"
-                        + (
-                            f"; {len(draft_entries)} Payment Entr{'y' if len(draft_entries) == 1 else 'ies'} "
-                            f"left as DRAFT (submit permission missing): "
-                            f"{', '.join(pe.name for pe in draft_entries)}"
-                            if draft_entries
-                            else ""
+                        # S2: only mark Reconciled if the allocated Payment Entries fully
+                        # cover the deposit. If failed/uncollected rows mean the booked
+                        # total falls short of the deposit, leave the transaction
+                        # Unreconciled so an operator can see and resolve the discrepancy.
+                        # Summed from allocated_amount, NOT paid_amount. The two are equal
+                        # on this path today - it does not pass cash_received, so nothing
+                        # lands in unallocated_amount - but the gate asks "was the whole
+                        # deposit ALLOCATED to invoices?", and paid_amount answers "was it
+                        # received?". Should this path ever record cash above an invoice's
+                        # outstanding, paid_amount would satisfy the check precisely
+                        # because of the excess, defeating the shortfall detection it
+                        # exists to perform.
+                        #
+                        # #3727: only SUBMITTED entries count. A user without Payment Entry
+                        # submit permission gets DRAFTS back (allow_draft_on_permission_failure);
+                        # a draft is on no ledger, so summing it reported a fully reconciled
+                        # deposit with nothing booked. Drafts fall to the shortfall path below
+                        # (terminal "Reconciliation Failed", visible to staff, and out of the
+                        # pool so a retry cannot stack a second draft per row).
+                        draft_entries = [pe for pe in created_entries if pe.docstatus != 1]
+                        allocated_total = sum(
+                            Decimal(str(ref.allocated_amount))
+                            for pe in created_entries
+                            if pe.docstatus == 1
+                            for ref in pe.references
                         )
-                        + "; left Unreconciled for operator review",
-                    )
-                    return False
+                        deposit_total = Decimal(str(bank_trans.deposit or 0))
+
+                        # #521: the booked entries are on the ledger whether or not the deposit
+                        # is fully covered, so link them now; the shortfall path below reloads
+                        # the document, hence the save before it. NOT when they total MORE than
+                        # the deposit: unallocated would go negative, and ERPNext reads anything
+                        # not > 0 as Reconciled once staff submit the draft.
+                        if allocated_total <= deposit_total:
+                            self._allocate_submitted_payment_entries(bank_trans, created_entries)
+
+                        if created_entries and allocated_total == deposit_total:
+                            bank_trans.add_comment(
+                                "Comment",
+                                f'Auto-reconciled: {match["match_reason"]} '
+                                f'(Confidence: {match["confidence"]:.0%})',
+                            )
+                            bank_trans.save()
+                            bank_transaction_status.record_pool_outcome(
+                                bank_trans, bank_transaction_status.RECONCILED
+                            )
+                            return True
+
+                        if bank_trans.payment_entries:
+                            bank_trans.save()
+                        self._mark_transaction_unreconciled(
+                            transaction,
+                            f"Batch reconciliation incomplete: booked {allocated_total} of "
+                            f"deposit {deposit_total} from {len(created_entries) - len(draft_entries)} "
+                            f"collected invoice(s)"
+                            + (
+                                f"; {len(draft_entries)} Payment Entr{'y' if len(draft_entries) == 1 else 'ies'} "
+                                f"left as DRAFT (submit permission missing): "
+                                f"{', '.join(pe.name for pe in draft_entries)}"
+                                if draft_entries
+                                else ""
+                            )
+                            + "; left Unreconciled for operator review",
+                        )
+                        return False
 
                 except frappe.ValidationError as ve:
                     _log_error_with_traceback(
@@ -2205,6 +2213,7 @@ class PaymentReconciliationManager:
 
         payment_entries = []
         not_checked = []
+        already_paid = []
         verdicts = check_rows_against_file(batch, batch.invoices)
         for row in batch.invoices:
             # F2: only book rows that were actually collected at the bank.
@@ -2214,6 +2223,7 @@ class PaymentReconciliationManager:
             # F3: idempotency guard — skip if a submitted Payment Entry already
             # references this invoice, so re-running does not duplicate the PE.
             if self._invoice_has_submitted_payment_entry(row.invoice):
+                already_paid.append(row.invoice)
                 continue
 
             # #4900: a wrong booking that staff cancelled leaves the row Successful.
@@ -2224,23 +2234,44 @@ class PaymentReconciliationManager:
                 )
                 continue
 
-            payment_entry = payment_entry_service.create_payment_entry_from_invoice(
-                invoice_name=row.invoice,
-                amount=Decimal(str(row.amount)),
-                posting_date=bank_trans.date,
-                reference_no=bank_trans.reference_number or batch_name,
-                reference_date=bank_trans.date,
-                mode_of_payment="SEPA Direct Debit",
-                payment_type="Receive",
-                bank_transaction_name=bank_trans.name,
-                allow_draft_on_permission_failure=True,  # Graceful degradation
-            )
+            try:
+                payment_entry = payment_entry_service.create_payment_entry_from_invoice(
+                    invoice_name=row.invoice,
+                    amount=Decimal(str(row.amount)),
+                    posting_date=bank_trans.date,
+                    reference_no=bank_trans.reference_number or batch_name,
+                    reference_date=bank_trans.date,
+                    mode_of_payment="SEPA Direct Debit",
+                    payment_type="Receive",
+                    bank_transaction_name=bank_trans.name,
+                    allow_draft_on_permission_failure=True,  # Graceful degradation
+                )
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception as e:
+                reraise_if_job_timeout(e)
+                raise frappe.ValidationError(
+                    _(
+                        "{0} Nothing was booked from this deposit. Correct this, and match it on the SEPA "
+                        "reconciliation page."
+                    ).format(staff_text(e, row.invoice))
+                ) from e
             payment_entries.append(payment_entry)
             if verdict == NOT_CHECKED:
                 not_checked.append(row.invoice)
 
         if not_checked:
             self._add_comment_without_failing(bank_trans, not_checked_message(batch_name, not_checked))
+        if already_paid:
+            self._add_comment_without_failing(
+                bank_trans,
+                _(
+                    "Not booked from this deposit, because these invoices of batch {0} already have a payment: "
+                    "{1}. If Mark as Processed booked them, link the Bank Transaction to those Payment Entries "
+                    "by hand. If a member paid in another way too, book the rest of the deposit by hand as a "
+                    "Payment Entry for that member."
+                ).format(batch_name, ", ".join(already_paid)),
+            )
         return payment_entries
 
     def _invoice_has_submitted_payment_entry(self, invoice_name):

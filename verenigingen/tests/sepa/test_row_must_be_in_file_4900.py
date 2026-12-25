@@ -204,6 +204,21 @@ class RowInFileBase4900(SecondDebitBase4741):
             }
         ).insert()
 
+    def _found_4900(self, line, name):
+        """Is this deposit on the list of the page, to be matched with this batch?"""
+        response = identify_sepa_transactions()
+        matches = (response.get("data") or response)["potential_matches"]
+        return (line.name, name) in [
+            (match["bank_transaction"], batch["batch_name"])
+            for match in matches
+            for batch in match["matching_batches"]
+        ]
+
+    def _process_deposit_4900(self, name, line):
+        response = process_sepa_transaction_conservative(line.name, name)
+        line.reload()
+        return response
+
     def _comments_4900(self, line):
         filters = {"reference_name": line.name, "comment_type": "Comment"}
         return frappe.get_all("Comment", filters, pluck="content")
@@ -660,21 +675,6 @@ class TestReconciliation4900(RowInFileBase4900):
         (comment,) = self._comments_4900(line)
         self.assertIn(bad["invoice"].name, comment)
         self.assertIn("does not ask the bank", comment)
-
-    def _found_4900(self, line, name):
-        """Is this deposit on the list of the page, to be matched with this batch?"""
-        response = identify_sepa_transactions()
-        matches = (response.get("data") or response)["potential_matches"]
-        return (line.name, name) in [
-            (match["bank_transaction"], batch["batch_name"])
-            for match in matches
-            for batch in match["matching_batches"]
-        ]
-
-    def _process_deposit_4900(self, name, line):
-        response = process_sepa_transaction_conservative(line.name, name)
-        line.reload()
-        return response
 
     def test_a_refused_deposit_is_an_error_and_stays_on_the_list(self):
         bad, good, name = self._left_out_4900()

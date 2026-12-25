@@ -428,8 +428,14 @@ def check_batch_processing_status(batch_name: str, transaction_name: str) -> Non
 
         if other_transactions:
             raise frappe.ValidationError(
-                _("SEPA batch {0} has already been processed with different bank transaction(s): {1}").format(
-                    batch_name, ", ".join([p.custom_bank_transaction for p in other_transactions[:3]])
+                _(
+                    "SEPA batch {0} has already been processed with different bank transaction(s): {1}. "
+                    "Nothing was booked now. If this deposit belongs to the batch, use Mark as Processed for "
+                    "the invoices that are still open, and link the Bank Transaction to the Payment Entries by hand."
+                ).format(
+                    batch_name,
+                    # A Payment Entry that staff booked by hand names no Bank Transaction (#4922).
+                    ", ".join([p.custom_bank_transaction or p.name for p in other_transactions[:3]]),
                 )
             )
 

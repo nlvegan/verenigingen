@@ -331,6 +331,23 @@ describe('sepa_reconciliation_dashboard.html', () => {
 		expectNoInjection(shown);
 	});
 
+	test.each([
+		['Fully Reconciled', 'full_reconciliation', /^Successfully processed: Fully Reconciled$/],
+		['Partial - Manual Review Required', 'partial_success_review', /^Nothing was booked: .*Pending Review/],
+		['Excess - Manual Review Required', 'excess_payment_investigation', /^Nothing was booked: .*Pending Review/],
+		[`Excess ${PAYLOAD}`, 'excess_payment_investigation', /^Nothing was booked: /]
+	])('a deposit with status %s says whether it was booked (#4922)', (status, type, expected) => {
+		load();
+		window.processSepaBatch('BT-1', 'B-1');
+		window.frappe.calls[window.frappe.calls.length - 1].callback({
+			message: { success: true, status, processing_result: { type } }
+		});
+		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+		const [shown] = window.frappe.msgprint.mock.calls[0];
+		expect(shown).toMatch(expected);
+		expectNoInjection(shown);
+	});
+
 	test('return file with dunning_failed is a PARTIAL result: orange warning, escaped, dashboard refreshed (#3347)', () => {
 		load();
 		document.body.insertAdjacentHTML(

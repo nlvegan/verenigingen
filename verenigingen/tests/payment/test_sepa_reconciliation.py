@@ -2085,17 +2085,22 @@ class TestManualReconciliation(ReconBase):
         self.assertEqual(bt.custom_processing_status, "Manually Reconciled")
 
     def test_manual_reconciliation_skips_unflagged_items(self):
-        it = self._make_member_with_invoice(first_name="ManSkip", grand_total=25.0)
-        batch = self._make_batch([it])
+        """Without any flagged item it is a failure, see test_deposit_not_booked_4922."""
+        flagged = self._make_member_with_invoice(first_name="ManTake", grand_total=25.0)
+        skipped = self._make_member_with_invoice(first_name="ManSkip", grand_total=25.0)
+        batch = self._make_batch([flagged, skipped])
         bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(),
                                          description="SEPA DD")
         batch_items_json = json.dumps([
-            {"reconcile": False, "member": it["member"].name,
+            {"reconcile": it is flagged, "member": it["member"].name,
              "invoice": it["invoice"].name, "amount": 25.0}
+            for it in (flagged, skipped)
         ])
         result = recon.manual_sepa_reconciliation(bt.name, batch_items_json)
-        self.assertTrue(result["success"])
-        self.assertEqual(result["total_reconciled"], 0)
+        self.assertTrue(result["success"], msg=result)
+        self.assertEqual([r["invoice"] for r in result["reconciled_items"]], [flagged["invoice"].name])
+        skipped["invoice"].reload()
+        self.assertEqual(flt(skipped["invoice"].outstanding_amount), 25.0)
 
     def test_manual_reconciliation_bad_transaction_returns_error(self):
         batch_items_json = json.dumps([])
