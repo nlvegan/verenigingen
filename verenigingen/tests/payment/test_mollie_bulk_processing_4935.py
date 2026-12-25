@@ -67,6 +67,10 @@ class _Bulk4935Mixin:
         frappe.db.commit()
         frappe.db.close()
 
+    def _create_end_of_request_4935(self):
+        """Frappe commits at the end of a web request."""
+        frappe.db.commit()
+
     def _process_4935(self, payments, *faults, before=None):
         """The real endpoint. Each fault must fire."""
         transport = _Transport4935({p.id: p for p in payments}, before or {})
@@ -86,7 +90,7 @@ class _Bulk4935Mixin:
             answer = page.process_bulk_payments([p.id for p in payments])
         self.assertTrue(all(fired), "a fault never fired")
         self.asked_4935 = transport.asked
-        frappe.db.commit()  # as Frappe does at the end of the web request
+        self._create_end_of_request_4935()
         self.assertTrue(answer["success"], answer)
         return answer["data"]
 
