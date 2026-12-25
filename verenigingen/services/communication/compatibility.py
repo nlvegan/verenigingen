@@ -30,6 +30,8 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 from .email_service import get_email_service
 
@@ -130,7 +132,10 @@ def send_sepa_email(
                 )
         return result  # Already OperationResult
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         logger.error(f"SEPA email compatibility failed: {str(e)}")
         return OperationResult.fail(f"SEPA email failed: {str(e)}", errors=[str(e)])
 

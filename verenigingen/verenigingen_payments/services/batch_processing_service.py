@@ -12,6 +12,7 @@ from frappe import _
 from frappe.utils import flt
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
@@ -165,7 +166,11 @@ class BatchProcessingService:
                 if verdict == NOT_CHECKED:
                     not_checked.append(invoice_item.invoice)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4922: not a verdict on this row, and a deadlock undid the rows before it as well.
+                raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 difference = invoice and self._describe_amount_difference(
                     invoice_item, invoice.outstanding_amount, 0
                 )
@@ -732,6 +737,20 @@ class BatchProcessingService:
         in_existing_file = BatchProcessingService.row_in_existing_file(batch_doc, row)
         return not in_existing_file and flt(row.amount, 2) > flt(invoice_data["outstanding_amount"], 2)
 
+    @staticmethod
+    def lock_for_bank_reconciliation(batch_name: str) -> bool:
+        """Lock the invoices of the batch until the end of the transaction. False: do not book now.
+
+        Staff and the daily job can match two deposits with one batch at the same moment (#4922). The second
+        one waits here. Afterwards its ordinary reads can still show the invoices as they were before (MariaDB
+        10.6), so what it sees is compared with what is stored: a locking read always gives the latter.
+        """
+        invoices = """SELECT invoice.name, invoice.outstanding_amount FROM `tabSales Invoice` invoice
+            JOIN `tabDirect Debit Batch Invoice` line ON line.invoice = invoice.name
+            WHERE line.parent = %s ORDER BY invoice.name, line.name"""
+        seen = frappe.db.sql(invoices, batch_name)
+        return frappe.db.sql(f"{invoices} FOR UPDATE", batch_name) == seen
+
     def _create_payment_entry_for_invoice(
         self, invoice, payment_type: str, mode_of_payment: str, reference_no: str, reference_date
     ) -> "PaymentEntry":
@@ -797,11 +816,13 @@ class BatchProcessingService:
         A missing usage row is a normal no-op: not every collected invoice is a
         SEPA direct debit, and historical invoices may predate usage tracking.
 
-        This is best-effort and MUST NOT raise: it runs after the Payment Entry is
-        created and the invoice is marked Successful, so a propagated error would
-        hit the caller's failure branch and wrongly reclassify an already-paid
-        collection as Failed (a double-debit hazard). Any failure here is logged
-        and swallowed; the worst case is the next collection staying FRST.
+        This is best-effort: it runs after the Payment Entry is created and the
+        invoice is marked Successful, so a propagated error would hit the caller's
+        failure branch and wrongly reclassify an already-paid collection as Failed
+        (a double-debit hazard). A failure here is logged and swallowed; the worst
+        case is the next collection staying FRST. Except a lock error or a job
+        timeout (#4922): a deadlock has undone the Payment Entry too, so both callers
+        let these through and book nothing.
         """
         from frappe.utils import today
 
@@ -823,7 +844,10 @@ class BatchProcessingService:
                 {"status": "Collected", "processing_date": today()},
                 update_modified=False,
             )
-        except Exception:
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Usage Update Error",
                 message=f"Failed to mark SEPA Mandate Usage collected for invoice {invoice_name}",

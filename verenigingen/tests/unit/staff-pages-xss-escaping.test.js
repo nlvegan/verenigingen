@@ -332,21 +332,25 @@ describe('sepa_reconciliation_dashboard.html', () => {
 	});
 
 	test.each([
-		['Fully Reconciled', 'full_reconciliation', /^Successfully processed: Fully Reconciled$/],
-		['Partial - Manual Review Required', 'partial_success_review', /^Nothing was booked: .*Pending Review/],
-		['Excess - Manual Review Required', 'excess_payment_investigation', /^Nothing was booked: .*Pending Review/],
-		[`Excess ${PAYLOAD}`, 'excess_payment_investigation', /^Nothing was booked: /]
-	])('a deposit with status %s says whether it was booked (#4922)', (status, type, expected) => {
-		load();
-		window.processSepaBatch('BT-1', 'B-1');
-		window.frappe.calls[window.frappe.calls.length - 1].callback({
-			message: { success: true, status, processing_result: { type } }
-		});
-		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
-		const [shown] = window.frappe.msgprint.mock.calls[0];
-		expect(shown).toMatch(expected);
-		expectNoInjection(shown);
-	});
+		[{ success: true, status: 'Fully Reconciled' }, /^Successfully processed: Fully Reconciled$/],
+		[{ success: true, status: `Fully ${PAYLOAD}` }, /^Successfully processed: Fully /],
+		[{ success: false, error: `Nothing was booked: the amounts differ ${PAYLOAD}` }, /^Error: Nothing was booked/]
+	])(
+		'answer %# to a match is shown, and the dashboard is refreshed for the new state (#4922)',
+		(message, expected) => {
+			load();
+			window.processSepaBatch('BT-1', 'B-1');
+			const before = window.frappe.calls.length;
+			window.frappe.calls[before - 1].callback({ message });
+			expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+			const [shown] = window.frappe.msgprint.mock.calls[0];
+			expect(shown).toMatch(expected);
+			expectNoInjection(shown);
+			expect(window.frappe.calls.slice(before).map((c) => c.method)).toEqual([
+				expect.stringMatching(/get_sepa_reconciliation_dashboard$/)
+			]);
+		}
+	);
 
 	test('return file with dunning_failed is a PARTIAL result: orange warning, escaped, dashboard refreshed (#3347)', () => {
 		load();

@@ -3,6 +3,7 @@ SEPA Duplicate Prevention and Safeguards
 Implements robust mechanisms to prevent double debiting and duplicate processing
 """
 
+import functools
 import hashlib
 import os
 import threading
@@ -624,6 +625,26 @@ def _release_redis_lock(lock_key: str) -> bool:
         return False
 
 
+def _free_when_the_audit_fails(acquire):
+    """The audit row of ``acquire`` is written after the lock was taken. When that ends in an error (a lock
+    error of the database, #4922), the caller never learns that it has the lock, so it is freed here.
+    """
+
+    @functools.wraps(acquire)
+    def wrapper(resource_type: str, resource_id: str, timeout: int = None) -> bool:
+        keys = (f"{resource_type}:{resource_id}", _get_redis_lock_key(resource_type, resource_id))
+        before = [_lock_tokens.get(key) for key in keys]
+        try:
+            return acquire(resource_type, resource_id, timeout=timeout)
+        except Exception:
+            if [_lock_tokens.get(key) for key in keys] != before:
+                _release_our_lock(resource_type, resource_id)
+            raise
+
+    return wrapper
+
+
+@_free_when_the_audit_fails
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def acquire_processing_lock(resource_type: str, resource_id: str, timeout: int = None) -> bool:
     """
@@ -688,6 +709,10 @@ def release_processing_lock(resource_type: str, resource_id: str) -> None:
     Only releases the lock if the current process/thread owns it.
     This prevents accidentally releasing locks held by other processes.
     """
+    _release_our_lock(resource_type, resource_id)
+
+
+def _release_our_lock(resource_type: str, resource_id: str) -> None:
     lock_key = f"{resource_type}:{resource_id}"
     redis_key = _get_redis_lock_key(resource_type, resource_id)
 

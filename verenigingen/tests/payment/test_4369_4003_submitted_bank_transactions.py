@@ -159,10 +159,11 @@ class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase)
 
         result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
 
-        self.assertTrue(result["success"], msg=result)
+        self.assertIs(result["success"], False, msg=result)  # #4922: it stays on the list, with a task
         state = self._bt_row_4369(bt)
-        self.assertEqual(state.custom_processing_status, "Partial - Manual Review Required")
-        self.assertEqual(state.custom_sepa_batch, batch.name)
+        self.assertFalse(state.custom_processing_status)
+        self.assertFalse(state.custom_sepa_batch)
+        self.assertTrue(frappe.db.exists("ToDo", {"reference_name": batch.name, "status": "Open"}))
         self.assertEqual(self._payment_entries_for_4369(items), [], "a partial credit books nothing")
 
 

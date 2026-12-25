@@ -24,6 +24,7 @@ from verenigingen.utils.security.api_security_framework import high_security_api
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.types import AuditEventType, AuditSeverity, OperationType
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 # Simple development-only decorator to avoid circular dependency
@@ -277,7 +278,10 @@ class SEPAAuditLogger:
                     reference_name=user,
                 )
                 audit_event["user_roles"] = []
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.log_error(
                     message=f"Failed to get user roles for {user} during audit logging: {str(e)}",
                     title="Security Audit - Role Retrieval Failed",
@@ -307,6 +311,7 @@ class SEPAAuditLogger:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:  # swallow-ok: false-positive - truthy failed_<ts> id, not a falsy swallow
+            reraise_if_job_timeout(e)
             # Fallback logging if audit system fails
             frappe.log_error(f"Audit logging failed for event {event_type}: {str(e)}", "Audit System Error")
             return f"failed_{int(time.time())}"
@@ -367,7 +372,10 @@ class SEPAAuditLogger:
                 # Store general API/security events in API Audit Log
                 self._store_api_audit_event(audit_event)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             # If database storage fails, log to error log
             frappe.log_error(
                 f"Failed to store audit event in database: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
@@ -408,7 +416,10 @@ class SEPAAuditLogger:
             # records every event independently, so the trail survives even a caller
             # rollback that discards this DB row.
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Failed to store SEPA audit event: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
                 "SEPA Audit Database Error",
@@ -459,7 +470,10 @@ class SEPAAuditLogger:
             # records every event independently, so the trail survives even a caller
             # rollback that discards this DB row.
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Failed to store API audit event: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
                 "API Audit Database Error",
@@ -489,6 +503,7 @@ class SEPAAuditLogger:
                 self.logger.info(log_message, extra=audit_event)
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             # Even file logging failed - use frappe's error log as last resort
             frappe.log_error(
                 f"File audit logging failed: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
@@ -521,6 +536,7 @@ class SEPAAuditLogger:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Alert checking failed: {str(e)}", "Audit Alert Error")
 
     def _count_recent_events(self, event_type: str, window_minutes: int) -> int:
@@ -548,7 +564,10 @@ class SEPAAuditLogger:
 
             return total_count
 
-        except Exception:
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
             return 0
 
     def _trigger_security_alert(self, event_type: str, count: int, threshold: Dict[str, Any]):
@@ -582,6 +601,7 @@ class SEPAAuditLogger:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Security alert failed: {str(e)}", "Security Alert Error")
 
     def _send_security_notification(self, message: str, event_type: str, count: int):
@@ -626,6 +646,7 @@ class SEPAAuditLogger:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Security notification failed: {str(e)}", "Security Notification Error")
 
     def search_audit_logs(

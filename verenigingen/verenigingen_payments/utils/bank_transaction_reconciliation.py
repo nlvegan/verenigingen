@@ -46,7 +46,7 @@ from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
     why_not_booked,
 )
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
-from verenigingen.verenigingen_payments.utils.staff_text import staff_text
+from verenigingen.verenigingen_payments.utils.staff_text import mask_ibans, staff_text
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
 #:
@@ -100,7 +100,27 @@ def _log_error_with_traceback(title, reason):
     guaranteed single-line title plus an explicit traceback in the message is
     deterministic and preserves the frame that says WHERE the failure came from.
     """
-    frappe.log_error(title=title, message=f"{reason}\n\n{frappe.get_traceback(with_context=True)}")
+    frappe.log_error(
+        title=title, message=mask_ibans(f"{reason}\n\n{frappe.get_traceback(with_context=True)}")
+    )
+
+
+def stored_allocations(payment_entry_names) -> dict:
+    """{invoice: amount} that these Payment Entries pay, as far as they are stored and submitted (#4922)."""
+    rows = frappe.get_all(
+        "Payment Entry Reference",
+        {
+            "parent": ["in", list(payment_entry_names) or [""]],
+            "parenttype": "Payment Entry",
+            "reference_doctype": "Sales Invoice",
+            "docstatus": 1,
+        },
+        ["reference_name", "allocated_amount"],
+    )
+    stored = {}
+    for row in rows:
+        stored[row.reference_name] = flt(stored.get(row.reference_name, 0) + row.allocated_amount, 2)
+    return stored
 
 
 def allocate_submitted_payment_entries(bank_trans, payment_entries):
@@ -555,7 +575,10 @@ class PaymentReconciliationManager:
             if self._near_miss_already_recorded(name, content):
                 return
             bank_trans = frappe.get_doc("Bank Transaction", name)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             _log_error_with_traceback(
                 "Bank Transaction Comment",
                 f"Could not read comment history for {name}: {str(e)}. Content was: {content}",
@@ -1300,6 +1323,9 @@ class PaymentReconciliationManager:
 
     def create_reconciliation(self, transaction, match):
         """Create reconciliation entry for matched transaction"""
+        from verenigingen.verenigingen_payments.services.batch_processing_service import (
+            batch_processing_service,
+        )
 
         try:
             # Validate permissions before proceeding
@@ -1335,6 +1361,8 @@ class PaymentReconciliationManager:
                 try:
                     if self._hold_batch_with_pending_rows(transaction, match["reference"]):
                         return False
+                    if not batch_processing_service.lock_for_bank_reconciliation(match["reference"]):
+                        return False  # just booked by someone else; the next run sees that
                     # #4922: all or nothing. Entries that stay behind after an error are linked to no Bank
                     # Transaction, and they block the deposit when staff match it with the batch later.
                     with atomic_status_transition("bt_batch"):
@@ -1369,6 +1397,12 @@ class PaymentReconciliationManager:
                             for ref in pe.references
                         )
                         deposit_total = Decimal(str(bank_trans.deposit or 0))
+                        stored = stored_allocations(pe.name for pe in created_entries if pe.docstatus == 1)
+                        if flt(sum(stored.values()), 2) != flt(allocated_total, 2):
+                            # #4922: a deadlock has undone part of it. Like the deadlock itself: end the job.
+                            raise frappe.QueryDeadlockError(
+                                f"Payment Entries for batch {match['reference']} are not stored"
+                            )
 
                         # #521: the booked entries are on the ledger whether or not the deposit
                         # is fully covered, so link them now; the shortfall path below reloads
@@ -1409,6 +1443,7 @@ class PaymentReconciliationManager:
                         return False
 
                 except frappe.ValidationError as ve:
+                    reraise_if_job_timeout(ve)
                     _log_error_with_traceback(
                         "SEPA Batch Reconciliation",
                         f"SEPA batch reconciliation validation error: {str(ve)}",
@@ -1420,6 +1455,7 @@ class PaymentReconciliationManager:
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as pe:
+                    reraise_if_job_timeout(pe)
                     _log_error_with_traceback(
                         "SEPA Batch Reconciliation", f"SEPA batch reconciliation error: {str(pe)}"
                     )
@@ -1591,6 +1627,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             _log_error_with_traceback("Payment Reconciliation", f"Reconciliation error: {str(e)}")
             self._mark_transaction_unreconciled(transaction, f"Reconciliation failed: {str(e)}")
             return False
@@ -1985,6 +2022,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             _log_error_with_traceback(
                 "Bank Transaction Comment",
                 f"Could not comment on {bank_trans.name}: {str(e)}. Content was: {content}",
@@ -2029,7 +2067,7 @@ class PaymentReconciliationManager:
         """Mark transaction as unreconciled with reason for failure"""
         try:
             bank_trans = frappe.get_doc("Bank Transaction", transaction["name"])
-            bank_trans.add_comment("Comment", f"Reconciliation failed: {reason}")
+            bank_trans.add_comment("Comment", f"Reconciliation failed: {mask_ibans(reason)}")
             bank_trans.save()
             # Terminal: takes the draft out of the pool. Status stays ERPNext's (#2082).
             bank_transaction_status.record_pool_outcome(bank_trans, bank_transaction_status.FAILED)
@@ -2037,6 +2075,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             _log_error_with_traceback(
                 "Transaction Status Update",
                 f"Error marking transaction {transaction['name']} as unreconciled: {str(e)}",
