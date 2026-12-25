@@ -530,10 +530,35 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
         self.assertEqual(self._plain_rs(forbidden[5]), self._plain_rs(unknown[5]), "same response")
         self.assertFalse(self._plain_rs(forbidden[5]).get("success", False))
         self.assertNotIn(s.other.volunteer, str(forbidden))
+        admin_unknown = self._dispatch_rs("Administrator", call, {"volunteer_name": f"Assoc-Vol-nope-{self.suffix_rs}"})
+        self.assertEqual(admin_unknown[:5], forbidden[:5], "Administrator: an unknown id fails like a forbidden one")
+        self.assertEqual(self._plain_rs(admin_unknown[5]), self._plain_rs(forbidden[5]))
         own = self._dispatch_rs(user, call, {"volunteer_name": s.own.volunteer})
         self.assertTrue(self._plain_rs(own[5]).get("success"), "control: one's own volunteer is answered")
         staff = self._dispatch_rs(s.staff.user, call, {"volunteer_name": s.other.volunteer})
         self.assertTrue(self._plain_rs(staff[5]).get("success"), "control: staff may ask for anyone")
+
+    def test_skill_recommendations_draw_only_on_volunteers_the_caller_may_read(self):
+        s = self._scenario_rs()
+        shared, hidden_skill = f"Rsshared{self.suffix_rs}", f"Rshidden{self.suffix_rs}"
+        self._add_skill_rs(s.own.volunteer, shared)
+        self._add_skill_rs(s.other.volunteer, shared)
+        self._add_skill_rs(s.other.volunteer, hidden_skill)
+        self.assertNotIn(s.other.volunteer, self._shown_rs(s.own.user), "fixture: the Volunteer list hides them")
+        call = f"{API_PKG}.get_skill_recommendations"
+
+        def skills_for(user):
+            result = self._dispatch_rs(user, call, {"volunteer_name": s.own.volunteer})
+            self.assertEqual(result[0], "ok", result)
+            data = self._plain_rs(result[5])["data"]
+            return {row["volunteer_skill"] for row in data["recommendations"]}, data["similar_volunteers_count"]
+
+        skills, similar = skills_for(s.own.user)
+        self.assertNotIn(hidden_skill, skills, "a hidden volunteer's other skills are not offered")
+        self.assertEqual(similar, 0, "and they are not counted as similar")
+        staff_skills, staff_similar = skills_for(s.staff.user)
+        self.assertIn(hidden_skill, staff_skills, "control: staff, who may read that volunteer, still get it")
+        self.assertGreaterEqual(staff_similar, 1)
 
     @staticmethod
     def _plain_rs(message):

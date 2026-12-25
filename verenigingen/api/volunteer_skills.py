@@ -287,7 +287,8 @@ def get_skill_recommendations(volunteer_name: str, limit: int = 10) -> Operation
         current_skill_names = [s.volunteer_skill for s in current_skills]
         current_categories = list(set([s.skill_category for s in current_skills]))
 
-        # Find volunteers with similar skills
+        # Find volunteers with similar skills, among those the caller may read (the Volunteer list's rule)
+        visible = get_readable_volunteer_names(status="Active")
         similar_volunteers = frappe.db.sql(
             """
             SELECT DISTINCT vs.parent as volunteer_name
@@ -296,8 +297,13 @@ def get_skill_recommendations(volunteer_name: str, limit: int = 10) -> Operation
             WHERE v.status = 'Active'
                 AND vs.volunteer_skill IN %(current_skills)s
                 AND vs.parent != %(volunteer_name)s
+                AND vs.parent IN %(visible)s
         """,
-            {"current_skills": current_skill_names, "volunteer_name": volunteer_name},
+            {
+                "current_skills": current_skill_names,
+                "volunteer_name": volunteer_name,
+                "visible": tuple(visible) or ("",),
+            },
             as_dict=True,
         )
 
