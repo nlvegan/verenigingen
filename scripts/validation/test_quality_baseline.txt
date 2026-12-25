@@ -131,7 +131,6 @@ verenigingen/tests/membership/test_membership_dues_integration.py::TestMemberPai
 verenigingen/tests/payment/test_balances_client.py::TestBalancesClient.setUp::DATABASE MOCK::1
 verenigingen/tests/payment/test_balances_client.py::TestBalancesClientCacheBehavior.test_cache_invalidation_on_alert::BUSINESS LOGIC MOCK PROHIBITED::1
 verenigingen/tests/payment/test_chargebacks_client.py::TestChargebacksClient.setUp::DATABASE MOCK::1
-verenigingen/tests/payment/test_dues_schedule_sync.py::TestDuesScheduleSync.test_current_schedule_updates_when_status_changes::PERMISSION BYPASS::1
 verenigingen/tests/payment/test_invoices_client.py::TestInvoicesClient.setUp::DATABASE MOCK::1
 verenigingen/tests/payment/test_journal_entry_payment_history.py::TestJournalEntryRefreshesPaymentHistory.test_the_drain_is_deferred_and_asks_for_dedupe::BUSINESS LOGIC MOCK PROHIBITED::1
 verenigingen/tests/payment/test_mollie_amendment_events.py::TestNotifyAdministrators.test_no_recipients_returns_without_send::DATABASE MOCK::1
