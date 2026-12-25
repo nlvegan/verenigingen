@@ -25,8 +25,10 @@ from verenigingen.verenigingen_payments.api.sepa_reconciliation import (
 )
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
+    process_batch,
 )
 from verenigingen.verenigingen_payments.services import batch_processing_service
+from verenigingen.verenigingen_payments.utils import sepa_file_rows
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
     PaymentReconciliationManager,
 )
@@ -214,12 +216,12 @@ class RowInFileBase4900(SecondDebitBase4741):
 
         self._change_rows_4900(name, add)
 
-    def _amend_4900(self, chain):
+    def _amend_4900(self, chain, **changes):
         """Cancel the invoice and correct it in a new one, as staff do. ``chain`` gets the new one."""
         old = frappe.get_doc("Sales Invoice", chain["invoice"].name)
         old.cancel()
         new = frappe.copy_doc(old)
-        new.update({"amended_from": old.name, "docstatus": 0, "status": "Draft"})
+        new.update({"amended_from": old.name, "docstatus": 0, "status": "Draft", **changes})
         new.insert()
         new.submit()
         chain["invoice"] = new
@@ -445,6 +447,53 @@ class TestMarkAsProcessed4900(RowInFileBase4900):
                 self.assertEqual(self._booked_4741(name, chain), [25.0])
                 self.assertEqual(self._told_4900(name, chain), "")
 
+    def test_an_invoice_that_was_amended_to_another_customer(self):
+        """The file asks the first customer, so the invoice of the second one is not paid by it."""
+        good, amended, name = self._with_file_4900("Stays", "FirstCustomer")
+        other = self._chain_4741("SecondCustomer")
+        changes = dict.fromkeys(("customer_name", "customer_address", "contact_person"))
+        changes.update(
+            {
+                "customer": other["customer"],
+                "member": other["member"].name,
+                "membership": other["membership"].name,
+                "membership_dues_schedule_display": other["schedule"].name,
+            }
+        )
+        self._amend_4900(amended, **changes)
+        other["invoice"] = amended["invoice"]
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", other["invoice"].name, "customer"), other["customer"]
+        )
+
+        def point(doc):
+            (row,) = [r for r in doc.invoices if r.invoice != good["invoice"].name]
+            self._point_row_at_4900(row, other)
+
+        self._change_rows_4900(name, point)
+        self._submit_4900(name)
+        self._assert_set_apart_4900(name, good, other)
+
+    def test_invoices_that_point_at_each_other_are_looked_up_once(self):
+        """Only a direct write makes such a loop. It must not hang the booking."""
+        _chain, name = self._with_file_4900("InFile")
+        one, two = self._chain_4741("LoopOne")["invoice"], self._chain_4741("LoopTwo")["invoice"]
+        frappe.db.set_value("Sales Invoice", two.name, "customer", one.customer)
+        batch = frappe.get_doc("Direct Debit Batch", name)
+        row = frappe._dict(name="row", invoice=one.name, status="Pending")
+
+        for earlier, back in ((one, one), (two, one)):
+            with self.subTest(earlier=earlier.name):
+                frappe.db.set_value("Sales Invoice", one.name, "amended_from", earlier.name)
+                frappe.db.set_value("Sales Invoice", earlier.name, "amended_from", back.name)
+                # The real lookup, with an end: without it a loop would hang this test.
+                turns = [sepa_file_rows._customer_and_earlier_invoice] * 20
+                with patch.object(
+                    sepa_file_rows, "_customer_and_earlier_invoice", lambda invoice: turns.pop()(invoice)
+                ):
+                    self.assertEqual(check_rows_against_file(batch, [row]), {"row": NOT_IN_FILE})
+        frappe.db.set_value("Sales Invoice", {"name": ["in", [one.name, two.name]]}, "amended_from", None)
+
     def test_the_message_is_escaped(self):
         batch = frappe.get_doc("Direct Debit Batch", self._batch_4900("Escaped")[-1])
         report = batch_processing_service.BatchProcessingService._report_file_check
@@ -612,11 +661,15 @@ class TestReconciliation4900(RowInFileBase4900):
         self.assertIn(bad["invoice"].name, comment)
         self.assertIn("does not ask the bank", comment)
 
-    def _found_4900(self, line):
-        """Is this deposit on the list of the page, to be matched with a batch?"""
+    def _found_4900(self, line, name):
+        """Is this deposit on the list of the page, to be matched with this batch?"""
         response = identify_sepa_transactions()
         matches = (response.get("data") or response)["potential_matches"]
-        return line.name in [match["bank_transaction"] for match in matches]
+        return (line.name, name) in [
+            (match["bank_transaction"], batch["batch_name"])
+            for match in matches
+            for batch in match["matching_batches"]
+        ]
 
     def _process_deposit_4900(self, name, line):
         response = process_sepa_transaction_conservative(line.name, name)
@@ -627,8 +680,9 @@ class TestReconciliation4900(RowInFileBase4900):
         bad, good, name = self._left_out_4900()
         self._pending_again_4900(name, bad)
         self._submit_4900(name)
+        process_batch(name)  # the page offers a batch from then on
         line = self._deposit_4900(name)
-        self.assertTrue(self._found_4900(line), "premise")
+        self.assertTrue(self._found_4900(line, name), "premise")
 
         response = self._process_deposit_4900(name, line)
         self.assertIs(response["success"], False)
@@ -636,7 +690,7 @@ class TestReconciliation4900(RowInFileBase4900):
             self.assertIn(text, response["error"])
         self.assertFalse(line.custom_sepa_batch)
         self.assertNotEqual(line.custom_processing_status, "SEPA Identified")
-        self.assertTrue(self._found_4900(line))
+        self.assertTrue(self._found_4900(line, name))
         for chain in (bad, good):
             self.assertEqual(self._invoice_state_4741(chain)[1], 25.0)
 
@@ -677,6 +731,17 @@ class TestReconciliation4900(RowInFileBase4900):
                 for chain in (one, two):
                     self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
                 self._assert_not_checked_comment_4900(line, readable, one, two)
+
+    def test_the_comment_is_saved_together_with_the_booking(self):
+        chain, name = self._with_file_4900("Together")
+        self._submit_4900(name)
+        self._break_file_4900(name, "not XML")
+        line = self._deposit_4900(name)
+        result = reconcile_full_sepa_batch(line, frappe.get_doc("Direct Debit Batch", name))
+        self.assertEqual(result["type"], "full_reconciliation", result)
+        frappe.db.rollback()  # what was not saved by then is lost
+        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+        self._assert_not_checked_comment_4900(line, False, chain)
 
     def _assert_not_checked_comment_4900(self, line, readable, *chains):
         comments = self._comments_4900(line)

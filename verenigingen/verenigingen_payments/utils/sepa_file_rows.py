@@ -69,12 +69,21 @@ def not_checked_message(batch_name, invoices) -> str:
 
 
 def _file_asks_for(invoice, ids) -> bool:
-    """Also under the number that an amended invoice had when the file was made: it is the same debt."""
-    while invoice:
+    """Also under the numbers that an amended invoice had before, as long as the customer is the same."""
+    seen = set()
+    while invoice not in seen:
         if not ids.isdisjoint(_ids_of(invoice)):
             return True
-        invoice = frappe.db.get_value("Sales Invoice", invoice, "amended_from")
+        seen.add(invoice)
+        customer, earlier = _customer_and_earlier_invoice(invoice)
+        if not earlier or _customer_and_earlier_invoice(earlier)[0] != customer:
+            return False
+        invoice = earlier
     return False
+
+
+def _customer_and_earlier_invoice(invoice) -> tuple:
+    return frappe.db.get_value("Sales Invoice", invoice, ["customer", "amended_from"]) or (None, None)
 
 
 def _ids_of(invoice) -> set:
