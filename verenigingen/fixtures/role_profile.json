@@ -25,15 +25,6 @@
       },
       {
         "role": "Expense Approver"
-      },
-      {
-        "role": "Accounts User"
-      },
-      {
-        "role": "Sales User"
-      },
-      {
-        "role": "Purchase User"
       }
     ]
   },
