@@ -933,9 +933,10 @@ class PaymentProcessor(BaseTransactionProcessor):
                         except NON_RESUMABLE_DB_ERRORS:
                             raise  # #3061: a lock error is not a "could not delete" to carry on past
                         except Exception as e:
-                            self.debug_info.append(
-                                f"Error deleting Bank Transaction {bt_name}: {redact_error_text(e, mutation)}"
+                            error_text = redact_error_text(
+                                e, mutation, party_info.get("party_name"), existing_bt.party
                             )
+                            self.debug_info.append(f"Error deleting Bank Transaction {bt_name}: {error_text}")
                 else:
                     # Update mode: Only update party if BT has no party or has generic party
                     existing_party = existing_bt.get("party")
@@ -1200,6 +1201,7 @@ class PaymentProcessor(BaseTransactionProcessor):
             journal_entry_name: Journal Entry name (draft state)
             allocated_amount: Amount to allocate (absolute value)
         """
+        bt = None
         try:
             # Get Bank Transaction document
             bt = frappe.get_doc("Bank Transaction", bank_transaction_name)
@@ -1240,7 +1242,7 @@ class PaymentProcessor(BaseTransactionProcessor):
         except Exception as e:
             error_msg = (
                 f"Failed to link Bank Transaction to Journal Entry (mutation {(mutation or {}).get('id')}): "
-                f"{redact_error_text(e, mutation)}"
+                f"{redact_error_text(e, mutation, bt and bt.party)}"
             )
             self.debug_info.append(f"ERROR: {error_msg}")
             frappe.log_error(

@@ -705,6 +705,32 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
                     self.assertIn("refused:", text)
                     self._assert_no_bank_text(text, number)
 
+    def test_a_bank_transaction_whose_party_is_gone(self):
+        existing = self._existing(48780055)
+        frappe.db.set_value("Bank Transaction", existing, {"party_type": "Customer", "party": self.NAME.upper()})
+        steps = []
+        self.expectErrorLog("E-Boekhouden Journal Entry Bank Transaction Creation")
+        row = self._logged(
+            "E-Boekhouden Bank Transaction JE Linking", lambda: steps.append(self._steps(48780055))
+        )
+        for text in (row, steps[0]):
+            self.assertIn("Could not find" if text is steps[0] else "Couldnotfind", text)
+            self._assert_no_bank_text(text, 48780055)
+
+    def test_a_bank_transaction_with_a_party_that_cannot_be_replaced(self):
+        party = self._party("Customer", self.NAME.upper())
+        self._existing(48780056, party_type="Customer", party=party)
+        processor = self._processor()
+        processor.overwrite_existing = True
+        error = ValueError(f"refused: {party}, {self.NAME}")
+        with (
+            patch.object(self, "_processor", return_value=processor),
+            patch(f"{self.PROCESSOR}.frappe.delete_doc", side_effect=error),
+        ):
+            text = self._steps(48780056)
+        self.assertIn("Error deleting Bank Transaction", text)
+        self._assert_no_bank_text(text)
+
     def test_a_bank_transaction_that_cannot_be_linked_to_a_payment(self):
         processor = self._processor()
         mutation = self._mutation(48780051)
