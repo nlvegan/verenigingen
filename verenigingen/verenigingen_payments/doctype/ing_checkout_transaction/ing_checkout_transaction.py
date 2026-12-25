@@ -87,7 +87,7 @@ class INGCheckoutTransaction(Document):
         self.save(ignore_permissions=True)
 
         # If paid, create Payment Entry (with savepoint for atomicity)
-        if self.status == "Paid" and old_status != "Paid" and not self.payment_entry:
+        if self.status == "Paid" and old_status != "Paid" and not self._payment_entry_is_booked():
             self._create_payment_entry_with_savepoint()
 
     def _create_payment_entry_with_savepoint(self):
@@ -139,30 +139,59 @@ class INGCheckoutTransaction(Document):
 
             self._mark_payment_entry_failed(service, str(e))
 
+    def _payment_entry_is_booked(self) -> bool:
+        """True when the Payment Entry stored on THIS transaction exists and is submitted.
+
+        Only the transaction's own link counts. An entry that merely carries the same reference
+        number is not adopted: it may belong to another customer or another amount.
+        """
+        return bool(
+            self.payment_entry and frappe.db.get_value("Payment Entry", self.payment_entry, "docstatus") == 1
+        )
+
     def _settle_without_payment_entry(self, service, error: str):
         """The service refused without raising (invoice already settled, draft, no bank account).
 
-        A Payment Entry already booked for this order is adopted, not a failure: nobody is
-        alerted for a delivery that was in fact processed. Anything else is a paid order with
-        no entry, which is the same outcome as a raise and is treated the same way.
+        A paid order with no entry is the same outcome as a raise and is treated the same way.
         """
-        booked = frappe.db.get_value(
-            "Payment Entry", {"reference_no": self.transaction_id, "docstatus": 1}, "name"
-        )
-        if booked:
-            self.payment_entry = booked
-            self.db_set("payment_entry", booked)
-            return
         self._mark_payment_entry_failed(service, error)
 
-    def _mark_payment_entry_failed(self, service, error: str):
-        """Make a paid order without a Payment Entry visible: status, comment, Error Log, alert."""
-        self.db_set("status", "Paid - Payment Entry Failed")
-        self.add_comment(
-            "Comment",
-            f"Payment Entry creation failed: {error}\n\n"
-            "Manual intervention required to create Payment Entry.",
+    def _same_reference_entry_note(self) -> str:
+        """Name an existing submitted entry with this order's reference, for staff to link (not adopted)."""
+        existing = frappe.db.get_value(
+            "Payment Entry", {"reference_no": self.transaction_id, "docstatus": 1}, "name"
         )
+        if not existing:
+            return ""
+        return (
+            f"\n\nPayment Entry {existing} has the same reference number. It is not linked to this "
+            "transaction; check customer and amount, and link it if it is this payment."
+        )
+
+    def _mark_payment_entry_failed(self, service, error: str):
+        """Make a paid order without a Payment Entry visible: status, comment, Error Log, alert.
+
+        The status is set on every delivery; the comment, Error Log row and alert only once per
+        transaction and cause, so a redelivery of an order that cannot be booked does not
+        alert again.
+        """
+        error = f"{error}{self._same_reference_entry_note()}"
+        self.db_set("status", "Paid - Payment Entry Failed")
+        comment = (
+            f"Payment Entry creation failed: {error}\n\n"
+            "Manual intervention required to create Payment Entry."
+        )
+        if frappe.db.exists(
+            "Comment",
+            {
+                "reference_doctype": self.doctype,
+                "reference_name": self.name,
+                "comment_type": "Comment",
+                "content": comment,
+            },
+        ):
+            return
+        self.add_comment("Comment", comment)
 
         frappe.log_error(
             title="ING Checkout: Payment Entry creation failed",

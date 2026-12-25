@@ -113,7 +113,7 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
             ).insert(ignore_permissions=True)
         return group, territory, item
 
-    def _make_invoice(self):
+    def _make_invoice(self, tag="", rate=25):
         frappe.set_user("Administrator")  # fixtures as the test user; _deliver switches to Guest
         from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
 
@@ -124,7 +124,7 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         customer = frappe.get_doc(
             {
                 "doctype": "Customer",
-                "customer_name": f"ING4712 {self.suffix}",
+                "customer_name": f"ING4712{tag} {self.suffix}",
                 "customer_type": "Individual",
                 "customer_group": group,
                 "territory": territory,
@@ -138,7 +138,7 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
                 "customer": customer.name,
                 "currency": "INR",
                 "debit_to": "Debtors - _TC",
-                "items": [{"item_code": item, "qty": 1, "rate": 25, "income_account": "Sales - _TC"}],
+                "items": [{"item_code": item, "qty": 1, "rate": rate, "income_account": "Sales - _TC"}],
             }
         ).insert(ignore_permissions=True)
         if invoice.get("taxes") or invoice.get("taxes_and_charges"):
@@ -357,6 +357,7 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
             remarks="settled elsewhere",
         )
         self.track_doc("Payment Entry", entry.name)
+        return entry
 
     def test_a_paid_order_for_a_settled_invoice_is_a_failed_payment_entry_with_an_alert(self):
         invoice = self._make_invoice()
@@ -401,21 +402,18 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         self.assertEqual(frappe.db.get_value("ING Checkout Transaction", txn.name, "status"), "Paid - Payment Entry Failed")
         self.assertEqual([r.status for r in self._log_rows("ing_checkout_direct_debit", debit_id)], ["error"])
 
-    def test_a_redelivery_of_an_already_booked_payment_is_adopted_without_an_alert(self):
+    def test_a_redelivery_while_the_transactions_own_entry_is_stored_gives_no_alert(self):
         invoice = self._make_invoice()
         order_id = f"EX-4712R-{self.suffix}"
         payload = self._payment_payload(invoice, order_id)
-        with patch(ALERT) as alert:
-            self._deliver(wh.handle_payment, payload)
+        self._deliver(wh.handle_payment, payload)
         booked = self._payment_entries(order_id)
         self.assertEqual(len(booked), 1, "premise: the first delivery booked it")
         txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
         self.track_doc("ING Checkout Transaction", txn_name)
         self.track_doc("Payment Entry", booked[0])
-        # DB shortcut standing in for a lost link: the entry exists, the transaction forgot it
-        frappe.db.set_value(
-            "ING Checkout Transaction", txn_name, {"status": "Pending", "payment_entry": None}
-        )
+        # DB shortcut standing in for an earlier status: the link to the entry stays
+        frappe.db.set_value("ING Checkout Transaction", txn_name, "status", "Pending")
         # a log row the retry does not match: the delivery is processed, not short-circuited
         with patch(ALERT) as alert:
             self._deliver(wh.handle_payment, {**payload, "retry": 1})
@@ -424,6 +422,79 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         txn = frappe.db.get_value("ING Checkout Transaction", txn_name, ["status", "payment_entry"], as_dict=True)
         self.assertEqual((txn.status, txn.payment_entry), ("Paid", booked[0]))
         self.assertEqual(self._payment_entries(order_id), booked, "still one entry")
+
+    def test_an_entry_of_another_customer_with_the_orders_reference_is_not_adopted(self):
+        invoice = self._make_invoice(tag="B", rate=25)
+        other = self._make_invoice(tag="A", rate=10)
+        order_id = f"EX-4712X-{self.suffix}"
+        payload = self._payment_payload(invoice, order_id)
+        self._settle_elsewhere(invoice)
+        from decimal import Decimal
+
+        from verenigingen.verenigingen_payments.services.payment import payment_entry_service
+
+        stray = payment_entry_service.create_payment_entry_from_invoice(
+            invoice_name=other.name,
+            amount=Decimal("10"),
+            posting_date=frappe.utils.getdate(frappe.utils.today()),
+            reference_no=order_id,
+            reference_date=frappe.utils.getdate(frappe.utils.today()),
+            mode_of_payment="iDEAL",
+            bank_account=BANK_ACCOUNT,
+            remarks="another customer's payment",
+        )
+        self.track_doc("Payment Entry", stray.name)
+
+        with patch(ALERT) as alert:
+            self.assertEqual(self._deliver(wh.handle_payment, payload), 200)
+
+        txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
+        self.track_doc("ING Checkout Transaction", txn_name)
+        txn = frappe.db.get_value("ING Checkout Transaction", txn_name, ["status", "payment_entry"], as_dict=True)
+        self.assertEqual(txn.status, "Paid - Payment Entry Failed")
+        self.assertFalse(txn.payment_entry, "the stray entry is not linked")
+        alert.assert_called_once()
+        self.assertIn(stray.name, alert.call_args.kwargs["error_message"], "staff are told which entry to check")
+        self.assertEqual([r.status for r in self._log_rows("ing_checkout_payment", order_id)], ["error"])
+
+    def test_an_order_that_cannot_be_booked_alerts_once_and_a_later_booking_clears_it(self):
+        invoice = self._make_invoice()
+        order_id = f"EX-4712O-{self.suffix}"
+        payload = self._payment_payload(invoice, order_id)
+        manual = self._settle_elsewhere(invoice)
+
+        with patch(ALERT) as alert:
+            self._deliver(wh.handle_payment, payload)
+            self._deliver(wh.handle_payment, {**payload, "retry": 1})
+            self._deliver(wh.handle_payment, {**payload, "retry": 2})
+
+        alert.assert_called_once()
+        txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
+        self.track_doc("ING Checkout Transaction", txn_name)
+        self.assertEqual(frappe.db.get_value("ING Checkout Transaction", txn_name, "status"), "Paid - Payment Entry Failed")
+        comments = frappe.get_all(
+            "Comment",
+            filters={"reference_doctype": "ING Checkout Transaction", "reference_name": txn_name, "comment_type": "Comment"},
+            pluck="name",
+        )
+        self.assertEqual(len(comments), 1)
+        logged = frappe.get_all(
+            "Error Log",
+            filters={"method": "ING Checkout: Payment Entry creation failed", "error": ["like", f"%{txn_name}%"]},
+            pluck="name",
+        )
+        self.assertEqual(len(logged), 1)
+
+        # the invoice is open again (the manual booking is cancelled): the next delivery books it
+        frappe.set_user(self.webhook_user)  # the service user may cancel the entries it books
+        manual.cancel()
+        with patch(ALERT) as alert:
+            self._deliver(wh.handle_payment, {**payload, "retry": 3})
+        alert.assert_not_called()
+        txn = frappe.db.get_value("ING Checkout Transaction", txn_name, ["status", "payment_entry"], as_dict=True)
+        self.assertEqual(txn.status, "Paid")
+        self.assertEqual(self._payment_entries(order_id), [txn.payment_entry])
+        self.track_doc("Payment Entry", txn.payment_entry)
 
     # -- no usable webhook user: refuse, retryable, never Administrator -----------------------
 
