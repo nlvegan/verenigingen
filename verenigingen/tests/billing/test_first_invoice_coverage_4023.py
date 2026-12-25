@@ -63,7 +63,7 @@ class FirstInvoiceCase(VereningingenTestCase):
         schedule.save()
         return schedule
 
-    def _invoice(self, schedule):
+    def _generate_first_invoice(self, schedule):
         invoice = schedule.generate_invoice(force=False)
         self.assertIsNotNone(invoice, "generate_invoice returned no invoice")
         self.track_doc("Sales Invoice", invoice.name)
@@ -91,7 +91,7 @@ class TestApprovedMemberFirstInvoice(FirstInvoiceCase):
                 start = add_days(self.today, -days)
                 member, _membership, schedule = self._approved_member(frequency, start)
 
-                invoice = self._invoice(schedule)
+                invoice = self._generate_first_invoice(schedule)
 
                 self.assertEqual(getdate(invoice.custom_coverage_start_date), start)
                 self.assertEqual(getdate(invoice.custom_coverage_end_date), _end(frequency, start))
@@ -99,7 +99,7 @@ class TestApprovedMemberFirstInvoice(FirstInvoiceCase):
     def test_the_next_period_chains_on_the_members_own_grid(self):
         start = add_days(self.today, -DAYS_BACK["Monthly"])
         member, _membership, schedule = self._approved_member("Monthly", start)
-        first = self._invoice(schedule)
+        first = self._generate_first_invoice(schedule)
 
         nxt = CoverageCalculator(schedule).calculate_next_coverage_period(member)
 
@@ -110,7 +110,7 @@ class TestApprovedMemberFirstInvoice(FirstInvoiceCase):
     def test_a_member_who_joined_in_the_current_period_is_unchanged(self):
         member, _membership, schedule = self._approved_member("Monthly", self.today)
 
-        invoice = self._invoice(schedule)
+        invoice = self._generate_first_invoice(schedule)
 
         self.assertEqual(getdate(invoice.custom_coverage_start_date), self.today)
         self.assertEqual(getdate(invoice.custom_coverage_end_date), _end("Monthly", self.today))
@@ -133,7 +133,7 @@ class TestImportedMemberFirstInvoice(FirstInvoiceCase):
                 start = add_days(self.today, -FIVE_YEARS)
                 member, _membership, schedule = self._import_member(frequency, start)
 
-                invoice = self._invoice(schedule)
+                invoice = self._generate_first_invoice(schedule)
 
                 first_start = getdate(invoice.custom_coverage_start_date)
                 first_end = getdate(invoice.custom_coverage_end_date)
@@ -185,14 +185,14 @@ class TestMembersImportedBeforeTheChange(FirstInvoiceCase):
         )
         self.assertEqual(anchor, _grid_period_containing("Monthly", start, self.today))
         schedule.reload()
-        invoice = self._invoice(schedule)
+        invoice = self._generate_first_invoice(schedule)
         self.assertTrue(
             getdate(invoice.custom_coverage_start_date) <= self.today <= getdate(invoice.custom_coverage_end_date)
         )
 
     def test_the_patch_leaves_a_member_who_already_has_an_invoice(self):
         _start, member, _membership, schedule = self._legacy_import()
-        invoice = self._invoice(schedule)
+        invoice = self._generate_first_invoice(schedule)
         self.assertTrue(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus") == 1)
         frappe.db.set_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date", None)
 
