@@ -354,8 +354,8 @@ class TestFirstFileWithoutRows4741(SecondDebitBase4741):
     def test_the_mandate_lookup_does_not_hide_a_lock_error_or_the_end_of_the_job(self):
         chain = self._chain_4741("LookupFault")
         batch = self._another_batch_4741(chain, 25, submit=False)
-        # Not Active, so the single lookup after the prefetch runs too.
-        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Suspended")
+        # Without a sign date, so the single lookup after the prefetch runs too.
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "sign_date", None)
         for frame in ("_prefetch_mandate_data", "_lookup_mandate_sign_date"):
             for code, error_class, expected in (
                 (1213, None, frappe.QueryDeadlockError),

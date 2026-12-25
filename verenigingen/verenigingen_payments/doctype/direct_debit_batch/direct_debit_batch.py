@@ -70,7 +70,7 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
-from verenigingen.verenigingen_payments.utils.mandate_candidates import ended_mandate_of_row
+from verenigingen.verenigingen_payments.utils.mandate_candidates import unusable_mandate_of_row
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
@@ -328,7 +328,7 @@ class DirectDebitBatch(Document):
             )
 
     def validate_row_mandates_belong_to_row_members(self):
-        """Each row's Active mandate must be its own member's (#3048).
+        """Each row's mandate must be its own member's (#3048).
 
         `validate_sequence_types` only asks that SOME Active mandate carries the row's
         `mandate_reference`; the row's IBAN and mandate id end up verbatim in the SEPA
@@ -350,8 +350,8 @@ class DirectDebitBatch(Document):
                 continue  # reported by validate_sequence_types
             mandate = frappe.db.get_value(
                 "SEPA Mandate",
-                # Expired too (#4905): a row that is in a file already goes out again with that mandate.
-                {"mandate_id": row.mandate_reference, "status": ["in", ("Active", "Expired")]},
+                # Whatever its status: a row on a stopped mandate can stay in the batch (#4905, #3943).
+                {"mandate_id": row.mandate_reference},
                 ["member", "iban"],
                 as_dict=True,
             )
@@ -432,17 +432,19 @@ class DirectDebitBatch(Document):
                 )
                 continue
 
-            ended = ended_mandate_of_row(invoice.mandate_reference, self.batch_date)
-            if ended:
-                # A row that a file holds is settled: the bank may collect it, and the batch must go on.
-                if batch_processing_service.row_in_existing_file(self, invoice):
-                    continue
+            unusable = unusable_mandate_of_row(invoice.mandate_reference, self.batch_date)
+            if unusable:
                 problem = {"invoice": invoice.invoice, "mandate_reference": invoice.mandate_reference}
+                # New first: a row that this save adds is not in the file that the draft may already have.
                 if self._row_mandate_is_new(invoice, saved_rows):
-                    critical_errors.append({**problem, "issue": ended})
-                else:
-                    # It ended while it was in this draft. One such row does not stop the batch (#4905).
-                    issue = _("{0}: this row will not be in the SEPA file").format(ended)
+                    critical_errors.append({**problem, "issue": unusable})
+                # A row that a file holds is settled: the bank may collect it, and the batch must go on.
+                elif not batch_processing_service.row_in_existing_file(self, invoice):
+                    # It stopped while it was in this draft. One such row does not stop the batch (#3943).
+                    issue = _(
+                        "{0}. This row will not be in the SEPA file. When the member has a valid mandate, "
+                        "remove the row and add the invoice again."
+                    ).format(unusable.rstrip("."))
                     warnings.append({**problem, "issue": issue})
                     if not getattr(self, "_automated_processing", False):
                         frappe.msgprint(f"{invoice.invoice}: {issue}", indicator="orange", alert=True)
@@ -452,16 +454,6 @@ class DirectDebitBatch(Document):
             mandate_name = frappe.db.get_value(
                 "SEPA Mandate", {"mandate_id": invoice.mandate_reference, "status": "Active"}, "name"
             )
-
-            if not mandate_name:
-                critical_errors.append(
-                    {
-                        "invoice": invoice.invoice,
-                        "issue": "No active mandate found for reference",
-                        "mandate_reference": invoice.mandate_reference,
-                    }
-                )
-                continue
 
             # Get expected sequence type
             try:

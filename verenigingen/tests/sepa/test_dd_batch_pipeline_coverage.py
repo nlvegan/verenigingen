@@ -453,7 +453,7 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         batch.validate_sequence_types()
         self.assertEqual(batch.validation_status, "Critical Errors")
         errors = frappe.parse_json(batch.validation_errors)
-        self.assertTrue(any("No active mandate" in e["issue"] for e in errors))
+        self.assertTrue(any("MNDT-NEVER-EXISTS-0001 does not exist" in e["issue"] for e in errors))
 
     def test_validate_sequence_types_manual_context_throws_on_critical(self):
         member = self._member_with_membership()

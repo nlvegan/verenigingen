@@ -59,27 +59,36 @@ class TestDDBatchMandateValidation(EnhancedTestCase):
         )
         return batch, mandate, member
 
+    def _assert_only_this_row_is_left_out(self, batch, reason):
+        """It does not stop the batch any more (#3943): the file leaves the row out, with the reason."""
+        self.assertEqual(ctrl.validate_sepa_mandates(batch), [])
+        self.assertIn(reason, ctrl.rows_with_unusable_mandate(batch)["SINV-PLACEHOLDER"])
+
     def test_all_valid_mandates_no_issues(self):
         batch, _, _ = self._batch_with_one_invoice()
         self.assertEqual(ctrl.validate_sepa_mandates(batch), [])
+        self.assertEqual(ctrl.rows_with_unusable_mandate(batch), {})
+
+    def test_an_active_mandate_that_is_switched_off(self):
+        batch, mandate, _ = self._batch_with_one_invoice()
+        frappe.db.set_value("SEPA Mandate", mandate.name, "is_active", 0)
+        issues = ctrl.validate_sepa_mandates(batch)
+        self.assertTrue(any("not active" in i for i in issues))
 
     def test_missing_mandate_reference(self):
         batch, _, _ = self._batch_with_one_invoice()
         batch.invoices[0].mandate_reference = ""
-        issues = ctrl.validate_sepa_mandates(batch)
-        self.assertTrue(any("Missing mandate reference" in i for i in issues))
+        self._assert_only_this_row_is_left_out(batch, "no SEPA mandate")
 
     def test_unknown_mandate_reference(self):
         batch, _, _ = self._batch_with_one_invoice()
         batch.invoices[0].mandate_reference = "NONEXISTENT-MANDATE-XYZ"
-        issues = ctrl.validate_sepa_mandates(batch)
-        self.assertTrue(any("not found" in i for i in issues))
+        self._assert_only_this_row_is_left_out(batch, "does not exist")
 
     def test_inactive_mandate(self):
         batch, mandate, _ = self._batch_with_one_invoice()
         frappe.db.set_value("SEPA Mandate", mandate.name, {"status": "Cancelled", "is_active": 0})
-        issues = ctrl.validate_sepa_mandates(batch)
-        self.assertTrue(any("not active" in i for i in issues))
+        self._assert_only_this_row_is_left_out(batch, "was cancelled")
 
     def test_member_mismatch(self):
         batch, _, _ = self._batch_with_one_invoice()

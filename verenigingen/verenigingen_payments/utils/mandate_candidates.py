@@ -108,22 +108,60 @@ def ended_mandate_reason(mandate_id, expiry_date) -> str:
     return _("SEPA mandate {0} ended on {1}").format(mandate_id, formatdate(expiry_date))
 
 
-def ended_mandate_of_row(mandate_reference, on_date=None) -> str | None:
-    """Why the mandate that a batch row names can no longer be collected on `on_date`, or None.
+def unusable_mandate_of_row(mandate_reference, on_date=None) -> str | None:
+    """Why the mandate that a batch row names may not be collected on `on_date`, or None when it may.
 
-    `Expired` counts too: the daily job writes it on the same mandates a day later.
+    The one rule for a row that is already in a batch: only an Active mandate that has not ended (#4905)
+    may be used (#3943). Such a row is left out of the file and does not stop the other members.
     """
     if not mandate_reference:
-        return None
+        return _("The row has no SEPA mandate")
     mandate = frappe.db.get_value(
-        "SEPA Mandate", {"mandate_id": mandate_reference}, ["status", "expiry_date"], as_dict=True
+        "SEPA Mandate",
+        {"mandate_id": mandate_reference},
+        ["name", "member", "status", "expiry_date", "cancelled_date", *PURPOSE_FLAGS],
+        as_dict=True,
     )
     if not mandate:
+        return _("SEPA mandate {0} does not exist").format(mandate_reference)
+    if mandate.status == "Active" and not mandate_past_end_date(mandate.expiry_date, on_date):
         return None
-    ended = mandate.status == "Active" and mandate_past_end_date(mandate.expiry_date, on_date)
-    if ended or mandate.status == "Expired":
-        return ended_mandate_reason(mandate_reference, mandate.expiry_date)
-    return None
+    return _stopped_mandate_reason(mandate_reference, mandate) + _other_mandate_hint(mandate, on_date)
+
+
+def _stopped_mandate_reason(mandate_id, mandate) -> str:
+    if mandate.status == "Cancelled" and mandate.cancelled_date:
+        return _("SEPA mandate {0} was cancelled on {1}").format(
+            mandate_id, formatdate(mandate.cancelled_date)
+        )
+    if mandate.status == "Cancelled":
+        return _("SEPA mandate {0} was cancelled").format(mandate_id)
+    if mandate.status == "Suspended":
+        return _("SEPA mandate {0} is suspended").format(mandate_id)
+    if mandate.status == "Draft":
+        return _("SEPA mandate {0} is a draft").format(mandate_id)
+    return ended_mandate_reason(mandate_id, mandate.expiry_date)
+
+
+def _other_mandate_hint(mandate, on_date) -> str:
+    """Names the member's one other mandate that serves all that this one was for, or gives nothing.
+
+    Staff decide: another mandate has its own reference, sign date and sequence type.
+    """
+    purposes = {flag: 1 for flag in PURPOSE_FLAGS if mandate.get(flag)}
+    if not mandate.member or not purposes:
+        return ""
+    others = frappe.get_all(
+        "SEPA Mandate",
+        filters={"member": mandate.member, "status": "Active", "name": ["!=", mandate.name], **purposes},
+        fields=["mandate_id", "expiry_date"],
+    )
+    valid = [other for other in others if not mandate_past_end_date(other.expiry_date, on_date)]
+    if len(valid) != 1:
+        return ""
+    return ". " + _("The member also has the valid mandate {0}, which is not used automatically.").format(
+        valid[0].mandate_id
+    )
 
 
 def leave_out_ended_mandates(rows, on_date, invoice_field: str, refusal_title: str) -> list:
@@ -414,8 +452,7 @@ def cancel_active_mandates(member: str, reason: str, purposes=None, new_status: 
     irreversible, Suspended as recoverable -- and converging these flows must not
     quietly make a recoverable state terminal. Either satisfies the guard; only
     `Active` does not. A mandate past its end date becomes Expired, whatever
-    `new_status` says: it ended by itself, and a batch goes on without an Expired
-    mandate, but not without a Cancelled one (#4905).
+    `new_status` says: it ended by itself (#4905).
 
     Measured on veg11: all 66 Active mandates are memberships-only, and there are no
     donation-only or dual-purpose mandates -- so this union is defensive today

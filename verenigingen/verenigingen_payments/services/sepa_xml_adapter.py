@@ -17,18 +17,20 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Dict, List, Optional
+from xml.etree import ElementTree
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
+from verenigingen.utils.secure_xml import parse_xml_safely
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
-from verenigingen.verenigingen_payments.utils.mandate_candidates import ended_mandate_of_row
+from verenigingen.verenigingen_payments.utils.mandate_candidates import unusable_mandate_of_row
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
     MAX_CREDITOR_NAME_LENGTH,
@@ -53,9 +55,8 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPATransaction,
 )
 
-# An Expired mandate too (#4905): a file that the bank may already have is made again with the same rows.
-# A row that is new to the file never gets here with one, see `_refuse_an_ended_mandate`.
-USABLE_FOR_A_FILE = ("Active", "Expired")
+# The reason why a row is not in the file, in the messages and the mail to staff.
+MAX_REASON_LENGTH = 300
 
 # The monthly job, the daily optimizer and the payment retry skip an invoice that has a row in a
 # batch, also a row that is not in its file. Only the batch form offers it again.
@@ -127,6 +128,8 @@ class SEPAXMLAdapter:
         self._validation_summary: Optional[BatchValidationSummary] = None
         # True while a read-only build is running (validate_batch_against_rulebook, #3936).
         self._dry_run = False
+        # Rows of the existing file that are repeated although their mandate may not be used any more.
+        self._repeated_on_unusable: List[str] = []
         # Invoice -> the other batch whose file asks the bank for it; read anew for every file.
         self._asked_elsewhere: Dict[str, str] = {}
 
@@ -256,6 +259,8 @@ class SEPAXMLAdapter:
             payment_infos=payment_infos,
             initiating_party_name=_sanitize_sepa_name(settings["organization_name"], "initiatingParty"),
         )
+
+        self._refuse_another_file_on_an_unusable_mandate(batch_doc, xml_string)
 
         # Log summary
         summary = self._validation_summary
@@ -598,6 +603,7 @@ class SEPAXMLAdapter:
         self.clear_cache()
         self._prefetch_mandate_data(batch_doc.invoices)
         self._asked_elsewhere = self._find_invoices_asked_elsewhere(batch_doc)
+        self._repeated_on_unusable = []
 
         cannot_be_repeated = []
         for invoice_item in batch_doc.invoices:
@@ -605,8 +611,7 @@ class SEPAXMLAdapter:
             in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
-                if not in_existing_file:
-                    self._refuse_an_ended_mandate(batch_doc, invoice_item)
+                self._refuse_an_unusable_mandate(batch_doc, invoice_item, in_existing_file)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     # Release first: when it fails, the row stays "not in the file" and must not be in it.
@@ -627,13 +632,12 @@ class SEPAXMLAdapter:
                         ),
                     )
                 if in_existing_file:
-                    cannot_be_repeated.append(f"{invoice_item.invoice}: {error_msg[:200]}")
+                    reason = error_msg[:MAX_REASON_LENGTH].rstrip(".")
+                    cannot_be_repeated.append(f"{invoice_item.invoice}: {reason}")
                     continue
                 # Track skipped transaction
                 if self._validation_summary:
-                    self._validation_summary.add_skipped(
-                        invoice_item.invoice, error_msg[:100]  # Truncate long error messages
-                    )
+                    self._validation_summary.add_skipped(invoice_item.invoice, error_msg[:MAX_REASON_LENGTH])
                 self._record_row_left_out(invoice_item, error_msg)
 
         if cannot_be_repeated:
@@ -715,13 +719,63 @@ class SEPAXMLAdapter:
                 asking[row.invoice] = row.parent
         return asking
 
+    def _refuse_an_unusable_mandate(self, batch_doc, invoice_item, in_existing_file) -> None:
+        """Leave out a row whose mandate may not be used on the collection date (#4905, #3943).
+
+        A row of the existing file is repeated, because the bank may already have that file. Whether the new
+        file is really the same is checked when it is made, see `_refuse_another_file_on_an_unusable_mandate`.
+        """
+        reason = unusable_mandate_of_row(invoice_item.mandate_reference, batch_doc.batch_date)
+        if not reason:
+            return
+        if in_existing_file:
+            self._prefetch_mandate_data([invoice_item], any_status=True)
+            if invoice_item.mandate_reference in self._mandate_cache:
+                self._repeated_on_unusable.append(f"{invoice_item.invoice}: {reason}".rstrip("."))
+                return
+        frappe.throw(reason)
+
+    def _refuse_another_file_on_an_unusable_mandate(self, batch_doc, xml_string) -> None:
+        """A mandate that was stopped after the file was made is only in exactly the same file again (#3943).
+
+        The bank may already have that one. A file that differs is a new one, for example because a row was
+        added or came back, and would debit on a mandate that may not be used.
+        """
+        if not self._repeated_on_unusable:
+            return
+        if not self._is_the_stored_file(batch_doc.name, xml_string):
+            self._refuse_an_incomplete_rebuild(batch_doc, self._repeated_on_unusable)
+        if self._dry_run:
+            return
+        message = _(
+            "This SEPA file is the same as the existing one, because the bank may already have that one. It "
+            "still asks the bank for: {0}. If the bank does not have the file yet, do not upload it: cancel "
+            "the batch and collect the other invoices in a new batch."
+        ).format("; ".join(self._repeated_on_unusable))
+        frappe.msgprint(message, indicator="orange")
+        self._add_to_batch_log(batch_doc, message)
+
     @staticmethod
-    def _refuse_an_ended_mandate(batch_doc, invoice_item) -> None:
-        """Leave out a row whose mandate ended before the collection date (#4905). A row of an existing
-        file is repeated: the bank may already have it."""
-        ended = ended_mandate_of_row(invoice_item.mandate_reference, batch_doc.batch_date)
-        if ended:
-            frappe.throw(ended)
+    def _is_the_stored_file(batch_name, xml_string) -> bool:
+        """The stored file is laid out for reading, so spaces between the elements do not count. The batch is
+        read from the database: the button on the form sends its own copy. An unreadable file is False."""
+        file_url = frappe.db.get_value("Direct Debit Batch", batch_name, "sepa_file")
+        file_name = file_url and frappe.db.get_value("File", {"file_url": file_url})
+        if not file_name:
+            return False
+
+        def content(xml):
+            root = parse_xml_safely(xml, source_description=f"SEPA file of batch {batch_name}")
+            return ElementTree.canonicalize(ElementTree.tostring(root, encoding="unicode"), strip_text=True)
+
+        try:
+            return content(frappe.get_doc("File", file_name).get_content()) == content(xml_string)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        # Not silent: the caller refuses the file and gives the reason.
+        except Exception as e:  # swallow-ok: outcome returned to the caller
+            reraise_if_job_timeout(e)
+            return False
 
     def _refuse_a_second_debit(self, batch_doc, invoice_item) -> None:
         """Leave out a row that would debit what the member already paid, or what another batch asks (#4741).
@@ -805,11 +859,18 @@ class SEPAXMLAdapter:
             return
         names = ", ".join(d["invoice"] for d in skipped)
         original_count, original_total = original_totals
-        BatchLoggingUtilities.add_to_document_batch_log(
+        self._add_to_batch_log(
             batch_doc,
             f"{len(skipped)} invoice(s) left out of the SEPA file: {names} "
             f"(batch was {original_count} / {original_total:.2f}). {LEFT_OUT_ADVICE}",
         )
+
+    @staticmethod
+    def _add_to_batch_log(batch_doc, message) -> None:
+        """batch_log is not allow_on_submit, so it is written with set_value."""
+        if not isinstance(batch_doc, Document):
+            return
+        BatchLoggingUtilities.add_to_document_batch_log(batch_doc, message)
         if isinstance(batch_doc.name, str) and frappe.db.exists(batch_doc.doctype, batch_doc.name):
             frappe.db.set_value(
                 batch_doc.doctype, batch_doc.name, "batch_log", batch_doc.batch_log, update_modified=False
@@ -996,7 +1057,7 @@ class SEPAXMLAdapter:
             # Try to find by mandate_id first
             mandate_data = frappe.db.get_value(
                 "SEPA Mandate",
-                {"mandate_id": mandate_reference, "status": ["in", USABLE_FOR_A_FILE]},
+                {"mandate_id": mandate_reference, "status": "Active"},
                 ["sign_date", "bic", "iban", "name"],
                 as_dict=True,
             )
@@ -1041,12 +1102,13 @@ class SEPAXMLAdapter:
         )
         return getdate(), True
 
-    def _prefetch_mandate_data(self, invoices) -> None:
+    def _prefetch_mandate_data(self, invoices, any_status=False) -> None:
         """
         Pre-fetch mandate data for all invoices to prevent N+1 queries.
 
         Populates the mandate cache with sign dates for all mandates
-        referenced in the batch.
+        referenced in the batch. ``any_status`` is only for a row that repeats the existing file, see
+        ``_refuse_an_unusable_mandate``: any other row on a mandate that is not Active is left out.
         """
         # Get unique mandate references that need lookup
         mandate_refs_to_lookup = set()
@@ -1064,7 +1126,7 @@ class SEPAXMLAdapter:
                 "SEPA Mandate",
                 filters={
                     "mandate_id": ["in", list(mandate_refs_to_lookup)],
-                    "status": ["in", USABLE_FOR_A_FILE],
+                    **({} if any_status else {"status": "Active"}),
                 },
                 fields=["mandate_id", "sign_date", "bic", "iban"],
             )

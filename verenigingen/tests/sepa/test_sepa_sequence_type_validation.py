@@ -357,7 +357,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         self.assertEqual(len(errors), 1)
         error = errors[0]
         self.assertEqual(error["invoice"], self.invoice.name)
-        self.assertIn("No active mandate found", error["issue"])
+        self.assertIn("NONEXISTENT-MANDATE does not exist", error["issue"])
         self.assertEqual(error["mandate_reference"], "NONEXISTENT-MANDATE")
 
     def test_error_handler_integration(self):
