@@ -23,6 +23,7 @@ from frappe.utils import getdate
 from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, find_matching_invoice
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.utils.member_scalar_reads import get_member_values
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
@@ -881,8 +882,7 @@ class MolliePaymentOrchestrator:
         # Ensure fiscal year exists before invoice creation
         from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 
-        verenigingen_settings = frappe.get_single("Verenigingen Settings")
-        company = verenigingen_settings.company or frappe.defaults.get_global_default("company")
+        company = resolve_company()
 
         try:
             fiscal_year = ensure_fiscal_year_exists(payment_date, company)
@@ -1232,9 +1232,6 @@ class MolliePaymentOrchestrator:
 
         # Create it
         try:
-            settings = frappe.get_single("Verenigingen Settings")
-            company = settings.company or frappe.defaults.get_global_default("company")
-
             customer = frappe.new_doc("Customer")
             customer.customer_name = orphan_customer_name
             customer.customer_type = "Individual"
@@ -1302,7 +1299,7 @@ class MolliePaymentOrchestrator:
             from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
 
             settings = frappe.get_single("Verenigingen Settings")
-            company = settings.company or frappe.defaults.get_global_default("company")
+            company = resolve_company()
 
             # Ensure fiscal year
             ensure_fiscal_year_exists(payment_date, company)

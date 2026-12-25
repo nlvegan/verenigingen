@@ -28,6 +28,7 @@ from frappe.utils import flt, getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.ledger_failure_accounts import make_balance_restricted_account
+from verenigingen.tests.support.company_sources import pinned_company_sources
 from verenigingen.verenigingen_payments.services.donation_journal_entry_creator import (
     DonationJournalEntryCreator,
 )
@@ -442,21 +443,16 @@ class TestDonationJournalEntryCreatorMoneyPath(_DonationJEFixtureMixin, Enhanced
         )
         self.assertIsNone(result)
 
-    def test_missing_company_returns_none(self):
-        """No company on donation and no settings default -> None, no JE."""
+    def test_missing_company_is_refused(self):
+        """No company on the donation and none in any of the app's sources: refused, no JE."""
         donation = self._make_donation(self._make_donor(), 10.00)
         donation.company = None
         creator = DonationJournalEntryCreator()  # no injected config
-        orig = frappe.db.get_single_value("Verenigingen Settings", "company")
-        try:
-            frappe.db.set_single_value("Verenigingen Settings", "company", "")
-            result = creator.create_from_dict(
-                {"amount": 10.0, "reference_number": f"nc-{frappe.generate_hash(length=8)}"},
-                donation,
-            )
-            self.assertIsNone(result)
-        finally:
-            frappe.db.set_single_value("Verenigingen Settings", "company", orig)
+        reference = f"nc-{frappe.generate_hash(length=8)}"
+        with pinned_company_sources():
+            with self.assertRaisesRegex(frappe.ValidationError, "No company configured"):
+                creator.create_from_dict({"amount": 10.0, "reference_number": reference}, donation)
+        self.assertFalse(frappe.db.exists("Journal Entry", {"cheque_no": reference}))
 
     def test_config_error_missing_income_account_returns_none(self):
         """When _get_config reports an error, creation aborts with None."""
