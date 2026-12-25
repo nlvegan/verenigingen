@@ -178,3 +178,11 @@ describe('Stored-row buttons ask for a save first', () => {
 		}
 	});
 });
+
+describe('the save-first guard is loaded in the desk', () => {
+	it('hooks/assets.py lists saved-form-guard.js in app_include_js', () => {
+		const assets = fs.readFileSync(path.join(__dirname, '..', '..', 'hooks', 'assets.py'), 'utf8');
+		const [, desk_scripts] = assets.match(/^app_include_js = \[$([\s\S]*?)^\]$/m);
+		expect(desk_scripts).toMatch(/^\s*"\/assets\/verenigingen\/js\/utils\/saved-form-guard\.js",$/m);
+	});
+});
