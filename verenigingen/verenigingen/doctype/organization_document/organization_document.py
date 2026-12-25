@@ -301,6 +301,48 @@ def has_permission(doc, ptype=None, user=None):
     return service.can_view_organization_documents(user, doc.organization_type, organization_name)
 
 
+def has_file_permission(doc, ptype=None, user=None):
+    """File ``has_permission`` hook: a private File row whose url an Organization Document uses follows that
+    document's viewing rule, whatever the row is attached to.
+
+    A portal upload leaves a second row for the same url on the Chapter, Team or Movement, and Frappe serves a
+    file when any row with its url is readable. Only denies, like every controller hook: the uploader, public
+    files, files no document uses and administrators are left to Frappe's own check, and a url used by several
+    documents is readable when one of them is. When the lookup itself fails the row is refused.
+    """
+    user = user or frappe.session.user
+    if (
+        ptype not in READ_PERMISSION_TYPES
+        or user == "Administrator"
+        or not doc.get("is_private")
+        or not doc.get("file_url")
+        or doc.get("owner") == user
+    ):
+        return True
+    try:
+        documents = frappe.get_all(
+            "Organization Document",
+            filters={"document_file": doc.get("file_url")},
+            fields=["organization_type", "chapter", "team", "movement"],
+        )
+        return not documents or any(_may_read_document_row(row, user) for row in documents)
+    except Exception:  # swallow-ok: caller-checks (False refuses the row: fail closed)
+        frappe.log_error(
+            title="Organization Document file permission check failed",
+            message=frappe.get_traceback(),
+        )
+        return False
+
+
+def _may_read_document_row(row, user):
+    """The Organization Document ``has_permission`` rule for one lookup row (no organization type: nobody's)."""
+    if not row.organization_type:
+        from verenigingen.services.document.document_portal_service import get_document_portal_service
+
+        return get_document_portal_service().viewing_scope(user) is None
+    return has_permission(row, "read", user)
+
+
 def _scope_clause(scope, table):
     """SQL for "the document belongs to an organization in ``scope``" on ``table`` (never empty)."""
     clauses = []

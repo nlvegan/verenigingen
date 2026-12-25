@@ -63,4 +63,5 @@ has_permission = {
     "Event Contact Campaign": "verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.has_permission",
     "Membership Application Submission": "verenigingen.permissions.has_application_permission",
     "Organization Document": "verenigingen.verenigingen.doctype.organization_document.organization_document.has_permission",
+    "File": "verenigingen.verenigingen.doctype.organization_document.organization_document.has_file_permission",
 }
