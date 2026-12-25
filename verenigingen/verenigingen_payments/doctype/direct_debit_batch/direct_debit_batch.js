@@ -342,7 +342,12 @@ function fill_row_mandate_from_invoice(frm, cdt, cdn, clear_on_refusal) {
 	};
 	frappe.call({
 		method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.get_invoice_mandate_info',
-		args: { invoice: row.invoice, batch_name: frm.is_new() ? undefined : frm.doc.name },
+		args: {
+			invoice: row.invoice,
+			batch_name: frm.is_new() ? undefined : frm.doc.name,
+			// A mandate that ends before the collection date is not used (#4905).
+			batch_date: frm.doc.batch_date
+		},
 		callback(r) {
 			// Unwrap OperationResult format
 			const data = unwrapOperationResult(r.message);
@@ -604,7 +609,7 @@ function load_unpaid_invoices(frm) {
 							frappe.msgprint({
 								title: __('{0} invoices could not be batched', [unbatchable.length]),
 								indicator: 'orange',
-								message: `${__('These invoices were left out because no membership could be resolved for them:')}<ul>${unbatchable
+								message: `${__('These invoices were left out:')}<ul>${unbatchable
 									.map(
 										(inv) =>
 											`<li>${frappe.utils.escape_html(inv.invoice)} &mdash; ${frappe.utils.escape_html(inv.unbatchable_reason)}</li>`
@@ -706,7 +711,8 @@ function validate_mandates(frm) {
 				invoice: inv.invoice,
 				// The server derives the member from the invoice (#1090); batch_name is
 				// omitted for an unsaved batch, which has no real name yet.
-				batch_name: frm.is_new() ? undefined : frm.doc.name
+				batch_name: frm.is_new() ? undefined : frm.doc.name,
+				batch_date: frm.doc.batch_date
 			},
 			callback(r) {
 				processed++;

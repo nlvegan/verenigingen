@@ -614,7 +614,7 @@ class TestValidateInvoiceMandate(SepaBatchUITestBase):
         frappe.db.set_value("SEPA Mandate", data["mandate"].name, "expiry_date", add_days(today(), -1))
         result = ui.validate_invoice_mandate(data["invoice"].name)
         self.assertFalse(result["valid"])
-        self.assertIn("expired", result["error"].lower())
+        self.assertIn(f"{data['mandate'].mandate_id} ended on", result["error"])  # which one, and when (#4905)
 
 
 class TestGetBatchAnalytics(SepaBatchUITestBase):

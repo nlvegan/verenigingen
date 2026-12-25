@@ -24,6 +24,7 @@ from verenigingen.utils.transaction_errors import rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
+from verenigingen.verenigingen_payments.utils.mandate_candidates import leave_out_ended_mandates
 from verenigingen.verenigingen_payments.utils.sepa_constants import stranded_batch_exclusion
 
 # Configuration constants
@@ -85,7 +86,12 @@ def create_optimal_batches(target_date=None, config=None):
 
     try:
         # Step 1: Get all eligible invoices
-        eligible_invoices = get_eligible_invoices_for_batching()
+        eligible_invoices = leave_out_ended_mandates(
+            get_eligible_invoices_for_batching(),
+            target_date,
+            "invoice",
+            "DD Batch Optimizer: mandate past its end date",
+        )
 
         if not eligible_invoices:
             return {
@@ -246,6 +252,7 @@ def get_eligible_invoices_for_batching():
             sm.iban as iban,
             mem.payment_method,
             sm.mandate_id as mandate_reference,
+            sm.expiry_date as mandate_end_date,
             mem.member_since,
             mem.status as member_status,
             mds.status as membership_status,

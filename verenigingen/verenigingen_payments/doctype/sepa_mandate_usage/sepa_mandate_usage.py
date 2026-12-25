@@ -13,6 +13,7 @@ from verenigingen.api.sepa_duplicate_prevention import (
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+from verenigingen.verenigingen_payments.utils.mandate_candidates import mandate_past_end_date
 
 
 class SEPAMandateUsage(Document):
@@ -143,14 +144,13 @@ def create_mandate_usage_record(mandate_name, reference_doctype, reference_name,
         if mandate.status != "Active":
             frappe.throw(_("Cannot use inactive mandate: {0}").format(mandate.mandate_id))
 
-        # `status` is only recalculated on save (SEPAMandate.set_status_based_on_
-        # dates(), run from validate()) -- nothing re-evaluates it on a schedule.
-        # A mandate nobody has re-saved since its expiry_date passed can sit in
-        # the DB with a STALE status="Active" indefinitely, and the check above
-        # would miss it. Check expiry_date directly too, so this guard means what
+        # `status` is only recalculated on save and by the daily job
+        # (sepa_mandate_expiry_service, #4905). Until that runs, or when it cannot save
+        # the mandate, a mandate past its expiry_date is still "Active" and the check
+        # above would miss it. Check expiry_date directly too, so this guard means what
         # its own comment already claimed. This is what the ORIGINAL dead
         # SEPAMandateUsage.validate_mandate_status() (#596) checked explicitly.
-        if mandate.expiry_date and getdate(mandate.expiry_date) < getdate(today()):
+        if mandate_past_end_date(mandate.expiry_date):
             frappe.throw(_("Mandate {0} has expired").format(mandate.mandate_id))
 
         # Add usage record to the mandate's usage_history child table

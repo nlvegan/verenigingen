@@ -802,7 +802,7 @@ def execute_payment_retry(retry_record=None):
                 "Member has more than one Active SEPA mandate for memberships; "
                 "cancel all but one before this retry can be collected."
                 if choice.is_ambiguous
-                else "No active SEPA mandate found",
+                else choice.ended_reason or "No active SEPA mandate found",
             )
             retry_doc.save()
             if choice.is_ambiguous:
@@ -812,6 +812,14 @@ def execute_payment_retry(retry_record=None):
                         "Cancel all but one. The retry is now marked Failed."
                     ),
                     error_code="RETRY_AMBIGUOUS_MANDATE",
+                )
+            if choice.ended_reason:
+                return OperationResult.fail(
+                    _(
+                        "Not retried: {0}, and the member has no other SEPA mandate for memberships. "
+                        "The retry is now marked Failed."
+                    ).format(choice.ended_reason),
+                    error_code="RETRY_NO_MANDATE",
                 )
             return OperationResult.fail(
                 _(
