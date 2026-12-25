@@ -29,11 +29,23 @@ def last_ended_schedule(member_name):
     rows = frappe.get_all(
         "Membership Dues Schedule",
         filters={"member": member_name, "is_template": 0, "status": "Cancelled", "test_mode": 0},
-        fields=["name", "dues_rate", "billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
+        fields=[
+            "name",
+            "membership_type",
+            "dues_rate",
+            "billing_frequency",
+            "custom_frequency_number",
+            "custom_frequency_unit",
+        ],
         order_by="modified desc, creation desc",
         limit=1,
     )
     return rows[0] if rows else None
+
+
+def last_fee_change(member):
+    """The newest row of the member's fee history; of two rows of one moment the one added last."""
+    return max(member.fee_change_history, key=lambda row: (str(row.change_date), row.idx or 0), default=None)
 
 
 def agreed_dues_rate(member_name, membership_type, period, standard_rate=0):
@@ -44,13 +56,15 @@ def agreed_dues_rate(member_name, membership_type, period, standard_rate=0):
     are applied, and that writes both.
 
     Raises:
-        AgreedDuesUnclear: the amount is 0, below the minimum or for another period, or the sources differ.
+        AgreedDuesUnclear: the amount is 0, below the minimum, for another period or for another membership
+            type, or the sources differ.
     """
     member = frappe.get_doc("Member", member_name)
     last = last_ended_schedule(member_name)
     if last:
+        _require_same_type(last, membership_type, standard_rate)
         amount = flt(member.dues_rate)
-        if amount and flt(amount, 2) != flt(last.dues_rate, 2):
+        if amount and not _same_amount(amount, last.dues_rate):
             raise AgreedDuesUnclear(
                 _("the member has {0}, but the last dues schedule {1} has {2}").format(
                     fmt_money(amount), last.name, fmt_money(last.dues_rate)
@@ -74,22 +88,38 @@ def agreed_dues_rate(member_name, membership_type, period, standard_rate=0):
 def refuse_rate_of_another_period(member, membership_type, period, standard_rate):
     """For a new membership: ``Member.dues_rate`` may still be the amount of the last schedule.
 
-    It then belongs to the period of that schedule. If the member chose the same number again in an
-    application, for this period, it is a new agreement. The standard amount of the new membership is right
-    whatever the member paid before.
+    It then belongs to the period and the membership type of that schedule. If the member chose the same
+    number again in an application, for this type and period, it is a new agreement. The standard amount of
+    the new membership is right whatever the member paid before.
     """
     last = last_ended_schedule(member.name)
-    if not last or flt(last.dues_rate, 2) != flt(member.dues_rate, 2) or billing_period(last) == period:
+    if not last or not _same_amount(last.dues_rate, member.dues_rate):
         return
     if flt(member.dues_rate, 2) == flt(standard_rate, 2):
         return
-    if _period_of_application(member, membership_type, member.dues_rate) != period:
-        _require_same_period(member.dues_rate, billing_period(last), period)
+    if _applied_for(member, membership_type) and (
+        _period_of_application(member, membership_type, member.dues_rate) == period
+    ):
+        return
+    _require_same_type(last, membership_type, standard_rate)
+    _require_same_period(member.dues_rate, billing_period(last), period)
+
+
+def _same_amount(first, second):
+    """One cent is a matter of rounding."""
+    return abs(flt(flt(first) - flt(second), 2)) <= 0.01
 
 
 def _amount_without_schedule(member):
-    """The order of the health check, without its fallback to an amount nobody agreed on."""
+    """The order of the health check, without its fallback to an amount nobody agreed on.
+
+    The health check passes over a 0. Here a 0 in the fee history was agreed: it is not "never an amount".
+    """
     from verenigingen.services.billing.dues_schedule_health_manager import DuesScheduleHealthManager
+
+    newest = last_fee_change(member)
+    if newest and not flt(member.dues_rate) and not flt(newest.new_dues_rate):
+        raise AgreedDuesUnclear(_("the last amount in the fee history of the member is 0"))
 
     found = DuesScheduleHealthManager().get_dues_rate_from_priority_hierarchy(member.name)
     if found["source"] in ("membership_type_minimum", "none_found"):
@@ -99,11 +129,22 @@ def _amount_without_schedule(member):
 
 def _period_without_schedule(member, membership_type, amount):
     """The schedule is gone: read the period from the fee history, else from the application or import."""
-    for row in sorted(member.fee_change_history, key=lambda r: str(r.change_date), reverse=True):
+    for row in sorted(
+        member.fee_change_history, key=lambda r: (str(r.change_date), r.idx or 0), reverse=True
+    ):
         # The history writes "Custom" also when it did not know the frequency
         if flt(row.new_dues_rate, 2) == flt(amount, 2) and row.billing_frequency not in (None, "", "Custom"):
             return (row.billing_frequency, None, None)
     return _period_of_application(member, membership_type, amount)
+
+
+def _applied_for(member, membership_type):
+    """Whether the application of the member was for this membership type."""
+    if member.application_dues_schedule:
+        return membership_type == frappe.db.get_value(
+            "Membership Dues Schedule", member.application_dues_schedule, "membership_type"
+        )
+    return membership_type == member.selected_membership_type
 
 
 def _period_of_application(member, membership_type, amount):
@@ -120,6 +161,22 @@ def _period_of_application(member, membership_type, amount):
         as_dict=True,
     )
     return billing_period(row) if row else None
+
+
+def _require_same_type(last, membership_type, standard_rate):
+    if last.membership_type == membership_type:
+        return
+    raise AgreedDuesUnclear(
+        _(
+            "the last dues schedule {0} was {1} for {2}, but the member now has {3} with standard amount {4}"
+        ).format(
+            last.name,
+            fmt_money(last.dues_rate),
+            last.membership_type,
+            membership_type,
+            fmt_money(standard_rate),
+        )
+    )
 
 
 def _require_same_period(amount, agreed_period, period, standard_rate=0):

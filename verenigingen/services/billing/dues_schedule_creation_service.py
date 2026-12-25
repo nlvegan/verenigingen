@@ -190,8 +190,10 @@ class DuesScheduleCreationService(StatelessService):
                 f"[DUES SCHEDULE] Creation failed for {member_name} (attempt {retry_count + 1}): {error_str}"
             )
 
-            # Record failure for circuit breaker tracking
-            self._record_failure()
+            # Record failure for circuit breaker tracking. A question for staff is an answer, not a failure
+            # of the system: ten of them must not stop the creation for other members (#4903).
+            if not isinstance(e, AgreedDuesUnclear):
+                self._record_failure()
 
             # Determine if error is retryable
             if self._is_retryable_error(error_category) and retry_count < self.MAX_RETRIES:
@@ -267,12 +269,10 @@ class DuesScheduleCreationService(StatelessService):
         a kwarg fix.
 
         Do NOT "simplify" this into deferring to the daily auto-creator task. That task
-        creates schedules at the membership type's template/minimum rate
-        (dues_schedule_auto_creator.py, dues_rate = template rate), NOT at the member's
-        agreed amount -- and Membership.create_or_update_dues_schedule (membership.py:89)
-        clears csv_import_custom_fee at membership.py:157, BEFORE the create at :158
-        that we are retrying, so the agreed amount is already gone by the time we get
-        here. Deferring would silently bill an imported member at the template rate.
+        uses the amount agreed with the member (agreed_dues.py, #4903), but it cannot
+        see an imported one any more: Membership.create_or_update_dues_schedule clears
+        csv_import_custom_fee BEFORE the create that we are retrying, and nothing else
+        has it yet. Deferring would silently bill an imported member at the standard rate.
 
         KNOWN BUG, not introduced here and not fixed here: the backpressure branch
         below does exactly that. On a congested queue it returns None and leaves

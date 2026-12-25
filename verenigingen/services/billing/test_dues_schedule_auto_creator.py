@@ -4,7 +4,7 @@ Integration tests for verenigingen/services/billing/dues_schedule_auto_creator.p
 
 Covers:
   - pure helpers: _calculate_next_invoice_date, _get_template_dues_rate,
-    _validate_final_dues_rate, _get_validated_dues_rate
+    _validate_final_dues_rate
   - core logic: _auto_create_missing_dues_schedules_impl,
     _process_dues_schedule_retry_queue (deprecated no-op),
     _create_max_retry_alert (deprecated no-op)
@@ -379,23 +379,6 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
 
         membership.flags.skip_dues_schedule_creation = True
         membership.submit()  # must NOT raise TimestampMismatchError
-
-    # ==================================================================
-    # Pure helper: _get_validated_dues_rate (preview path, swallows errors -> 0)
-    # ==================================================================
-    def test_validated_dues_rate_for_member_with_membership(self):
-        mt = self._make_membership_type(minimum_amount=22.0)
-        member = self._make_member()
-        self._make_membership_without_schedule(member, mt)
-        # The function receives a row-like object exposing .member_name (the SQL
-        # aliases m.member AS member_name).
-        row = frappe._dict({"member_name": member.name})
-        self.assertEqual(dsac._get_validated_dues_rate(row), 22.0)
-
-    def test_validated_dues_rate_returns_zero_when_no_membership(self):
-        member = self._make_member()  # member with NO membership
-        row = frappe._dict({"member_name": member.name})
-        self.assertEqual(dsac._get_validated_dues_rate(row), 0)
 
     # ==================================================================
     # preview_missing_dues_schedules (whitelisted, returns list, LIMIT 10)

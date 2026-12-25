@@ -16,7 +16,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.utils import add_days, flt, get_url_to_form, today
+from frappe.utils import add_days, add_months, flt, get_url_to_form, today
 
 from verenigingen.services.billing import dues_schedule_auto_creator as creator
 from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
@@ -66,6 +66,16 @@ class _AgreedAmount4903(EnhancedTestCase):
         self.assertEqual(len(self._live_4903(member.name)), 1, "fixture: the submit makes one schedule")
         return member.name
 
+    def _custom_type_4903(self):
+        """A type that is billed 50 every 3 months, through a Custom frequency."""
+        membership_type = self._type_4903("Quarterly", standard=50, name="Custom 4903")
+        template = frappe.get_doc(SCHEDULE, self._template_4903(membership_type.name))
+        template.update(
+            {"billing_frequency": "Custom", "custom_frequency_number": 3, "custom_frequency_unit": "Months"}
+        )
+        template.save()
+        return membership_type
+
     def _raise_minimum_4903(self, membership_type, minimum):
         """Later the association raises its minimum: the amounts agreed before are below it."""
         doc = frappe.get_doc("Membership Type", membership_type.name)
@@ -84,6 +94,32 @@ class _AgreedAmount4903(EnhancedTestCase):
         doc.set("fee_change_history", [])
         doc.save()
         self._delete_schedule_4903(member)
+
+    def _history_4903(self, member, *rows):
+        """Only a fee history is left: rows of (days ago, amount, frequency), added in this order."""
+        self._forget_schedules_4903(member)
+        doc = frappe.get_doc("Member", member)
+        for days, amount, frequency in rows:
+            doc.append(
+                "fee_change_history",
+                {
+                    "change_date": add_days(today(), -days),
+                    "new_dues_rate": amount,
+                    "billing_frequency": frequency,
+                    "change_type": "Schedule Created",
+                    "reason": "test 4903",
+                    "changed_by": "Administrator",
+                },
+            )
+        doc.save()
+        frappe.db.set_value("Member", member, "dues_rate", 0)
+
+    def _other_type_4903(self, amount=STANDARD, standard=50):
+        """The last schedule was made for another membership type than the member has now."""
+        member = self._member_without_schedule_4903(amount)
+        now = self._type_4903("Monthly", standard=standard, name="Other 4903")
+        frappe.db.set_value("Membership", {"member": member, "docstatus": 1}, "membership_type", now.name)
+        return member, now
 
     def _agree_4903(self, member, amount, **values):
         """Staff change the schedule of the member; the app copies the amount to the Member itself."""
@@ -117,7 +153,14 @@ class _AgreedAmount4903(EnhancedTestCase):
         return frappe.get_all(
             SCHEDULE,
             filters={"member": member, "is_template": 0, "status": ["!=", "Cancelled"]},
-            fields=["name", "dues_rate", "billing_frequency", "next_invoice_date", "membership_type"],
+            fields=[
+                "name",
+                "dues_rate",
+                "billing_frequency",
+                "custom_frequency_number",
+                "custom_frequency_unit",
+                "next_invoice_date",
+            ],
         )
 
     @staticmethod
@@ -218,6 +261,58 @@ class TestDailyJobAgreedAmount4903(_AgreedAmount4903):
         self._job_4903()
         self.assert_schedule_4903(member, 31)
 
+    def test_the_newest_row_of_the_history_counts(self):
+        """By date, not by place; and of two rows of one moment the one that was added last."""
+        for rows in (
+            [(1, 27, "Monthly"), (30, 31, "Monthly")],
+            [(30, 31, "Monthly"), (1, 27, "Monthly")],
+            [(1, 31, "Monthly"), (1, 27, "Monthly")],
+        ):
+            with self.subTest(rows=rows):
+                member = self._member_4903()
+                self._history_4903(member, *rows)
+                self._job_4903()
+                self.assert_schedule_4903(member, 27)
+
+    def test_the_newest_frequency_of_the_same_amount_counts(self):
+        member = self._member_4903()
+        self._history_4903(member, (30, 31, "Annual"), (1, 31, "Monthly"))
+        self._job_4903()
+        self.assert_schedule_4903(member, 31)
+
+    def test_custom_in_the_history_says_nothing_about_the_frequency(self):
+        """The history writes Custom also when it did not know the frequency; the row before it did."""
+        member = self._member_4903()
+        self._history_4903(member, (30, 31, "Monthly"), (1, 31, "Custom"))
+        self._job_4903()
+        self.assert_schedule_4903(member, 31)
+
+    def test_the_amount_of_the_member_goes_before_the_history(self):
+        """The order of the health check; a 0 in the history only counts if the member has no amount."""
+        member = self._member_4903()
+        self._history_4903(member, (30, 31, "Monthly"), (1, 0, "Monthly"))
+        frappe.db.set_value("Member", member, "dues_rate", 31)
+        self._job_4903()
+        self.assert_schedule_4903(member, 31)
+
+    def test_one_cent_is_no_contradiction(self):
+        """The amount of the schedule counts: that is what was invoiced."""
+        for cent in (0.01, -0.01):
+            member = self._member_without_schedule_4903(31)
+            frappe.db.set_value("Member", member, "dues_rate", 31 + cent)
+            self._job_4903()
+            self.assert_schedule_4903(member, 31)
+
+    def test_a_test_schedule_says_nothing_about_the_agreed_amount(self):
+        member = self._member_without_schedule_4903(31)
+        self._job_4903()
+        self._agree_4903(member, 27, test_mode=1)
+        self._cancel_4903(member)
+        self._age_all_but_the_last_4903(member)
+        frappe.db.set_value("Member", member, "dues_rate", 31)
+        self._job_4903()
+        self.assert_schedule_4903(member, 31)
+
     def test_the_amount_of_the_application_counts(self):
         """Approved, but the schedule was never made: the applicant chose it for the standard template."""
         member = self._never_agreed_4903(self.type)
@@ -255,6 +350,67 @@ class TestAgreedAmountThatNeedsStaff4903(_AgreedAmount4903):
         member = self._agreed_on_zero_4903()
         self.assert_refused_4903(member, self._job_4903(), "0")
         self.assertEqual(self._member_rate_4903(member), 0)
+
+    def test_zero_that_only_the_history_still_knows(self):
+        """An agreed 0 is not the same as never having had an amount."""
+        member = self._member_4903()
+        self._history_4903(member, (30, 31, "Monthly"), (1, 0, "Monthly"))
+        self.assert_refused_4903(member, self._job_4903(), "history", "0")
+        self.assertEqual(self._member_rate_4903(member), 0)
+
+    def test_zero_in_the_history_goes_before_the_application(self):
+        member = self._member_4903()
+        self._history_4903(member, (1, 0, "Monthly"))
+        frappe.db.set_value("Member", member, "application_custom_fee", 22)
+        self.assert_refused_4903(member, self._job_4903(), "history")
+
+    def test_the_amount_of_another_membership_type(self):
+        member, now = self._other_type_4903()
+        self.assert_refused_4903(member, self._job_4903(), self.type.name, "15.00", now.name, "50.00")
+        self.assertEqual(self._member_rate_4903(member), STANDARD)
+
+    def test_a_difference_of_two_cents_is_a_contradiction(self):
+        member = self._member_without_schedule_4903(31)
+        frappe.db.set_value("Member", member, "dues_rate", 31.02)
+        self.assert_refused_4903(member, self._job_4903(), "31.02", "31.00")
+
+    def test_the_frequency_of_the_template_that_the_applicant_chose(self):
+        """The applicant chose 31 a year; the standard template of the type is billed every month."""
+        chosen = self.ensure_dues_schedule_template(
+            f"Chosen 4903 {frappe.generate_hash(length=6)}",
+            {
+                "membership_type": self.type.name,
+                "dues_rate": 31,
+                "suggested_amount": 31,
+                "billing_frequency": "Annual",
+            },
+        )
+        member = self._member_4903()
+        self._forget_schedules_4903(member)
+        frappe.db.set_value(
+            "Member",
+            member,
+            {"dues_rate": 31, "application_custom_fee": 31, "application_dues_schedule": chosen.name},
+        )
+        self.assert_refused_4903(member, self._job_4903(), "31.00", "Annual", "Monthly")
+
+    def test_each_minimum_counts_alone(self):
+        template = self._template_4903(self.type.name)
+        for doctype, name in (("Membership Type", self.type.name), (SCHEDULE, template)):
+            with self.subTest(doctype=doctype):
+                member = self._member_without_schedule_4903(8)
+                frappe.db.set_value(doctype, name, "minimum_amount", 10)
+                self.assert_refused_4903(member, self._job_4903(), "8.00", "10.00")
+                frappe.db.set_value(doctype, name, "minimum_amount", MINIMUM)
+
+    def test_custom_frequencies_of_another_length(self):
+        """Every 3 months is not every 2 months, though both are Custom."""
+        custom = self._custom_type_4903()
+        member = self._member_without_schedule_4903(31, custom)
+        template = frappe.get_doc(SCHEDULE, self._template_4903(custom.name))
+        template.custom_frequency_number = 2
+        template.save()
+        self.assert_refused_4903(member, self._job_4903(), "Custom (3 Months)", "Custom (2 Months)")
 
     def test_below_the_minimum(self):
         member = self._member_without_schedule_4903(8)
@@ -324,12 +480,6 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
         self.assertIsNone(rows[refused].dues_rate)
         self.assertTrue(rows[refused].not_created_reason)
 
-    def test_the_preview_amount_of_one_member(self):
-        fine = self._member_without_schedule_4903(31)
-        refused = self._member_without_schedule_4903(120, billing_frequency="Annual")
-        self.assertEqual(flt(creator._get_validated_dues_rate(frappe._dict(member_name=fine))), 31)
-        self.assertEqual(creator._get_validated_dues_rate(frappe._dict(member_name=refused)), 0)
-
     def test_the_manual_run_for_selected_members(self):
         fine = self._member_without_schedule_4903(31)
         refused = self._agreed_on_zero_4903()
@@ -348,6 +498,25 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
             self._live_4903(member)[0].next_invoice_date,
             frappe.utils.getdate(creator._calculate_next_invoice_date("Annual")),
         )
+
+    def test_a_custom_frequency_keeps_its_length_on_every_route(self):
+        routes = {
+            "job": lambda member: self._job_4903(),
+            "manual": lambda member: self._run_4903(
+                creator.create_dues_schedules_for_members, json.dumps([member])
+            ),
+            "repair": lambda member: DuesScheduleHealthManager().reconstruct_dues_schedule(member),
+        }
+        for route, make in routes.items():
+            with self.subTest(route=route):
+                member = self._member_without_schedule_4903(60, self._custom_type_4903())
+                make(member)
+                self.assert_schedule_4903(member, 60, "Custom")
+                schedule = self._live_4903(member)[0]
+                self.assertEqual(
+                    (schedule.custom_frequency_number, schedule.custom_frequency_unit), (3, "Months")
+                )
+                self.assertEqual(schedule.next_invoice_date, frappe.utils.getdate(add_months(today(), 3)))
 
     def _button_4903(self, member):
         from verenigingen.verenigingen.report.members_without_dues_schedule import (
@@ -440,6 +609,60 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
         self.assert_schedule_4903(member, 31, "Annual")
 
 
+    def test_the_retry_takes_the_standard_amount_of_the_new_membership(self):
+        """20 is what this type costs a year, whatever the member paid before."""
+        yearly = self._type_4903("Annual", standard=20)
+        member = self._member_without_schedule_4903(20, yearly, billing_frequency="Monthly")
+        result, _alert = self._retry_4903(member, yearly)
+        self.assertTrue(result.success, result.error_message)
+        self.assert_schedule_4903(member, 20, "Annual")
+
+    def test_the_retry_asks_staff_after_a_change_of_type(self):
+        member, now = self._other_type_4903(amount=31)
+        result, alert = self._retry_4903(member, now)
+        self.assertFalse(result.success)
+        for word in (self.type.name, "31.00", "50.00"):
+            self.assertIn(word, alert.call_args.args[1])
+        self.assertFalse(self._live_4903(member))
+
+    def test_an_old_application_is_no_choice_for_the_new_type(self):
+        """The application was for the type of the last schedule."""
+        member, now = self._other_type_4903(amount=31)
+        application = {
+            "application_custom_fee": 31,
+            "application_dues_schedule": None,
+            "selected_membership_type": self.type.name,
+        }
+        frappe.db.set_value("Member", member, application)
+        self.assertFalse(self._retry_4903(member, now)[0].success)
+
+        frappe.db.set_value("Member", member, "selected_membership_type", now.name)
+        self.assertTrue(self._retry_4903(member, now)[0].success)
+        self.assert_schedule_4903(member, 31)
+
+    def test_a_refusal_does_not_open_the_circuit_breaker(self):
+        """Ten refusals in a row stopped the creation for every other member."""
+        service = DuesScheduleCreationService()
+        service._record_success()
+        self.addCleanup(service._record_success)
+        yearly = self._type_4903("Annual", standard=20)
+        refused = self._member_without_schedule_4903(31, yearly, billing_frequency="Monthly")
+        for _attempt in range(service.CIRCUIT_BREAKER_THRESHOLD):
+            self.assertFalse(self._retry_4903(refused, yearly)[0].success)
+        fine = self._member_without_schedule_4903(31)
+        result, _alert = self._retry_4903(fine, self.type)
+        self.assertTrue(result.success, result.error_message)
+
+        # Control: a failure of the system still counts
+        broken = self._type_4903("Monthly", name="Broken 4903")
+        failing = self._member_without_schedule_4903(31, broken)
+        frappe.db.set_value("Membership Type", broken.name, "dues_schedule_template", None)
+        with patch.object(DuesScheduleCreationService, "_enqueue_retry", return_value=None):
+            for _attempt in range(service.CIRCUIT_BREAKER_THRESHOLD):
+                self._retry_4903(failing, broken)
+        self.assertTrue(service._should_circuit_break())
+
+
 class TestStaffAreToldOnce4903(_AgreedAmount4903):
     def setUp(self):
         super().setUp()
@@ -490,6 +713,37 @@ class TestStaffAreToldOnce4903(_AgreedAmount4903):
         mails = self._mails_4903()
         self.assertEqual(len(mails), 1)
         self.assertIn("25.00", mails[0])
+
+    def test_a_new_case_with_the_same_reason_is_told_again(self):
+        """Staff solved it with a schedule; that one was cancelled too."""
+        member = self._member_without_schedule_4903(120, billing_frequency="Annual")
+        self._daily_4903()
+        self._daily_4903()
+        self.assertEqual(len(self._mails_4903()), 1)
+
+        by_staff = frappe.copy_doc(frappe.get_last_doc(SCHEDULE, {"member": member}))
+        by_staff.update({"status": "Active", "schedule_name": f"By staff {frappe.generate_hash(length=8)}"})
+        by_staff.insert()
+        self._cancel_4903(member)
+        self._daily_4903()
+        self.assertEqual(len(self._mails_4903()), 1, "a new case")
+        self._daily_4903()
+        self.assertEqual(self._mails_4903(), [], "and that one is told once too")
+
+    def test_other_staff_are_told_if_the_summary_has_no_recipients(self):
+        member = self._agreed_on_zero_4903()
+        with patch(RECIPIENTS, side_effect=self._only_system_managers_4903):
+            for field in ("stuck_schedule_notification_emails", "member_contact_email"):
+                frappe.db.set_single_value("Verenigingen Settings", field, "")
+            with patch.object(creator, "get_payments_settings", return_value=None):
+                self._daily_4903()
+        calls = self.mail.send_templated_email.call_args_list
+        self.assertEqual([call.kwargs["recipients"] for call in calls], [["manager-4903@example.org"]])
+        self.assertIn(member, self._mails_4903()[0])
+
+    @staticmethod
+    def _only_system_managers_4903(default_roles=(), **kwargs):
+        return ["manager-4903@example.org"] if "System Manager" in default_roles else []
 
     def test_a_mail_that_was_not_sent_is_tried_again(self):
         self._agreed_on_zero_4903()

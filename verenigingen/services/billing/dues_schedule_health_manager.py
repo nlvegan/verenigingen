@@ -8,8 +8,9 @@ Member records, Membership records, and Membership Dues Schedule records.
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, today
+from frappe.utils import today
 
+from verenigingen.services.billing.agreed_dues import last_fee_change
 from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -64,7 +65,7 @@ class DuesScheduleHealthManager:
 
         # Priority 2: Latest entry in fee_change_history
         if member_doc.fee_change_history:
-            latest_fee_change = max(member_doc.fee_change_history, key=lambda x: getdate(x.change_date))
+            latest_fee_change = last_fee_change(member_doc)
             if latest_fee_change.new_dues_rate and latest_fee_change.new_dues_rate > 0:
                 return {
                     "dues_rate": latest_fee_change.new_dues_rate,
@@ -233,7 +234,7 @@ class DuesScheduleHealthManager:
         try:
             # Create dues schedule
             from verenigingen.services.billing.dues_schedule_auto_creator import (
-                _calculate_next_invoice_date,
+                _apply_terms,
                 _new_schedule_terms,
             )
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
@@ -254,20 +255,9 @@ class DuesScheduleHealthManager:
             dues_schedule.membership_type = membership_type
             dues_schedule.status = "Active"
 
-            # Set billing frequency
-            billing_frequency = terms.billing_frequency
-            dues_schedule.billing_frequency = billing_frequency
-
-            # Set dues rate
-            dues_schedule.dues_rate = dues_data["dues_rate"]
+            _apply_terms(dues_schedule, terms)
             dues_schedule.contribution_mode = "Fixed"
             dues_schedule.auto_generate = 1
-
-            # Set next invoice date. Delegated rather than re-branched here: this
-            # was a second copy of the same table and it had already drifted --
-            # it was missing Semi-Annual, so a Semi-Annual schedule reconstructed
-            # by the health check was billed one MONTH out instead of six.
-            dues_schedule.next_invoice_date = _calculate_next_invoice_date(billing_frequency)
 
             dues_schedule.notes = (
                 f"Reconstructed via health check on {today()} from source: {dues_data['source']}"
@@ -300,7 +290,7 @@ class DuesScheduleHealthManager:
                     member_doc,
                     {
                         "name": dues_schedule.name,
-                        "billing_frequency": billing_frequency,
+                        "billing_frequency": terms.billing_frequency,
                         "dues_rate": dues_data["dues_rate"],
                         "change_type": "Schedule Created",
                         "reason": f"Reconstructed from {dues_data['source']}",

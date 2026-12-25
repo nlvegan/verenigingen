@@ -13,6 +13,7 @@ from frappe.utils import add_days, add_months, add_years, flt, getdate, today
 from markupsafe import Markup
 
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, agreed_dues_rate, billing_period
+from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
@@ -31,8 +32,10 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
 
 
-def _calculate_next_invoice_date(billing_frequency):
+def _calculate_next_invoice_date(billing_frequency, custom_number=None, custom_unit=None):
     """Calculate next invoice date based on billing frequency"""
+    if billing_frequency == "Custom" and custom_number:
+        return calculate_next_invoice_date(billing_frequency, today(), custom_number, custom_unit)
     if billing_frequency == "Daily":
         return add_days(today(), 1)
     elif billing_frequency == "Weekly":
@@ -104,6 +107,22 @@ def _new_schedule_terms(member_name, membership_type_doc):
     return standard
 
 
+def _apply_terms(dues_schedule, terms):
+    """Put the terms on the new schedule: the one place for every route, so none of them forgets a part."""
+    dues_schedule.update(
+        {
+            "dues_rate": terms.dues_rate,
+            "currency": terms.currency,
+            "billing_frequency": terms.billing_frequency,
+            "custom_frequency_number": terms.custom_frequency_number,
+            "custom_frequency_unit": terms.custom_frequency_unit,
+            "next_invoice_date": _calculate_next_invoice_date(
+                terms.billing_frequency, terms.custom_frequency_number, terms.custom_frequency_unit
+            ),
+        }
+    )
+
+
 def _standard_terms(membership_type_doc):
     """What the template of the membership type says; Monthly and EUR where it says nothing.
 
@@ -122,28 +141,6 @@ def _standard_terms(membership_type_doc):
         template_rate=_get_template_dues_rate(template),
     )
     return terms
-
-
-def _get_validated_dues_rate(member):
-    """Get validated dues rate for a member - for preview mode only"""
-    try:
-        # Get membership details
-        membership = frappe.db.get_value(
-            "Membership",
-            {"member": member.member_name, "status": "Active", "docstatus": 1},
-            ["name", "membership_type"],
-            as_dict=True,
-        )
-
-        if not membership:
-            return 0
-
-        membership_type_doc = frappe.get_doc("Membership Type", membership.membership_type)
-        return _new_schedule_terms(member.member_name, membership_type_doc).dues_rate
-
-    except Exception:
-        # Return 0 for preview if validation fails
-        return 0
 
 
 def _preview_terms(member_name, membership_type):
@@ -474,9 +471,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             dues_schedule.membership = member.membership_name
             dues_schedule.membership_type = member.membership_type
             dues_schedule.status = "Active"
-            dues_schedule.billing_frequency = terms.billing_frequency
-            dues_schedule.currency = terms.currency
-            dues_schedule.dues_rate = terms.dues_rate
+            _apply_terms(dues_schedule, terms)
             dues_schedule.contribution_mode = "Fixed"  # Auto-created schedules use Fixed mode
             dues_schedule.uses_custom_amount = 1  # Mark as custom amount
             dues_schedule.custom_amount_approved = 1  # Auto-approve for system creation
@@ -484,8 +479,6 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             dues_schedule.custom_amount_approved_by = frappe.session.user
             dues_schedule.custom_amount_approved_date = today()
             dues_schedule.auto_generate = 1
-            # Set next invoice date based on billing frequency
-            dues_schedule.next_invoice_date = _calculate_next_invoice_date(terms.billing_frequency)
             dues_schedule.notes = f"Auto-created via manual trigger on {today()}"
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
@@ -626,21 +619,28 @@ def _not_created_comment(row):
 def _staff_do_not_know_yet(result):
     """The members without a schedule about whom no summary went out yet (#4903).
 
-    The job sees them again every day. Without this it would send the same mail every day.
+    The job sees them again every day. Without this it would send the same mail every day. A comment from
+    before the last change of the member's schedules is about an earlier case.
     """
-    return [
-        row
-        for row in result["not_created"]
-        if not frappe.db.exists(
-            "Comment",
-            {
-                "reference_doctype": "Member",
-                "reference_name": row["member"],
-                "comment_type": "Info",
-                "content": _not_created_comment(row),
-            },
-        )
-    ]
+    return [row for row in result["not_created"] if not _staff_were_told(row)]
+
+
+def _staff_were_told(row):
+    filters = {
+        "reference_doctype": "Member",
+        "reference_name": row["member"],
+        "comment_type": "Info",
+        "content": _not_created_comment(row),
+    }
+    last_change = frappe.db.get_value(
+        "Membership Dues Schedule",
+        {"member": row["member"], "is_template": 0},
+        "modified",
+        order_by="modified desc",
+    )
+    if last_change:
+        filters["creation"] = [">", last_change]
+    return frappe.db.exists("Comment", filters)
 
 
 def _not_created_html(result):
@@ -699,6 +699,12 @@ def _send_summary_email(result):
                 admins = [settings.member_contact_email]
         except Exception:
             pass
+
+        if not admins and result.get("not_created"):
+            # A member without invoices must reach somebody: the other half of the administrators
+            admins = resolve_admin_recipients(
+                default_roles=[Roles.SYSTEM_MANAGER], exclude_users=("Administrator",), key_first=True
+            )
 
         if not admins:
             frappe.logger().warning(
@@ -940,11 +946,7 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                     "member": member_name,
                     "membership": membership.name,
                     "membership_type": membership.membership_type,
-                    "currency": terms.currency,
-                    "dues_rate": terms.dues_rate,
-                    "billing_frequency": terms.billing_frequency,
                     "status": "Active",
-                    "next_invoice_date": _calculate_next_invoice_date(terms.billing_frequency),
                     "contribution_mode": "Fixed",  # Auto-created schedules use Fixed mode
                     "uses_custom_amount": 1,  # Mark as custom amount
                     "custom_amount_approved": 1,  # Auto-approve for system creation
@@ -955,6 +957,7 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                     "notes": "Auto-created by dues schedule creator",
                 }
             )
+            _apply_terms(dues_schedule, terms)
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
             operation_result = secure_document_operation(
