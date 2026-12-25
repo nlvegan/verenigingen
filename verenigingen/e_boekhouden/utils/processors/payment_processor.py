@@ -1201,10 +1201,11 @@ class PaymentProcessor(BaseTransactionProcessor):
             journal_entry_name: Journal Entry name (draft state)
             allocated_amount: Amount to allocate (absolute value)
         """
-        bt = None
+        party = None
         try:
             # Get Bank Transaction document
             bt = frappe.get_doc("Bank Transaction", bank_transaction_name)
+            party = bt.party  # the check of the links empties it if the party is gone
 
             # Check if already linked
             already_linked = frappe.db.exists(
@@ -1242,7 +1243,7 @@ class PaymentProcessor(BaseTransactionProcessor):
         except Exception as e:
             error_msg = (
                 f"Failed to link Bank Transaction to Journal Entry (mutation {(mutation or {}).get('id')}): "
-                f"{redact_error_text(e, mutation, bt and bt.party)}"
+                f"{redact_error_text(e, mutation, party)}"
             )
             self.debug_info.append(f"ERROR: {error_msg}")
             frappe.log_error(
