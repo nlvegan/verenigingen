@@ -390,9 +390,10 @@ def get_year_date_range(year: int) -> tuple:
 class SQLFilters:
     """Reusable SQL filter fragments for common query patterns"""
 
-    # Filter for identifying membership-related invoices
+    # Filter for identifying membership dues invoices: the flag every dues writer sets
+    # (a donation or other invoice to a member is not dues; #4680).
     # Used in revenue calculations and analytics queries
-    MEMBERSHIP_INVOICE = "(si.is_membership_invoice = 1 OR si.member IS NOT NULL)"
+    MEMBERSHIP_INVOICE = "(si.is_membership_invoice = 1)"
 
     @staticmethod
     def membership_invoice_filter(table_alias: str = "si") -> str:
@@ -404,7 +405,7 @@ class SQLFilters:
         Returns:
             SQL WHERE clause fragment for membership invoices
         """
-        return f"({table_alias}.is_membership_invoice = 1 OR {table_alias}.member IS NOT NULL)"
+        return f"({table_alias}.is_membership_invoice = 1)"
 
 
 def is_terminated_member_status(status) -> bool:
