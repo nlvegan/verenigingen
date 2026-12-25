@@ -92,6 +92,9 @@ CORE_GRANTS = (
     # prices the membership Item as the SESSION user, and a seat holds no Item read of its own once
     # the ERPNext Accounts/Sales/Purchase User roles are not part of its profile. Read only.
     ("Item", "Verenigingen Chapter Board Member", ("read",)),
+    # The Expense Claim form asks for a Mode of Payment's type when a seat picks one (HRMS reads it with
+    # frappe.client.get_value, which needs read). Read only, no export (see NO_EXPORT_GRANTS).
+    ("Mode of Payment", "Verenigingen Chapter Board Member", ("read",)),
     # A chapter board seat lists, and runs the Overdue Member Payments report and the dues charts
     # over, the invoices of its own chapter's members. `report` is what query_report.run asks of the
     # reference doctype; the rows are narrowed by get_sales_invoice_permission_query and
@@ -277,6 +280,7 @@ CORE_GRANTS = (
 # creates, and these roles may read the rows, not take them out of the system.
 NO_EXPORT_GRANTS = (
     ("Item", "Verenigingen Chapter Board Member"),
+    ("Mode of Payment", "Verenigingen Chapter Board Member"),
     ("Sales Invoice", "Verenigingen Chapter Board Member"),
 )
 
