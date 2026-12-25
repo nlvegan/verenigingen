@@ -22,6 +22,7 @@ from verenigingen.e_boekhouden.utils.consolidated.ledger_utils import (
 from verenigingen.e_boekhouden.utils.data_integrity import (
     insert_with_duplicate_handling,
     mask_pii_in_mutation,
+    redact_error_text,
     safe_log_mutation_error,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -277,6 +278,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                             amount=row_amount,
                             description=description,
                             transaction_type="sales",
+                            mutation_id=mutation_id,
                         )
                         target_account = line_dict.get("income_account")
                     else:  # Money Paid - need expense account
@@ -285,6 +287,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                             amount=row_amount,
                             description=description,
                             transaction_type="purchase",
+                            mutation_id=mutation_id,
                         )
                         target_account = line_dict.get("expense_account")
 
@@ -1052,7 +1055,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                                 self.debug_info.append(f"❌ {error_msg}")
                                 frappe.log_error(
                                     title=f"Party Resolution Error - Mutation {mutation.get('id')}",
-                                    message=f"{error_msg}\n\n{frappe.get_traceback()}",
+                                    message=redact_error_text(
+                                        f"{error_msg}\n\n{frappe.get_traceback()}", mutation, extracted_name
+                                    ),
                                 )
                                 # If auto-create is enabled, fail fast. If disabled, continue without party.
                                 if auto_create:

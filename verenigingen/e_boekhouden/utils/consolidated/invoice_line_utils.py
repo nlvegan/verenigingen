@@ -132,6 +132,7 @@ def create_invoice_line_for_tegenrekening(
     description: str = "",
     transaction_type: str = "purchase",
     debug_info: Optional[list] = None,
+    mutation_id: Optional[str] = None,
 ) -> dict:
     """
     Create a complete invoice line dict for a tegenrekening code.
@@ -148,6 +149,7 @@ def create_invoice_line_for_tegenrekening(
         description: Line item description
         transaction_type: "sales" or "purchase"
         debug_info: Optional list to append debug messages
+        mutation_id: Number of the mutation, for the Error Log
 
     Returns:
         dict with keys: item_code, item_name, description, qty, rate, amount,
@@ -167,6 +169,7 @@ def create_invoice_line_for_tegenrekening(
         description=description,
         transaction_type=transaction_type,
         debug_info=debug_info,
+        mutation_id=mutation_id,
     )
 
     if not line_dict:
@@ -184,6 +187,7 @@ def _create_invoice_line_impl(
     description: str,
     transaction_type: str,
     debug_info: list,
+    mutation_id: Optional[str] = None,
 ) -> Optional[dict]:
     """
     Internal implementation for creating invoice line dict.
@@ -217,6 +221,7 @@ def _create_invoice_line_impl(
             transaction_type=item_transaction_type,
             description=description,
             price=abs(amount) if amount else None,
+            mutation_id=mutation_id,
         )
 
         if not item_code:

@@ -14,13 +14,12 @@ from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import (
     get_default_cost_center,
 )
 from verenigingen.e_boekhouden.utils.consolidated.ledger_utils import _raise_ledger_fetch_failed
-from verenigingen.e_boekhouden.utils.data_integrity import withhold_free_text
+from verenigingen.e_boekhouden.utils.data_integrity import redact_error_text, withhold_free_text
 from verenigingen.e_boekhouden.utils.eboekhouden_payment_naming import (
     enhance_journal_entry_fields,
     get_journal_entry_title,
 )
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
-from verenigingen.utils.error_handling import redact_ibans
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -3233,7 +3232,9 @@ def start_full_rest_import(migration_name, mutation_types=None):
                         if batch_result["errors"]:
                             detailed_error_content = "DETAILED ERROR REPORT for Opening Balances:\n\n"
                             for i, error in enumerate(batch_result["errors"], 1):
-                                detailed_error_content += f"{i}. {error}\n\n"
+                                detailed_error_content += (
+                                    f"{i}. {redact_error_text(error, {'rows': mutations})}\n\n"
+                                )
 
                             detailed_title = "eBoekhouden REST Import - Opening Balances - Detailed Errors"
                             frappe.log_error(title=detailed_title, message=detailed_error_content)
@@ -3423,10 +3424,11 @@ def _process_mutation_with_coordinator(
                             debug_info.extend(processor_debug)
                         frappe.log_error(
                             title=f"New Processor Returned None - Mutation {mutation_id} (Type {mutation_type})",
-                            message=redact_ibans(
+                            message=redact_error_text(
                                 f"Mutation ID: {mutation_id}\nType: {mutation_type}\n"
                                 f"Description: {withhold_free_text(mutation.get('description', 'N/A'))}\n\nDebug Info:\n"
-                                + "\n".join(processor_debug if processor_debug else ["No debug info"])
+                                + "\n".join(processor_debug if processor_debug else ["No debug info"]),
+                                mutation,
                             ),
                         )
             except NON_RESUMABLE_DB_ERRORS:
@@ -3490,7 +3492,7 @@ def _process_mutation_with_coordinator(
         return {
             "action": "error",
             "is_stock_error": is_stock,
-            "error_msg": f"{'Skipped' if is_stock else 'Error processing'} mutation {mutation_id}: {error_str}",
+            "error_msg": f"{'Skipped' if is_stock else 'Error processing'} mutation {mutation_id}: {redact_error_text(error_str, mutation)}",
         }
 
 
@@ -4007,7 +4009,10 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                     # replaced mid-transaction.
                     raise
                 failed += 1
-                error_msg = f"Error in batch processing loop for mutation {i}: {str(e)}"
+                number = mutation.get("id", i) if isinstance(mutation, dict) else i
+                error_msg = (
+                    f"Error in batch processing loop for mutation {number}: {redact_error_text(e, mutation)}"
+                )
                 errors.append(error_msg)
                 debug_info.append(f"LOOP ERROR - {error_msg}")
             finally:

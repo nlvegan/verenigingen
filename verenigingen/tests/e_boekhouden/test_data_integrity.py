@@ -9,6 +9,7 @@ Tests for the data integrity utilities module including:
 - safe_log_mutation_error() - PII-safe error logging
 """
 
+import json
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,7 @@ from verenigingen.e_boekhouden.utils.data_integrity import (
     _should_mask_field,
     insert_with_duplicate_handling,
     mask_pii_in_mutation,
+    redact_error_text,
     normalize_date,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -300,6 +302,38 @@ class TestMaskPiiInMutation(unittest.TestCase):
 
         masked = mask_pii_in_mutation(mutation)
         self.assertEqual(masked["level1"]["level2"]["level3"]["email"], "de***om")
+
+
+class TestRedactErrorText4878(unittest.TestCase):
+    """An error that repeats the text of a mutation shows only the length of that text (#4878)"""
+
+    def test_the_longest_text_first_and_at_every_level(self):
+        mutation = {"description": "J. Testpersoon", "rows": [{"Omschrijving": "J. Testpersoon contributie"}]}
+        self.assertEqual(
+            redact_error_text("no J. Testpersoon contributie, J. Testpersoon", mutation),
+            "no [26 characters, not logged], [14 characters, not logged]",
+        )
+
+    def test_a_short_text_does_not_break_up_words(self):
+        self.assertEqual(
+            redact_error_text("Jan has no January", {"description": "Jan"}),
+            "[3 characters, not logged] has no January",
+        )
+
+    def test_the_number_of_the_mutation_stays(self):
+        for text in ("48780001", "", None, 48780001):
+            self.assertEqual(redact_error_text("mutation 48780001", {"description": text}), "mutation 48780001")
+
+    def test_text_inside_a_dictionary_or_json(self):
+        text = 'O\'Testpersoon "thuis"\nin Zoë'
+        for written in (str({"a": text}), json.dumps({"a": text}), text):
+            self.assertNotIn("thuis", redact_error_text(written, {"description": f" {text} "}))
+
+    def test_other_text_and_an_exception(self):
+        self.assertEqual(
+            redact_error_text(ValueError("no J. Testpersoon in Customer"), None, "J. Testpersoon", None),
+            "no [14 characters, not logged] in Customer",
+        )
 
 
 class TestDuplicateHandling(unittest.TestCase):

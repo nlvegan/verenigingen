@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, nowdate
 
-from verenigingen.e_boekhouden.utils.data_integrity import mask_pii_in_mutation
+from verenigingen.e_boekhouden.utils.data_integrity import mask_pii_in_mutation, redact_error_text
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 from verenigingen.e_boekhouden.utils.security_helper import atomic_migration_operation, validate_and_insert
@@ -105,9 +105,9 @@ class PaymentEntryHandler:
             self._log(f"ERROR processing mutation {mutation_id}: {error_str}")
             frappe.log_error(
                 title="E-Boekhouden Payment Import",
-                message=redact_ibans(
-                    f"Payment mutation processing failed: {error_str}\\nMutation: {json.dumps(mask_pii_in_mutation(mutation), indent=2)}\\n\\nTraceback:\\n{frappe.get_traceback()}"
-                ),
+                message=f"Payment mutation processing failed: {redact_error_text(error_str, mutation)}"
+                f"\\nMutation: {redact_ibans(json.dumps(mask_pii_in_mutation(mutation), indent=2))}"
+                f"\\n\\nTraceback:\\n{redact_error_text(frappe.get_traceback(), mutation)}",
             )
             if isinstance(e, NON_RESUMABLE_DB_ERRORS):
                 # #958/#3904: returning None here made every `except NON_RESUMABLE_DB_ERRORS: raise`

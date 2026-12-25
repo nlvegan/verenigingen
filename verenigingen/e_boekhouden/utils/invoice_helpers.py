@@ -158,6 +158,7 @@ def process_line_items(invoice, regels, invoice_type, cost_center, debug_info):
             btw_code=btw_code,
             price=price,
             unit=unit,
+            mutation_id=getattr(invoice, "eboekhouden_mutation_nr", None),
         )
 
         # Map GL account (try both English and Dutch field names)
@@ -1113,6 +1114,7 @@ def create_single_line_fallback(invoice, mutation_detail, cost_center, debug_inf
         amount=abs(amount),
         description=description,
         transaction_type=transaction_type,
+        mutation_id=mutation_id,
     )
 
     # Get or create item using intelligent creation
@@ -1138,6 +1140,7 @@ def create_single_line_fallback(invoice, mutation_detail, cost_center, debug_inf
         company=invoice.company,
         transaction_type="Sales" if transaction_type == "sales" else "Purchase",
         description=line_dict["description"],
+        mutation_id=mutation_id,
     )
 
     # For standardized items (Event-Ticket, Bank-Costs), use clean item details instead of ugly transaction description
@@ -1175,4 +1178,4 @@ def create_single_line_fallback(invoice, mutation_detail, cost_center, debug_inf
         line_item["expense_account"] = line_dict["expense_account"]
 
     invoice.append("items", line_item)
-    debug_info.append(f"Added fallback line item: {line_dict['amount']}")
+    debug_info.append(f"Added fallback line item for mutation {mutation_id}: {line_dict['amount']}")

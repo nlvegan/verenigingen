@@ -252,6 +252,10 @@ class TestSanitizeErrorForAuditWithIban(unittest.TestCase):
         self.assertIn("NL************4300", result)
 
 
+# Its first 22 characters have the length and the check digits of a German IBAN, but not its form
+PROSE = "de 97 juli is er een nieuwe mandaat nodig"
+
+
 class TestRedactIbans4878(unittest.TestCase):
     """An IBAN in a text is masked however it is written; other references stay as they are (#4878)."""
 
@@ -264,8 +268,8 @@ class TestRedactIbans4878(unittest.TestCase):
             "nl91abna0417164300": "NL************4300",
             "NL91ABNA 0417164300": "NL************4300",
             "NL91\u00a0ABNA\u00a00417\u00a01643\u00a000": "NL************4300",
-            "NL91 ABNA 0417 1643 01": "NL************4301",  # a typing error: still an account number
-            "NL91ABNA041716430": "NL***********6430",  # a digit too few
+            "NL 91 ABNA 0417 1643 00": "NL************4300",
+            "NL91  ABNA  0417  1643  00": "NL************4300",
             "DE89 3704 0044 0532 0130 00": "DE****************3000",
             "BE68 5390 0754 7034": "BE**********7034",
             "GB29 NWBK 6016 1331 9268 19": "GB****************6819",
@@ -296,7 +300,13 @@ class TestRedactIbans4878(unittest.TestCase):
             "MANDATE-25-12-0001",
             "SEPA-20251225-0001",
             "MA20 2512 2500 0112 3456 7890 1235",  # as long as an IBAN from Morocco, wrong check digits
-            "NL91 2512 2500 0112 34",  # a Dutch IBAN has four letters here
+            "NL91 ABNA 0417 1643 01",  # wrong check digits
+            "NL91ABNA041716430",
+            "MD20251225000112",
+            "NL123456789B01",
+            "BE0123456749",
+            "de3f12ab4c5d6e7f8091a2b3c4d5e6f7",
+            PROSE,
             "NL91 ABNA 0417",
             "ACC-SINV-2025-00012 of 12 members in 2025",
             "RF18 5390 0754 7034",  # a payment reference, not an account

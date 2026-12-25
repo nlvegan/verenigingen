@@ -11,6 +11,7 @@ from frappe.utils import getdate
 
 from verenigingen.e_boekhouden.services.account_migration_service import AccountMigrationService
 from verenigingen.e_boekhouden.services.migration_data_quality_service import MigrationDataQualityService
+from verenigingen.e_boekhouden.utils.data_integrity import redact_error_text
 from verenigingen.e_boekhouden.utils.migration_error_logger import MigrationErrorLogger
 from verenigingen.e_boekhouden.utils.security_helper import (
     migration_context,
@@ -18,7 +19,6 @@ from verenigingen.e_boekhouden.utils.security_helper import (
     validate_and_save,
 )
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.error_handling import redact_ibans
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -1165,6 +1165,7 @@ def cleanup_chart_of_accounts(company: str, delete_all_accounts: bool = False):
 def import_single_mutation(migration_name: str, mutation_id: str, overwrite_existing: bool = True):
     """Import a single mutation by ID for testing purposes"""
     debug_info = []  # Initialize early to avoid UnboundLocalError
+    mutation_data = {}
 
     try:
         # Get migration record
@@ -1458,7 +1459,7 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
                 # Log processor failure but don't fail the import
                 frappe.log_error(
                     title=f"New Processor Failed - Mutation {mutation_id}",
-                    message=f"Error: {str(e)}\nFalling back to legacy processing",
+                    message=f"Error: {redact_error_text(e, mutation_data)}\nFalling back to legacy processing",
                 )
                 debug_info.append(f"⚠️ New processor failed: {str(e)}, using legacy")
 
@@ -1497,8 +1498,9 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
     except Exception as e:
         frappe.log_error(
             title=f"Import Error - Mutation {mutation_id}",
-            message=redact_ibans(
-                f"Error importing mutation {mutation_id}:\n\n{str(e)}\n\nDebug info:\n{frappe.as_json(debug_info, indent=2)}"
+            message=redact_error_text(
+                f"Error importing mutation {mutation_id}:\n\n{str(e)}\n\nDebug info:\n{frappe.as_json(debug_info, indent=2)}",
+                mutation_data,
             ),
         )
         return {

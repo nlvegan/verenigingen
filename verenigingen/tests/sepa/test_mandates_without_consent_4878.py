@@ -11,19 +11,31 @@ from unittest.mock import patch
 import frappe
 import requests
 
+from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migration import (
+    import_single_mutation,
+)
 from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
+from verenigingen.e_boekhouden.utils.consolidated.invoice_line_utils import (
+    create_invoice_line_for_tegenrekening,
+)
 from verenigingen.e_boekhouden.utils.data_integrity import safe_log_mutation_error
 from verenigingen.e_boekhouden.utils.eboekhouden_improved_item_naming import get_or_create_item_improved
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
+    _categorize_batch_errors,
     _create_import_log_entry,
+    _log_batch_summary,
     _process_mutation_with_coordinator,
 )
+from verenigingen.e_boekhouden.utils.invoice_helpers import create_single_line_fallback, process_line_items
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
 from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.e_boekhouden.utils.processors.stock_processor import StockProcessor
+from verenigingen.e_boekhouden.utils.processors.transaction_coordinator import TransactionCoordinator
 from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
 from verenigingen.services.payment.validation_service import get_payment_validation_service
 from verenigingen.tests.e_boekhouden.test_party_relation_outage_4435 import _http_stub_4435, _Resp4435
+from verenigingen.tests.e_boekhouden import test_payment_processor_lock_errors_3061 as lock_errors_3061
+from verenigingen.tests.e_boekhouden.test_payment_processor_sweep import _PayProcBase
 from verenigingen.tests.e_boekhouden.test_rest_orchestration_dispatch import (
     ITERATOR_TARGET,
     _FakeCoordinator,
@@ -47,6 +59,7 @@ BROKEN_IBAN = "NL91ABNA0417164301"  # DUES_IBAN with a wrong last digit
 SPACED_IBAN = "NL91 ABNA 0417 1643 00"
 HOLDER = "Testpersoon"
 BANK_TEXT = f"{DUES_IBAN} ABNANL2A J. {HOLDER} contributie"
+ROW_TEXT = f"{SPACED_IBAN} {HOLDER}"
 
 
 class _ErrorLog4878:
@@ -138,7 +151,7 @@ class TestTheTextOfABankTransactionIsNotLogged4878(_ErrorLog4878, EnhancedTestCa
         "relationId": "77",
         "amount": 12.5,
         "description": BANK_TEXT,
-        "rows": [{"ledgerId": 13, "amount": 12.5, "description": f"{SPACED_IBAN} {HOLDER}"}],
+        "rows": [{"ledgerId": 13, "amount": 12.5, "description": ROW_TEXT}],
     }
 
     def _assert_no_bank_text(self, text, number="48780001"):
@@ -148,7 +161,7 @@ class TestTheTextOfABankTransactionIsNotLogged4878(_ErrorLog4878, EnhancedTestCa
 
     def test_a_payment_that_fails(self):
         handler = PaymentEntryHandler(company=None, cost_center="none")
-        error = ValueError(f"no account for {SPACED_IBAN}")
+        error = ValueError(f"no account for {SPACED_IBAN} in {BANK_TEXT}")
         with patch.object(EBoekhoudenPartyResolver, "resolve_customer", side_effect=error):
             text = self._logged(
                 "E-Boekhouden Payment Import", lambda: handler.process_payment_mutation(self.MUTATION)
@@ -160,7 +173,7 @@ class TestTheTextOfABankTransactionIsNotLogged4878(_ErrorLog4878, EnhancedTestCa
         text = self._logged(
             "Shared 4878",
             lambda: safe_log_mutation_error(
-                "Shared 4878", self.MUTATION, ValueError(f"refused: {SPACED_IBAN}"), f"Row of {DUES_IBAN}"
+                "Shared 4878", self.MUTATION, ValueError(f"refused: {BANK_TEXT}"), f"Row of {ROW_TEXT}"
             ),
         )
         self.assertIn("refused:", text)
@@ -195,9 +208,128 @@ class TestTheTextOfABankTransactionIsNotLogged4878(_ErrorLog4878, EnhancedTestCa
         self.addCleanup(no_network.stop)
         text = self._logged(
             "Missing Account Code",
-            lambda: get_or_create_item_improved(None, "NoCompany4878", "Sales", BANK_TEXT),
+            lambda: get_or_create_item_improved(
+                None, "NoCompany4878", "Sales", BANK_TEXT, mutation_id=48780001
+            ),
         )
-        self._assert_no_bank_text(text, "NoCompany4878")
+        self.assertIn("NoCompany4878", text)
+        self._assert_no_bank_text(text)
+
+    def test_every_road_to_an_item_gives_the_number_of_the_mutation(self):
+        given = []
+
+        def stop(*args, mutation_id=None, **kwargs):
+            given.append(mutation_id)
+            raise ValueError("stop")
+
+        invoice = frappe.new_doc("Sales Invoice")
+        invoice.update({"company": "NoCompany4878", "eboekhouden_mutation_nr": "48780001"})
+        line = {"tegenrekening_code": "8000", "amount": 1, "description": "x", "transaction_type": "sales"}
+        module = "verenigingen.e_boekhouden.utils"
+        # Mock justified: only the hand-over of the number is under test
+        with (
+            patch(f"{module}.eboekhouden_improved_item_naming.get_or_create_item_improved", stop),
+            patch(f"{module}.invoice_helpers.resolve_ledger_code", return_value="8000"),
+            patch(f"{module}.consolidated.ledger_utils.get_ledger_code_from_id", return_value="8000"),
+            patch.object(frappe.db, "get_single_value", return_value="NoCompany4878"),
+        ):
+            for call in (
+                lambda: process_line_items(invoice, [{"ledgerId": 1, "amount": 1}], "sales", None, []),
+                lambda: create_single_line_fallback(invoice, self.MUTATION, None, []),
+                lambda: create_invoice_line_for_tegenrekening(**line, mutation_id="48780001"),
+            ):
+                with self.assertRaisesRegex(ValueError, "stop"):
+                    call()
+        self.assertEqual([str(number) for number in given], ["48780001"] * 3)
+
+    def test_an_error_of_a_processor_that_repeats_the_text(self):
+        description = f"{BANK_TEXT}\nvan O'{HOLDER} \"thuis\""
+        coordinator = TransactionCoordinator(None, "none")
+        coordinator.processors = [_FailingProcessor4878(None, "none")]
+        mutation = {**self.MUTATION, "description": description, "Omschrijving": description}
+        text = self._logged(
+            "eBoekhouden Processing Error",
+            lambda: self.assertIsNone(coordinator.process_mutation(mutation)),
+        )
+        self.assertIn("refused:", text)
+        self.assertNotIn("thuis", text)
+        self._assert_no_bank_text(text)
+
+    def test_the_detailed_errors_of_a_batch(self):
+        failing = _RaisingIterator()
+        failing.TAG = f"Could not find Customer: {BANK_TEXT}"
+        with patch(ITERATOR_TARGET, new=failing):
+            result = _process_mutation_with_coordinator(self.MUTATION, 48780001, 3, None, None, "none", [])
+        self.assertEqual(result["action"], "error")
+        errors = [result["error_msg"]]
+        text = self._logged(
+            "Detailed Errors",
+            lambda: _log_batch_summary(
+                [], "Payments", 0, 1, 0, errors, 0, 0, _categorize_batch_errors(errors)
+            ),
+        )
+        self.assertIn("CouldnotfindCustomer", text)
+        self._assert_no_bank_text(text)
+
+
+class _FailingProcessor4878(StockProcessor):
+    def can_process(self, mutation):
+        return True
+
+    def process(self, mutation):
+        raise ValueError(f"refused: {mutation['description']}")
+
+
+class TestTheImportOfOneMutation4878(_ErrorLog4878, _PayProcBase):
+    MUTATION = TestTheTextOfABankTransactionIsNotLogged4878.MUTATION
+    _assert_no_bank_text = TestTheTextOfABankTransactionIsNotLogged4878._assert_no_bank_text
+    _amount_3061 = staticmethod(lambda mutation_id: 12.5)
+    _draft_je = lock_errors_3061.TestPaymentProcessorLockErrors3061._draft_je_3061
+
+    def test_both_errors_that_repeat_the_text(self):
+        migration = frappe.new_doc("E-Boekhouden Migration")
+        migration.migration_name = "Import 4878"
+        migration.company = self.company
+        migration.insert()
+        fetched = {"success": True, "status_code": 200, "data": frappe.as_json(self.MUTATION)}
+        legacy = _RaisingIterator()
+        legacy.TAG = f"old: {BANK_TEXT} and {SPACED_IBAN}"
+
+        def call():
+            # Mock justified: the API and the iterator are the network boundary
+            with (
+                patch("verenigingen.e_boekhouden.utils.eboekhouden_api.EBoekhoudenAPI") as api,
+                patch.object(TransactionCoordinator, "__init__", side_effect=ValueError(f"new: {BANK_TEXT}")),
+                patch(ITERATOR_TARGET, new=legacy),
+            ):
+                api.return_value.make_request.return_value = fetched
+                self.assertFalse(import_single_mutation(migration.name, "48780001", False)["success"])
+
+        first = []
+        second = self._logged(
+            "Import Error - Mutation", lambda: first.append(self._logged("New Processor Failed", call))
+        )
+        for text, start in ((first[0], "new:"), (second, "old:")):
+            self.assertIn(start, text)
+            self._assert_no_bank_text(text)
+
+    def test_a_party_that_cannot_be_found(self):
+        mutation = {**self.MUTATION, "id": 48780002, "type": 5}
+        entry = self._draft_je(48780002)
+        name = f"J. {HOLDER}"
+        with patch.object(
+            BankTransactionParser,
+            "_match_party_by_name_exactly",
+            side_effect=ValueError(f"no {name} in {BANK_TEXT}"),
+        ):
+            text = self._logged(
+                "Party Resolution Error",
+                lambda: self._processor()._create_bank_transaction_for_journal_entry(
+                    mutation, entry, self.bank, self.bank_account, {"party_name": name, "party_type": "Customer"}
+                ),
+            )
+        self.assertIn("Failedtoresolve", text)
+        self._assert_no_bank_text(text, "48780002")
 
 
 class TestOtherErrorsLogNoCompleteNumber4878(_ErrorLog4878, EnhancedTestCase):

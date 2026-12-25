@@ -8,6 +8,7 @@ This module provides utilities for ensuring data integrity during imports:
 """
 
 import copy
+import json
 import re
 from typing import Any, Dict, Optional, Tuple
 
@@ -215,6 +216,43 @@ def withhold_free_text(value: Any) -> Any:
     return f"[{len(str(value))} characters, not logged]" if value else value
 
 
+def _free_texts(data: Any, key: str = "") -> set:
+    """Every free text in a mutation, at any level."""
+    if isinstance(data, dict):
+        return set().union(*(_free_texts(value, name) for name, value in data.items()))
+    if isinstance(data, list):
+        return set().union(*(_free_texts(item, key) for item in data))
+    return {data.strip()} if isinstance(data, str) and _is_free_text_field(key) else set()
+
+
+def redact_error_text(text: Any, mutation: Any, *other_texts: Optional[str]) -> str:
+    """
+    An error text for the Error Log: the free texts of the mutation that it repeats are replaced by their
+    length, and every IBAN in the rest is masked (#4878).
+
+    Args:
+        text: The error, or a message that contains it
+        mutation: The mutation, or a list or dictionary of mutations
+        other_texts: Parts of a free text that the error can repeat, such as a name that was read from it
+    """
+    text = str(text)
+    # A text without a letter stays: it can be the number of the mutation
+    known = {t for t in _free_texts(mutation) | set(other_texts) if t and re.search(r"[^\W\d]", t)}
+    written = {}
+    for free_text in known:
+        # As it is, and as it is written inside a dictionary or JSON
+        for form in (free_text, repr(free_text)[1:-1], json.dumps(free_text)[1:-1]):
+            written[form] = withhold_free_text(free_text)
+    if written:
+        longest_first = sorted(written, key=len, reverse=True)
+        # A short text only as a separate word, so that it does not break up other words
+        pattern = "|".join(
+            re.escape(form) if len(form) > 8 else rf"(?<!\w){re.escape(form)}(?!\w)" for form in longest_first
+        )
+        text = re.sub(pattern, lambda found: written[found.group(0)], text)
+    return redact_ibans(text)
+
+
 def _should_mask_field(field_name: str) -> bool:
     """Check if a field name indicates PII content."""
     field_lower = field_name.lower().replace("_", "").replace("-", "")
@@ -397,10 +435,10 @@ def safe_log_mutation_error(
     message_parts = []
 
     if additional_context:
-        message_parts.append(additional_context)
+        message_parts.append(redact_error_text(additional_context, mutation))
 
     if error:
-        message_parts.append(f"Error: {type(error).__name__}: {str(error)}")
+        message_parts.append(f"Error: {type(error).__name__}: {redact_error_text(error, mutation)}")
 
     message_parts.append(f"Mutation (PII masked):\n{frappe.as_json(masked_mutation, indent=2)}")
 

@@ -976,14 +976,12 @@ def validate_user_logged_in(custom_message: str = None) -> str:
 # PII patterns for sanitization
 _EMAIL_PATTERN = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 _PHONE_PATTERN = re.compile(r"\+?\d{10,15}|\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4}")
-# IBAN pattern: 2 letter country code + 2 check digits + 10-30 alphanumeric (BBAN)
-# Uses explicit character class without spaces to avoid over-matching
-# Matches: NL91ABNA0417164300, DE89370400440532013000, etc.
-_IBAN_PATTERN = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", re.IGNORECASE)
 # Where an IBAN can start (also behind an escaped line break in JSON), and one character of it with the
-# space, dash or dot in front: "NL91 ABNA 0417 1643 00", "nl91-abna-0417-1643-00" (#4878)
-_IBAN_START = re.compile(r"(?:(?<![A-Z0-9])|(?<=\\[nrt]))[A-Z]{2}\d{2}(?=[\s.-]?[A-Z0-9])", re.IGNORECASE)
-_IBAN_NEXT = re.compile(r"[\s.-]?([A-Z0-9])", re.IGNORECASE)
+# spaces, dash or dot in front: "NL91 ABNA 0417 1643 00", "nl91-abna-0417-1643-00" (#4878)
+_IBAN_START = re.compile(
+    r"(?:(?<![A-Z0-9])|(?<=\\[nrt]))[A-Z]{2}[\s.-]{0,2}\d{2}(?=[\s.-]{0,2}[A-Z0-9])", re.IGNORECASE
+)
+_IBAN_NEXT = re.compile(r"[\s.-]{0,2}([A-Z0-9])", re.IGNORECASE)
 # Length per country for the countries that IBAN_SPECS does not have (IBAN registry, ISO 13616)
 _OTHER_IBAN_LENGTHS = {
     **dict.fromkeys(("BA", "EE", "KZ", "LT", "MN", "XK"), 20),
@@ -1075,19 +1073,15 @@ def _iban_at(text: str, start: int) -> Optional[tuple[str, int]]:
     iban, end = "", start
     while len(iban) < length and (found := _IBAN_NEXT.match(text, end)):
         iban, end = iban + found.group(1).upper(), found.end()
-    if length and len(iban) == length:
-        # A number with a typing error is still somebody's account: its form decides. Without a known
-        # form the check digits do, so that a reference does not count as an IBAN.
-        if re.match(spec["bban_pattern"], iban[4:]) if spec else validate_iban_checksum(iban):
-            return iban, end
-    if compact := _IBAN_PATTERN.match(text, start):
-        return compact.group(0), compact.end()
-    return None
+    # The check digits (and the form, where it is known) keep references and other numbers readable
+    if not length or len(iban) < length or not validate_iban_checksum(iban):
+        return None
+    return None if spec and not re.match(spec["bban_pattern"], iban[4:]) else (iban, end)
 
 
 def redact_ibans(text: Optional[str]) -> Optional[str]:
     """
-    Mask every IBAN in a text: in one piece, in groups with spaces, dashes or dots, upper or lower case.
+    Mask every IBAN with correct check digits in a text: in one piece, in groups with spaces, dashes or dots, upper or lower case.
 
     Example:
         >>> redact_ibans("MANDATE-25-12-0001: NL91 ABNA 0417 1643 00 is refused")

@@ -382,6 +382,21 @@ class TestImportRestMutationsBatchEnhanced(_BatchClusterBase):
         self.assertEqual(result["imported"], 0)
         self.assertEqual(result["failed"], 0)
 
+    def test_an_error_in_the_loop_names_the_mutation_and_not_its_text(self):
+        """The error ends up in the Error Log and in the result (#4878)."""
+        mutation = {"id": 960777, "type": 7, "description": "J. Testpersoon contributie"}
+        # Mock justified: an error between two mutations; the loop's own handler is under test
+        with patch(
+            "verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration.should_skip_mutation",
+            side_effect=ValueError("refused: J. Testpersoon contributie"),
+        ):
+            result = _import_rest_mutations_batch_enhanced(
+                "MIG-LOOP", [mutation], self.settings, mutation_type=7
+            )
+        (error,) = result["errors"]
+        self.assertIn("mutation 960777: refused:", error)
+        self.assertNotIn("Testpersoon", error)
+
     def test_should_skip_mutation_is_skipped(self):
         """An invoice mutation flagged as a system import is skipped by
         should_skip_mutation before any processing."""
