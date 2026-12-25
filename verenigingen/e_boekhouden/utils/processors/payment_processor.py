@@ -788,7 +788,9 @@ class PaymentProcessor(BaseTransactionProcessor):
 
         except Exception as e:
             # Gateway amount adjustment errors are not critical - log and continue with original
-            self.debug_info.append(f"⚠️ Gateway payment {mutation_id}: Error adjusting amount: {redact_error_text(e, mutation)}")
+            self.debug_info.append(
+                f"⚠️ Gateway payment {mutation_id}: Error adjusting amount: {redact_error_text(e, mutation)}"
+            )
             self.debug_info.append("⚠️ Continuing with original mutation amount")
 
         # If adjustment failed or not applicable, return original
@@ -940,7 +942,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                         except NON_RESUMABLE_DB_ERRORS:
                             raise  # #3061: a lock error is not a "could not delete" to carry on past
                         except Exception as e:
-                            self.debug_info.append(f"Error deleting Bank Transaction {bt_name}: {redact_error_text(e, mutation)}")
+                            self.debug_info.append(
+                                f"Error deleting Bank Transaction {bt_name}: {redact_error_text(e, mutation)}"
+                            )
                 else:
                     # Update mode: Only update party if BT has no party or has generic party
                     existing_party = existing_bt.get("party")
