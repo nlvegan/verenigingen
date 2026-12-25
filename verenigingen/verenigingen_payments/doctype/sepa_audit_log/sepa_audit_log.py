@@ -66,6 +66,7 @@ import frappe
 from frappe.model.document import Document
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class SEPAAuditLog(Document):
@@ -263,7 +264,8 @@ class SEPAAuditLog(Document):
 
         Error Handling:
         - Graceful failure with error logging if audit creation fails
-        - Continues operation even if audit logging encounters issues
+        - Continues operation even if audit logging encounters issues, except after a
+          deadlock or a job timeout
         - Detailed error reporting for debugging and monitoring
 
         Security:
@@ -343,7 +345,11 @@ class SEPAAuditLog(Document):
             frappe.log_error(f"SEPA audit logging failed: {'; '.join(result.errors)}")
             return None
 
+        except frappe.QueryDeadlockError:
+            # A 1213 undid the caller's work too; a 1205 lost only this row (#4846)
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"SEPA audit logging failed: {str(e)}")
             # For debugging, let's also print the error
             print(f"SEPA audit logging error: {str(e)}")

@@ -5,6 +5,8 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 @frappe.whitelist()
@@ -54,7 +56,10 @@ def run_discovery(retrieval_mode="customer", days_back=7, max_members=None, date
             "success": True,
             "data": result,
         }
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Bulk Payment Discovery Error: {e}", "Mollie Bulk Payment Discovery")
         return {
             "success": False,
@@ -72,20 +77,23 @@ def process_payment(payment_id: str):
         payment_id: Mollie payment ID to process
 
     Returns:
-        dict: Processing result
+        dict: Processing result, checked against what is stored (see ``book_payments``)
     """
-    from verenigingen.verenigingen_payments.mollie.services.payment_type_router import get_payment_router
-
-    router = get_payment_router()
+    from verenigingen.verenigingen_payments.mollie.services.bulk_payment_booking import (
+        book_payments,
+        separate_messages,
+    )
 
     try:
-        result = router.route_payment(payment_id)
+        with separate_messages():  # the text of an error is in the answer
+            (result,) = book_payments([payment_id])["details"]
         return {
-            "success": result.get("status") == "success",
+            "success": result["status"] == "success",
             "data": result,
         }
     except Exception as e:
-        frappe.log_error(f"Payment Processing Error: {e}", "Mollie Bulk Payment Discovery")
+        # Nothing is open here: the payment is already stored or undone
+        frappe.log_error(title="Mollie Bulk Payment Discovery", message=f"Payment Processing Error: {e}")
         return {
             "success": False,
             "error": str(e),
@@ -102,58 +110,17 @@ def process_bulk_payments(payment_ids: str | list):
         payment_ids: JSON string or list of Mollie payment IDs
 
     Returns:
-        dict: Bulk processing results with aggregated statistics
+        dict: Bulk processing results, counted from what is stored (see ``book_payments``)
     """
     import json
 
-    from verenigingen.verenigingen_payments.mollie.services.payment_type_router import get_payment_router
+    from verenigingen.verenigingen_payments.mollie.services.bulk_payment_booking import book_payments
 
     # Parse payment_ids if string
     if isinstance(payment_ids, str):
         payment_ids = json.loads(payment_ids)
 
-    router = get_payment_router()
-
-    results = {
-        "total": len(payment_ids),
-        "processed": 0,
-        "errors": 0,
-        "skipped": 0,
-        "already_processed": 0,
-        "details": [],
-    }
-
-    for payment_id in payment_ids:
-        try:
-            result = router.route_payment(payment_id)
-            results["details"].append(result)
-
-            status = result.get("status")
-            if status == "success":
-                results["processed"] += 1
-            elif status == "error":
-                results["errors"] += 1
-            elif status == "already_processed":
-                results["already_processed"] += 1
-            else:
-                results["skipped"] += 1
-
-        except Exception as e:
-            results["errors"] += 1
-            results["details"].append(
-                {
-                    "payment_id": payment_id,
-                    "status": "error",
-                    "error": str(e),
-                    "payment_type": "unknown",
-                }
-            )
-            frappe.log_error(
-                f"Bulk Payment Processing Error for {payment_id}: {e}",
-                "Mollie Bulk Payment Discovery",
-            )
-
     return {
         "success": True,
-        "data": results,
+        "data": book_payments(payment_ids),
     }

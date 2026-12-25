@@ -352,6 +352,7 @@ COMMIT_EXEMPT tests/backend/unit/services/test_chapter_management_service.py::1 
 COMMIT_EXEMPT tests/backend/unit/utils/test_import_helpers.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/workflows/test_periodic_donation_agreement.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/chapter/test_chapter_board_document.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/chapter/test_team_member_reactivation_4812.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_flow.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_row_atomicity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-dep-exempt
@@ -390,8 +391,10 @@ COMMIT_EXEMPT tests/payment/test_balance_transaction_processor_coverage.py::1  #
 COMMIT_EXEMPT tests/payment/test_donation_subscription_activation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_history_lock_before_read_4597.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_bank_account_field_restored_4307.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_mollie_bulk_processing_4935.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_gap_donation_financial_chain.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mollie_integration_invariants.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_mollie_single_process_4944.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mt940_import_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_mt940_import_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_payment_api_mutations.py::1  # order-dep-exempt
@@ -476,7 +479,10 @@ COMMIT_EXEMPT tests/test_system_alert_dedup_3774.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_throwaway_chapter_role_leak_1070.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/test_vacate_board_seats_surfaces_failures_4392.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_audit_row_conflict_4846.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/unit/test_compare_digest_non_ascii_1164.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_suspension_team_roles_4821.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_termination_sweep_4846.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/base.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/factories.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/reminder_mail_state.py::1  # order-dep-exempt

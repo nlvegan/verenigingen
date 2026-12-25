@@ -1353,7 +1353,20 @@ def api_security_framework(
                 if admitted_via_alternative:
                     audit_context["admitted_via"] = "alternative_admission"
 
-                framework.log_audit_event(profile, func, True, execution_time, **audit_context)
+                try:
+                    framework.log_audit_event(profile, func, True, execution_time, **audit_context)
+                except frappe.QueryDeadlockError:
+                    # The server undid what the endpoint just reported as done (#4846)
+                    frappe.clear_messages()
+                    frappe.msgprint(
+                        _(
+                            "This was not saved completely: another user or process was changing the "
+                            "same records. Check the result before you try it again."
+                        ),
+                        title=_("Not saved"),
+                        indicator="red",
+                    )
+                    raise
 
                 # Add security headers to response. They go on `response_headers`, the werkzeug
                 # Headers object Frappe applies to the wire (app.py `response.headers.update`);
