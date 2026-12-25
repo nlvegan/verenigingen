@@ -707,22 +707,15 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
     def test_a_bank_transaction_that_cannot_be_linked_to_a_payment(self):
         processor = self._processor()
         mutation = self._mutation(48780051)
+        bank_transaction = self._existing(48780051)
 
         def call():
-            with self.assertRaises(ValueError):
-                processor._link_bank_transaction_to_payment("BT", "PE", mutation)
+            with self.assertRaises(frappe.DoesNotExistError):
+                processor._link_bank_transaction_to_payment(bank_transaction, self.TEXT, mutation)
 
-        get_doc = frappe.get_doc
-
-        def refuse(*args, **kwargs):
-            if args[:1] == ("Bank Transaction",):
-                raise ValueError(f"refused: {self.TEXT}")
-            return get_doc(*args, **kwargs)
-
-        with patch(f"{self.PROCESSOR}.frappe.get_doc", refuse):
-            row = self._logged("E-Boekhouden Bank Transaction Linking", call)
-        for text in (row, "".join(processor.debug_info)):
-            self.assertIn("refused:", text)
+        row = self._logged("E-Boekhouden Bank Transaction Linking", call)
+        for text in (row, "".join(processor.debug_info).replace(" ", "")):
+            self.assertIn("PaymentEntry[", text)  # "Payment Entry [.. characters, not logged] not found"
             self._assert_no_bank_text(text, 48780051)
 
     def test_a_bank_transaction_that_cannot_be_replaced(self):
@@ -739,14 +732,27 @@ class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
         self._assert_no_bank_text(text)
 
     def test_a_gateway_amount_that_cannot_be_adjusted(self):
+        frappe.db.set_single_value(
+            "E-Boekhouden Settings",
+            {"payment_gateway_virtual_account": self.bank, "payment_gateway_invoice_prefix": "GW4878-"},
+        )
+        ledger = frappe.db.get_value("E-Boekhouden Ledger Mapping", {"erpnext_account": self.bank}, "ledger_id")
+        if not ledger:
+            ledger = "48781"
+            frappe.get_doc(
+                {
+                    "doctype": "E-Boekhouden Ledger Mapping",
+                    "ledger_id": ledger,
+                    "ledger_code": ledger,
+                    "ledger_name": "Gateway 4878",
+                    "erpnext_account": self.bank,
+                }
+            ).insert()
         processor = self._processor()
-        mutation = {**self._mutation(48780053, 4), "ledgerId": "4878", "invoiceNumber": "4878-1"}
-        with (
-            patch(f"{self.PROCESSOR}.frappe.get_single") as settings,
-            patch(f"{self.PROCESSOR}.frappe.db.get_value", return_value="4878"),
-            patch(f"{self.PROCESSOR}.frappe.get_all", side_effect=ValueError(f"refused: {self.TEXT}")),
-        ):
-            settings.return_value.get.return_value = "4878"
+        mutation = {**self._mutation(48780053, 4), "ledgerId": ledger, "invoiceNumber": "GW4878-1"}
+        error = ValueError(f"refused: {self.TEXT}")
+        # Mock justified: fault injection, the look-up of the invoice has no other way to fail
+        with patch(f"{self.PROCESSOR}.frappe.get_all", side_effect=error):
             self.assertEqual(processor._adjust_payment_gateway_amount(mutation), mutation)
         text = "\n".join(processor.debug_info)
         self.assertIn("Error adjusting amount: refused:", text)
