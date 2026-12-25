@@ -37,8 +37,42 @@ const ESCAPE_MAP = {
 	'=': '&#x3D;'
 };
 
+// Does Frappe's request.js call the page's error handler? Not after a deadlock, a lock wait or an expired
+// session: then it only shows its own dialog.
+const FAILURES = {
+	deadlock: false,
+	'lock wait': false,
+	'session expired': false,
+	403: true,
+	417: true,
+	500: true,
+	502: true,
+	'no network': true
+};
+
+// frappe.call: the callback runs first, then the page is released and `always` runs. After a failure the
+// page is released first, and only then Frappe looks who handles the error.
+function answer(opts, sinks, frappeStub) {
+	sinks.calls.push(opts.method.split('.').pop());
+	if (opts.freeze) frappeStub.dom.freeze(opts.freeze_message);
+	if (!sinks.failure) opts.callback({ message: sinks.response });
+	if (opts.freeze) frappeStub.dom.unfreeze();
+	if (opts.always) opts.always({});
+	if (FAILURES[sinks.failure] && opts.error) opts.error();
+}
+
 function load() {
-	const sinks = { html: {}, msgprint: [], confirm: [], response: null, frozen: false };
+	const sinks = {
+		html: {},
+		msgprint: [],
+		confirm: [],
+		response: null,
+		failure: null,
+		calls: [],
+		timers: [],
+		freeze_count: 0,
+		freeze_texts: []
+	};
 	// One recorder per selector so the summary and table sinks can be told apart.
 	const recorders = {};
 	const recorder = (sel) => {
@@ -70,14 +104,16 @@ function load() {
 			escape_html: (t) => (t == null ? '' : String(t).replace(/[&<>"'`=]/g, (c) => ESCAPE_MAP[c] || c))
 		},
 		msgprint: (opts) => sinks.msgprint.push(opts),
-		// The server answers with sinks.response; the page's own callback runs for real.
-		call: (opts) => (sinks.no_answer ? opts.error({}) : opts.callback({ message: sinks.response })),
+		// The server answers with sinks.response or sinks.failure; the page's own handlers run for real.
+		call: (opts) => answer(opts, sinks, frappeStub),
 		dom: {
-			freeze: () => {
-				sinks.frozen = true;
+			// Frappe counts, and the text of the first freeze stays until the page is released
+			freeze: (text) => {
+				if (!sinks.freeze_count) sinks.freeze_texts.push(text);
+				sinks.freeze_count += 1;
 			},
 			unfreeze: () => {
-				sinks.frozen = false;
+				sinks.freeze_count = Math.max(0, sinks.freeze_count - 1);
 			}
 		},
 		confirm: (message, action) => {
@@ -87,8 +123,13 @@ function load() {
 	};
 	const fns = vm.compileFunction(
 		`${SRC}\nreturn { render_results, render_bulk_results, run_discovery, process_single_payment, process_bulk_payments };`,
-		['frappe', '$', '__']
-	)(frappeStub, $stub, (s, args) => (args || []).reduce((out, v, i) => out.replace(`{${i}}`, v), s));
+		['frappe', '$', '__', 'setTimeout']
+	)(
+		frappeStub,
+		$stub,
+		(s, args) => (args || []).reduce((out, v, i) => out.replace(`{${i}}`, v), s),
+		(action) => sinks.timers.push(action)
+	);
 	return { fns, sinks };
 }
 
@@ -302,7 +343,7 @@ describe('render_bulk_results says what is booked, what failed and what was not 
 
 	test('without an answer staff read that payments can be booked', () => {
 		const { fns, sinks } = load();
-		sinks.no_answer = true;
+		sinks.failure = 'no network';
 		const p = page();
 		p.processable_payment_ids = ['tr_1'];
 		fns.process_bulk_payments(p);
@@ -353,10 +394,116 @@ describe('the answer for one payment (#4944)', () => {
 
 	test('without an answer the page is not frozen, and the payment can be booked', () => {
 		const { fns, sinks } = load();
-		sinks.no_answer = true;
+		sinks.failure = 'no network';
 		fns.process_single_payment('tr_1', page());
-		expect(sinks.frozen).toBe(false);
+		expect(sinks.freeze_count).toBe(0);
 		expect(sinks.msgprint[0].message).toContain('can already be booked');
 		expect(sinks.msgprint[0].message).toContain('Run Discovery');
+	});
+});
+
+describe('every call releases the page (#4948)', () => {
+	const calls = {
+		run_discovery: (fns) => fns.run_discovery(page()),
+		process_payment: (fns) => fns.process_single_payment('tr_1', page()),
+		process_bulk_payments: (fns) => fns.process_bulk_payments({ ...page(), processable_payment_ids: ['tr_1'] })
+	};
+	const cases = Object.keys(calls).flatMap((name) => Object.keys(FAILURES).map((failure) => [name, failure]));
+
+	test.each(cases)('%s after: %s', (name, failure) => {
+		const { fns, sinks } = load();
+		sinks.failure = failure;
+		calls[name](fns);
+		expect(sinks.calls).toEqual([name]);
+		expect(sinks.freeze_texts).toHaveLength(1);
+		expect(sinks.freeze_count).toBe(0);
+		// The page adds its own message only where Frappe calls its error handler
+		expect(sinks.msgprint.map((m) => m.title)).toEqual(FAILURES[failure] ? ['Error'] : []);
+	});
+
+	test.each(Object.keys(calls))('%s after an answer', (name) => {
+		const { fns, sinks } = load();
+		sinks.response = { success: false, error: 'no' };
+		calls[name](fns);
+		expect(sinks.freeze_texts).toHaveLength(1);
+		expect(sinks.freeze_count).toBe(0);
+	});
+
+	test('after a success the page says that it is searching again', () => {
+		const { fns, sinks } = load();
+		sinks.response = { success: true, data: { status: 'success', booked: true } };
+		fns.process_single_payment('tr_1', page());
+		sinks.timers.forEach((action) => action());
+		expect(sinks.calls).toEqual(['process_payment', 'run_discovery']);
+		expect(sinks.freeze_texts).toEqual(['Processing payment...', 'Discovering payments...']);
+		expect(sinks.freeze_count).toBe(0);
+	});
+});
+
+describe('a skipped payment shows its reason (#4948)', () => {
+	function skipped(data) {
+		const { fns, sinks } = load();
+		sinks.response = { success: false, data: { status: 'skipped', booked: false, error: null, ...data } };
+		fns.process_single_payment('tr_1', page());
+		return { shown: sinks.msgprint[0], box: parse(sinks.msgprint[0].message) };
+	}
+
+	test.each([
+		['dues', { payment_status: 'open', skipped_reason: "Payment status is 'open', not 'paid'" }],
+		['webshop order', { payment_status: 'open', message: "Payment status is 'open', not 'paid'" }],
+		['donation', { message: "Payment status 'open' not processable" }]
+	])('a payment that is not paid: %s', (_kind, data) => {
+		const { shown, box } = skipped(data);
+		expect(box.textContent).toBe('Mollie has not received the money for this payment (status: open).');
+		expect(shown.title).toBe('Payment Skipped');
+		expect(shown.indicator).toBe('orange');
+	});
+
+	test('another reason is shown as the server gives it, as text', () => {
+		const reason = `Payment Entry was cancelled by staff; not booked again ${IMG}`;
+		const { box } = skipped({ payment_status: 'paid', skipped_reason: reason });
+		expectNoInjection(box);
+		expect(box.textContent).toBe(reason);
+	});
+
+	test('the status of Mollie is text', () => {
+		const { box } = skipped({ payment_status: SVG });
+		expectNoInjection(box);
+		expect(box.textContent).toContain(SVG);
+	});
+
+	test('a skipped payment that is booked says both', () => {
+		const { shown, box } = skipped({
+			booked: true,
+			bank_transaction: 'BT-1',
+			payment_status: 'paid',
+			skipped_reason: 'Payment Entry was cancelled by staff; not booked again'
+		});
+		expect(shown.title).toBe('Payment Is Booked');
+		expect(box.textContent).toBe(
+			'This payment is booked: BT-1.Payment Entry was cancelled by staff; not booked again'
+		);
+	});
+
+	test('without a reason the page says so', () => {
+		expect(skipped({}).box.textContent).toBe('The server gave no reason.');
+	});
+
+	test('the list of several payments shows the reason too', () => {
+		const { fns, sinks } = load();
+		fns.render_bulk_results({
+			total: 2,
+			errors: 1,
+			skipped: 1,
+			details: [
+				{ payment_id: 'tr_1', status: 'error', booked: false, error: 'no' },
+				{ payment_id: 'tr_2', status: 'skipped', booked: false, message: `not booked; staff alerted ${SVG}` }
+			]
+		});
+		const box = parse(sinks.msgprint[0].message);
+		expectNoInjection(box);
+		expect(box.querySelector('.bulk-payments tbody tr:last-child td:last-child').textContent).toBe(
+			`not booked; staff alerted ${SVG}`
+		);
 	});
 });
