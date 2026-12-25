@@ -1,0 +1,233 @@
+"""The first invoice never takes its period from the calendar (#4023).
+
+Every case goes through MembershipDuesSchedule.generate_invoice(force=False), the entry point the
+scheduler and the manual-generation API use. Dates are derived from today and the fixture, never
+hardcoded: "today" is the real date, the membership start is moved into the past.
+"""
+
+import frappe
+from frappe.utils import add_days, getdate, today
+
+from verenigingen.patches.v2_2 import anchor_uninvoiced_schedules_at_current_period_4023 as patch
+from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
+from verenigingen.services.billing.coverage_calculator import CoverageCalculator
+from verenigingen.services.billing.running_period_anchor import running_period_start_containing
+from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
+from verenigingen.tests.support.verenigingen_settings import pin_setting
+from verenigingen.tests.utils.base import VereningingenTestCase
+
+# How far back a member starts so that the start lies before the calendar period that holds today,
+# per frequency (a month, a quarter, a year, plus slack).
+DAYS_BACK = {"Monthly": 40, "Quarterly": 200, "Annual": 400}
+FIVE_YEARS = 365 * 5 + 30
+
+
+def _end(frequency, start):
+    return getdate(calculate_coverage_end(frequency, start))
+
+
+def _grid_period_containing(frequency, start, on_date):
+    """The same answer as running_period_start_containing, rolled here period by period (independent)."""
+    period_start = getdate(start)
+    while _end(frequency, period_start) < getdate(on_date):
+        period_start = add_days(_end(frequency, period_start), 1)
+    return period_start
+
+
+class FirstInvoiceCase(VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        pin_setting(self, "enable_sequential_coverage", 1)
+        pin_setting(self, "auto_submit_membership_invoices", 1)
+        self.today = getdate(today())
+
+    def _approved_member(self, frequency, start):
+        """A member with a submitted membership from `start`, a schedule on `frequency`, no invoice."""
+        member = self.create_test_member(auto_create_customer=True)
+        membership_type = self.create_test_membership_type(minimum_amount=5.0)
+        membership = self.create_test_membership(
+            member=member.name, membership_type=membership_type.name, start_date=self.today
+        )
+        membership.submit()
+        frappe.db.set_value("Membership", membership.name, "start_date", start, update_modified=False)
+        return member, membership, self._schedule_on(member, frequency)
+
+    def _schedule_on(self, member, frequency):
+        name = frappe.db.get_value(
+            "Membership Dues Schedule", {"member": member.name, "is_template": 0, "status": "Active"}
+        )
+        self.assertTrue(name, "submitting a Membership should create an Active dues schedule")
+        schedule = frappe.get_doc("Membership Dues Schedule", name)
+        schedule.billing_frequency = frequency
+        schedule.dues_rate = 12.0
+        schedule.save()
+        return schedule
+
+    def _invoice(self, schedule):
+        invoice = schedule.generate_invoice(force=False)
+        self.assertIsNotNone(invoice, "generate_invoice returned no invoice")
+        self.track_doc("Sales Invoice", invoice.name)
+        schedule.reload()
+        return invoice
+
+    def _import_member(self, frequency, start):
+        """The CSV import's own call: historic start date, no invoice, is_csv_import."""
+        member = self.create_test_member(auto_create_customer=True)
+        membership_type = self.create_test_membership_type(minimum_amount=5.0)
+        member.selected_membership_type = membership_type.name
+        member.save()
+        service = MembershipCreationService()
+        membership = service.create_membership_on_approval(
+            member, start_date=start, create_invoice=False, is_csv_import=True
+        )
+        schedule = self._schedule_on(member, frequency)
+        return member, membership, schedule
+
+
+class TestApprovedMemberFirstInvoice(FirstInvoiceCase):
+    def test_first_period_starts_at_the_membership_start_not_the_calendar(self):
+        for frequency, days in DAYS_BACK.items():
+            with self.subTest(frequency=frequency):
+                start = add_days(self.today, -days)
+                member, _membership, schedule = self._approved_member(frequency, start)
+
+                invoice = self._invoice(schedule)
+
+                self.assertEqual(getdate(invoice.custom_coverage_start_date), start)
+                self.assertEqual(getdate(invoice.custom_coverage_end_date), _end(frequency, start))
+
+    def test_the_next_period_chains_on_the_members_own_grid(self):
+        start = add_days(self.today, -DAYS_BACK["Monthly"])
+        member, _membership, schedule = self._approved_member("Monthly", start)
+        first = self._invoice(schedule)
+
+        nxt = CoverageCalculator(schedule).calculate_next_coverage_period(member)
+
+        self.assertTrue(nxt.success, nxt.error_message)
+        self.assertEqual(nxt.data.calculation_method, "sequential")
+        self.assertEqual(getdate(nxt.data.start_date), add_days(getdate(first.custom_coverage_end_date), 1))
+
+    def test_a_member_who_joined_in_the_current_period_is_unchanged(self):
+        member, _membership, schedule = self._approved_member("Monthly", self.today)
+
+        invoice = self._invoice(schedule)
+
+        self.assertEqual(getdate(invoice.custom_coverage_start_date), self.today)
+        self.assertEqual(getdate(invoice.custom_coverage_end_date), _end("Monthly", self.today))
+
+    def test_with_sequential_coverage_off_the_date_based_period_is_kept(self):
+        pin_setting(self, "enable_sequential_coverage", 0)
+        start = add_days(self.today, -DAYS_BACK["Monthly"])
+        member, _membership, schedule = self._approved_member("Monthly", start)
+
+        result = CoverageCalculator(schedule).calculate_next_coverage_period(member)
+
+        self.assertEqual(result.data.calculation_method, "date_based")
+        self.assertEqual(getdate(result.data.start_date), self.today.replace(day=1))
+
+
+class TestImportedMemberFirstInvoice(FirstInvoiceCase):
+    def test_a_start_date_five_years_back_bills_only_the_current_running_period(self):
+        for frequency in ("Monthly", "Quarterly", "Annual"):
+            with self.subTest(frequency=frequency):
+                start = add_days(self.today, -FIVE_YEARS)
+                member, _membership, schedule = self._import_member(frequency, start)
+
+                invoice = self._invoice(schedule)
+
+                first_start = getdate(invoice.custom_coverage_start_date)
+                first_end = getdate(invoice.custom_coverage_end_date)
+                self.assertTrue(first_start <= self.today <= first_end, "the period must contain today")
+                # on the grid of the member's own start date, not of the calendar
+                self.assertEqual(_grid_period_containing(frequency, start, self.today), first_start)
+                self.assertGreater(first_start, start)
+                self.assertEqual(first_end, _end(frequency, first_start))
+                invoices = frappe.get_all(
+                    "Sales Invoice", {"customer": member.customer, "docstatus": ["<", 2]}, pluck="name"
+                )
+                self.assertEqual(len(invoices), 1)
+
+    def test_an_existing_anchor_is_kept(self):
+        member = self.create_test_member(auto_create_customer=True)
+        membership_type = self.create_test_membership_type(minimum_amount=5.0)
+        member.selected_membership_type = membership_type.name
+        member.save()
+        service = MembershipCreationService()
+        service.create_membership_on_approval(
+            member, start_date=add_days(self.today, -FIVE_YEARS // 2), create_invoice=False, is_csv_import=True
+        )
+        schedule = self._schedule_on(member, "Monthly")
+        keep = add_days(self.today, -90)
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date", keep)
+
+        service._anchor_import_at_current_period(member, frappe.get_doc("Membership", {"member": member.name}))
+
+        self.assertEqual(
+            getdate(frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")),
+            keep,
+        )
+
+
+class TestMembersImportedBeforeTheChange(FirstInvoiceCase):
+    """Guarantee: a member with a historic start and no invoice is never billed for past years."""
+
+    def _legacy_import(self, frequency="Monthly", years_back_days=FIVE_YEARS):
+        start = add_days(self.today, -years_back_days)
+        return start, *self._approved_member(frequency, start)
+
+    def test_the_patch_anchors_them_at_the_current_period(self):
+        start, member, _membership, schedule = self._legacy_import()
+
+        patch.execute()
+
+        anchor = getdate(
+            frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        )
+        self.assertEqual(anchor, _grid_period_containing("Monthly", start, self.today))
+        schedule.reload()
+        invoice = self._invoice(schedule)
+        self.assertTrue(
+            getdate(invoice.custom_coverage_start_date) <= self.today <= getdate(invoice.custom_coverage_end_date)
+        )
+
+    def test_the_patch_leaves_a_member_who_already_has_an_invoice(self):
+        _start, member, _membership, schedule = self._legacy_import()
+        invoice = self._invoice(schedule)
+        self.assertTrue(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus") == 1)
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date", None)
+
+        patch.execute()
+
+        self.assertIsNone(
+            frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        )
+
+    def test_the_patch_leaves_a_member_who_started_in_the_current_period(self):
+        _m, _ms, schedule = self._approved_member("Monthly", self.today)[0:3]
+
+        patch.execute()
+
+        self.assertIsNone(
+            frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        )
+
+
+class TestRunningPeriodStartContaining(VereningingenTestCase):
+    def test_month_end_grid_matches_the_invoice_chain(self):
+        # Monthly from 31 January: 31 Jan-27 Feb ... each period begins the day after the previous ends
+        start = getdate("2025-01-31")
+        period_start = start
+        for _ in range(7):
+            period_end = _end("Monthly", period_start)
+            self.assertEqual(
+                running_period_start_containing(start, period_end, "Monthly"), period_start
+            )
+            self.assertEqual(
+                running_period_start_containing(start, add_days(period_end, 1), "Monthly"),
+                add_days(period_end, 1),
+            )
+            period_start = add_days(period_end, 1)
+
+    def test_a_start_still_ahead_is_returned_unchanged(self):
+        ahead = add_days(getdate(today()), 10)
+        self.assertEqual(running_period_start_containing(ahead, today(), "Monthly"), ahead)

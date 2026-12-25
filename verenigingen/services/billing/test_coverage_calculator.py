@@ -245,7 +245,7 @@ class TestStatefulCoveragePeriod(EnhancedTestCase):
         )
 
     # ----- calculate_next_coverage_period -----
-    def test_first_invoice_uses_billing_period(self):
+    def test_first_invoice_without_a_membership_starts_at_the_reference_date(self):
         member = self._member_with_customer()
         calc = CoverageCalculator(_sched_stub(member=member.name, billing_frequency="Monthly"))
         # No previous coverage -> first_invoice path; force_date controls reference
@@ -253,9 +253,10 @@ class TestStatefulCoveragePeriod(EnhancedTestCase):
         self.assertTrue(result.success)
         period = result.data
         self.assertEqual(period.calculation_method, "first_invoice")
-        # Monthly period containing 2025-05-15 = May 1..May 31
-        self.assertEqual(period.start_date, getdate("2025-05-01"))
-        self.assertEqual(period.end_date, getdate("2025-05-31"))
+        # No membership on record: the grid starts at the reference date (#4023), a full running
+        # month, not the calendar month May 1..May 31 that surrounds it.
+        self.assertEqual(period.start_date, getdate("2025-05-15"))
+        self.assertEqual(period.end_date, getdate("2025-06-14"))
 
     def test_sequential_builds_on_previous_coverage(self):
         member = self._member_with_customer()
