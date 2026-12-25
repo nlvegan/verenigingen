@@ -75,6 +75,7 @@ from frappe import _
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.logging_reserved_keys import merge_ctx_prefixed
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.validation.iban_validator import IBAN_SPECS, validate_iban_checksum
 
 
 class VerenigingenException(frappe.ValidationError):
@@ -979,6 +980,24 @@ _PHONE_PATTERN = re.compile(r"\+?\d{10,15}|\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4}")
 # Uses explicit character class without spaces to avoid over-matching
 # Matches: NL91ABNA0417164300, DE89370400440532013000, etc.
 _IBAN_PATTERN = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", re.IGNORECASE)
+# Where an IBAN can start (also behind an escaped line break in JSON), and one character of it with the
+# space, dash or dot in front: "NL91 ABNA 0417 1643 00", "nl91-abna-0417-1643-00" (#4878)
+_IBAN_START = re.compile(r"(?:(?<![A-Z0-9])|(?<=\\[nrt]))[A-Z]{2}\d{2}(?=[\s.-]?[A-Z0-9])", re.IGNORECASE)
+_IBAN_NEXT = re.compile(r"[\s.-]?([A-Z0-9])", re.IGNORECASE)
+# Length per country for the countries that IBAN_SPECS does not have (IBAN registry, ISO 13616)
+_OTHER_IBAN_LENGTHS = {
+    **dict.fromkeys(("BA", "EE", "KZ", "LT", "MN", "XK"), 20),
+    **dict.fromkeys(("CR", "GE", "ME", "RS", "VA", "BG", "BH"), 22),
+    **dict.fromkeys(("AE", "GI", "IL", "IQ", "OM", "SO", "TL"), 23),
+    **dict.fromkeys(("MD", "PK", "RO", "SA", "SK", "TN", "VG"), 24),
+    **dict.fromkeys(("BI", "DJ", "GR", "MC", "MR", "SM"), 27),
+    **dict.fromkeys(("AL", "AZ", "BY", "CY", "DO", "GT", "HN", "HU", "LB", "MA", "NI", "SV"), 28),
+    **dict.fromkeys(("BR", "EG", "PS", "QA", "UA"), 29),
+    **dict.fromkeys(("JO", "KW", "MU", "YE"), 30),
+    **{"FK": 18, "FO": 18, "GL": 18, "SD": 18, "MK": 19, "SI": 19},
+    **{"HR": 21, "LI": 21, "LV": 21, "LY": 25, "ST": 25},
+    **{"IS": 26, "TR": 26, "MT": 31, "SC": 31, "LC": 32, "RU": 33},
+}
 
 # Sensitive keyword patterns that indicate internal system information
 _SENSITIVE_KEYWORDS = frozenset(
@@ -1048,9 +1067,41 @@ def mask_iban(iban: str, style: str = "standard") -> str:
             return "*" * len(cleaned)
 
 
-def _redact_iban_match(match: re.Match) -> str:
-    """Replacement function for IBAN pattern matches."""
-    return mask_iban(match.group(0))
+def _iban_at(text: str, start: int) -> Optional[tuple[str, int]]:
+    """The IBAN that starts at ``start``, without separators, and the position behind it."""
+    country = text[start : start + 2].upper()
+    spec = IBAN_SPECS.get(country)
+    length = spec["length"] if spec else _OTHER_IBAN_LENGTHS.get(country, 0)
+    iban, end = "", start
+    while len(iban) < length and (found := _IBAN_NEXT.match(text, end)):
+        iban, end = iban + found.group(1).upper(), found.end()
+    if length and len(iban) == length:
+        # A number with a typing error is still somebody's account: its form decides. Without a known
+        # form the check digits do, so that a reference does not count as an IBAN.
+        if re.match(spec["bban_pattern"], iban[4:]) if spec else validate_iban_checksum(iban):
+            return iban, end
+    if compact := _IBAN_PATTERN.match(text, start):
+        return compact.group(0), compact.end()
+    return None
+
+
+def redact_ibans(text: Optional[str]) -> Optional[str]:
+    """
+    Mask every IBAN in a text: in one piece, in groups with spaces, dashes or dots, upper or lower case.
+
+    Example:
+        >>> redact_ibans("MANDATE-25-12-0001: NL91 ABNA 0417 1643 00 is refused")
+        'MANDATE-25-12-0001: NL************4300 is refused'
+    """
+    if not text:
+        return text
+    parts, position = [], 0
+    while start := _IBAN_START.search(text, position):
+        found = _iban_at(text, start.start())
+        end = found[1] if found else start.end()
+        parts += [text[position : start.start()], mask_iban(found[0]) if found else start.group(0)]
+        position = end
+    return "".join(parts) + text[position:]
 
 
 def sanitize_error_for_audit(
@@ -1060,6 +1111,7 @@ def sanitize_error_for_audit(
     redact_pii: bool = True,
     filter_sensitive_keywords: bool = False,
     fallback_message: str = None,
+    redact_phones: bool = True,
 ) -> Optional[str]:
     """
     Sanitize error message for safe storage in audit logs.
@@ -1076,6 +1128,8 @@ def sanitize_error_for_audit(
                                    with generic message
         fallback_message: Message to use when sensitive keywords detected
                          (default: "Internal error - contact administrator")
+        redact_phones: With redact_pii: also phone numbers. Off for a text in which references
+                       such as SEPA-20251225-0001 must stay readable; they look like one.
 
     Returns:
         Sanitized error message safe for audit storage, or None if input is empty
@@ -1125,8 +1179,9 @@ def sanitize_error_for_audit(
     # would otherwise match numeric portions of IBANs and corrupt them
     if redact_pii:
         error_str = _EMAIL_PATTERN.sub("[EMAIL REDACTED]", error_str)
-        error_str = _IBAN_PATTERN.sub(_redact_iban_match, error_str)
-        error_str = _PHONE_PATTERN.sub("[PHONE REDACTED]", error_str)
+        error_str = redact_ibans(error_str)
+        if redact_phones:
+            error_str = _PHONE_PATTERN.sub("[PHONE REDACTED]", error_str)
 
     # Step 5: Truncate to max length
     if len(error_str) > max_length:

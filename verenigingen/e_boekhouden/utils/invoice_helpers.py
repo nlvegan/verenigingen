@@ -1175,4 +1175,4 @@ def create_single_line_fallback(invoice, mutation_detail, cost_center, debug_inf
         line_item["expense_account"] = line_dict["expense_account"]
 
     invoice.append("items", line_item)
-    debug_info.append(f"Added fallback line item: {line_dict['description']} - {line_dict['amount']}")
+    debug_info.append(f"Added fallback line item: {line_dict['amount']}")

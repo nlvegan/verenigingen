@@ -1135,7 +1135,7 @@ Errors:
         def show(field, value):
             if field in ("iban", "mandate_iban", "current_iban"):
                 return mask_iban(value)
-            return sanitize_error_for_audit(value) if field == "error" else value
+            return sanitize_error_for_audit(value, redact_phones=False) if field == "error" else value
 
         formatted = []
         for issue in issues[:10]:  # Limit to first 10 to avoid huge logs

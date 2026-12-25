@@ -18,6 +18,7 @@ from verenigingen.e_boekhouden.utils.security_helper import (
     validate_and_save,
 )
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.error_handling import redact_ibans
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -1496,7 +1497,9 @@ def import_single_mutation(migration_name: str, mutation_id: str, overwrite_exis
     except Exception as e:
         frappe.log_error(
             title=f"Import Error - Mutation {mutation_id}",
-            message=f"Error importing mutation {mutation_id}:\n\n{str(e)}\n\nDebug info:\n{frappe.as_json(debug_info, indent=2)}",
+            message=redact_ibans(
+                f"Error importing mutation {mutation_id}:\n\n{str(e)}\n\nDebug info:\n{frappe.as_json(debug_info, indent=2)}"
+            ),
         )
         return {
             "success": False,

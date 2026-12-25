@@ -440,14 +440,27 @@ def bulk_fix_mandate_issues(issue_type=None, member_ids: str | list | None = Non
 
     Args:
         issue_type: Specific issue type to fix (optional)
-        member_ids: List of member IDs (optional, defaults to all with issues)
+        member_ids: List of member IDs, or the same as JSON (optional, defaults to all with issues; an
+            empty list repairs nobody)
 
     Returns:
         dict: Batch operation results. ``by_hand`` lists the members with a problem that only a person can
-        solve; they count as a success only if there was also something that Fix could repair (#4878).
+        solve. ``success`` counts the members with something that Fix could repair (#4878).
     """
     results = {"total": 0, "success": 0, "failed": 0, "errors": [], "by_hand": []}
 
+    if isinstance(member_ids, str) and member_ids:  # over HTTP a list arrives as JSON
+        try:
+            member_ids = frappe.parse_json(member_ids)
+        except ValueError:
+            pass  # still text, refused below
+    if member_ids not in (None, "") and not (
+        isinstance(member_ids, list) and all(isinstance(member_id, str) for member_id in member_ids)
+    ):
+        frappe.throw(_("member_ids must be a list of members"))
+
+    if member_ids == []:
+        return results
     if member_ids:
         listed = ", ".join(frappe.db.escape(member_id) for member_id in member_ids)
         issues = _collect_mandate_issues(f"AND m.name IN ({listed})")["issues"]
@@ -477,7 +490,7 @@ def bulk_fix_mandate_issues(issue_type=None, member_ids: str | list | None = Non
         fix_result = fix_member_mandate_issues(member_id)
 
         if fix_result["success"]:
-            if member_id in repairable or member_id not in by_hand:
+            if member_id in repairable:
                 results["success"] += 1
         else:
             results["failed"] += 1

@@ -14,11 +14,13 @@ from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import (
     get_default_cost_center,
 )
 from verenigingen.e_boekhouden.utils.consolidated.ledger_utils import _raise_ledger_fetch_failed
+from verenigingen.e_boekhouden.utils.data_integrity import withhold_free_text
 from verenigingen.e_boekhouden.utils.eboekhouden_payment_naming import (
     enhance_journal_entry_fields,
     get_journal_entry_title,
 )
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
+from verenigingen.utils.error_handling import redact_ibans
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -2466,7 +2468,7 @@ def _create_import_log_entry(mutation, company, debug_info):
 Mutation ID: {mutation_id}
 Type: {type_name} ({mutation_type})
 Date: {posting_date}
-Description: {description}
+Description: {withhold_free_text(description)}
 Main Ledger ID: {ledger_id}
 
 This transaction had zero financial impact and was logged for audit purposes only.
@@ -2477,7 +2479,7 @@ Row Details:"""
     for i, row in enumerate(rows):
         row_amount = frappe.utils.flt(row.get("amount", 0), 2)
         row_ledger = row.get("ledgerId")
-        row_desc = row.get("description", "")
+        row_desc = withhold_free_text(row.get("description", ""))
         log_content += f"\n  Row {i + 1}: Amount €{row_amount}, Ledger {row_ledger}, {row_desc}"
 
     try:
@@ -3421,8 +3423,11 @@ def _process_mutation_with_coordinator(
                             debug_info.extend(processor_debug)
                         frappe.log_error(
                             title=f"New Processor Returned None - Mutation {mutation_id} (Type {mutation_type})",
-                            message=f"Mutation ID: {mutation_id}\nType: {mutation_type}\nDescription: {mutation.get('description', 'N/A')}\n\nDebug Info:\n"
-                            + "\n".join(processor_debug if processor_debug else ["No debug info"]),
+                            message=redact_ibans(
+                                f"Mutation ID: {mutation_id}\nType: {mutation_type}\n"
+                                f"Description: {withhold_free_text(mutation.get('description', 'N/A'))}\n\nDebug Info:\n"
+                                + "\n".join(processor_debug if processor_debug else ["No debug info"])
+                            ),
                         )
             except NON_RESUMABLE_DB_ERRORS:
                 # A 1213/1205 here means falling back to legacy would run

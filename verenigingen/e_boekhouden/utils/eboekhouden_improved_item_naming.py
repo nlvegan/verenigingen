@@ -5,6 +5,7 @@ Improved item naming for E-boekhouden imports
 import frappe
 from frappe.utils import flt
 
+from verenigingen.e_boekhouden.utils.data_integrity import withhold_free_text
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -162,7 +163,7 @@ def get_or_create_item_improved(
     if not account_code:
         frappe.log_error(
             title="E-Boekhouden Item Creation: Missing Account Code",
-            message=f"Missing account code for item creation. Company: {company}, Transaction Type: {transaction_type}, Description: {description}. Using 'MISC' as fallback.",
+            message=f"Missing account code for item creation. Company: {company}, Transaction Type: {transaction_type}, Description: {withhold_free_text(description)}. Using 'MISC' as fallback.",
         )
         account_code = "MISC"
 

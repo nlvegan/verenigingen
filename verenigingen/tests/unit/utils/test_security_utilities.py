@@ -13,6 +13,7 @@ These utilities are critical for:
 - Audit compliance through justification requirements
 """
 
+import json
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch, MagicMock
@@ -23,6 +24,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.error_handling import (
     ConfigurationError,
     mask_iban,
+    redact_ibans,
     sanitize_audit_details,
     sanitize_error_for_audit,
 )
@@ -248,6 +250,71 @@ class TestSanitizeErrorForAuditWithIban(unittest.TestCase):
         result = sanitize_error_for_audit(error)
         self.assertIn("[EMAIL REDACTED]", result)
         self.assertIn("NL************4300", result)
+
+
+class TestRedactIbans4878(unittest.TestCase):
+    """An IBAN in a text is masked however it is written; other references stay as they are (#4878)."""
+
+    def test_ways_to_write_an_iban(self):
+        for written, masked in {
+            "NL91 ABNA 0417 1643 00": "NL************4300",
+            "NL91-ABNA-0417-1643-00": "NL************4300",
+            "NL91.ABNA.0417.1643.00": "NL************4300",
+            "nl91 abna 0417 1643 00": "NL************4300",
+            "nl91abna0417164300": "NL************4300",
+            "NL91ABNA 0417164300": "NL************4300",
+            "NL91\u00a0ABNA\u00a00417\u00a01643\u00a000": "NL************4300",
+            "NL91 ABNA 0417 1643 01": "NL************4301",  # a typing error: still an account number
+            "NL91ABNA041716430": "NL***********6430",  # a digit too few
+            "DE89 3704 0044 0532 0130 00": "DE****************3000",
+            "BE68 5390 0754 7034": "BE**********7034",
+            "GB29 NWBK 6016 1331 9268 19": "GB****************6819",
+            "FR14 2004 1010 0505 0001 3M02 606": "FR*********************2606",
+            "TR33 0006 1005 1978 6457 8413 26": "TR********************1326",
+            "JO94 CBJO 0010 0000 0000 0131 0003 02": "JO************************0302",
+            "MT84 MALT 0110 0001 2345 MTLC AST0 01S": "MT*************************001S",
+        }.items():
+            with self.subTest(written):
+                self.assertEqual(
+                    redact_ibans(f"Refused: {written} is not known (code 12 A)"),
+                    f"Refused: {masked} is not known (code 12 A)",
+                )
+
+    def test_two_ibans_next_to_each_other(self):
+        self.assertEqual(
+            redact_ibans("NL91 ABNA 0417 1643 00 NL39 RABO 0300 0652 64"),
+            "NL************4300 NL************5264",
+        )
+
+    def test_text_that_touches_the_iban(self):
+        self.assertEqual(redact_ibans("NL91 ABNA 0417 1643 001"), "NL************43001")
+        self.assertEqual(redact_ibans("NL91 ABNA 0417 1643 00EUR"), "NL************4300EUR")
+        self.assertEqual(redact_ibans(json.dumps("a\nNL91 ABNA 0417 1643 00\n")), '"a\\nNL************4300\\n"')
+
+    def test_references_stay(self):
+        for text in (
+            "MANDATE-25-12-0001",
+            "SEPA-20251225-0001",
+            "MA20 2512 2500 0112 3456 7890 1235",  # as long as an IBAN from Morocco, wrong check digits
+            "NL91 2512 2500 0112 34",  # a Dutch IBAN has four letters here
+            "NL91 ABNA 0417",
+            "ACC-SINV-2025-00012 of 12 members in 2025",
+            "RF18 5390 0754 7034",  # a payment reference, not an account
+            "op 25 december 2025 is 12 euro betaald",
+        ):
+            with self.subTest(text):
+                self.assertEqual(redact_ibans(text), text)
+
+    def test_nothing_to_redact(self):
+        self.assertEqual(redact_ibans(""), "")
+        self.assertIsNone(redact_ibans(None))
+
+    def test_the_audit_text_uses_it(self):
+        self.assertEqual(
+            sanitize_error_for_audit("SEPA-20251225-0001: NL91 ABNA 0417 1643 00", redact_phones=False),
+            "SEPA-20251225-0001: NL************4300",
+        )
+        self.assertNotIn("06-1234-5678", sanitize_error_for_audit("Call 06-1234-5678"))
 
 
 class TestValidateJustification(unittest.TestCase):

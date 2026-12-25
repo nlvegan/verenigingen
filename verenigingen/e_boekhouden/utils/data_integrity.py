@@ -14,6 +14,8 @@ from typing import Any, Dict, Optional, Tuple
 import frappe
 from frappe.exceptions import DuplicateEntryError, UniqueValidationError
 
+from verenigingen.utils.error_handling import redact_ibans
+
 
 def insert_with_duplicate_handling(
     doc: frappe.model.document.Document,
@@ -186,6 +188,33 @@ PII_FIELDS = frozenset(
 )
 
 
+# Text that somebody typed or that a bank sent: it can start with the IBAN and the name of the account
+# holder, and a name in a free text cannot be recognised (#4878)
+FREE_TEXT_FIELDS = (
+    "description",
+    "omschrijving",
+    "reference",
+    "referentie",
+    "remark",
+    "opmerking",
+    "toelichting",
+    "memo",
+    "comment",
+    "notes",
+    "notitie",
+)
+
+
+def _is_free_text_field(field_name: str) -> bool:
+    """Check if a field holds free text, which is not logged."""
+    return any(field in field_name.lower() for field in FREE_TEXT_FIELDS)
+
+
+def withhold_free_text(value: Any) -> Any:
+    """What a log may say about a free text: only its length. An empty one stays as it is (#4878)."""
+    return f"[{len(str(value))} characters, not logged]" if value else value
+
+
 def _should_mask_field(field_name: str) -> bool:
     """Check if a field name indicates PII content."""
     field_lower = field_name.lower().replace("_", "").replace("-", "")
@@ -216,24 +245,23 @@ def _mask_value(value: Any) -> Any:
     return f"{value[:2]}***{value[-2:]}"
 
 
+def _mask_field(key: str, value: Any, depth: int, max_depth: int) -> Any:
+    """Mask one value of a dictionary, or every value of a list under the same field name."""
+    if isinstance(value, dict | list) and depth > max_depth:
+        return "***"
+    if isinstance(value, dict):
+        return _mask_dict_recursive(value, depth, max_depth)
+    if isinstance(value, list):
+        return [_mask_field(key, item, depth + 1, max_depth) for item in value]
+    if _is_free_text_field(key):
+        return withhold_free_text(value)
+    return _mask_value(value) if _should_mask_field(key) else value
+
+
 def _mask_dict_recursive(data: Dict[str, Any], depth: int = 0, max_depth: int = 10) -> Dict[str, Any]:
     """Recursively mask PII fields in a dictionary."""
-    if depth > max_depth:
-        return data
-
     for key in list(data.keys()):
-        value = data[key]
-
-        if isinstance(value, dict):
-            data[key] = _mask_dict_recursive(value, depth + 1, max_depth)
-        elif isinstance(value, list):
-            data[key] = [
-                _mask_dict_recursive(item, depth + 1, max_depth) if isinstance(item, dict) else item
-                for item in value
-            ]
-        elif _should_mask_field(key):
-            data[key] = _mask_value(value)
-
+        data[key] = _mask_field(key, data[key], depth + 1, max_depth)
     return data
 
 
@@ -247,6 +275,9 @@ def mask_pii_in_mutation(mutation: Dict[str, Any]) -> Dict[str, Any]:
     - Physical addresses
     - Bank account numbers
     - Names
+
+    Free text (description, reference, ...) is replaced by its length. The number of the mutation stays, so
+    that staff can look the text up in e-Boekhouden.
 
     The masked version preserves the structure and partial content for debugging
     while preventing exposure of sensitive data in logs.
@@ -375,5 +406,5 @@ def safe_log_mutation_error(
 
     frappe.log_error(
         title=title,
-        message="\n\n".join(message_parts),
+        message=redact_ibans("\n\n".join(message_parts)),
     )

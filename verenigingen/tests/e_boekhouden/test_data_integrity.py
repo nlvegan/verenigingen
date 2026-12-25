@@ -190,7 +190,9 @@ class TestMaskPiiInMutation(unittest.TestCase):
         # Non-PII fields unchanged
         self.assertEqual(masked["id"], 12345)
         self.assertEqual(masked["amount"], 100.50)
-        self.assertEqual(masked["description"], "Test transaction")
+
+        # A free text can hold a name and an account number: only its length is kept (#4878)
+        self.assertEqual(masked["description"], "[16 characters, not logged]")
 
         # PII fields masked
         self.assertEqual(masked["email"], "jo***om")
@@ -250,6 +252,39 @@ class TestMaskPiiInMutation(unittest.TestCase):
         """Test empty and None mutation handling"""
         self.assertEqual(mask_pii_in_mutation({}), {})
         self.assertIsNone(mask_pii_in_mutation(None))
+
+    def test_free_text_at_every_level(self):
+        """Free text is left out in rows, in lists of plain texts and below the depth limit (#4878)"""
+        text = "NL91ABNA0417164300 ABNANL2A J. Testpersoon"
+        deep = {"email": text, "Omschrijving": text}
+        for _level in range(14):
+            deep = {"next": deep}
+        mutation = {
+            "id": 12345,
+            "MutatieNr": 678,
+            "invoiceNumber": "F-2025-1",
+            "Referentie": text,
+            "rows": [{"ledgerId": 13, "description": text}],
+            "Regels": [[{"Omschrijving": text}]],
+            "descriptions": [text, text],
+            "emails": [text],
+            "deep": deep,
+        }
+
+        masked = mask_pii_in_mutation(mutation)
+
+        self.assertNotIn("Testpersoon", str(masked))
+        self.assertNotIn("NL91ABNA0417164300", str(masked))
+        self.assertEqual((masked["id"], masked["MutatieNr"], masked["invoiceNumber"]), (12345, 678, "F-2025-1"))
+        self.assertEqual(masked["rows"][0]["ledgerId"], 13)
+        self.assertEqual(mutation["rows"][0]["description"], text)
+
+    def test_empty_free_text_stays_visible(self):
+        """Whether there was a text at all helps to find the cause"""
+        self.assertEqual(
+            mask_pii_in_mutation({"description": "", "omschrijving": None}),
+            {"description": "", "omschrijving": None},
+        )
 
     def test_deep_nesting(self):
         """Test deeply nested structures"""
