@@ -6,6 +6,7 @@ a job timeout only once, so a handler that keeps it lets the job run on without 
 The errors are raised in the database driver, and followed up to the endpoint or the job. Mollie is a fake.
 """
 
+from contextlib import ExitStack
 from unittest.mock import patch
 
 import frappe
@@ -163,26 +164,61 @@ class TestMandateTimeout4897(EnhancedTestCase):
         self._assert_timeout_leaves_4897("_handle_expiration", mandate.save)
 
 
-class TestMandateImportTimeout4897(EnhancedTestCase):
-    def test_the_import_stops_at_the_time_limit(self):
-        """The background job that makes active mandates. The limit is reached in the first row."""
-        self.expectErrorLog("")
-        token = frappe.generate_hash(length=6).upper()
+class TestMandateImport4897(_audit.AuditRowConflict4846Base):
+    """The background job that makes active mandates, with two rows in one batch."""
+
+    def setUp(self):
+        super().setUp()
+        self.token = frappe.generate_hash(length=6).upper()
         rows = []
         for n in (1, 2):
-            _procurios._create_member_with_procurios_id(self, f"P{token}{n}")
-            rows.append(
-                _procurios._base_row(Mandaatnummer=f"M{token}{n}", **{"Debiteur ID": f"P{token}{n}"})
-            )
-        doc = _procurios._create_import_doc(_procurios._create_csv_attach(rows))
-        _submit_import_doc_without_worker_2491(doc)
-        with driver_fault(**TIMEOUT_4897, frames={"_handle_activation"}) as fired:
-            _procurios.process_import_background(doc.name, test_mode=False)
-        self.assertTrue(fired, "the fault never fired")
-        doc.reload()
-        self.assertEqual(doc.import_status, "Failed")
-        self.assertIn("maximum timeout", doc.error_log)
+            debtor = f"P{self.token}{n}"
+            _procurios._create_member_with_procurios_id(self, debtor)
+            rows.append(_procurios._base_row(Mandaatnummer=f"M{self.token}{n}", **{"Debiteur ID": debtor}))
+        self.doc = _procurios._create_import_doc(_procurios._create_csv_attach(rows))
+        _submit_import_doc_without_worker_2491(self.doc)
+        self._create_committed_4846()
+
+    def _import_4897(self, status, mandates, *faults):
+        """Run the job with these driver errors; the status staff read, and the mandates that exist."""
+        with ExitStack() as stack:
+            fired = [stack.enter_context(driver_fault(**fault)) for fault in faults]
+            _procurios.process_import_background(self.doc.name, test_mode=False)
+        self.assertTrue(all(fired), "a fault never fired")
+        self.doc.reload()
+        made = frappe.db.count("SEPA Mandate", {"mandate_id": ["like", f"M{self.token}%"]})
+        self.assertEqual((self.doc.import_status, made), (status, mandates), self.doc.error_log)
+
+    def _status_write_4897(self, fault, status):
+        return {**fault, "frames": {"_update_status"}, "write_only": True, "match": status}
+
+    def test_a_row_that_reaches_the_time_limit_stops_the_import(self):
+        self._import_4897("Failed", 0, {**TIMEOUT_4897, "frames": {"_handle_activation"}})
+        self.assertIn("maximum timeout", self.doc.error_log)
         # The row loop would add its own error: a mandate row is not a dict, so row.get() fails
-        self.assertNotIn("AttributeError", doc.error_log)
-        made = frappe.get_all("SEPA Mandate", {"mandate_id": ["like", f"M{token}%"]}, pluck="mandate_id")
-        self.assertEqual(made, [], "the import went on after its time limit")
+        self.assertNotIn("AttributeError", self.doc.error_log)
+
+    def test_a_time_limit_in_the_progress_display_stops_the_import(self):
+        # The rows before it are complete, and are kept
+        self._import_4897("Failed", 2, {**TIMEOUT_4897, "frames": {"_update_progress"}})
+
+    def test_mandates_that_a_deadlock_in_the_progress_display_undid_are_not_reported(self):
+        self._import_4897("Failed", 0, {**DEADLOCK_4897, "frames": {"_update_progress"}})
+
+    def test_another_error_in_the_progress_display_does_not_stop_the_import(self):
+        for code in (1064, 1205):
+            progress = {"code": code, "frames": {"_update_progress"}}
+            for fault in (progress, self._status_write_4897({"code": code}, "In Progress")):
+                with self.subTest(code, frames=fault["frames"]):
+                    self._import_4897("Completed", 2, fault)
+
+    def test_the_time_limit_or_a_deadlock_at_the_start_stops_the_import(self):
+        for fault in (TIMEOUT_4897, DEADLOCK_4897):
+            with self.subTest(fault["message"] if "message" in fault else fault["code"]):
+                self._import_4897("Failed", 0, self._status_write_4897(fault, "In Progress"))
+
+    def test_a_failed_import_is_not_left_in_progress(self):
+        row = {**TIMEOUT_4897, "frames": {"_handle_activation"}}
+        for fault in (TIMEOUT_4897, DEADLOCK_4897):
+            with self.subTest(fault["code"]):
+                self._import_4897("Failed", 0, row, self._status_write_4897(fault, "Failed"))

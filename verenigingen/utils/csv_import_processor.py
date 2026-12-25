@@ -356,7 +356,11 @@ class CSVImportBackgroundProcessor:
             self.import_doc.save(ignore_permissions=True)
             frappe.db.commit()
 
+        except frappe.QueryDeadlockError:
+            # The caller marks the import Failed
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Failed to update import status: {str(e)}")
 
     def _update_progress(self, processed: int, total: int, created: int, updated: int, skipped: int):
@@ -399,7 +403,11 @@ class CSVImportBackgroundProcessor:
             # Security: Background job updating its own import document progress
             self.import_doc.save(ignore_permissions=True)
 
+        except frappe.QueryDeadlockError:
+            # A 1213 undid the rows of this batch too. Any other error only costs the display (#4897)
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Failed to update progress: {str(e)}")
 
     def _default_finalize(self, created: int, updated: int, skipped: int, error_log: List[str]):
