@@ -430,15 +430,29 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
         self.assertFalse(frappe.db.exists("Organization Document", {"movement": self.other_movement.name}))
 
     def test_a_file_the_caller_uploaded_or_may_already_read_can_be_attached(self):
-        seeded = self._seed_doc(self.active, self.movement)
+        seeded = self._seed_doc(self.active, self.movement)  # a document `elsewhere` may not read
         own = self._direct_insert(self.elsewhere, "Movement", self.other_movement.name, "Own file")
         self.assertTrue(own.document_file)
-        # A file already attached to an Organization Document every member may read.
-        readable_url = frappe.db.get_value("Organization Document", seeded.name, "document_file")
+        # A file she did not upload, attached to a document of her own movement, is one she may read.
+        readable_url = _setup_private_file(self, "Administrator")
+        frappe.get_doc(
+            {
+                "doctype": "Organization Document",
+                "organization_type": "Movement",
+                "movement": self.other_movement.name,
+                "document_name": "Staff upload",
+                "document_type": "Policy",
+                "document_file": readable_url,
+            }
+        ).insert()
         again = self._direct_insert(
             self.elsewhere, "Movement", self.other_movement.name, "Readable file", readable_url
         )
         self.assertEqual(again.document_file, readable_url)
+        # ... and one attached to a document of a movement she is not in is not.
+        hidden_url = frappe.db.get_value("Organization Document", seeded.name, "document_file")
+        with self.assertRaises(frappe.ValidationError):
+            self._direct_insert(self.elsewhere, "Movement", self.other_movement.name, "Hidden file", hidden_url)
 
     def test_http_links_pass_and_a_stored_file_without_a_file_row_does_not(self):
         link = self._direct_insert(
