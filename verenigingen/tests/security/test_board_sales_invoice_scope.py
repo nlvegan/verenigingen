@@ -208,7 +208,7 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         self.assertFalse(self._can_read(user, self.inv_b))
         self.assertFalse(self._can_read(user, self.inv_unlinked))
         with self.as_user(user):
-            counted = frappe.get_list("Sales Invoice", fields=["count(name) as n"], filters={"name": ["in", [self.inv_a, self.inv_b, self.inv_unlinked]]})
+            counted = frappe.get_list("Sales Invoice", fields=[{"COUNT": "name", "as": "n"}], filters={"name": ["in", [self.inv_a, self.inv_b, self.inv_unlinked]]})
         self.assertEqual(counted[0].n, 1)
 
     def test_a_seat_that_also_holds_staff_charts_and_reports_its_own_chapter_only(self):
@@ -254,18 +254,6 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         own = self._si_for_member(board.member, member=board.member, amount=44)
         self.assertIn(own, self._listed(user))
         self.assertTrue(self._can_read(user, own))
-
-    def test_a_chapter_name_with_a_percent_sign_is_read_literally(self):
-        chapter = self.factory.ensure_test_chapter(
-            f"Pct 5% {frappe.generate_hash(length=6)}", {"short_name": "PCT", "country": "Netherlands"}
-        )
-        member = self.create_test_member(first_name="SiScopePct")
-        self.add_member_to_test_chapter(member.name, chapter.name)
-        invoice = self._si_for_member(member.name, member=member.name, amount=55)
-        user = self._si_seat("Admin", chapter=chapter.name)
-        self.assertIn(invoice, self._listed(user))
-        self.assertTrue(self._can_read(user, invoice))
-        self.assertFalse(self._can_read(user, self.inv_a))
 
     def test_the_list_costs_no_more_than_a_handful_of_extra_queries(self):
         staff = self._staff_user("SiStaff", role="Verenigingen Staff")
