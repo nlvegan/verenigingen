@@ -399,15 +399,15 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
     Driven through ``TerminationExecutionService.execute`` with a real request. The fault is injected at the
     MySQLdb driver, persistent, in the role recalculation of the terminated person only."""
 
-    def _member_of(self, user):
+    def _member_of_seat_user(self, user):
         return frappe.db.get_value("Member", {"user": user}, "name")
 
-    def _terminate(self, user, termination_type="Voluntary"):
+    def _terminate_seat_user_member(self, user, termination_type="Voluntary"):
         """Terminate the member of ``user`` through the real service; return (request, queued alert jobs)."""
         request = frappe.get_doc(
             {
                 "doctype": "Membership Termination Request",
-                "member": self._member_of(user),
+                "member": self._member_of_seat_user(user),
                 "termination_type": termination_type,
                 "termination_reason": "team lead withdrawal",
                 "termination_date": frappe.utils.today(),
@@ -423,7 +423,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         return request
 
     def _terminate_under_fault(self, user, *extra_faults, termination_type="Voluntary"):
-        request = self._terminate(user, termination_type)
+        request = self._terminate_seat_user_member(user, termination_type)
         # begin/commit are patched (execute() commits); rollback is NOT, so the savepoint rollback is real
         with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
             with _fault_in_recalculation_of(user) as fired:
@@ -470,7 +470,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
 
     def test_an_account_whose_save_fails_stays_enabled_so_staff_are_alerted(self):
         team, user, volunteer, _profile = self._lead_team()
-        request = self._terminate(user)
+        request = self._terminate_seat_user_member(user)
         with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
             with _fault_in_recalculation_of(user) as recalculation_fired, driver_fault(
                 ORDINARY_DRIVER_ERROR,
@@ -490,7 +490,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         team, user, volunteer, _profile = self._lead_team()
         with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
             with _fault_in_recalculation_of(user) as fired:
-                result = execute_safe_termination(self._member_of(user), "Voluntary")
+                result = execute_safe_termination(self._member_of_seat_user(user), "Voluntary")
         self.assertTrue(fired)
         self._assert_taken_off_the_team(team, volunteer)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
@@ -499,7 +499,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
 
     def test_control_without_a_failure_no_alert_and_no_audit_line(self):
         team, user, volunteer, _profile = self._lead_team()
-        request = self._terminate(user)
+        request = self._terminate_seat_user_member(user)
         with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
             TerminationExecutionService().execute(request)
         self._assert_taken_off_the_team(team, volunteer)
@@ -515,7 +515,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
 
     def test_a_lock_error_in_the_recalculation_still_propagates_out_of_the_termination_step(self):
         _team, user, _volunteer, _profile = self._lead_team()
-        member = self._member_of(user)
+        member = self._member_of_seat_user(user)
         with driver_fault(1205, frames=SYNC_FRAME, predicate=lambda text, args: user in str(args)) as fired:
             with self.assertRaises(frappe.QueryTimeoutError):
                 suspend_team_memberships_safe(member, frappe.utils.today(), "t", unwithdrawn=[])
@@ -525,7 +525,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         team, user, volunteer, profile = self._lead_team()
         self._terminate_under_fault(user)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
-        reactivate_user_account_safe(self._member_of(user), "appeal")
+        reactivate_user_account_safe(self._member_of_seat_user(user), "appeal")
         self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"))
         self.assertNotIn(profile, get_user_role_profiles(user))
         self.assertNotIn(self.seat_role, frappe.get_roles(user))
@@ -535,7 +535,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
 
     def test_a_suspension_whose_withdrawal_fails_leaves_the_lead_and_says_so(self):
         team, user, volunteer, _profile = self._lead_team()
-        member = self._member_of(user)
+        member = self._member_of_seat_user(user)
         with patch("frappe.enqueue"), _fault_in_recalculation_of(user) as fired:
             result = suspend_member_safe(member, "pause")
         self.assertTrue(fired)
@@ -544,7 +544,7 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
 
     def test_suspension_and_unsuspension_remove_the_lead_and_restore_only_the_seats(self):
         team, user, volunteer, _profile = self._lead_team()
-        member = self._member_of(user)
+        member = self._member_of_seat_user(user)
         result = suspend_member_safe(member, "pause")
         self.assertEqual(result["errors"], [])
         self._assert_taken_off_the_team(team, volunteer)
