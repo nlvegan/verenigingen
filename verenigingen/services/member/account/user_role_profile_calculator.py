@@ -36,6 +36,7 @@ from verenigingen.services.member.account.role_profile_mapping_guard import (
 from verenigingen.utils.board_seat import count_live_seats, get_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Profile configuration cache (5 minute TTL)
@@ -918,20 +919,25 @@ def get_user_role_profiles(user_name: str) -> list[str]:
     return [single] if single else []
 
 
-def get_users_holding_profiles(profiles: list[str]) -> list[str]:
+def get_users_holding_profiles(profiles: list[str], user: str | None = None) -> list[str]:
     """Names of users holding ANY of ``profiles``, in any position (#2433).
 
     ``User.role_profile_name`` mirrors only a user's FIRST profile, so filtering on it
     skips everyone whose qualifying profile is stacked behind another. Under
     multi-profile support the ``role_profiles`` child table is the source of truth;
     the deprecated column is kept as a union for rows written before it was a mirror.
+    With ``user``, only that user is looked at (a live read of both sources, no cache).
     """
-    holders = set(frappe.get_all("User", filters={"role_profile_name": ["in", profiles]}, pluck="name"))
+    user_filter = {"name": user} if user else {}
+    holders = set(
+        frappe.get_all("User", filters={"role_profile_name": ["in", profiles], **user_filter}, pluck="name")
+    )
     if _has_multi_profile_support():
+        row_filter = {"parent": user} if user else {}
         holders.update(
             frappe.get_all(
                 "User Role Profile",
-                filters={"role_profile": ["in", profiles], "parenttype": "User"},
+                filters={"role_profile": ["in", profiles], "parenttype": "User", **row_filter},
                 pluck="parent",
             )
         )
@@ -1389,6 +1395,7 @@ _DEFAULT_SYNC_PROFILES = [PROFILE_MEMBER, PROFILE_VOLUNTEER, PROFILE_TEAM_LEADER
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def bulk_recalculate_role_profiles(filters: dict = None, dry_run: bool = True):
     """
     Recalculate role profiles for multiple users.

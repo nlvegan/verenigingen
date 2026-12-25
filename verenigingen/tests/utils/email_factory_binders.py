@@ -49,7 +49,12 @@ def find_email_factory_binders():
 
 def _binds_factory_at_import(path, module, is_package):
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        # Parse only files that name the factory: this scan runs at the start of every test run, and
+        # parsing the whole app took most of a minute on a busy machine for the same answer.
+        if FACTORY_NAME not in source:
+            return False
+        tree = ast.parse(source)
     except (SyntaxError, UnicodeDecodeError):
         return False
     return any(

@@ -26,6 +26,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.settings_utils import resolve_company
 
 # Prefix of a pause set by the import currency guard. A fetch never lifts such a pause by
 # itself (it needs a person); pauses from the account audit lift when the audit is clean.
@@ -381,34 +382,7 @@ class PontoConfigurationService:
         Raises:
             frappe.ValidationError: If no company configured
         """
-        company = None
-
-        # Priority 1: Verenigingen Settings company
-        try:
-            verenigingen_settings = frappe.get_single("Verenigingen Settings")
-            if hasattr(verenigingen_settings, "company") and verenigingen_settings.company:
-                company = verenigingen_settings.company
-        except Exception:
-            pass
-
-        # Priority 2: Global Defaults
-        if not company:
-            company = frappe.defaults.get_global_default("company")
-
-        # Priority 3: User default
-        if not company:
-            company = frappe.defaults.get_user_default("Company")
-
-        if not company:
-            frappe.throw(
-                _(
-                    "No company configured. Please set company in Verenigingen Settings "
-                    "or configure a default company."
-                ),
-                frappe.ValidationError,
-            )
-
-        return company
+        return resolve_company()
 
     @classmethod
     def validate_configuration(cls) -> Dict[str, Any]:

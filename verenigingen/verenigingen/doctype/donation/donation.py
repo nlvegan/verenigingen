@@ -69,6 +69,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -399,12 +400,7 @@ def create_donor_from_donation(donor_name: str, email: str, phone=None, donor_ty
 
 
 def get_company_for_donations():
-    company = frappe.db.get_single_value("Verenigingen Settings", "company")
-    if not company:
-        from verenigingen.utils import get_company
-
-        company = get_company()
-    return company
+    return resolve_company()
 
 
 @frappe.whitelist()

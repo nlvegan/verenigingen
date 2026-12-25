@@ -31,6 +31,7 @@ import requests
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.ponto_test_data_factory import TestIBAN
+from verenigingen.tests.payment.test_ponto_secure_cert_manager import _generate_cert_and_key
 from verenigingen.tests.sepa.test_ponto_status_poll import _response
 from verenigingen.verenigingen_payments.ponto.exceptions import (
     PontoAPIError,
@@ -65,7 +66,10 @@ class TestPontoClientWrapperStatus(EnhancedTestCase):
         super().setUp()
         frappe.set_user("Administrator")
         settings = frappe.get_single("Ponto Settings")
-        settings.use_ibanity_mtls = 1  # _verify_pis_enabled needs it; no certificate is configured, the transport is stubbed
+        settings.use_ibanity_mtls = 1  # _verify_pis_enabled needs it; the transport is stubbed
+        # A throwaway pair: with mTLS on, a client without a usable certificate and key refuses
+        # (2026-12-22), so a placeholder is no longer enough.
+        settings.ibanity_certificate, settings.ibanity_private_key = _generate_cert_and_key()
         settings.sandbox_mode = 1
         settings.sandbox_client_id = "wrap-id"
         settings.sandbox_client_secret = "wrap-secret"
