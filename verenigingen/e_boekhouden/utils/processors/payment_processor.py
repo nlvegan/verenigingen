@@ -5,6 +5,7 @@ This module wraps the existing payment entry creation function from the main mig
 providing a clean interface for modular processing.
 """
 
+import re
 from typing import Any, Dict, Optional
 
 import frappe
@@ -24,6 +25,7 @@ from verenigingen.e_boekhouden.utils.data_integrity import (
     mask_pii_in_mutation,
     redact_error_text,
     safe_log_mutation_error,
+    withhold_free_text,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
@@ -35,6 +37,28 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_status import (
 
 from ..party_resolver import AmbiguousPartyMatch, EBoekhoudenPartyResolver
 from .base_processor import BaseTransactionProcessor
+
+
+def _extracted_party(party_info: Dict[str, Any]) -> str:
+    """What a log may say about the party that was read from a bank description: not the name (#4878)."""
+    return (
+        f"{party_info.get('party_type')} via {party_info.get('extraction_method')}, "
+        f"relation {party_info.get('relation_id') or 'none'}, "
+        f"name {withhold_free_text(party_info.get('party_name')) or 'none'}"
+    )
+
+
+def _party_label(party_type: Optional[str], party: Optional[str], mutation_id: Any) -> str:
+    """A party in our own books for a log: by its ID, or by the mutation if the ID holds the name (#4878)."""
+    if not party:
+        return "None"
+    title = frappe.get_meta(party_type).get_title_field() if party_type else None
+    name = title and frappe.db.get_value(party_type, party, title)
+    words = re.findall(r"\w{2,}", str(name or party).casefold())
+    # A former name can still be the ID, so an ID without a digit is never shown
+    if re.search(r"\d", party) and not any(word in party.casefold() for word in words):
+        return f"{party_type} {party}"
+    return f"{party_type} whose ID can be a name (mutation {mutation_id})"
 
 
 class PaymentProcessor(BaseTransactionProcessor):
@@ -358,19 +382,17 @@ class PaymentProcessor(BaseTransactionProcessor):
                 # Check if this is a bank internal transaction
                 if party_info.get("is_bank_internal"):
                     self.debug_info.append(
-                        f"🏦 Bank internal transaction detected: {party_info.get('cleaned_description')} "
-                        f"(no party needed - interest/fees/charges)"
+                        "🏦 Bank internal transaction detected (no party needed - interest/fees/charges)"
                     )
                 else:
                     self.debug_info.append(
-                        f"Extracted party: {party_info.get('party_name')} ({party_info.get('party_type')}) "
-                        f"via {party_info.get('extraction_method')}"
+                        f"Extracted party from the description: {_extracted_party(party_info)}"
                     )
             else:
                 self.debug_info.append("No party information extracted from mutation")
         except Exception as e:
             # Party extraction failure is critical - we need to know the party
-            error_msg = f"Failed to extract party information from mutation {mutation_id}: {str(e)}"
+            error_msg = f"Failed to extract party information from mutation {mutation_id}: {redact_error_text(e, mutation)}"
             self.debug_info.append(f"❌ {error_msg}")
             safe_log_mutation_error(
                 title=f"Party Extraction Error - Mutation {mutation_id}",
@@ -381,6 +403,8 @@ class PaymentProcessor(BaseTransactionProcessor):
             raise  # Re-raise to fail fast
 
         # Create Journal Entry with Bank Transaction
+        extracted_name = (party_info or {}).get("party_name")
+        assigned_parties = set()
         try:
             je = frappe.new_doc("Journal Entry")
             je.company = self.company
@@ -412,8 +436,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                     if party_assignment:
                         bank_entry["party_type"] = party_assignment[0]
                         bank_entry["party"] = party_assignment[1]
+                        assigned_parties.add(party_assignment[1])
                         self.debug_info.append(
-                            f"Assigned {party_assignment[0]} '{party_assignment[1]}' to bank account entry"
+                            f"Assigned {_party_label(*party_assignment, mutation_id)} to bank account entry"
                         )
 
                 je.append("accounts", bank_entry)
@@ -436,8 +461,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                         if party_assignment:
                             income_entry["party_type"] = party_assignment[0]
                             income_entry["party"] = party_assignment[1]
+                            assigned_parties.add(party_assignment[1])
                             self.debug_info.append(
-                                f"Assigned {party_assignment[0]} '{party_assignment[1]}' to income row {row_entry['row_index'] + 1}"
+                                f"Assigned {_party_label(*party_assignment, mutation_id)} to income row {row_entry['row_index'] + 1}"
                             )
 
                     je.append("accounts", income_entry)
@@ -462,8 +488,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                     if party_assignment:
                         bank_entry["party_type"] = party_assignment[0]
                         bank_entry["party"] = party_assignment[1]
+                        assigned_parties.add(party_assignment[1])
                         self.debug_info.append(
-                            f"Assigned {party_assignment[0]} '{party_assignment[1]}' to bank account entry"
+                            f"Assigned {_party_label(*party_assignment, mutation_id)} to bank account entry"
                         )
 
                 je.append("accounts", bank_entry)
@@ -486,8 +513,9 @@ class PaymentProcessor(BaseTransactionProcessor):
                         if party_assignment:
                             expense_entry["party_type"] = party_assignment[0]
                             expense_entry["party"] = party_assignment[1]
+                            assigned_parties.add(party_assignment[1])
                             self.debug_info.append(
-                                f"Assigned {party_assignment[0]} '{party_assignment[1]}' to expense row {row_entry['row_index'] + 1}"
+                                f"Assigned {_party_label(*party_assignment, mutation_id)} to expense row {row_entry['row_index'] + 1}"
                             )
 
                     je.append("accounts", expense_entry)
@@ -505,7 +533,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                     raise ValueError(
                         f"Money transfer mutation {mutation_id}: {acct_type} account "
                         f"'{account_entry.account}' requires a {expected_party} party assignment, "
-                        f"but party extraction failed. Description: {description}"
+                        "but party extraction failed"
                     )
 
             # Insert Journal Entry with race condition handling
@@ -548,12 +576,12 @@ class PaymentProcessor(BaseTransactionProcessor):
             return je
 
         except Exception as e:
-            error_msg = f"Failed to create Journal Entry: {str(e)}"
+            error_text = redact_error_text(e, mutation, extracted_name, *assigned_parties)
+            error_msg = f"Failed to create Journal Entry: {type(e).__name__}: {error_text}"
             self.debug_info.append(f"❌ {error_msg}")
             safe_log_mutation_error(
                 title=f"Money Transfer Journal Entry Error - Mutation {mutation_id}",
                 mutation=mutation,
-                error=e,
                 additional_context=error_msg,
             )
             raise
@@ -853,6 +881,8 @@ class PaymentProcessor(BaseTransactionProcessor):
             get_bank_transaction_creator,
         )
 
+        party_type = None
+        party_name = None
         try:
             mutation_id = mutation.get("id")
             mutation_type = mutation.get("type", 0)
@@ -885,7 +915,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                 self.debug_info.append(
                     f"Bank Transaction {bt_name} already exists "
                     f"(Status: {existing_bt.get('status')}, "
-                    f"Party: {existing_bt.get('party_type')} - {existing_bt.get('party') or 'None'})"
+                    f"Party: {_party_label(existing_bt.party_type, existing_bt.party, mutation_id)})"
                 )
 
                 # Handle party update based on overwrite_existing setting
@@ -912,7 +942,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                     is_generic_party = existing_party and "Bank Transfer" in existing_party
 
                     if party_info and (not existing_party or is_generic_party):
-                        self._update_bank_transaction_party(bt_name, party_info)
+                        self._update_bank_transaction_party(bt_name, party_info, mutation)
 
                 # Link to Journal Entry if BT still exists and not already reconciled
                 if existing_bt:  # Check if BT wasn't deleted above
@@ -931,9 +961,6 @@ class PaymentProcessor(BaseTransactionProcessor):
             bt_reference = f"EB-{mutation_id}"
 
             # Extract party information if available
-            party_type = None
-            party_name = None
-
             if party_info:
                 # Handle bank internal transactions - use bank as party
                 if party_info.get("is_bank_internal"):
@@ -950,7 +977,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                             "🏦 Bank internal transaction: Could not extract bank name, creating without party"
                         )
                 else:
-                    self.debug_info.append(f"Party info available: {party_info}")
+                    self.debug_info.append(f"Party info available: {_extracted_party(party_info)}")
 
                     # First try relation_id (most reliable)
                     relation_id = party_info.get("relation_id")
@@ -963,7 +990,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                             if party_name:
                                 party_type = expected_party_type
                                 self.debug_info.append(
-                                    f"Resolved party via relation_id {relation_id} to {party_type}: {party_name}"
+                                    f"Resolved party via relation_id {relation_id} to {_party_label(party_type, party_name, mutation_id)}"
                                 )
                         except AmbiguousPartyMatch:
                             # #3473/#3189: refused on purpose; the name chain below would pick one twin
@@ -976,7 +1003,10 @@ class PaymentProcessor(BaseTransactionProcessor):
                             raise  # #3061: do not fall back to name matching after a lock error
                         except Exception as e:
                             # Relation ID lookup error - log and continue to try name matching
-                            self.debug_info.append(f"⚠️ Relation ID lookup error: {str(e)}")
+                            self.debug_info.append(
+                                "⚠️ Relation ID lookup error: "
+                                f"{redact_error_text(e, mutation, party_info.get('party_name'))}"
+                            )
                             self.debug_info.append("⚠️ Trying party name matching instead")
 
                     # If relation_id didn't work, try party name (with optional auto-create)
@@ -1010,11 +1040,11 @@ class PaymentProcessor(BaseTransactionProcessor):
 
                                     if created_new:
                                         self.debug_info.append(
-                                            f"✅ Created new {expected_party_type}: '{party_name}' from bank transaction"
+                                            f"✅ Created new {_party_label(expected_party_type, party_name, mutation_id)} from bank transaction"
                                         )
                                     else:
                                         self.debug_info.append(
-                                            f"✅ Matched existing {expected_party_type}: '{party_name}'"
+                                            f"✅ Matched existing {_party_label(expected_party_type, party_name, mutation_id)}"
                                         )
                                     party_type = expected_party_type
                                 else:
@@ -1031,18 +1061,18 @@ class PaymentProcessor(BaseTransactionProcessor):
                                     if party_name:
                                         party_type = expected_party_type
                                         self.debug_info.append(
-                                            f"Resolved party via name '{extracted_name}' to {party_type}: {party_name}"
+                                            f"Resolved party via name to {_party_label(party_type, party_name, mutation_id)}"
                                         )
                                     else:
                                         self.debug_info.append(
-                                            f"Party '{extracted_name}' not found in {expected_party_type}, "
+                                            f"Party from the description not found in {expected_party_type}, "
                                             f"Bank Transaction will be created without party link "
                                             f"(auto-create disabled)"
                                         )
                             except AmbiguousPartyMatch:
                                 # #3487: refused on purpose (logged by the matcher); BT stays party-less
                                 self.debug_info.append(
-                                    f"Name '{extracted_name}' matches several parties: "
+                                    "Name from the description matches several parties: "
                                     "Bank Transaction created without party"
                                 )
                             except NON_RESUMABLE_DB_ERRORS:
@@ -1051,7 +1081,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                                 raise
                             except Exception as e:
                                 # Party resolution error is critical if auto-create is enabled
-                                error_msg = f"Failed to resolve/create party '{extracted_name}': {str(e)}"
+                                error_msg = f"Failed to resolve/create party: {redact_error_text(e, mutation, extracted_name)}"
                                 self.debug_info.append(f"❌ {error_msg}")
                                 frappe.log_error(
                                     title=f"Party Resolution Error - Mutation {mutation.get('id')}",
@@ -1091,7 +1121,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                 self.debug_info.append(
                     f"✅ Created Bank Transaction: {bank_transaction_name} "
                     f"(Status: {bt_status.get('status')}, "
-                    f"Party: {bt_status.get('party_type')} - {bt_status.get('party') or 'None'})"
+                    f"Party: {_party_label(bt_status.party_type, bt_status.party, mutation_id)})"
                 )
 
                 # Link Bank Transaction to Journal Entry
@@ -1105,10 +1135,11 @@ class PaymentProcessor(BaseTransactionProcessor):
             # #3061: returning None here let the caller submit the Journal Entry anyway
             raise
         except Exception as e:
-            self.debug_info.append(f"ERROR creating Bank Transaction: {str(e)}")
+            error_text = redact_error_text(e, mutation, (party_info or {}).get("party_name"), party_name)
+            self.debug_info.append(f"ERROR creating Bank Transaction: {error_text}")
             frappe.log_error(
                 title="E-Boekhouden Journal Entry Bank Transaction Creation",
-                message=f"Failed to create Bank Transaction for Type {mutation_type} mutation {mutation.get('id')}: {str(e)}",
+                message=f"Failed to create Bank Transaction for Type {mutation_type} mutation {mutation.get('id')}: {error_text}",
             )
             return None
 
@@ -1228,16 +1259,24 @@ class PaymentProcessor(BaseTransactionProcessor):
             return resolver.resolve_customer(relation_id, raise_on_ambiguous=True)
         return resolver.resolve_supplier(relation_id, raise_on_ambiguous=True)
 
-    def _update_bank_transaction_party(self, bank_transaction_name: str, party_info: Dict[str, Any]):
+    def _update_bank_transaction_party(
+        self,
+        bank_transaction_name: str,
+        party_info: Dict[str, Any],
+        mutation: Optional[Dict[str, Any]] = None,
+    ):
         """
         Update Bank Transaction with party information when it exists but doesn't have party data.
 
         Args:
             bank_transaction_name: Bank Transaction name
             party_info: Party information from mutation extraction
+            mutation: The mutation, for the messages
         """
+        mutation_id = (mutation or {}).get("id")
+        extracted_name = party_info.get("party_name")
+        party_name = None
         try:
-            extracted_name = party_info.get("party_name")
             if not extracted_name:
                 return
 
@@ -1247,7 +1286,6 @@ class PaymentProcessor(BaseTransactionProcessor):
             settings = frappe.get_single("E-Boekhouden Settings")
             auto_create = settings.get("auto_create_parties_from_bank_transactions", 0)
 
-            party_name = None
             party_type = None
 
             if auto_create:
@@ -1269,11 +1307,11 @@ class PaymentProcessor(BaseTransactionProcessor):
 
                 if created_new:
                     self.debug_info.append(
-                        f"✅ Created new {expected_party_type}: '{party_name}' for existing Bank Transaction"
+                        f"✅ Created new {_party_label(expected_party_type, party_name, mutation_id)} for existing Bank Transaction"
                     )
                 else:
                     self.debug_info.append(
-                        f"✅ Matched existing {expected_party_type}: '{party_name}' for existing Bank Transaction"
+                        f"✅ Matched existing {_party_label(expected_party_type, party_name, mutation_id)} for existing Bank Transaction"
                     )
                 party_type = expected_party_type
             else:
@@ -1288,7 +1326,7 @@ class PaymentProcessor(BaseTransactionProcessor):
                 if party_name:
                     party_type = expected_party_type
                     self.debug_info.append(
-                        f"✅ Matched party '{extracted_name}' to {party_type}: {party_name} for existing Bank Transaction"
+                        f"✅ Matched party by name to {_party_label(party_type, party_name, mutation_id)} for existing Bank Transaction"
                     )
 
             # Update Bank Transaction if we found/created a party
@@ -1297,17 +1335,18 @@ class PaymentProcessor(BaseTransactionProcessor):
                     "Bank Transaction", bank_transaction_name, {"party_type": party_type, "party": party_name}
                 )
                 self.debug_info.append(
-                    f"Updated Bank Transaction {bank_transaction_name} with party: {party_type} - {party_name}"
+                    f"Updated Bank Transaction {bank_transaction_name} with party: {_party_label(party_type, party_name, mutation_id)}"
                 )
 
         except AmbiguousPartyMatch:
             # #3487: refused on purpose (logged by the matcher); the Bank Transaction stays party-less
-            self.debug_info.append(f"Name '{extracted_name}' matches several parties: not linked")
+            self.debug_info.append("Name from the description matches several parties: not linked")
         except NON_RESUMABLE_DB_ERRORS:
             raise  # #3061: this handler used to fall off the end after the party write
         except Exception as e:
-            self.debug_info.append(f"ERROR updating Bank Transaction party: {str(e)}")
+            error_text = redact_error_text(e, mutation or party_info, extracted_name, party_name)
+            self.debug_info.append(f"ERROR updating Bank Transaction party: {error_text}")
             frappe.log_error(
                 title="E-Boekhouden Bank Transaction Party Update",
-                message=f"Failed to update Bank Transaction party: {str(e)}",
+                message=f"Failed to update Bank Transaction party: {error_text}",
             )

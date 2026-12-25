@@ -28,6 +28,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _run_parallel_credit_note_validation,
 )
 from verenigingen.e_boekhouden.utils.invoice_helpers import create_single_line_fallback, process_line_items
+from verenigingen.e_boekhouden.utils.party_extractor import EBoekhoudenPartyExtractor
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
 from verenigingen.e_boekhouden.utils.payment_processing.payment_entry_handler import PaymentEntryHandler
 from verenigingen.e_boekhouden.utils.processors.stock_processor import StockProcessor
@@ -343,6 +344,371 @@ class TestTheImportOfOneMutation4878(_ErrorLog4878, _PayProcBase):
             )
         self.assertIn("Failedtoresolve", text)
         self._assert_no_bank_text(text, "48780002")
+
+
+class TestTheStepsOfAPaymentNameNobody4878(_ErrorLog4878, _PayProcBase):
+    """The debug lines of the payment processor go to the Error Log, so they do not hold the bank text."""
+
+    PROCESSOR = "verenigingen.e_boekhouden.utils.processors.payment_processor"
+    NAME = f"J. {HOLDER} contributie januari"  # what the import reads from the description
+    TEXT = f"{DUES_IBAN} ABNANL2A {NAME}"
+    _amount_3061 = staticmethod(lambda mutation_id: 12.5)
+    _draft_je = lock_errors_3061.TestPaymentProcessorLockErrors3061._draft_je_3061
+
+    def setUp(self):
+        super().setUp()
+        self._auto_create(0)
+
+    def _auto_create(self, value):
+        frappe.db.set_single_value(
+            "E-Boekhouden Settings", "auto_create_parties_from_bank_transactions", value
+        )
+
+    def _assert_no_bank_text(self, text, number=None):
+        self.assertIn(str(number or ""), text)
+        for part in (DUES_IBAN, "ABNANL2A", HOLDER, "contributie", "januari"):
+            self.assertNotIn(part.lower(), text.lower())
+
+    def _mutation(self, number, mutation_type=5, description=TEXT):
+        return self._money_mutation(mutation_type, 12.5, 48780, number, description)
+
+    def _ledgers(self, row_account):
+        """Mock justified: the look-up of a ledger asks e-Boekhouden."""
+
+        def account(ledger_id, *args, **kwargs):
+            return row_account if ledger_id == 48780 else self.bank
+
+        return patch(f"{self.PROCESSOR}.get_erpnext_account_from_ledger_id", account)
+
+    def _party(self, doctype, name, new_id=None):
+        field = f"{doctype.lower()}_name"
+        party = frappe.get_doc({"doctype": doctype, field: name}).insert()
+        if not new_id:
+            return party.name
+        frappe.rename_doc(doctype, party.name, new_id)
+        frappe.db.set_value(doctype, new_id, field, name)  # ERPNext makes the new ID the name as well
+        return new_id
+
+    def _steps(self, number, mutation_type=5, name=NAME, **party_info):
+        """The debug lines of making the Bank Transaction of a payment."""
+        party_type = "Customer" if mutation_type == 5 else "Supplier"
+        mutation = self._mutation(number, mutation_type)
+        info = {
+            "party_type": party_type,
+            "party_name": name,
+            "relation_id": None,
+            "original_description": self.TEXT,
+            "cleaned_description": self.TEXT,
+            "extraction_method": "description_pattern",
+            **party_info,
+        }
+        entry = self._draft_je(number)
+        entry.submit()
+        processor = self._processor()
+        self.made = processor._create_bank_transaction_for_journal_entry(
+            mutation, entry, self.bank, self.bank_account, info
+        )
+        return "\n".join(processor.debug_info)
+
+    def _existing(self, number, **values):
+        bank_transaction = frappe.get_doc(
+            {
+                "doctype": "Bank Transaction",
+                "date": "2026-01-15",
+                "bank_account": self.bank_account,
+                "company": self.company,
+                "deposit": 12.5,
+                "currency": "EUR",
+                "reference_number": f"EB-{number}",
+                "description": self.TEXT,
+                "status": "Unreconciled",
+                **values,
+            }
+        )
+        return bank_transaction.insert().name
+
+    def test_a_party_whose_id_is_a_name(self):
+        old_name = self._party("Customer", "Former 4878")
+        frappe.db.set_value("Customer", old_name, {"customer_name": "Other", "name": self.NAME})
+        capitals = self._party("Customer", self.NAME, f"{self.NAME.upper()} - 1")
+        for number, values in (
+            (48780018, {"party_type": "Customer", "party": self.NAME}),  # the customer has a new name now
+            (48780019, {"party_type": "Customer", "party": capitals}),
+            (48780020, {"party_type": None, "party": self.NAME}),
+        ):
+            with self.subTest(number):
+                frappe.db.set_value("Bank Transaction", self._existing(number), values)
+                text = self._steps(number)
+                self.assertIn(f"whose ID can be a name (mutation {number})", text)
+                self._assert_no_bank_text(text, number)
+
+    def test_a_party_on_the_bank_row(self):
+        for number, mutation_type in ((48780032, 5), (48780033, 6)):
+            processor = self._processor()
+            self.expectErrorLog("Money Transfer Journal Entry Error")
+            # Mock justified: a bank account of the type Receivable is refused before this step
+            with (
+                self.subTest(mutation_type),
+                self._ledgers("NoAccount4878 - X"),
+                patch.object(
+                    EBoekhoudenPartyExtractor,
+                    "resolve_party_for_journal_entry",
+                    return_value=("Customer", self.NAME),
+                ),
+                self.assertRaises(frappe.LinkValidationError),
+            ):
+                processor._process_money_transfer(self._mutation(number, mutation_type))
+            text = "\n".join(processor.debug_info)
+            self.assertIn(f"(mutation {number}) to bank account entry", text)
+            self._assert_no_bank_text(text, number)
+
+    def test_a_description_that_cannot_be_read(self):
+        processor = self._processor()
+        self.expectErrorLog("Party Extraction Error")
+        error = ValueError(f"unreadable: {self.TEXT}")
+        with (
+            self._ledgers(self.income),
+            patch.object(EBoekhoudenPartyExtractor, "extract_party_from_mutation", side_effect=error),
+            self.assertRaises(ValueError),
+        ):
+            processor._process_money_transfer(self._mutation(48780034))
+        text = "\n".join(processor.debug_info)
+        self.assertIn("unreadable:", text)
+        self._assert_no_bank_text(text, 48780034)
+
+    def test_an_import_that_fails_on_an_unknown_account(self):
+        migration = frappe.new_doc("E-Boekhouden Migration")
+        migration.migration_name = "Steps 4878"
+        migration.company = self.company
+        migration.insert()
+        legacy = _RaisingIterator()
+        for number, mutation_type, party_type in ((48780011, 5, "Customer"), (48780012, 6, "Supplier")):
+            data = frappe.as_json(self._mutation(number, mutation_type))
+
+            def call():
+                # Mock justified: the API and the iterator are the network boundary
+                with (
+                    patch("verenigingen.e_boekhouden.utils.eboekhouden_api.EBoekhoudenAPI") as api,
+                    self._ledgers("NoAccount4878 - X"),
+                    patch(ITERATOR_TARGET, new=legacy),
+                ):
+                    api.return_value.make_request.return_value = {
+                        "success": True,
+                        "status_code": 200,
+                        "data": data,
+                    }
+                    result = import_single_mutation(migration.name, str(number), False)
+                    self.assertFalse(result["success"])
+
+            with self.subTest(party_type):
+                rows = []
+                rows.append(
+                    self._logged(
+                        "Import Error - Mutation",
+                        lambda: rows.append(
+                            self._logged(
+                                "eBoekhouden Processing Error",
+                                lambda: rows.append(self._logged("Money Transfer Journal Entry Error", call)),
+                            )
+                        ),
+                    )
+                )
+                self.assertEqual(len(rows), 3)
+                for text in rows:
+                    self.assertIn("NoAccount4878", text)
+                    self._assert_no_bank_text(text, number)
+                for text in rows[1:]:
+                    self.assertIn("FailedtocreateJournalEntry", text)
+                    self.assertIn(f"{party_type}viadescription_pattern", text)
+                    self.assertIn(f"[{len(self.NAME)}characters,notlogged]", text)
+
+    def test_costs_of_the_bank(self):
+        processor = self._processor()
+        mutation = self._mutation(48780013, 6, f"Rente credit {self.TEXT}")
+        with self._ledgers("NoAccount4878 - X"), self.assertRaises(frappe.LinkValidationError):
+            self.expectErrorLog("Money Transfer Journal Entry Error")
+            processor._process_money_transfer(mutation)
+        text = "\n".join(processor.debug_info)
+        self.assertIn("Bank internal transaction detected", text)
+        self._assert_no_bank_text(text, 48780013)
+
+    def test_an_account_that_needs_a_party(self):
+        account = self._make_account("Debtors 4878", "Receivable", "Asset")
+        self._party("Customer", self.NAME, "CUST-4878-14")
+        self._party("Customer", self.NAME, "CUST-4878-15")
+        mutation = self._mutation(48780014)
+        processor = self._processor()
+        self.expectErrorLog("Money Transfer Journal Entry Error", "mbiguous")
+        with self._ledgers(account), self.assertRaisesRegex(ValueError, "requires a Customer party") as raised:
+            processor._process_money_transfer(mutation)
+        self._assert_no_bank_text(str(raised.exception), 48780014)
+
+    def test_a_party_on_a_row_of_the_entry(self):
+        for number, mutation_type, doctype, kind, root in (
+            (48780015, 5, "Customer", "Receivable", "Asset"),
+            (48780016, 6, "Supplier", "Payable", "Liability"),
+        ):
+            with self.subTest(doctype):
+                account = self._make_account(f"{kind} 4878", kind, root)
+                self.assertIn(HOLDER, self._party(doctype, self.NAME), "fixture: the ID is the name")
+                processor = self._processor()
+                with self._ledgers(account):
+                    entry = processor._process_money_transfer(self._mutation(number, mutation_type))
+                self.assertEqual(entry.accounts[1].party, self.NAME)
+                text = "\n".join(processor.debug_info)
+                self.assertIn(f"Assigned {doctype}", text)
+                self._assert_no_bank_text(text, number)
+
+    def test_an_entry_that_is_refused_because_of_its_party(self):
+        party = self._party("Customer", self.NAME.upper())
+        frappe.db.set_value("Customer", party, "disabled", 1)
+        account = self._make_account("Receivable 4878", "Receivable", "Asset")
+        processor = self._processor()
+
+        def call():
+            with self._ledgers(account), self.assertRaisesRegex(Exception, "disabled"):
+                processor._process_money_transfer(self._mutation(48780017))
+
+        for text in (self._logged("Money Transfer Journal Entry Error", call), "".join(processor.debug_info)):
+            self.assertIn("disabled", text)
+            self._assert_no_bank_text(text, 48780017)
+
+    def test_a_party_that_is_found_by_its_name(self):
+        for number, new_id, shown in (
+            (48780021, None, "Customer whose ID can be a name (mutation 48780021)"),
+            (48780022, "CUST-4878-22", "Customer CUST-4878-22"),
+            (48780023, f"{self.NAME} - 1", "Customer whose ID can be a name (mutation 48780023)"),
+        ):
+            for auto_create, step in ((0, "Resolved party via name"), (1, "Matched existing Customer")):
+                with self.subTest(new_id=new_id, auto_create=auto_create):
+                    frappe.db.savepoint("party_4878")
+                    self._auto_create(auto_create)
+                    party = self._party("Customer", self.NAME, new_id)
+                    text = self._steps(number)
+                    self.assertEqual(frappe.db.get_value("Bank Transaction", self.made, "party"), party)
+                    self.assertIn(step, text)
+                    self.assertEqual(text.count(shown), 2, text)  # the match, and the Bank Transaction
+                    self._assert_no_bank_text(text)
+                    frappe.db.rollback(save_point="party_4878")
+
+    def test_a_party_that_is_made(self):
+        self._auto_create(1)
+        text = self._steps(48780024, 6)
+        self.assertTrue(frappe.db.exists("Supplier", {"supplier_name": self.NAME}))
+        self.assertIn("Created new Supplier", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_party_that_is_not_there(self):
+        text = self._steps(48780025)
+        self.assertIn("not found in Customer", text)
+        self.assertIn("Party: None", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_name_of_two_parties(self):
+        self._party("Customer", self.NAME, "CUST-4878-26")
+        self._party("Customer", self.NAME, "CUST-4878-27")
+        self.expectErrorLog(".*")
+        text = self._steps(48780026)
+        self.assertIn("matches several parties: Bank Transaction created without party", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_party_of_a_relation(self):
+        party = self._party("Customer", self.NAME)
+        frappe.db.set_value("Customer", party, "eboekhouden_relation_code", "4878028")
+        text = self._steps(48780028, relation_id="4878028")
+        self.assertIn("Resolved party via relation_id 4878028", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_relation_that_gives_an_error(self):
+        error = ValueError(f"no relation for {self.NAME} in {self.TEXT}")
+        with patch.object(EBoekhoudenPartyResolver, "resolve_customer", side_effect=error):
+            self._auto_create(1)
+            text = self._steps(48780029, relation_id="4878029")
+        self.assertIn("Relation ID lookup error: no relation for", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_name_that_gives_an_error(self):
+        self.expectErrorLog("Party Resolution Error")
+        error = ValueError(f"cannot match {self.NAME}")
+        with patch.object(BankTransactionParser, "_match_party_by_name_exactly", side_effect=error):
+            text = self._steps(48780030)
+        self.assertIn("Failed to resolve/create party", text)
+        self.assertIn("cannot match", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_bank_transaction_that_cannot_be_made(self):
+        self._party("Customer", self.NAME.upper())
+        steps = []
+        error = ValueError(f"refused: {self.NAME.upper()}, {self.NAME}, {self.TEXT}")
+        with patch(
+            "verenigingen.verenigingen_payments.services.bank_transaction_creator.get_bank_transaction_creator"
+        ) as creator:
+            creator.return_value.create_from_dict.side_effect = error
+            row = self._logged(
+                "E-Boekhouden Journal Entry Bank Transaction Creation",
+                lambda: steps.append(self._steps(48780031)),
+            )
+        self.assertIn("ERROR creating Bank Transaction: refused", steps[0])
+        self.assertIn("48780031", row)
+        for text in (row, steps[0]):
+            self.assertIn("refused:", text)
+            self._assert_no_bank_text(text)
+
+    def test_a_bank_transaction_that_was_there(self):
+        for number, auto_create, new_id, step in (
+            (48780041, 0, None, "Matched party by name"),
+            (48780042, 1, None, "Matched existing Customer"),
+            (48780043, 0, "CUST-4878-43", "Customer CUST-4878-43"),
+        ):
+            with self.subTest(number):
+                frappe.db.savepoint("party_4878")
+                self._auto_create(auto_create)
+                party = self._party("Customer", self.NAME, new_id)
+                existing = self._existing(number)
+                text = self._steps(number)
+                self.assertEqual(self.made, existing)
+                self.assertEqual(frappe.db.get_value("Bank Transaction", existing, "party"), party)
+                self.assertIn(step, text)
+                self.assertIn(f"Updated Bank Transaction {existing}", text)
+                self._assert_no_bank_text(text)
+                frappe.db.rollback(save_point="party_4878")
+
+    def test_a_bank_transaction_that_gets_a_new_party(self):
+        self._auto_create(1)
+        self._existing(48780044)
+        text = self._steps(48780044)
+        self.assertIn("Created new Customer", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_bank_transaction_that_has_a_party(self):
+        party = self._party("Customer", self.NAME)
+        self._existing(48780045, party_type="Customer", party=party)
+        text = self._steps(48780045)
+        self.assertIn("Party: Customer whose ID can be a name (mutation 48780045)", text)
+        self._assert_no_bank_text(text, 48780045)
+
+    def test_a_bank_transaction_with_a_name_of_two_parties(self):
+        self._party("Customer", self.NAME, "CUST-4878-46")
+        self._party("Customer", self.NAME, "CUST-4878-47")
+        self._existing(48780046)
+        self.expectErrorLog(".*")
+        text = self._steps(48780046)
+        self.assertIn("matches several parties: not linked", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_bank_transaction_that_cannot_get_a_party(self):
+        self._existing(48780047)
+        steps = []
+        error = ValueError(f"refused: {self.NAME}, {self.TEXT}")
+        with patch.object(BankTransactionParser, "_match_party_by_name_exactly", side_effect=error):
+            row = self._logged(
+                "E-Boekhouden Bank Transaction Party Update",
+                lambda: steps.append(self._steps(48780047)),
+            )
+        self.assertIn("ERROR updating Bank Transaction party", steps[0])
+        for text in (row, steps[0]):
+            self.assertIn("refused:", text)
+            self._assert_no_bank_text(text)
 
 
 class TestOtherErrorsLogNoCompleteNumber4878(_ErrorLog4878, EnhancedTestCase):
