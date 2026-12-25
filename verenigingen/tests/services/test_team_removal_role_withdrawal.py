@@ -16,8 +16,10 @@ import frappe
 import MySQLdb
 
 from verenigingen.services.member.account.user_role_profile_calculator import (
+    RoleProfileWithdrawalError,
     get_user_role_profiles,
     record_withdrawal_failure_alert,
+    refuse_withdrawal,
 )
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
@@ -267,3 +269,101 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
                 with self.assertRaises(frappe.ValidationError):
                     self._empty_the_team(team)
         self.assertTrue(fired, "the Team Lead role was never removed by this save")
+
+    # ------------------------------------------------- a user for whom no Member exists
+
+    def _team_whose_stored_lead_has_no_member(self):
+        """A saved Team (no seats) whose stored team_lead is a User without a Member (a legacy row).
+
+        Probe shortcut: the row is written directly to the database (``db.set_value``), as the legacy
+        rows were; a normal Team save cannot produce it. The user also holds the "Team Lead" role row."""
+        user = self.create_test_user(f"lead.{frappe.generate_hash(length=6)}@test.invalid")
+        self.track_doc("User", user.name)
+        self.assertFalse(frappe.db.exists("Member", {"user": user.name}))
+        user.append("roles", {"role": "Team Lead"})
+        user.save()
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user.name, "role": "Team Lead"}))
+        team = self._new_team_for_withdrawal()
+        frappe.db.set_value("Team", team.name, "team_lead", user.name, update_modified=False)
+        return frappe.get_doc("Team", team.name), user.name
+
+    def _ordinary_resave(self, team):
+        team.description = f"edited {frappe.generate_hash(length=6)}"
+        team.save()
+
+    def test_a_team_with_a_stored_lead_who_has_no_member_can_still_be_saved(self):
+        team, user = self._team_whose_stored_lead_has_no_member()
+        self.assertEqual(team.team_lead, user)
+        self._ordinary_resave(team)
+        self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"))
+        self.assertFalse(
+            frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}),
+            "the Team Lead role row of the former lead was not removed",
+        )
+
+    def test_a_user_with_a_member_whose_lookup_fails_is_still_refused(self):
+        team, [(user, _volunteer)] = self._team_with_seats(lead=True)
+        self._refused_removal(team)  # control: the refusal path is alive for a user who has a Member
+
+    def test_a_volunteer_whose_member_was_deleted_does_not_block_the_removal(self):
+        team, [(_user, volunteer)] = self._team_with_seats()
+        frappe.db.set_value("Volunteer", volunteer, "member", None, update_modified=False)
+        self._empty_the_team(team)  # probe shortcut: the dangling link is written directly
+        self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 0)
+
+    def test_a_user_whose_member_record_belongs_to_somebody_else_does_not_block_the_save(self):
+        team, user = self._team_whose_stored_lead_has_no_member()
+        _other_user, _volunteer = self._person_with_user_account("Other")
+        other_member = frappe.db.get_value("Member", {"user": _other_user}, "name")
+        self.assertNotEqual(frappe.db.get_value("Member", other_member, "user"), user)
+        self._ordinary_resave(team)
+        self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"))
+
+    # ------------------------------------------------- the message is HTML, the names are typed
+
+    def test_markup_in_the_names_is_escaped_in_the_refusal_message(self):
+        team, [(user, _volunteer)] = self._team_with_seats()
+        markup = "<img src=x onerror=alert(1)>"
+        frappe.db.set_value("User", user, {"first_name": markup, "full_name": markup})
+        message = str(self._refused_removal(team))
+        self.assertNotIn("<img", message)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", message)
+
+    def test_markup_in_the_team_name_is_escaped_in_the_refusal_message(self):
+        user = self.create_test_user(f"mk.{frappe.generate_hash(length=6)}@test.invalid")
+        self.track_doc("User", user.name)
+        with self.assertRaises(RoleProfileWithdrawalError) as caught, patch("frappe.enqueue"):
+            refuse_withdrawal(user.name, "boom", team="<b onmouseover=x>T</b>")
+        self.assertNotIn("<b ", str(caught.exception))
+        self.assertIn("&lt;b onmouseover=x&gt;T&lt;/b&gt;", str(caught.exception))
+
+    # ------------------------------------------- a disabled user who keeps another seat
+
+    def test_a_disabled_user_removed_from_one_team_keeps_the_profile_of_the_other_seat(self):
+        profile_a = self._seat_profile()
+        role_a = self.seat_role
+        profile_b = self._seat_profile()
+        role_b = self.seat_role
+        team_a, [(user, volunteer)] = self._team_with_seats(profile=profile_a)
+        team_b = self._new_team_for_withdrawal(profile_b)
+        team_b.append("team_members", self._seat_row(volunteer, self._team_role_for_seat()))
+        team_b.save()
+
+        def held():
+            return set(get_user_role_profiles(user))
+
+        # A user holds ONE team profile (the highest priority; ties go to one of them), so find which
+        # seat grants it now and remove the OTHER one: the profile must stay. Then remove the holder.
+        before = held()
+        self.assertEqual(len(before & {profile_a, profile_b}), 1, before)
+        (kept_profile,) = before & {profile_a, profile_b}
+        keep_team, drop_team = (team_a, team_b) if kept_profile == profile_a else (team_b, team_a)
+        frappe.db.set_value("User", user, "enabled", 0)
+        self._empty_the_team(drop_team)
+        self.assertEqual(held() & {profile_a, profile_b}, {kept_profile}, "the profile of the kept seat changed")
+        other_role, kept_role = (role_b, role_a) if kept_profile == profile_a else (role_a, role_b)
+        self.assertIn(kept_role, frappe.get_roles(user))
+        self._empty_the_team(keep_team)  # control: the recalculation of a disabled user does withdraw
+        self.assertFalse(held() & {profile_a, profile_b})
+        self.assertNotIn(kept_role, frappe.get_roles(user))
+        self.assertNotIn(other_role, frappe.get_roles(user))

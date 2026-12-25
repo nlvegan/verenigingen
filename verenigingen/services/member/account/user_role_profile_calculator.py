@@ -25,7 +25,7 @@ from typing import Optional
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
+from frappe.utils import escape_html, now_datetime
 
 from verenigingen.constants.profile_mappings import ROLE_MODULE_MAPPING
 from verenigingen.services.member.account.role_profile_mapping_guard import (
@@ -1059,8 +1059,9 @@ def sync_user_role_profile(
                 "success": False,
                 "error": "User is not a member",
                 "user": user,
-                # nothing can be derived, so a withdrawal cannot be confirmed (withdraw_access_sync)
-                "failed": True,
+                # No Member exists for this user, so the calculator derives nothing: there is no
+                # seat to withdraw and withdraw_access_sync treats this as done. A failing lookup
+                # raises instead and arrives through _sync_failed.
                 "old_profile": old_profile,
             }
 
@@ -1474,9 +1475,10 @@ def withdraw_access_sync(user: str, team: str = None) -> dict:
 def refuse_withdrawal(user: str, error, team: str = None) -> None:
     """The ONE place that refuses a save because a seat could not be taken away: alert staff, then throw."""
     _alert_staff_of_failed_withdrawal(user, error)
-    person = frappe.db.get_value("User", user, "full_name") or user
+    # frappe.throw renders the message as HTML, and both names are typed by people
+    person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
     if team:
-        message = _("{0} could not be taken off {1}. Nothing was changed.").format(person, team)
+        message = _("{0} could not be taken off {1}. Nothing was changed.").format(person, escape_html(team))
     else:
         message = _("The access of {0} could not be taken away. Nothing was changed.").format(person)
     message += " " + _("An administrator must repair the account of {0} first.").format(person)
