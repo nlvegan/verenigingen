@@ -73,7 +73,7 @@ class TestSyncEventActionsUseStoredRow(_StoredRowBase):
         "error_message",
     )
 
-    def _make_event(self):
+    def _make_pending_reference_event(self):
         """A Pending event on a reference-only MijnRood table: applying it touches no member data."""
         event = frappe.get_doc(
             {
@@ -94,7 +94,7 @@ class TestSyncEventActionsUseStoredRow(_StoredRowBase):
         return event.name
 
     def _in_state(self, state):
-        name = self._make_event()
+        name = self._make_pending_reference_event()
         doc = frappe.get_doc(EVENT, name)
         if state == "Rejected":
             doc.reject()
@@ -133,7 +133,7 @@ class TestSyncEventActionsUseStoredRow(_StoredRowBase):
     def test_a_pending_event_changes_state_and_keeps_its_stored_values(self):
         for method, new_status in self.ACTIONS.items():
             with self.subTest(method=method):
-                name = self._make_event()
+                name = self._make_pending_reference_event()
                 before = self._stored(EVENT, name, self.WATCHED)
                 _result, exc = self._post(self.staff, method, self._tampered(name))
                 self.assertIsNone(exc, repr(exc))
@@ -146,7 +146,7 @@ class TestSyncEventActionsUseStoredRow(_StoredRowBase):
     def test_the_form_gets_the_stored_event_back_with_the_new_state(self):
         for method, new_status in self.ACTIONS.items():
             with self.subTest(method=method):
-                name = self._make_event()
+                name = self._make_pending_reference_event()
                 _result, exc = self._post(self.staff, method, self._tampered(name))
                 self.assertIsNone(exc, repr(exc))
                 returned = self.posted_docs[0]
@@ -176,7 +176,7 @@ class TestSyncEventActionsUseStoredRow(_StoredRowBase):
 
     def test_apply_event_still_refuses_what_is_not_stored_as_approved(self):
         """Control: apply_event already re-reads the stored status in its service."""
-        name = self._make_event()
+        name = self._make_pending_reference_event()
         before = self._stored(EVENT, name, self.WATCHED)
         result, exc = self._post(self.staff, "apply_event", self._payload(name, status="Approved"))
         self.assertTrue(exc is not None or not (result or {}).get("success"), (result, exc))
