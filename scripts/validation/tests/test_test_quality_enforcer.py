@@ -2156,11 +2156,27 @@ class ParseOncePerFileTest(unittest.TestCase):
         with_patterns = self._source("distinct-content-B")
         _, first = self._count_parses(with_patterns)
         clean = "import frappe\n# distinct-content-C\n\nclass T:\n    def test_a(self):\n        pass\n"
+        # Same length, so a cache keyed on anything cheaper than the content shows here.
+        clean += "#" * (len(with_patterns) - len(clean) - 1) + "\n"
+        self.assertEqual(len(with_patterns), len(clean))
         _, second = self._count_parses(clean)
         _, third = self._count_parses(with_patterns)
         self.assertTrue(first)
         self.assertEqual([], second, "findings of the previous content leaked into this one")
         self.assertEqual([(f.lineno, f.kind) for f in first], [(f.lineno, f.kind) for f in third])
+
+    def test_the_same_content_is_still_judged_by_the_tier_of_its_path(self):
+        src = 'from unittest.mock import patch\n\nclass T:\n    def test_a(self):\n        with patch("app.mod.helper"):\n            pass\n'
+        found = {}
+        for tier in ("unit", "security"):
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "tests" / tier / "test_same_content.py"
+                p.parent.mkdir(parents=True)
+                p.write_text(src)
+                enforcer = tqe.TestQualityEnforcer()
+                enforcer.validate_file(str(p))
+            found[tier] = [f.kind for f in enforcer.findings]
+        self.assertEqual({"unit": [], "security": ["MOCK"]}, found)
 
     def test_a_caller_mutating_a_result_cannot_change_the_next_answer(self):
         src = self._source("mutation-isolation-D")
