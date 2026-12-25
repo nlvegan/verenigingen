@@ -42,6 +42,7 @@ from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
     persist_cancelled_status,
     refuse_unless_system_update,
 )
+from verenigingen.verenigingen_payments.ponto.utils.secure_cert_manager import refusal_message_for
 
 
 class PontoPaymentRequest(PontoSubmitCompensation, Document):
@@ -194,7 +195,7 @@ class PontoPaymentRequest(PontoSubmitCompensation, Document):
                 message=str(e),
             )
             frappe.throw(
-                _("Failed to create payment in Ponto: {0}").format(str(e)),
+                refusal_message_for(e, _("Failed to create payment in Ponto: {0}").format(str(e))),
                 title=_("Ponto API Error"),
             )
 
