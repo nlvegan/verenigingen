@@ -1050,10 +1050,11 @@ def _return_file_message(return_items, results):
             "header line. If they stop with an error again, ask a system manager."
         ),
         "error_during": _(
-            "Stopped with an error while the payment was being cancelled: {0}. Look at the invoice first. If "
-            "the invoice is open, do not reverse it again, but check that the comment and the task for the "
-            "follow-up are on the member. If it is still paid, reverse the payment of that debit by hand. If "
-            "that is not possible, ask a system manager."
+            "Stopped with an error while the payment was being cancelled: {0}. Always ask a system manager to "
+            "check that the ledger entries of that payment were reversed too: a payment can be cancelled "
+            "without that. If the invoice is open, do not reverse it again, but check that the comment and the "
+            "task for the follow-up are on the member. If it is still paid, reverse the payment of that debit "
+            "by hand."
         ),
         "error_after": _(
             "Stopped with an error after the payment was cancelled: {0}. Do not reverse them again. Only "
@@ -1068,13 +1069,23 @@ def _return_file_message(return_items, results):
                 listed += " " + _("and {0} more").format(len(places[outcome]) - shown)
             texts.append(text.format(listed))
     not_by_hand = ("batch_open", "unknown", "error_before", "error_after")
-    if any(outcome in places for outcome in advice if outcome not in not_by_hand):
+    by_hand = any(outcome in places for outcome in advice if outcome not in not_by_hand)
+    if by_hand:
         texts.append(
             _(
                 "Reverse by hand only the payment of the debit that came back. If that debit has no payment "
-                "here, there is nothing to reverse: leave the member's own payment as it is. Mark a batch "
-                "with a returned debit as processed only if this message asks for it, and before you reverse "
-                "a payment by hand: after that, it books the returned payment again."
+                "here, there is nothing to reverse: leave the member's own payment as it is. Mark a batch as "
+                "processed before you reverse a payment of it by hand, never after it: marking books a payment "
+                "for every open invoice in the batch. If this message does not ask for it, mark a batch with a "
+                "returned debit only while the invoices of all its returned debits are paid."
+            )
+        )
+    if by_hand or any(result.get("batches_to_mark") for result in results):
+        # process_batch() only writes the status. The form calls it in a way that is refused (#1207).
+        texts.append(
+            _(
+                'If a batch has no button "Mark as Processed", ask a system manager to set the batch to '
+                'submitted. That sends nothing to the bank. The button "Submit to Bank" cannot do this now.'
             )
         )
     if "accepted" in places:
@@ -1102,15 +1113,16 @@ def process_sepa_return_file(file_content, file_type="csv"):
         else:
             return {"success": False, "error": "Unsupported file type"}
 
+        invoices_to_mark = []
         for return_item in return_items:
             result = process_individual_return(return_item)
+            invoices_to_mark.append(result.pop("invoices_to_mark", None))
             if return_item.get("line"):
                 result["line"] = return_item["line"]
             processed_returns.append(result)
 
         # Only now: a later line of the file can change which batches staff may still mark.
-        for return_item, result in zip(return_items, processed_returns):
-            invoices = result.pop("invoices_to_mark", None)
+        for return_item, result, invoices in zip(return_items, processed_returns, invoices_to_mark):
             if invoices:
                 result["batches_to_mark"] = _batches_to_mark_first(invoices, return_item["amount"])
 
@@ -1514,7 +1526,10 @@ def process_individual_return(return_item):
                 "failed afterwards), but the steps after that were not finished"
             )
         elif reversal == "unsure":
-            state = f"may be reversed or not; look at the payments of invoice {invoice_name}"
+            state = (
+                f"may be reversed or not; look at the payments of invoice {invoice_name} and at their ledger "
+                "entries, which can be left behind"
+            )
         else:
             state = "was NOT reversed"
         frappe.log_error(
