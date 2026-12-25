@@ -376,25 +376,18 @@ class DirectDebitBatch(Document):
         Checked for rows that a save adds or changes, and for every row at a submit that makes the first
         file. When a file already exists the bank may have it, so the batch must go on. An older draft with
         such a row can still be saved. A file made after the submit leaves the row out
-        (`SEPAXMLAdapter._refuse_a_mandate_for_another_purpose`).
+        (`SEPAXMLAdapter._refuse_a_mandate_for_another_purpose`). A row that is saved on its own does not
+        come here: `DirectDebitBatchInvoice.validate` checks it.
         """
         before_save = self.get_doc_before_save()
-        saved_rows = before_save.invoices if before_save else []
-        saved = {row.name: (row.invoice, row.mandate_reference) for row in saved_rows}
+        saved = {row.name: row for row in (before_save.invoices if before_save else [])}
         for idx, row in enumerate(self.invoices or [], start=1):
             if not (row.invoice and row.mandate_reference):
                 continue  # reported by validate_sequence_types
-            unchanged = saved.get(row.name) == (row.invoice, row.mandate_reference)
-            if unchanged and (self.docstatus == 0 or before_save.sepa_file_generated):
+            settled = self.docstatus == 0 or (before_save and before_save.sepa_file_generated)
+            if settled and not mandate_candidates.row_needs_purpose_check(saved.get(row.name), row):
                 continue
-            problem = mandate_candidates.mandate_purpose_problem(row.invoice, row.mandate_reference)
-            if problem:
-                frappe.throw(
-                    _(
-                        "Row {0} (invoice {1}): {2} Otherwise use the member's own active mandate for this "
-                        "kind of invoice, or remove the row."
-                    ).format(idx, row.invoice, problem)
-                )
+            mandate_candidates.refuse_row_for_another_purpose(idx, row)
 
     @staticmethod
     def _invoice_member(invoice):

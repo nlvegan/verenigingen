@@ -13,6 +13,7 @@ from rq.timeouts import JobTimeoutException
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENERATION_4741
+from verenigingen.verenigingen_payments.api.dd_batch_api import apply_conflict_resolutions
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import create_sepa_batch_validated
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
@@ -71,6 +72,36 @@ class MandatePurposeBase4847(SecondDebitBase4741):
         donation = self.create_test_donation(donor_name=f"Donor {frappe.generate_hash(length=6)}")
         frappe.db.set_value("Sales Invoice", invoice.name, "custom_source_donation", donation.name)
 
+    def _second_mandate_4847(self, chain, **marks):
+        return self.factory.create_test_sepa_mandate(member=chain["member"].name, **marks)
+
+    def _use_mandate_4847(self, row, mandate):
+        row.update({"mandate_reference": mandate.mandate_id, "iban": mandate.iban})
+
+    def _invoice_4847(self, chain, item_code=None, item_name=None, **fields):
+        """An invoice without a dues schedule. Shortcut: its fields are filled in before the submit."""
+        invoice = self._second_invoice_4741(chain, 25)
+        if fields:
+            frappe.db.set_value("Sales Invoice", invoice.name, fields)
+        for field, value in (("item_code", item_code), ("item_name", item_name)):
+            if value:
+                frappe.db.set_value("Sales Invoice Item", {"parent": invoice.name}, field, value)
+        return {**chain, "invoice": invoice}
+
+    def _add_row_4847(self, batch_name, chain):
+        doc = frappe.get_doc("Direct Debit Batch", batch_name)
+        row = frappe.copy_doc(doc.invoices[0])
+        row.update(
+            {
+                "invoice": chain["invoice"].name,
+                "member": chain["member"].name,
+                "membership": chain["membership"].name,
+            }
+        )
+        self._use_mandate_4847(row, chain["mandate"])
+        doc.append("invoices", row)
+        doc.save()
+
     def _asked_4847(self, batch):
         """The invoices in the file that this batch made on submit."""
         batch.reload()
@@ -122,13 +153,81 @@ class TestRowIsRefused4847(MandatePurposeBase4847):
         self._assert_collected_4847(chain)
 
     def test_dues_without_a_dues_schedule(self):
-        """By the mark on the invoice, or by the word that the accounting of dues looks for (#4667)."""
-        for field, value in (("is_membership_invoice", 1), ("remarks", "Contributie 2026")):
-            with self.subTest(field=field):
-                chain = self._with_donation_mandate_4847(self._chain_4741("NoSchedule"))
-                chain["invoice"] = self._second_invoice_4741(chain, 25)
-                frappe.db.set_value("Sales Invoice", chain["invoice"].name, field, value)
-                self._refused_4847(lambda c=chain: self._draft_4847(c), chain, "for memberships")
+        """By the mark on the invoice, or by an item that the app itself makes for dues."""
+        chain = self._with_donation_mandate_4847(self._chain_4741("NoSchedule"))
+        for fields in (
+            {"is_membership_invoice": 1},
+            {"item_code": "Membership Dues - Monthly"},
+            {"item_code": "DUES-REGULAR-MONTHLY"},
+            {"item_code": "MEMBERSHIP-FEE"},
+            {"item_code": "MEMBERSHIP"},
+        ):
+            with self.subTest(**fields):
+                dues = self._invoice_4847(chain, **fields)
+                self._refused_4847(lambda c=dues: self._draft_4847(c), dues, "invoice is for memberships")
+
+    def test_the_item_of_a_membership_type(self):
+        chain = self._with_donation_mandate_4847(self._chain_4741("TypeItem"))
+        membership_type = frappe.get_doc("Membership Type", chain["membership"].membership_type)
+        item = membership_type.get_or_create_membership_item()
+        self.assertTrue(item.startswith("MEM-"))
+        dues = self._invoice_4847(chain, item_code=item)
+        self._refused_4847(lambda: self._draft_4847(dues), dues, "invoice is for memberships")
+        # Made by staff: only the start of the code is the same.
+        mug = frappe.get_doc(
+            {
+                "doctype": "Item",
+                "item_code": "MEM-MUG-4847",
+                "item_group": frappe.db.get_value("Item Group", {"is_group": 0, "name": ["!=", "Memberships"]}),
+                "stock_uom": "Nos",
+                "is_stock_item": 0,
+            }
+        ).insert()
+        self._assert_collected_4847(self._invoice_4847(chain, item_code=mug.name))
+
+    def test_a_word_alone_does_not_refuse_a_row(self):
+        """Staff cannot change these texts after the submit. They read a warning instead."""
+        frappe.db.set_single_value("Verenigingen Payments Settings", "dues_keywords", "contributie, bijdrage")
+        chain = self._with_donation_mandate_4847(self._chain_4741("Word"))
+        for warned, fields in (
+            (True, {"remarks": "bijdrage/contributie"}),
+            (True, {"remarks": "Donatie, geen contributie"}),
+            (True, {"item_name": "Donatie naast contributie"}),
+            (True, {"item_name": "Vrijwillige bijdrage"}),
+            (False, {"item_name": "Lidmaatschap 2026"}),
+            (False, {"item_name": "Membership Dues - Monthly"}),  # the name is free text, the code is not
+            (False, {"item_name": "Cursus"}),
+        ):
+            with self.subTest(**fields):
+                case = self._invoice_4847(chain, **fields)
+                frappe.clear_messages()
+                self._assert_collected_4847(case)
+                warnings = [m for m in frappe.get_message_log() if "may be for memberships" in m["message"]]
+                self.assertEqual(bool(warnings), warned)
+                for fact in (case["invoice"].name, case["mandate"].mandate_id) if warned else ():
+                    self.assertIn(fact, warnings[0]["message"])
+
+        # A mandate for memberships needs no warning.
+        frappe.clear_messages()
+        dues = self._chain_4741("WordMembership")
+        self._assert_collected_4847(self._invoice_4847(dues, remarks="Contributie 2026"))
+        self.assertNotIn("may be for memberships", str(frappe.get_message_log()))
+
+    def test_the_word_does_not_overrule_a_source_donation(self):
+        chain = self._chain_4741("WordAndGift")
+        chain = self._invoice_4847(chain, remarks="Donatie, geen contributie")
+        self._link_donation_4847(chain["invoice"])
+        self._refused_4847(lambda: self._draft_4847(chain), chain, "this invoice is for donations")
+        frappe.clear_messages()
+        self._assert_collected_4847(self._with_donation_mandate_4847(chain))
+        self.assertNotIn("may be for memberships", str(frappe.get_message_log()))
+
+    def test_a_mandate_that_is_not_active_is_not_to_be_marked(self):
+        chain = self._with_donation_mandate_4847(self._chain_4741("Cancelled"))
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Cancelled")
+        message = self._refused_4847(lambda: self._draft_4847(chain), chain, "Cancelled", "own active mandate")
+        self.assertNotIn("mark it", message)
+        self.assertIn("cannot be used. Use the member's own active mandate", message)
 
     def test_an_invoice_of_an_unknown_kind_is_not_refused(self):
         for mandate in ("memberships", "donations"):
@@ -157,19 +256,7 @@ class TestRowIsRefused4847(MandatePurposeBase4847):
         added = self._with_donation_mandate_4847(self._chain_4741("Added"))
 
         def add_a_row():
-            doc = frappe.get_doc("Direct Debit Batch", batch.name)
-            row = frappe.copy_doc(doc.invoices[0])
-            row.update(
-                {
-                    "invoice": added["invoice"].name,
-                    "member": added["member"].name,
-                    "membership": added["membership"].name,
-                    "mandate_reference": added["mandate"].mandate_id,
-                    "iban": added["mandate"].iban,
-                }
-            )
-            doc.append("invoices", row)
-            doc.save()
+            self._add_row_4847(batch.name, added)
 
         self._refused_4847(add_a_row, added, "Row 2")
         batch.generate_sepa_xml()
@@ -294,7 +381,8 @@ class TestExistingBatch4847(MandatePurposeBase4847):
         with patch.object(type(batch), "validate"), patch(XML_GENERATION_4741):
             batch.submit()
         doc = frappe.get_doc("Direct Debit Batch", batch.name)
-        self._refused_4847(doc.generate_sepa_xml, chain, "for donations", f"Cancel batch {batch.name}")
+        # The whole reason, up to its last words.
+        self._refused_4847(doc.generate_sepa_xml, chain, "'Used for Memberships'.", f"Cancel batch {batch.name}")
 
     def test_marking_as_paid_and_a_return(self):
         chain, name = self._old_sent_4847("OldPaid")
@@ -324,6 +412,121 @@ class TestExistingBatch4847(MandatePurposeBase4847):
     def test_a_file_that_is_made_again_repeats_the_row(self):
         chain, name = self._old_sent_4847("OldRebuild")
         self.assertEqual(self._rebuilt_4741(name)[1].keys(), {build_end_to_end_id(chain["invoice"].name)})
+
+
+class TestBatchWithAFile4847(MandatePurposeBase4847):
+    """Rows of an existing file are repeated without this check, so a change after the file is checked."""
+
+    def _draft_with_a_file_4847(self, chain):
+        batch = self._draft_4847(chain)
+        batch.generate_sepa_xml()
+        return batch
+
+    def _stored_mandate_4847(self, batch_name):
+        return frappe.db.get_value("Direct Debit Batch Invoice", {"parent": batch_name}, "mandate_reference")
+
+    def test_a_row_that_is_saved_on_its_own(self):
+        good = self._chain_4741("OwnSave")
+        gift = self._with_donation_mandate_4847(good)
+        batch = self._draft_with_a_file_4847(good)
+
+        def save_the_row(mandate):
+            row = frappe.get_doc("Direct Debit Batch Invoice", batch.invoices[0].name)
+            self._use_mandate_4847(row, mandate)
+            row.save()
+
+        self._refused_4847(lambda: save_the_row(gift["mandate"]), gift, "Row 1", "for donations")
+        self.assertEqual(self._stored_mandate_4847(batch.name), good["mandate"].mandate_id)
+
+        # The other changes of a row, and a mandate for both, are still accepted.
+        frappe.db.set_value("SEPA Mandate", gift["mandate"].name, "used_for_memberships", 1)
+        save_the_row(gift["mandate"])
+        self.assertEqual(self._stored_mandate_4847(batch.name), gift["mandate"].mandate_id)
+
+    def test_a_field_of_a_row_that_is_set_through_the_api(self):
+        good = self._chain_4741("SetValue")
+        gift = self._with_donation_mandate_4847(good)
+        batch = self._draft_with_a_file_4847(good)
+        self._refused_4847(
+            lambda: frappe.client.set_value(
+                "Direct Debit Batch Invoice",
+                batch.invoices[0].name,
+                {"mandate_reference": gift["mandate"].mandate_id, "iban": gift["mandate"].iban},
+            ),
+            gift,
+            "for donations",
+        )
+
+    def _refill_4847(self, batch_name, row_name):
+        response = apply_conflict_resolutions(batch_name, [{"action": "update_mandate", "entry_id": row_name}])
+        return (response.get("data") or response)["resolution_results"][0]
+
+    def test_a_refill_from_the_active_mandate(self):
+        """The refill takes the mandate for memberships, which a donation invoice does not need."""
+        chain = self._chain_4741("Refill")
+        gift = self._with_donation_mandate_4847(self._donation_invoice_4847(chain))
+        batch = self._draft_with_a_file_4847(gift)
+        result = self._refill_4847(batch.name, batch.invoices[0].name)
+        self.assertIs(result["success"], False)
+        self.assertIn("this invoice is for donations", result["message"])
+        self.assertEqual(self._stored_mandate_4847(batch.name), gift["mandate"].mandate_id)
+
+        dues = self._draft_with_a_file_4847(chain)
+        self.assertIs(self._refill_4847(dues.name, dues.invoices[0].name)["success"], True)
+
+    def _draft_whose_file_left_a_row_out_4847(self):
+        """(the row's chain, batch): a donation invoice whose mandate is no longer for donations."""
+        bad = self._donation_invoice_4847(self._chain_4741("StaysOut"))
+        self._mark_mandate_4847(bad, memberships=1, donations=1)
+        batch = self._draft_4847(bad)
+        self._add_row_4847(batch.name, self._chain_4741("StaysIn"))
+        self._mark_mandate_4847(bad, memberships=1)
+        self.assertEqual(self._generate_4741(batch.name)[0], "25.00")
+        self.assertEqual(self._row_4741(batch.name, bad).status, "Failed")
+        return bad, frappe.get_doc("Direct Debit Batch", batch.name)
+
+    def test_a_row_that_was_left_out_stays_out(self):
+        bad, batch = self._draft_whose_file_left_a_row_out_4847()
+        self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
+
+        # The refill finds the same mandate again: that does not put the row in the file.
+        result = self._refill_4847(batch.name, batch.invoices[0].name)
+        self.assertIn("this invoice is for donations", result["message"])
+
+        def make_pending():
+            doc = frappe.get_doc("Direct Debit Batch", batch.name)
+            doc.invoices[0].status = "Pending"
+            doc.save()
+
+        self._refused_4847(make_pending, bad, "Row 1")
+        self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
+
+    def test_a_row_from_another_batch(self):
+        chain = self._chain_4741("Moved")
+        moved = self._draft_4847(chain)
+        self._mark_mandate_4847(chain, memberships=0, donations=1)
+        target = self._draft_with_a_file_4847(self._chain_4741("Target"))
+        row = frappe.get_doc("Direct Debit Batch Invoice", moved.invoices[0].name)
+        row.parent = target.name
+        with self.assertRaisesRegex(frappe.ValidationError, "cannot be created or re-pointed"):
+            row.save()
+
+    def test_a_change_in_the_form_that_is_not_saved(self):
+        """The button sends the form's own copy of the batch, and the file is made from that copy."""
+        good = self._chain_4741("Unsaved")
+        gift = self._with_donation_mandate_4847(good)
+        batch = self._draft_with_a_file_4847(good)
+        copy = frappe.get_doc("Direct Debit Batch", batch.name)
+        self._use_mandate_4847(copy.invoices[0], gift["mandate"])
+        self._refused_4847(copy.generate_sepa_xml, gift, "for donations")
+
+        # Nor does that copy decide whether there is a file.
+        claims = self._chain_4741("ClaimsAFile")
+        without = self._draft_4847(claims)
+        self._mark_mandate_4847(claims, memberships=0, donations=1)
+        copy = frappe.get_doc("Direct Debit Batch", without.name)
+        copy.sepa_file_generated = 1
+        self._refused_4847(copy.generate_sepa_xml, claims, "for donations")
 
 
 class TestAutomatedBatches4847(MandatePurposeBase4847):
