@@ -2328,7 +2328,10 @@ def _run_parallel_credit_note_validation(
     except Exception as classifier_error:
         frappe.log_error(
             title=f"New Classifier Failed - Mutation {mutation_id}",
-            message=f"Error running new classifier:\n{str(classifier_error)}\n\n{frappe.get_traceback()}",
+            message=redact_error_text(
+                f"Error running new classifier:\n{str(classifier_error)}\n\n{frappe.get_traceback()}",
+                mutation_detail,
+            ),
         )
         debug_info.append(f"New classifier failed: {str(classifier_error)}. Using old logic.")
 

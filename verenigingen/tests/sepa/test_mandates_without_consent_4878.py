@@ -25,6 +25,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _create_import_log_entry,
     _log_batch_summary,
     _process_mutation_with_coordinator,
+    _run_parallel_credit_note_validation,
 )
 from verenigingen.e_boekhouden.utils.invoice_helpers import create_single_line_fallback, process_line_items
 from verenigingen.e_boekhouden.utils.party_resolver import EBoekhoudenPartyResolver
@@ -193,6 +194,18 @@ class TestTheTextOfABankTransactionIsNotLogged4878(_ErrorLog4878, EnhancedTestCa
                 ),
             )
         self.assertIn("Processingstockmutation", text)
+        self._assert_no_bank_text(text)
+
+    def test_a_classifier_that_fails_on_the_text(self):
+        with patch(
+            "verenigingen.e_boekhouden.utils.invoice_classifier.get_invoice_classifier",
+            side_effect=ValueError(f"cannot classify {BANK_TEXT}"),
+        ):
+            text = self._logged(
+                "New Classifier Failed",
+                lambda: _run_parallel_credit_note_validation(48780001, self.MUTATION, False, 12.5, []),
+            )
+        self.assertIn("cannotclassify", text)
         self._assert_no_bank_text(text)
 
     def test_a_transaction_of_zero(self):
