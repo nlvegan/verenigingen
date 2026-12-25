@@ -255,8 +255,13 @@ def get_skill_recommendations(volunteer_name: str, limit: int = 10) -> Operation
         # Validate the volunteer exists. Without this, a non-existent volunteer would
         # look identical to one with no skills and return success — callers cannot tell
         # the difference, so report a clear failure instead.
-        # A volunteer the caller may not read is refused exactly like one that does not exist.
-        if not volunteer_name or not permission_allowed_without_oracle("Volunteer", "read", volunteer_name):
+        # A volunteer the caller may not read is refused exactly like one that does not exist. The existence
+        # check also covers Administrator, for whom has_permission answers True without loading the row.
+        if (
+            not volunteer_name
+            or not permission_allowed_without_oracle("Volunteer", "read", volunteer_name)
+            or not frappe.db.exists("Volunteer", volunteer_name)
+        ):
             return OperationResult.fail(
                 message=_("Volunteer not found"),
                 http_status=404,
