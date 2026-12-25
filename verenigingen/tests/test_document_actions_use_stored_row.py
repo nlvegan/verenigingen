@@ -444,8 +444,9 @@ class TestAgreementCancellationUsesStoredRow(_StoredRowBase):
         agreement.annual_amount = 1200
         agreement.payment_frequency = "Monthly"
         agreement.payment_method = "Bank Transfer"
+        agreement.anbi_eligible = 0
         agreement.status = "Active"
-        agreement.agreement_duration_years = "5 Years (ANBI Minimum)"
+        agreement.agreement_duration_years = "1 Year (Pledge - No ANBI benefits)"
         agreement.insert()
         self.track_doc(AGREEMENT, agreement.name)
         return agreement.name
