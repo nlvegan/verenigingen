@@ -22,6 +22,63 @@ from typing import Optional
 import frappe
 from frappe import _
 
+from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
+    alert_payment_entry_conflict,
+    payment_entry_verdict,
+)
+
+
+def link_payment_entry_verdict(payment_link_doc):
+    """What is already booked for this Ponto Payment Link (#4711), decided under a row lock.
+
+    The link row is locked FIRST and read as stored (a locking read is a current read, so it
+    sees a booking another transaction committed after this one's snapshot): the poll and the
+    webhook job both book for one link, and whichever holds the lock decides. Returns
+    ``booked`` (the stored link already has its entry; ``entries`` names it), or the shared
+    ``payment_entry_verdict`` of the Payment Entries carrying the link's request id (or, for
+    entries from an older release, its name) as Reference No: ``none``, ``link``, ``conflict``.
+    A match is a submitted Receive entry for the invoice's customer and company, in the link's
+    currency, for at most the link's amount. Lock errors (1205/1213) propagate.
+    """
+    stored = frappe.db.get_value(
+        payment_link_doc.doctype, payment_link_doc.name, ["payment_entry"], as_dict=True, for_update=True
+    )
+    if stored and stored.payment_entry:
+        return frappe._dict(action="booked", entries=[stored.payment_entry])
+    invoice = payment_link_doc.sales_invoice and frappe.db.get_value(
+        "Sales Invoice", payment_link_doc.sales_invoice, ["customer", "company"], as_dict=True
+    )
+    references = [r for r in (payment_link_doc.ponto_request_id, payment_link_doc.name) if r]
+    if not invoice or not references:
+        return frappe._dict(action="none", entries=[])
+    return payment_entry_verdict(
+        references,
+        {
+            "party_type": "Customer",
+            "party": invoice.customer,
+            "payment_type": "Receive",
+            "company": invoice.company,
+            "paid_to_account_currency": payment_link_doc.currency,
+        },
+        "link",
+        max_amount=payment_link_doc.amount,
+    )
+
+
+def alert_if_link_executed_blocked(payment_link_doc) -> bool:
+    """Ponto says EXECUTED but the booking must not go ahead: True when the caller must leave
+    the link as it is (#4711).
+
+    ``booked``: nothing to do. ``conflict`` (a draft, several, or a differing entry): staff are
+    told once (the shared, deduplicated alert) and the caller returns instead of raising, so
+    the alert is not rolled back with the caller's savepoint and the next poll does not write
+    a new Error Log row.
+    """
+    verdict = link_payment_entry_verdict(payment_link_doc)
+    if verdict.action == "conflict":
+        alert_payment_entry_conflict(payment_link_doc, verdict.reason, verdict.entries)
+    return verdict.action in ("booked", "conflict")
+
 
 def create_ponto_payment_entry(payment_link_doc, invoice_name: str) -> Optional[str]:
     """
