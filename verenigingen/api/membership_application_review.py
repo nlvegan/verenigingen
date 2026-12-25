@@ -7,7 +7,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, now_datetime, today
+from frappe.utils import add_days, getdate, now_datetime, today
 
 from verenigingen.services.member.account.member_user_account_service import (
     create_secure_user_account_for_member,
@@ -1465,15 +1465,17 @@ def retry_application_invoice(application_name: str):
 
 
 def _retry_application_invoice_locked(application_name):
-    member_name = _member_awaiting_invoice(application_name)
-    member = frappe.get_doc("Member", member_name)
-    membership = frappe.get_doc("Membership", member.current_membership_plan)
+    application = _application_awaiting_invoice(application_name)
+    member = frappe.get_doc("Member", application.member)
+    membership = frappe.get_doc("Membership", _membership_of_application(application))
     membership_type = frappe.get_doc("Membership Type", membership.membership_type)
 
     # The caller was authorised in retry_application_invoice, so the invoice step (and the membership Item it
     # may create lazily) runs with permission checks bypassed, as the caller (#1930, #2538).
     with authorised_follow_on_steps():
-        invoice, created = _existing_or_new_membership_invoice(member, membership, membership_type)
+        invoice, created = _existing_or_new_membership_invoice(
+            member, membership, membership_type, application.invoice_failed_on
+        )
     if not invoice:
         message = _(
             "The membership invoice could NOT be created again, so no invoice and no approval email was "
@@ -1553,12 +1555,15 @@ def _invoices_of_this_membership(member, membership, docstatus=None):
         "is_membership_invoice": 1,
         "docstatus": ["<", 2] if docstatus is None else docstatus,
     }
+    names = [membership.name]  # an amendment is the same membership (#4904)
+    while names[-1]:
+        names.append(frappe.db.get_value("Membership", names[-1], "amended_from"))
     fields = ["name", "docstatus", "custom_coverage_start_date"]
     # LOCKING reads (#2090): the retry runs under an advisory lock, but a plain read returns this
     # transaction's snapshot, taken before a racing winner committed its invoice. When the winner's mail
     # failed its marker stays set, so the loser gets this far and would create a second invoice.
     rows = frappe.db.get_values(
-        "Sales Invoice", {**base, "membership": membership.name}, fields, as_dict=True, for_update=True
+        "Sales Invoice", {**base, "membership": ["in", names[:-1]]}, fields, as_dict=True, for_update=True
     )
     if membership.start_date:
         rows += frappe.db.get_values(
@@ -1578,7 +1583,7 @@ def _invoices_of_this_membership(member, membership, docstatus=None):
     )
 
 
-def _existing_or_new_membership_invoice(member, membership, membership_type):
+def _existing_or_new_membership_invoice(member, membership, membership_type, failed_on):
     """(invoice, created). A SUBMITTED invoice of this membership (made by the scheduler, a
     manual run, or an earlier retry whose mail failed) is used as it is, and nothing is created. Only a DRAFT
     one (a submit that failed) is refused: creating another would bill the member twice. Otherwise create."""
@@ -1610,27 +1615,100 @@ def _existing_or_new_membership_invoice(member, membership, membership_type):
 
     savepoint = f"retry_invoice_{frappe.generate_hash(length=10)}"
     frappe.db.savepoint(savepoint)
+    schedule, terms = _terms_at_approval(member, membership, failed_on)
     invoice = MembershipCreationService()._create_membership_invoice(
-        member, membership, membership_type, period_start=_retry_period_start(member, membership)
+        member,
+        membership,
+        membership_type,
+        period_start=_retry_period_start(schedule, membership),
+        terms=terms,
     )
     if not invoice and not rollback_to_savepoint(savepoint):
         frappe.db.rollback()  # savepoint already gone (a nested commit): nothing of ours to keep
     return invoice, True
 
 
-def _retry_period_start(member, membership):
+def _membership_of_application(application):
+    """The membership that the approval made, also when it has ended: its first period is still owed (#4904).
+
+    The application has no link to it. It was made between the review and the failed invoice, or, if the
+    approval reused one, it started at most a day before the review (_handle_existing_membership). A later
+    amendment is the same membership, corrected.
+    """
+    reviewed = application.review_date or application.invoice_failed_on
+    name = next(
+        (
+            row.name
+            for row in frappe.get_all(
+                "Membership",
+                filters={
+                    "member": application.member,
+                    "docstatus": [">", 0],
+                    "creation": ["<=", application.invoice_failed_on],
+                },
+                fields=["name", "creation", "start_date"],
+                order_by="creation desc",
+            )
+            if row.creation >= reviewed or row.start_date >= getdate(add_days(reviewed, -1))
+        ),
+        None,
+    )
+    if not name:
+        frappe.throw(
+            _(
+                "The membership that was made when this application was approved no longer exists, so its "
+                "period and amount are unknown. If the member still owes the first invoice, make it by hand "
+                "as a Sales Invoice and send it to them."
+            )
+        )
+    while amended := frappe.db.get_value("Membership", {"amended_from": name, "docstatus": [">", 0]}, "name"):
+        name = amended
+    return name
+
+
+def _terms_at_approval(member, membership, failed_on):
+    """(schedule, terms): what this membership was billed by, not what the member pays now (#4904).
+
+    Its own dues schedule, cancelled or not. A later membership may have taken that over, with another amount;
+    then the fee history says what applied when the approval's invoice failed.
+    """
+    fields = [
+        "membership",
+        "dues_rate",
+        "billing_frequency",
+        "custom_frequency_number",
+        "custom_frequency_unit",
+        "coverage_anchor_date",
+    ]
+    schedules = frappe.get_all(
+        "Membership Dues Schedule",
+        filters={"member": member.name, "is_template": 0},
+        fields=fields,
+        order_by="creation desc",
+    )
+    own = next((s for s in schedules if s.membership == membership.name), None)
+    if own or not schedules:
+        return own, own
+    taken_over = schedules[0]
+    billed = frappe.get_all(
+        "Member Fee Change History",
+        filters={
+            "parent": member.name,
+            "change_date": ["<=", failed_on],
+            "new_dues_rate": [">", 0],
+            "billing_frequency": ["is", "set"],
+        },
+        fields=["new_dues_rate as dues_rate", "billing_frequency"],
+        order_by="change_date desc",
+        limit=1,
+    )
+    return taken_over, frappe._dict(taken_over, **billed[0]) if billed else taken_over
+
+
+def _retry_period_start(schedule, membership):
     """First day of the period the retried invoice covers: the one approval would have invoiced. A schedule
     carrying a coverage anchor on or before the membership start (a Fixed date plan, #3450) starts there."""
-    anchor = frappe.db.get_value(
-        "Membership Dues Schedule",
-        {
-            "member": member.name,
-            "membership": membership.name,
-            "is_template": 0,
-            "status": ["!=", "Cancelled"],
-        },
-        "coverage_anchor_date",
-    )
+    anchor = schedule and schedule.coverage_anchor_date
     if anchor and getdate(anchor) <= getdate(membership.start_date):
         return anchor
     return membership.start_date
@@ -1648,13 +1726,13 @@ def _retry_response(application_name, member, invoice, mail_sent, message, invoi
     }
 
 
-def _member_awaiting_invoice(application_name):
-    """The Member of a marked application, after the advisory lock: a locking read of the application (the
+def _application_awaiting_invoice(application_name):
+    """A marked application with its Member, after the advisory lock: a locking read of the application (the
     latest COMMITTED marker, not this transaction's snapshot), then refuse anything that cannot be retried."""
     application = frappe.db.get_value(
         "Membership Application Submission",
         application_name,
-        ["status", "member", "invoice_failed_on"],
+        ["status", "member", "invoice_failed_on", "review_date"],
         as_dict=True,
         for_update=True,
     )
@@ -1669,7 +1747,7 @@ def _member_awaiting_invoice(application_name):
     row = application.member and frappe.db.get_value(
         "Member",
         application.member,
-        ["name", "status", "current_membership_plan"],
+        ["name", "status"],
         as_dict=True,
         for_update=True,
     )
@@ -1680,9 +1758,7 @@ def _member_awaiting_invoice(application_name):
         frappe.throw(
             _("The member is {0}, so no invoice is created. Reinstate the member first.").format(row.status)
         )
-    if not row.current_membership_plan:
-        frappe.throw(_("This member has no membership to invoice"))
-    return row.name
+    return application
 
 
 @frappe.whitelist()

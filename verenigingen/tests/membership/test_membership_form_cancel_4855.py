@@ -121,7 +121,7 @@ class TestFormCancel4855(_FormCancelCase4855):
             self.assertTrue(before["chapters"], "precondition")
             self.assertEqual([m.status for m in before["mandates"]], ["Active"], "precondition")
             ended = {"schedules": ["Cancelled"], "has_schedule": False, "has_plan": False}
-            self.assertEqual(after, {**before, **ended}, "only the schedule ends with it")
+            self.assertEqual(after, {**before, **ended}, "the schedule and the name on the member go with it, nothing else")
             states[route] = {**self._stored(name), **after}
         self.assertEqual(states["button"], states["endpoint"])
 

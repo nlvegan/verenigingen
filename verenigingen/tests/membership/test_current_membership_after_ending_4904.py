@@ -7,8 +7,12 @@ naming the cancelled one, and the dues generator copied that name to the invoice
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.api.termination_api import execute_safe_termination
+from verenigingen.services.billing.dues_schedule_health_manager import DuesScheduleHealthManager
+from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.membership import test_old_membership_keeps_schedule_4864 as _keeps_schedule_4864
-from verenigingen.tests.support.termination_request import execute_real_termination
+from verenigingen.tests.support.termination_request import create_termination_request, execute_real_termination
+from verenigingen.verenigingen.doctype.membership import membership as _membership_module
 from verenigingen.verenigingen.doctype.membership.membership import (
     Membership,
     _process_membership_status,
@@ -108,6 +112,38 @@ class TestCurrentMembership4904(_CurrentMembership4904):
                 self._link_as_before(linked, membership_type=self._type_of(linked))
                 cancel_membership(third)
                 self.assertEqual((self._named(), self._schedule().membership), (linked, linked))
+
+    def test_without_a_link_the_current_one_wins_over_one_that_starts_later(self):
+        first, future = self._two_active()
+        ended = self._membership(-10, second=True)
+        frappe.db.set_value("Membership", future, "start_date", add_days(today(), 30))
+        self._link_as_before(None)
+        cancel_membership(ended)
+        self.assertEqual((self._named(), self._schedule().membership), (first, first))
+
+    def test_the_sync_tool_names_the_one_that_the_schedule_bills(self):
+        for linked in (0, 1):
+            with self.subTest(linked=linked):
+                self._new_member()
+                both = self._two_active()
+                right, wrong = both[linked], both[1 - linked]
+                self._link_as_before(right, membership_type=self._type_of(right))
+                for named in (wrong, right):
+                    frappe.db.set_value("Member", self.member.name, PLAN, named)
+                    manager = DuesScheduleHealthManager()
+                    manager.sync_member_fields(self.member.name)
+                    self.assertEqual((self._named(), manager.results["errors"]), (right, []))
+                self.assertEqual(
+                    frappe.db.get_value("Member", self.member.name, "current_membership_type"),
+                    self._type_of(right),
+                )
+
+    def test_the_sync_tool_corrects_the_name_beside_a_pending_membership(self):
+        ended, pending = self._expired_and_active()
+        frappe.db.set_value("Membership", pending, "status", "Pending")
+        frappe.db.set_value("Member", self.member.name, PLAN, ended)
+        DuesScheduleHealthManager().sync_member_fields(self.member.name)
+        self.assertEqual(self._named(), pending)
 
     def test_a_name_that_was_already_wrong_is_corrected_by_the_next_ending(self):
         ended = self._membership(-90)
@@ -244,6 +280,73 @@ class TestTwoSessionsCurrentMembership4904(_keeps_schedule_4864.TestTwoSessions4
                             self.assertIsNone(b.error)
                         self._finish_steps((a, steps[0]), (b, steps[1]))
                         self.assertFalse(self._named())
+
+    def test_the_name_changed_after_the_ending_took_its_snapshot(self):
+        """PROBE SHORTCUT: the write stands for a repair that names the one that is about to end."""
+        for mode in self._each_mode():
+            with self.subTest(mode=mode):
+                self._race_member()
+                gone, left = self._create_committed_4864(self._two_active)
+                steps = (
+                    lambda gone=gone: frappe.db.set_value("Member", self.member.name, PLAN, gone),
+                    lambda gone=gone: self._expire_now(gone),
+                )
+                sessions = self._run_stale(*steps, mode)
+                self.assertIsNone(sessions[0].error)
+                self._finish_steps((sessions[1], steps[1]))
+                self.assertEqual(self._named(), left)
+
+    def _terminate_by_endpoint(self, _request):
+        result = execute_safe_termination(self.member.name, "Voluntary", today())
+        self.assertTrue(result["success"], result)
+
+    def _terminate_by_request(self, request):
+        TerminationExecutionService().execute(frappe.get_doc("Membership Termination Request", request))
+        self.assertIn("executed successfully", self._messages())  # not "executed with 1 warnings"
+
+    def test_a_termination_waits_for_a_cancellation_and_the_reverse(self):
+        """Both lock the memberships before the Member; the reverse order gave a deadlock (1213)."""
+        moments = (
+            (_membership_module, "_cancel_linked_dues_schedule", False),
+            (Membership, "db_update", False),
+            (Membership, "db_update", True),
+        )
+        for mode in self._each_mode():
+            for route in ("_terminate_by_endpoint", "_terminate_by_request"):
+                for owner, method, termination_first in moments:
+                    with self.subTest(mode=mode, route=route, method=method, first=termination_first):
+                        self._race_member()
+
+                        def make():
+                            both = self._two_active()
+                            for name in both:
+                                long_ago = add_days(today(), -60)
+                                frappe.db.set_value("Membership", name, "commitment_end_date", long_ago)
+                            request = create_termination_request(self, self.member.name, "#4904").name
+                            approved = {"status": "Approved", "approved_by": frappe.session.user}
+                            frappe.db.set_value("Membership Termination Request", request, approved)
+                            return both, request
+
+                        both, request = self._create_committed_4864(make)
+                        steps = [
+                            lambda both=both: cancel_membership(both[1]),
+                            lambda route=route, request=request: getattr(self, route)(request),
+                        ]
+                        if termination_first:
+                            steps.reverse()
+                        sessions = self._run_paused(*steps, mode, owner, method)
+                        for session in sessions:
+                            self.assertNotIn("1213", repr(session.error))
+                        self.assertIsNone(sessions[0].error)
+                        frappe.db.rollback()
+                        if sessions[1].error:
+                            self.assertIsInstance(sessions[1].error, self.REFUSALS, repr(sessions[1].error))
+                            if not termination_first:
+                                self._create_committed_4864(steps[1])
+                        frappe.db.rollback()
+                        self.assertFalse(self._named())
+                        left = {"member": self.member.name, "status": "Active", "docstatus": 1}
+                        self.assertFalse(frappe.get_all("Membership", left))
 
     def _expire_now(self, name):
         doc = frappe.get_doc("Membership", name)

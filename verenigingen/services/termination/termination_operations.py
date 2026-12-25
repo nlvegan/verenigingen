@@ -154,10 +154,13 @@ class CancelMembershipsOperation(TerminationOperation):
 
         from verenigingen.services.termination.termination_integration import cancel_membership_safe
 
-        active_memberships = frappe.get_all(
+        # Under lock: one that another session cancelled a moment ago is not cancelled again (#4904)
+        active_memberships = frappe.db.get_values(
             "Membership",
-            filters={"member": self.member_name, "status": ["in", ["Active", "Pending"]], "docstatus": 1},
-            fields=["name", "membership_type"],
+            {"member": self.member_name, "status": ["in", ["Active", "Pending"]], "docstatus": 1},
+            ["name", "membership_type"],
+            as_dict=True,
+            for_update=True,
         )
 
         frappe.logger().info(f"Found {len(active_memberships)} active memberships to cancel")

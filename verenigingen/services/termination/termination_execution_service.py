@@ -48,6 +48,7 @@ from frappe.utils import now
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.membership.membership import _lock_memberships
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -138,6 +139,10 @@ class TerminationExecutionService(StatelessService):
         savepoint_name = "".join(random.sample(string.ascii_lowercase, 10))
         frappe.db.savepoint(savepoint_name)
         try:
+            # The memberships first, as a cancellation or expiry locks them: it needs the Member after them,
+            # so the reverse order deadlocks (#4904).
+            _lock_memberships(termination_request.member)
+
             # Member before request row, as in initiate_disciplinary_termination: that one locks the
             # Member and then reads the member's requests, so the reverse order deadlocks (#4630).
             # A member that is gone locks nothing here; _validate_preconditions reports it.

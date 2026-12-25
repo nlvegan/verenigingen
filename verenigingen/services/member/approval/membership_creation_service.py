@@ -765,7 +765,9 @@ class MembershipCreationService(StatelessService):
                 update_modified=False,
             )
 
-    def _create_membership_invoice(self, member_doc, membership, membership_type, period_start=None):
+    def _create_membership_invoice(
+        self, member_doc, membership, membership_type, period_start=None, terms=None
+    ):
         """
         Create membership invoice.
 
@@ -773,6 +775,8 @@ class MembershipCreationService(StatelessService):
             member_doc: Member document instance
             membership: Membership document
             membership_type: Membership Type document
+            terms: amount and frequency to bill instead of what the member has now, as
+                _first_coverage_period reads them plus dues_rate (#4904)
 
         Returns:
             Document: Sales Invoice document or None if creation fails
@@ -787,9 +791,12 @@ class MembershipCreationService(StatelessService):
                 get_member_fee_calculation_service,
             )
 
-            current_fee = get_member_fee_calculation_service().get_current_membership_fee(member_doc)
+            amount = terms and terms.dues_rate
+            if not amount:
+                current_fee = get_member_fee_calculation_service().get_current_membership_fee(member_doc)
+                amount = current_fee["amount"]
             invoice = create_membership_invoice(
-                member_doc, membership, membership_type, current_fee["amount"], period_start=period_start
+                member_doc, membership, membership_type, amount, period_start=period_start, terms=terms
             )
             self.logger.info(
                 f"MembershipCreationService: Created invoice {invoice.name} for {member_doc.name}"

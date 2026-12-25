@@ -1200,6 +1200,20 @@ def _live_membership_that_bills(live, linked):
     return next((m for m in live if m.name == linked), live[0] if live else None)
 
 
+def _current_of(member, live):
+    linked = frappe.db.get_value(
+        "Membership Dues Schedule",
+        {"member": member, "is_template": 0, "status": ["in", LIVE_SCHEDULE_STATUSES]},
+        "membership",
+    )
+    return _live_membership_that_bills(live, linked)
+
+
+def get_current_membership(member):
+    """The live membership (name, membership_type) that the member should name, or None (#4904)."""
+    return _current_of(member, _live_memberships(_read_memberships(member)))
+
+
 def _name_current_membership(member, ended):
     """Let the member name the live membership that is billed now that ``ended`` is over, or none (#4904).
 
@@ -1209,13 +1223,7 @@ def _name_current_membership(member, ended):
     """
     if not member:
         return
-    live = _get_other_live_memberships(member, ended)
-    linked = frappe.db.get_value(
-        "Membership Dues Schedule",
-        {"member": member, "is_template": 0, "status": ["in", LIVE_SCHEDULE_STATUSES]},
-        "membership",
-    )
-    current = _live_membership_that_bills(live, linked)
+    current = _current_of(member, _get_other_live_memberships(member, ended))
     named = frappe.db.get_value("Member", member, "current_membership_plan", for_update=True)
     if current and current.name != named:
         frappe.db.set_value(
@@ -1232,20 +1240,24 @@ def get_billed_membership(member, linked):
 
     A schedule that was taken over before #4864 can still be linked to a membership that ended, or to none.
     """
-    rows = frappe.get_all("Membership", filters={"member": member}, fields=MEMBERSHIP_FIELDS)
-    current = _live_membership_that_bills(_live_memberships(rows), linked)
+    current = _live_membership_that_bills(_live_memberships(_read_memberships(member)), linked)
     return current.name if current else None
 
 
+def _read_memberships(member) -> list:
+    return frappe.get_all("Membership", filters={"member": member}, fields=MEMBERSHIP_FIELDS)
+
+
 def _get_other_live_memberships(member, membership_name) -> list:
-    """The member's other submitted memberships that are not finished; Active ones first, then the newest."""
+    """The member's other submitted memberships that are not finished, in the order of _live_memberships."""
     return _live_memberships(m for m in _lock_memberships(member) if m.name != membership_name)
 
 
 def _live_memberships(memberships) -> list:
+    """Active ones first, then those that have started, then the newest."""
     others = [m for m in memberships if m.docstatus == 1 and m.status not in ENDED_STATUSES]
     others.sort(key=lambda m: (m.start_date, m.creation), reverse=True)
-    return sorted(others, key=lambda m: m.status)
+    return sorted(others, key=lambda m: (m.status, DateRangeValidator.is_date_in_future(m.start_date)))
 
 
 def _lock_memberships(member) -> list:

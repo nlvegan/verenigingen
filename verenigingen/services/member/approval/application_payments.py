@@ -17,12 +17,13 @@ from verenigingen.utils.secure_operations import follow_on_ignore_permissions, s
 from verenigingen.utils.transaction_errors import rollback_to_savepoint
 
 
-def create_membership_invoice_with_amount(member, membership, amount, period_start=None):
+def create_membership_invoice_with_amount(member, membership, amount, period_start=None, terms=None):
     """Create invoice with specific amount (custom or standard).
 
     period_start: first day of the period the invoice discharges. Approval leaves it None (today); a staff
     retry of an approval whose invoice failed passes the membership start, so it covers the period approval
     would have (#1900).
+    terms: billing frequency of a schedule to use instead of the member's live one (#4904).
     """
     try:
         from verenigingen.utils import DutchTaxExemptionHandler
@@ -47,7 +48,7 @@ def create_membership_invoice_with_amount(member, membership, amount, period_sta
     # period, and its template may differ from the Membership Type's billing_period.
     # billing_period is optional on membership type - default to Annual if not set
     period_start = period_start or today()
-    billing_period, period_end = _first_coverage_period(member, membership_type, period_start)
+    billing_period, period_end = _first_coverage_period(member, membership_type, period_start, terms)
 
     # Determine invoice description with coverage period
     description = f"Membership Fee - {membership_type.membership_type_name}"
@@ -72,6 +73,9 @@ def create_membership_invoice_with_amount(member, membership, amount, period_sta
 
     cost_center = resolve_member_cost_center(settings.company, member)
 
+    # Frappe refuses a new link to a document with docstatus 2, so that one is written after the submit (#4904)
+    was_cancelled = getattr(membership, "docstatus", 0) == 2
+
     # Create invoice with dues schedule system
     invoice_data = {
         "doctype": "Sales Invoice",
@@ -89,7 +93,7 @@ def create_membership_invoice_with_amount(member, membership, amount, period_sta
         # field on Sales Invoice). Consistent with the dues generator
         # (services/billing/invoice_generator.py), and required for the
         # membership -> invoices lookup (membership.get_membership_invoices).
-        "membership": membership.name,
+        "membership": None if was_cancelled else membership.name,
         # #2810: price list in the company currency (no live rate fetch).
         "selling_price_list": get_selling_price_list_for_company(settings.company, member.customer),
         "posting_date": today(),
@@ -164,6 +168,8 @@ def create_membership_invoice_with_amount(member, membership, amount, period_sta
             _cancel_unposted_membership_invoice(invoice.name, member.name)
         frappe.throw(_("Failed to submit membership invoice. Please contact support."))
 
+    if was_cancelled:
+        frappe.db.set_value("Sales Invoice", invoice.name, "membership", membership.name)
     invoice.reload()
 
     return invoice
@@ -198,15 +204,15 @@ def _cancel_unposted_membership_invoice(invoice_name, member_name):
         )
 
 
-def _first_coverage_period(member, membership_type, period_start):
+def _first_coverage_period(member, membership_type, period_start, terms=None):
     """(label, last day inclusive) of the first running period from period_start.
 
-    Follows the member's live dues schedule. Only a member with no schedule (a direct
+    Follows `terms`, else the member's live dues schedule. Only a member with no schedule (a direct
     caller outside the approval flow) falls back to the Membership Type's billing_period.
     """
     from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
 
-    schedule = frappe.db.get_value(
+    schedule = terms or frappe.db.get_value(
         "Membership Dues Schedule",
         {"member": member.name, "is_template": 0, "status": ["!=", "Cancelled"]},
         ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
@@ -541,14 +547,18 @@ def validate_payment_amount(invoice, received_amount):
         }
 
 
-def create_membership_invoice(member, membership, membership_type, amount=None, period_start=None):
+def create_membership_invoice(
+    member, membership, membership_type, amount=None, period_start=None, terms=None
+):
     """Create invoice for membership with optional custom amount"""
     if amount is None:
         # Get default amount from template
         template = load_template_for_membership_type(membership_type)
         amount = template.suggested_amount or 0
 
-    return create_membership_invoice_with_amount(member, membership, amount, period_start=period_start)
+    return create_membership_invoice_with_amount(
+        member, membership, amount, period_start=period_start, terms=terms
+    )
 
 
 def format_currency_for_display(amount, currency="EUR"):
