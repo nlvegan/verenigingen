@@ -2,11 +2,12 @@
 # For license information, please see license.txt
 
 import json
+from bisect import bisect_right
 from datetime import datetime, timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, cint, flt, fmt_money, getdate, now_datetime, today
+from frappe.utils import add_months, cint, flt, fmt_money, get_last_day, getdate, now_datetime, today
 from xlsxwriter.worksheet import Worksheet
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
@@ -30,6 +31,26 @@ from verenigingen.utils.settings_utils import (
 )
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
+
+# The filters that choose members, with their names on the page. Every figure is then about those
+# members only, except the goals: a goal has a chapter and a type of its own.
+MEMBER_FILTERS = {
+    "chapter": "Chapter",
+    "region": "Region",
+    "membership_type": "Membership Type",
+    "age_group": "Age Group",
+}
+
+# A new member (two parameters: first and last day). The one definition for the card, the trend, the
+# chapters, the insights and the export (#4914): a rejected application is no new member.
+NEW_MEMBER_SQL = "m.status != 'Rejected' AND m.member_since BETWEEN %s AND %s"
+LOST_MEMBER_SQL = "m.status IN ('Quit', 'Banned', 'Suspended') AND m.member_end_date BETWEEN %s AND %s"
+
+LEFT_SQL = "m.status IN ('Quit', 'Banned', 'Deceased')"
+
+# The chapter of a member. Leaving the association disables the row and makes it Inactive, so for who
+# left that is still their chapter. Leaving only the chapter disables the row but keeps its status.
+CHAPTER_ROW_SQL = f"cm.status != 'Pending' AND (cm.enabled = 1 OR (cm.status = 'Inactive' AND {LEFT_SQL}))"
 
 
 @frappe.whitelist()
@@ -59,12 +80,13 @@ def get_dashboard_data(
         "summary": get_summary_metrics(year, period, filters),
         "growth_trend": get_growth_trend(year, period, filters),
         "revenue_projection": get_revenue_projection(year, filters),
-        "current_year_revenue": get_current_year_revenue(year),
+        "current_year_revenue": get_current_year_revenue(year, filters),
         "membership_breakdown": get_membership_breakdown(year, filters),
         "goals": get_goals_progress(year),
-        "insights": get_top_insights(year),
+        "insights": get_top_insights(year, filters),
         "segmentation": get_segmentation_data(year, period, filters),
-        "cohort_analysis": get_cohort_analysis(year, cohort_interval),
+        "cohort_analysis": get_cohort_analysis(year, cohort_interval, filters),
+        "filters": {name: filters[name] for name in MEMBER_FILTERS if filters.get(name)},
         "last_updated": now_datetime(),
     }
 
@@ -72,6 +94,42 @@ def get_dashboard_data(
         data["previous_period"] = get_summary_metrics(year - 1, period, filters)
 
     return data
+
+
+def _period_range(year, period):
+    """First and last day of the year, or of the current quarter or month in that year"""
+    if period == "year":
+        first_month, months = 1, 12
+    elif period == "quarter":
+        first_month, months = (getdate().month - 1) // 3 * 3 + 1, 3
+    else:  # month
+        first_month, months = getdate().month, 1
+    start = getdate(f"{year}-{first_month:02d}-01")
+    return start, getdate(add_months(start, months)) - timedelta(days=1)
+
+
+def _count_members(condition, params, filters):
+    """Number of members (m) that meet the condition and the filters"""
+    filter_conditions, filter_params = build_filter_conditions(filters or {})
+    return frappe.db.sql(
+        f"SELECT COUNT(*) FROM `tabMember` m WHERE {condition}{filter_conditions}",
+        [*params, *filter_params],
+    )[0][0]
+
+
+def _new_and_lost_dates(start_date, end_date, filters):
+    """Two lists for the period: a join date per new member and an end date per lost member"""
+    filter_conditions, filter_params = build_filter_conditions(filters)
+    return [
+        frappe.db.sql_list(
+            f"SELECT {date_field} FROM `tabMember` m WHERE {condition}{filter_conditions}",
+            [start_date, end_date, *filter_params],
+        )
+        for date_field, condition in (
+            ("m.member_since", NEW_MEMBER_SQL),
+            ("m.member_end_date", LOST_MEMBER_SQL),
+        )
+    ]
 
 
 @frappe.whitelist()
@@ -83,34 +141,15 @@ def get_summary_metrics(year, period="year", filters: dict | None = None):
     # Ensure year is an integer
     year = int(year)
 
-    # Define date range
-    if period == "year":
-        start_date, end_date = get_year_date_range(year)
-    elif period == "quarter":
-        # Get current quarter
-        current_month = getdate().month
-        quarter = (current_month - 1) // 3 + 1
-        start_month = (quarter - 1) * 3 + 1
-        start_date = f"{year}-{start_month:02d}-01"
-        end_date = getdate(add_months(start_date, 3)) - timedelta(days=1)
-    else:  # month
-        current_month = getdate().month
-        start_date = f"{year}-{current_month:02d}-01"
-        end_date = getdate(add_months(start_date, 1)) - timedelta(days=1)
+    start_date, end_date = _period_range(year, period)
 
     # Total members active as of the cutoff date
     # For current year: use today's date
     # For past/future years: use December 31st of that year
-    # NOTE: getdate is already imported at module level. Re-importing it here as
-    # a function-local made it a local name, so the earlier getdate() calls in
-    # the quarter/month branches (above) raised UnboundLocalError. Only import
-    # the name that isn't available at module scope.
-    from frappe.utils import nowdate
-
     current_year = getdate().year
     if year == current_year:
         # For current year, count members active as of today
-        cutoff_date = nowdate()
+        cutoff_date = today()
     else:
         # For past/future years, count members active as of year-end
         cutoff_date = f"{year}-12-31"
@@ -119,46 +158,30 @@ def get_summary_metrics(year, period="year", filters: dict | None = None):
     # - Joined on or before the cutoff date
     # - Either never terminated, or terminated after the cutoff date
     # - Only Active or Suspended status (excludes Terminated, Banned, Deceased, Rejected)
-    total_members = frappe.db.sql(
-        """
-        SELECT COUNT(*)
-        FROM `tabMember`
-        WHERE member_since <= %s
-            AND status IN ('Active', 'Suspended')
-            AND (member_end_date IS NULL OR member_end_date > %s)
-        """,
-        (cutoff_date, cutoff_date),
-    )[0][0]
-
-    # New members in period
-    new_members = frappe.db.count(
-        "Member", filters={"member_since": ["between", [start_date, end_date]], "status": ["!=", "Rejected"]}
+    total_members = _count_members(
+        "m.member_since <= %s AND m.status IN ('Active', 'Suspended')"
+        " AND (m.member_end_date IS NULL OR m.member_end_date > %s)",
+        [cutoff_date, cutoff_date],
+        filters,
     )
 
-    # Lost members in period - count by member_end_date on Member DocType
-    # This captures both formal termination requests AND imported terminated members
-    lost_members = frappe.db.count(
-        "Member",
-        filters={
-            "member_end_date": ["between", [start_date, end_date]],
-            "status": ["in", ["Quit", "Banned", "Suspended"]],
-        },
-    )
+    # Lost members are counted by member_end_date on Member: that has both formal termination
+    # requests AND imported terminated members
+    new_dates, lost_dates = _new_and_lost_dates(start_date, end_date, filters)
+    new_members, lost_members = len(new_dates), len(lost_dates)
 
     # Net growth
     net_growth = new_members - lost_members
 
     # Growth rate
-    members_at_start = frappe.db.count(
-        "Member", filters={"member_since": ["<", start_date], "status": "Active"}
-    )
+    members_at_start = _count_members("m.member_since < %s AND m.status = 'Active'", [start_date], filters)
 
     growth_rate = 0
     if members_at_start > 0:
         growth_rate = (net_growth / members_at_start) * 100
 
     # Calculate projected annual revenue
-    projected_revenue = calculate_projected_revenue(year)
+    projected_revenue = calculate_projected_revenue(year, filters)
 
     return {
         "total_members": total_members,
@@ -171,7 +194,7 @@ def get_summary_metrics(year, period="year", filters: dict | None = None):
     }
 
 
-def calculate_projected_revenue(year):
+def calculate_projected_revenue(year, filters=None):
     """Calculate projected annual revenue for the year following the selected year
 
     This projects revenue based on:
@@ -182,6 +205,7 @@ def calculate_projected_revenue(year):
 
     Args:
         year: The reference year - will calculate projected revenue for year+1
+        filters: Only the members that match, see MEMBER_FILTERS
 
     Returns:
         float: Projected annual revenue for the following year (year+1)
@@ -203,6 +227,8 @@ def calculate_projected_revenue(year):
         custom_frequency_unit_col="mds.custom_frequency_unit",
     )
 
+    filter_conditions, filter_params = build_filter_conditions(filters or {})
+
     # SQL query to calculate annualized revenue based on billing frequency
     # Includes members who were active during the projection year
     query = f"""
@@ -215,10 +241,11 @@ def calculate_projected_revenue(year):
             AND m.status != 'Rejected'
             AND m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date > %s)
+            {filter_conditions}
     """
 
     try:
-        result = frappe.db.sql(query, (projection_end, projection_start), as_dict=True)
+        result = frappe.db.sql(query, [projection_end, projection_start, *filter_params], as_dict=True)
         total_revenue = result[0].total_annual_revenue if result and result[0].total_annual_revenue else 0
         return float(total_revenue)
     except Exception as e:
@@ -228,7 +255,7 @@ def calculate_projected_revenue(year):
         return 0
 
 
-def get_current_year_revenue(year):
+def get_current_year_revenue(year, filters=None):
     """Calculate actual and estimated revenue for the selected year
 
     Returns both the invoiced revenue (all invoices generated whether paid or not)
@@ -246,6 +273,7 @@ def get_current_year_revenue(year):
 
     Args:
         year: The calendar year to calculate revenue for (int or str)
+        filters: Only the revenue of the members that match, see MEMBER_FILTERS
 
     Returns:
         dict: {
@@ -273,15 +301,20 @@ def get_current_year_revenue(year):
         return _get_error_response(f"Invalid year: {str(e)}")
 
     try:
+        filter_conditions, filter_params = build_filter_conditions(filters or {})
+        invoice_filter = _invoice_filter(filter_conditions)
+
         # 1. Get all membership invoices for the year (paid or unpaid)
         invoiced_amount_query = f"""
             SELECT COALESCE(SUM(si.grand_total), 0) as total
             FROM `tabSales Invoice` si
             WHERE si.docstatus = 1
                 AND si.posting_date BETWEEN %s AND %s
-                AND {SQLFilters.MEMBERSHIP_INVOICE}
+                AND {SQLFilters.MEMBERSHIP_INVOICE}{invoice_filter}
         """
-        invoiced_amount = frappe.db.sql(invoiced_amount_query, (year_start, year_end), as_dict=True)[0].total
+        invoiced_amount = frappe.db.sql(
+            invoiced_amount_query, [year_start, year_end, *filter_params], as_dict=True
+        )[0].total
 
         # 2. Get direct dues payments not linked to invoices
         payments_settings = get_payments_settings()
@@ -290,6 +323,15 @@ def get_current_year_revenue(year):
             # without them would be silently wrong, so report the documented error shape (#4165).
             return _get_error_response(payments_settings_unavailable_message())
         direct_by_payer = _get_direct_dues_payments(year_start, year_end, payments_settings)
+        if filter_conditions:
+            payers = {
+                _dues_payer(*row)
+                for row in frappe.db.sql(
+                    f"SELECT m.customer, m.name FROM `tabMember` m WHERE 1 = 1{filter_conditions}",
+                    filter_params,
+                )
+            }
+            direct_by_payer = {payer: amount for payer, amount in direct_by_payer.items() if payer in payers}
         direct_payments = sum(direct_by_payer.values())
 
         # 3. Get outstanding (unpaid) membership invoices
@@ -299,10 +341,10 @@ def get_current_year_revenue(year):
             WHERE si.docstatus = 1
                 AND si.posting_date BETWEEN %s AND %s
                 AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
-                AND {SQLFilters.MEMBERSHIP_INVOICE}
+                AND {SQLFilters.MEMBERSHIP_INVOICE}{invoice_filter}
         """
         outstanding_invoices = frappe.db.sql(
-            outstanding_invoices_query, (year_start, year_end), as_dict=True
+            outstanding_invoices_query, [year_start, year_end, *filter_params], as_dict=True
         )[0].total
 
         # 4. Estimate ungenerated dues for remainder of year based on coverage gaps
@@ -357,6 +399,7 @@ def get_current_year_revenue(year):
                 AND mds.is_template = 0
                 AND m.status = 'Active'
                 AND (m.member_end_date IS NULL OR m.member_end_date > %s)
+                {filter_conditions}
             GROUP BY COALESCE(NULLIF(m.customer, ''), m.name)
         """
             expected_by_payer = frappe.db.sql(
@@ -371,6 +414,7 @@ def get_current_year_revenue(year):
                     days_in_year,
                     year,  # for filtering invoices by year
                     year_end,  # for member_end_date check
+                    *filter_params,
                 ),
                 as_dict=True,
             )
@@ -490,6 +534,13 @@ def _get_direct_dues_payments(year_start, year_end, payments_settings):
     return by_payer
 
 
+def _invoice_filter(filter_conditions):
+    """The member filters as a condition on a Sales Invoice (si)"""
+    if not filter_conditions:
+        return ""
+    return f" AND EXISTS (SELECT 1 FROM `tabMember` m WHERE m.name = si.member{filter_conditions})"
+
+
 def _dues_payer(customer, member):
     """Who pays a member's dues: the customer, which members can share, or else the member."""
     return ("Customer", customer) if customer else ("Member", member)
@@ -515,42 +566,54 @@ def _get_error_response(error_message):
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
 def get_growth_trend(year, period="year", filters: dict | None = None):
-    """Get member growth trend data for charts"""
-    filters = filters or {}
-    growth_data = []
-
-    # Ensure year is an integer
+    """Get member growth trend data for charts: a year in months, a quarter in weeks, a month in days"""
     year = int(year)
+    new_dates, lost_dates = _new_and_lost_dates(*_period_range(year, period), filters or {})
 
-    if period == "year":
-        # Monthly data for the year
-        for month in range(1, 13):
-            start_date = f"{year}-{month:02d}-01"
-            end_date = getdate(add_months(start_date, 1)) - timedelta(days=1)
-
-            new_members = frappe.db.count(
-                "Member", filters={"member_since": ["between", [start_date, end_date]]}
-            )
-
-            # Count lost members by member_end_date to include imported terminated members
-            lost_members = frappe.db.count(
-                "Member",
-                filters={
-                    "member_end_date": ["between", [start_date, end_date]],
-                    "status": ["in", ["Quit", "Banned", "Suspended"]],
-                },
-            )
-
-            growth_data.append(
-                {
-                    "period": datetime(year, month, 1).strftime("%B"),
-                    "new_members": new_members,
-                    "lost_members": lost_members,
-                    "net_growth": new_members - lost_members,
-                }
-            )
+    growth_data = []
+    for label, start_date, end_date in _trend_steps(year, period):
+        new_members, lost_members = (
+            sum(start_date <= date <= end_date for date in dates) for dates in (new_dates, lost_dates)
+        )
+        growth_data.append(
+            {
+                "period": label,
+                "new_members": new_members,
+                "lost_members": lost_members,
+                "net_growth": new_members - lost_members,
+            }
+        )
 
     return growth_data
+
+
+def _trend_steps(year, period):
+    """The steps of the growth trend, as (label, first day, last day). Together they are the whole period."""
+    start_date, period_end = _period_range(year, period)
+    steps = []
+    while start_date <= period_end:
+        if period == "year":
+            end_date = getdate(get_last_day(start_date))
+            label = start_date.strftime("%B")
+        elif period == "quarter":
+            # A week ends on Sunday; the first and the last one stay inside the quarter.
+            end_date = min(start_date + timedelta(days=6 - start_date.weekday()), period_end)
+            label = _week_label(start_date, end_date)
+        else:
+            end_date = start_date
+            label = _week_label(start_date, end_date)
+        steps.append((label, start_date, end_date))
+        start_date = end_date + timedelta(days=1)
+    return steps
+
+
+def _week_label(start_date, end_date):
+    """5-11 Oct, 26 Oct-1 Nov, or for one day 5 Oct"""
+    last = f"{end_date.day} {end_date:%b}"
+    if start_date == end_date:
+        return last
+    first = str(start_date.day) if start_date.month == end_date.month else f"{start_date.day} {start_date:%b}"
+    return f"{first}-{last}"
 
 
 @frappe.whitelist()
@@ -561,7 +624,7 @@ def get_revenue_projection(year, filters: dict | None = None):
     Calculates actual revenue from invoices for the selected year,
     grouped by membership type.
     """
-    filters = filters or {}
+    filter_conditions, filter_params = build_filter_conditions(filters or {})
 
     # Ensure year is an integer
     year = int(year)
@@ -578,7 +641,7 @@ def get_revenue_projection(year, filters: dict | None = None):
         # Uses dues schedule link to get membership type at time of invoice generation,
         # correctly counting revenue from members who have since quit
         result = frappe.db.sql(
-            """
+            f"""
             SELECT
                 COUNT(DISTINCT si.member) as count,
                 SUM(si.grand_total) as revenue
@@ -586,9 +649,9 @@ def get_revenue_projection(year, filters: dict | None = None):
             JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
             WHERE si.docstatus = 1
                 AND si.posting_date BETWEEN %s AND %s
-                AND mds.membership_type = %s
+                AND mds.membership_type = %s{_invoice_filter(filter_conditions)}
         """,
-            (year_start, year_end, mt.name),
+            [year_start, year_end, mt.name, *filter_params],
             as_dict=True,
         )[0]
 
@@ -614,39 +677,27 @@ def get_membership_breakdown(year, filters: dict | None = None):
     - Members who joined before or during the year
     - Members who hadn't yet terminated before the year started
     """
-    from frappe.query_builder import Case
-    from frappe.query_builder.functions import Coalesce, Count, Sum
+    filter_conditions, filter_params = build_filter_conditions(filters or {})
+    year_start, year_end = get_year_date_range(int(year))
 
-    filters = filters or {}
-
-    # Ensure year is an integer
-    year = int(year)
-    year_start = f"{year}-01-01"
-    year_end = f"{year}-12-31"
-
-    Membership = frappe.qb.DocType("Membership")
-    Member = frappe.qb.DocType("Member")
-    MembershipType = frappe.qb.DocType("Membership Type")
-
-    query = (
-        frappe.qb.from_(Membership)
-        .join(Member)
-        .on(Membership.member == Member.name)
-        .join(MembershipType)
-        .on(Membership.membership_type == MembershipType.name)
-        .select(
-            Membership.membership_type,
-            Count(Membership.member).distinct().as_("count"),
-            Sum(Coalesce(Member.dues_rate, MembershipType.minimum_amount)).as_("revenue"),
-        )
-        .where(Membership.status == "Active")
-        .where(Member.member_since <= year_end)
-        .where((Member.member_end_date.isnull()) | (Member.member_end_date >= year_start))
-        .groupby(Membership.membership_type)
+    return frappe.db.sql(
+        f"""
+        SELECT
+            ms.membership_type,
+            COUNT(DISTINCT ms.member) as count,
+            SUM(COALESCE(m.dues_rate, mt.minimum_amount)) as revenue
+        FROM `tabMembership` ms
+        JOIN `tabMember` m ON m.name = ms.member
+        JOIN `tabMembership Type` mt ON mt.name = ms.membership_type
+        WHERE ms.status = 'Active'
+            AND m.member_since <= %s
+            AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
+            {filter_conditions}
+        GROUP BY ms.membership_type
+    """,
+        [year_end, year_start, *filter_params],
+        as_dict=True,
     )
-
-    breakdown = query.run(as_dict=True)
-    return breakdown
 
 
 @frappe.whitelist()
@@ -695,61 +746,38 @@ def get_goals_progress(year):
 
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
-def get_top_insights(year):
+def get_top_insights(year, filters: dict | None = None):
     """Get AI-like insights based on data analysis"""
 
     # Ensure year is an integer
     year = int(year)
     insights = []
 
-    # Get growth by chapter using Chapter Member relationship
-    chapter_growth = frappe.db.sql(
-        """
-        SELECT
-            c.name as chapter,
-            COUNT(DISTINCT m.name) as new_members
-        FROM `tabMember` m
-        JOIN `tabChapter Member` cm ON cm.member = m.name
-        JOIN `tabChapter` c ON c.name = cm.parent
-        WHERE m.member_since BETWEEN %s AND %s
-        AND cm.enabled = 1 AND cm.status != 'Pending'
-        GROUP BY c.name
-        ORDER BY new_members DESC
-        LIMIT 1
-    """,
-        (f"{year}-01-01", f"{year}-12-31"),
-        as_dict=True,
-    )
+    filters = filters or {}
+    filter_conditions, filter_params = build_filter_conditions(filters)
 
-    if chapter_growth:
-        avg_growth = frappe.db.sql(
-            """
-            SELECT AVG(member_count) as avg_count
-            FROM (
-                SELECT COUNT(DISTINCT m.name) as member_count
-                FROM `tabMember` m
-                JOIN `tabChapter Member` cm ON cm.member = m.name
-                JOIN `tabChapter` c ON c.name = cm.parent
-                WHERE m.member_since BETWEEN %s AND %s
-                AND cm.enabled = 1 AND cm.status != 'Pending'
-                GROUP BY c.name
-            ) as chapter_counts
-        """,
-            (f"{year}-01-01", f"{year}-12-31"),
-        )[0][0]
+    # Compare the chapters by their new members. With one chapter chosen there is nothing to compare.
+    chapters = [
+        row
+        for row in get_chapter_segmentation(year, filter_conditions, filter_params)
+        if row.new_members and row.name != "No Chapter" and not filters.get("chapter")
+    ]
+    if chapters:
+        fastest = max(chapters, key=lambda row: row.new_members)
+        avg_growth = sum(row.new_members for row in chapters) / len(chapters)
 
-        if avg_growth and chapter_growth[0].new_members > avg_growth * 1.15:
-            growth_pct = ((chapter_growth[0].new_members - avg_growth) / avg_growth) * 100
+        if fastest.new_members > avg_growth * 1.15:
+            growth_pct = ((fastest.new_members - avg_growth) / avg_growth) * 100
             insights.append(
                 {
                     "type": "success",
-                    "message": f"Chapter {chapter_growth[0].chapter} growing {growth_pct:.0f}% faster than average",
+                    "message": f"Chapter {fastest.name} growing {growth_pct:.0f}% faster than average",
                 }
             )
 
     # Check retention improvements
-    current_retention = calculate_retention_rate(year)
-    previous_retention = calculate_retention_rate(year - 1)
+    current_retention = calculate_retention_rate(year, filters)
+    previous_retention = calculate_retention_rate(year - 1, filters)
 
     if current_retention > previous_retention:
         improvement = current_retention - previous_retention
@@ -764,17 +792,17 @@ def get_top_insights(year):
     # Members whose last payment was >90 days ago may be at risk of churning
     cutoff_date = getdate() - timedelta(days=90)
     at_risk_result = frappe.db.sql(
-        """
+        f"""
         SELECT COUNT(*) FROM (
             SELECT m.name
             FROM `tabMember` m
             INNER JOIN `tabMember Payment History` mph ON mph.parent = m.name
-            WHERE m.status = 'Active'
+            WHERE m.status = 'Active'{filter_conditions}
             GROUP BY m.name
             HAVING MAX(mph.payment_date) < %s
         ) as at_risk
     """,
-        (cutoff_date,),
+        [*filter_params, cutoff_date],
     )
     at_risk_count = at_risk_result[0][0] if at_risk_result else 0
 
@@ -789,7 +817,7 @@ def get_top_insights(year):
     return insights
 
 
-def calculate_retention_rate(year):
+def calculate_retention_rate(year, filters=None):
     """Calculate retention rate for a year"""
 
     # Ensure year is an integer
@@ -797,21 +825,13 @@ def calculate_retention_rate(year):
     start_date = f"{year}-01-01"
     end_date = f"{year}-12-31"
 
-    members_at_start = frappe.db.count(
-        "Member", filters={"member_since": ["<", start_date], "status": ["!=", "Quit"]}
-    )
+    members_at_start = _count_members("m.member_since < %s AND m.status != 'Quit'", [start_date], filters)
 
     if members_at_start == 0:
         return 0
 
     # Count terminated members by member_end_date to include all terminations
-    terminated = frappe.db.count(
-        "Member",
-        filters={
-            "member_end_date": ["between", [start_date, end_date]],
-            "status": ["in", ["Quit", "Banned", "Suspended"]],
-        },
-    )
+    terminated = _count_members(LOST_MEMBER_SQL, [start_date, end_date], filters)
 
     return ((members_at_start - terminated) / members_at_start) * 100
 
@@ -843,21 +863,25 @@ def get_segmentation_data(year, period="year", filters: dict | None = None):
     # Apply filters to base query
     filter_conditions, filter_params = build_filter_conditions(filters)
 
+    chapter = filters.get("chapter")
+
     segmentation = {
-        "by_chapter": get_chapter_segmentation(year, filter_conditions),
-        "chapter_growth_over_time": get_chapter_growth_over_time(year),
+        "by_chapter": get_chapter_segmentation(year, filter_conditions, filter_params, chapter),
+        "chapter_growth_over_time": get_chapter_growth_over_time(
+            year, filter_conditions, filter_params, chapter
+        ),
         "by_age": get_age_segmentation(year, filter_conditions, filter_params),
         "volunteer_participation_by_chapter": get_volunteer_participation_by_chapter(
-            year, filter_conditions, filter_params
+            year, filter_conditions, filter_params, chapter
         ),
-        "by_join_year": get_join_year_segmentation(year, filter_conditions),
+        "by_join_year": get_join_year_segmentation(year, filter_conditions, filter_params),
     }
 
     return segmentation
 
 
 def build_filter_conditions(filters):
-    """Build SQL conditions from filters.
+    """Build SQL conditions on Member (m) from filters, see MEMBER_FILTERS.
 
     Returns:
         tuple: (conditions_string, params_list) where conditions_string uses %s placeholders
@@ -868,13 +892,18 @@ def build_filter_conditions(filters):
 
     if filters.get("chapter"):
         conditions.append(
-            "EXISTS (SELECT 1 FROM `tabChapter Member` cm JOIN `tabChapter` c ON c.name = cm.parent WHERE cm.member = m.name AND c.name = %s AND cm.enabled = 1 AND cm.status != 'Pending')"
+            "EXISTS (SELECT 1 FROM `tabChapter Member` cm"
+            f" WHERE cm.member = m.name AND cm.parent = %s AND {CHAPTER_ROW_SQL})"
         )
         params.append(filters["chapter"])
 
     if filters.get("membership_type"):
+        # Who left has no active membership any more: the last one counts.
         conditions.append(
-            "EXISTS (SELECT 1 FROM `tabMembership` ms WHERE ms.member = m.name AND ms.membership_type = %s AND ms.status = 'Active')"
+            "EXISTS (SELECT 1 FROM `tabMembership` ms WHERE ms.member = m.name AND ms.membership_type = %s"
+            f" AND (ms.status = 'Active' OR ({LEFT_SQL} AND ms.docstatus != 0 AND NOT EXISTS ("
+            "SELECT 1 FROM `tabMembership` later WHERE later.member = m.name AND later.docstatus != 0"
+            " AND (later.start_date, later.creation) > (ms.start_date, ms.creation)))))"
         )
         params.append(filters["membership_type"])
 
@@ -941,67 +970,43 @@ def get_region_condition(region):
     return regions.get(region, "1=1")
 
 
-def get_chapter_segmentation(year, filter_conditions):
-    """Get member distribution by chapter for a specific year"""
-    from frappe.query_builder import Case, Criterion
-    from frappe.query_builder.functions import Avg, Coalesce, Count, Sum
-    from pypika import CustomFunction
-    from pypika.terms import ValueWrapper
+def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapter=None):
+    """Get member distribution by chapter for a specific year; with a chapter, only that one"""
+    year_start, year_end = get_year_date_range(int(year))
 
-    # Ensure year is an integer
-    year = int(year)
-    year_start = f"{year}-01-01"
-    year_end = f"{year}-12-31"
-
-    Member = frappe.qb.DocType("Member")
-    ChapterMember = frappe.qb.DocType("Chapter Member")
-    Chapter = frappe.qb.DocType("Chapter")
-    Membership = frappe.qb.DocType("Membership")
-    MembershipType = frappe.qb.DocType("Membership Type")
-
-    # Custom function for YEAR()
-    Year = CustomFunction("YEAR", ["date"])
-
-    # Subquery for membership type minimum amount
-    mt_subquery = (
-        frappe.qb.from_(Membership)
-        .join(MembershipType)
-        .on(Membership.membership_type == MembershipType.name)
-        .select(MembershipType.minimum_amount)
-        .where(Membership.member == Member.name)
-        .where(Membership.status == "Active")
-        .limit(1)
+    # DISTINCT: a member counts once in a chapter, also with two rows there.
+    return frappe.db.sql(
+        f"""
+        SELECT
+            chapter as name,
+            COUNT(CASE WHEN present THEN 1 END) as total_members,
+            COUNT(CASE WHEN joined THEN 1 END) as new_members,
+            AVG(CASE WHEN present THEN fee END) as avg_fee
+        FROM (
+            SELECT DISTINCT
+                m.name as member,
+                COALESCE(cm.parent, 'No Chapter') as chapter,
+                m.member_since <= %s
+                    AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
+                    AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased') as present,
+                {NEW_MEMBER_SQL} as joined,
+                COALESCE(m.dues_rate,
+                    (SELECT mt.minimum_amount FROM `tabMembership Type` mt
+                     JOIN `tabMembership` ms ON ms.membership_type = mt.name
+                     WHERE ms.member = m.name AND ms.status = 'Active'
+                     LIMIT 1), 0) as fee
+            FROM `tabMember` m
+            LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND {CHAPTER_ROW_SQL}
+            WHERE m.member_since <= %s {filter_conditions} {"AND cm.parent = %s" if chapter else ""}
+        ) members
+        GROUP BY chapter
+        HAVING total_members > 0 OR new_members > 0
+        ORDER BY total_members DESC, name
+    """,
+        [year_end, year_start, year_start, year_end, year_end, *(filter_params or [])]
+        + ([chapter] if chapter else []),
+        as_dict=True,
     )
-
-    # Build the query without ORDER BY first
-    query = (
-        frappe.qb.from_(Member)
-        .left_join(ChapterMember)
-        .on(
-            (ChapterMember.member == Member.name)
-            & (ChapterMember.enabled == 1)
-            & (ChapterMember.status != "Pending")
-        )
-        .left_join(Chapter)
-        .on(Chapter.name == ChapterMember.parent)
-        .select(
-            Coalesce(Chapter.name, "No Chapter").as_("name"),
-            Count(Member.name).distinct().as_("total_members"),
-            Sum(Case().when(Year(Member.member_since) == year, 1).else_(0)).as_("new_members"),
-            Avg(Coalesce(Member.dues_rate, mt_subquery, 0)).as_("avg_fee"),
-        )
-        .where(Member.member_since <= year_end)
-        .where((Member.member_end_date.isnull()) | (Member.member_end_date >= year_start))
-        .where(Member.status.notin(["Rejected", "Quit", "Banned", "Deceased"]))
-        .groupby(Chapter.name)
-    )
-
-    # Execute query and sort in Python instead of SQL
-    # This avoids the ORDER BY alias issue with query builder
-    results = query.run(as_dict=True)
-    results.sort(key=lambda x: x.get("total_members", 0), reverse=True)
-
-    return results
 
 
 def get_region_segmentation(year, filter_conditions):
@@ -1132,8 +1137,8 @@ def get_age_segmentation(year, filter_conditions, filter_params=None):
     return results
 
 
-def get_volunteer_participation_by_chapter(year, filter_conditions, filter_params=None):
-    """Get volunteer participation breakdown by chapter"""
+def get_volunteer_participation_by_chapter(year, filter_conditions, filter_params=None, chapter=None):
+    """Get volunteer participation breakdown by chapter; with a chapter, only that one"""
     year = int(year)
     year_start = f"{year}-01-01"
     year_end = f"{year}-12-31"
@@ -1141,8 +1146,8 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
     query = f"""
         SELECT
             COALESCE(cm.parent, 'No Chapter') as chapter,
-            SUM(CASE WHEN v.name IS NOT NULL THEN 1 ELSE 0 END) as volunteers,
-            SUM(CASE WHEN v.name IS NULL THEN 1 ELSE 0 END) as non_volunteers,
+            COUNT(DISTINCT CASE WHEN v.name IS NOT NULL THEN m.name END) as volunteers,
+            COUNT(DISTINCT CASE WHEN v.name IS NULL THEN m.name END) as non_volunteers,
             COUNT(DISTINCT m.name) as total_members
         FROM `tabMember` m
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
@@ -1151,11 +1156,12 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
         WHERE m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
             AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased') {filter_conditions}
+            {"AND cm.parent = %s" if chapter else ""}
         GROUP BY COALESCE(cm.parent, 'No Chapter')
         ORDER BY total_members DESC
     """
 
-    query_params = [year_end, year_start] + list(filter_params or [])
+    query_params = [year_end, year_start] + list(filter_params or []) + ([chapter] if chapter else [])
     results = frappe.db.sql(query, tuple(query_params), as_dict=True)
     return results
 
@@ -1195,74 +1201,44 @@ def get_payment_method_segmentation(year, filter_conditions):
     return results
 
 
-def get_join_year_segmentation(year, filter_conditions):
+def get_join_year_segmentation(year, filter_conditions, filter_params=None):
     """Get member distribution by join year for a specific year
 
     Shows historical join years for members who were active during the specified year.
     """
-    from frappe.query_builder.functions import Avg, Coalesce, Count
-    from pypika import CustomFunction
-
-    # Ensure year is an integer
-    year = int(year)
-    year_start = f"{year}-01-01"
-    year_end = f"{year}-12-31"
-
-    Member = frappe.qb.DocType("Member")
-    Membership = frappe.qb.DocType("Membership")
-    MembershipType = frappe.qb.DocType("Membership Type")
-
-    # Custom SQL functions
-    Year = CustomFunction("YEAR", ["date"])
-    DateDiff = CustomFunction("DATEDIFF", ["end_date", "start_date"])
+    year_start, year_end = get_year_date_range(int(year))
 
     # #946: tenure runs to the SITE's today, not MariaDB's CURDATE() (#908 policy).
-    site_today = today()
-
-    # Subquery for membership type minimum amount
-    mt_subquery = (
-        frappe.qb.from_(Membership)
-        .join(MembershipType)
-        .on(Membership.membership_type == MembershipType.name)
-        .select(MembershipType.minimum_amount)
-        .where(Membership.member == Member.name)
-        .where(Membership.status == "Active")
-        .limit(1)
+    return frappe.db.sql(
+        f"""
+        SELECT
+            YEAR(m.member_since) as name,
+            COUNT(*) as total_members,
+            AVG(DATEDIFF(%s, m.member_since)) as avg_tenure_days,
+            AVG(COALESCE(m.dues_rate,
+                (SELECT mt.minimum_amount FROM `tabMembership Type` mt
+                 JOIN `tabMembership` ms ON ms.membership_type = mt.name
+                 WHERE ms.member = m.name AND ms.status = 'Active'
+                 LIMIT 1), 0)) as avg_fee
+        FROM `tabMember` m
+        WHERE m.member_since <= %s
+            AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
+            AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased') {filter_conditions}
+        GROUP BY YEAR(m.member_since)
+        ORDER BY YEAR(m.member_since) DESC
+        LIMIT 10
+    """,
+        [today(), year_end, year_start, *(filter_params or [])],
+        as_dict=True,
     )
 
-    join_year = Year(Member.member_since)
 
-    query = (
-        frappe.qb.from_(Member)
-        .select(
-            join_year.as_("name"),
-            Count("*").as_("total_members"),
-            Avg(DateDiff(site_today, Member.member_since)).as_("avg_tenure_days"),
-            Avg(Coalesce(Member.dues_rate, mt_subquery, 0)).as_("avg_fee"),
-        )
-        .where(Member.member_since <= year_end)
-        .where((Member.member_end_date.isnull()) | (Member.member_end_date >= year_start))
-        .where(Member.status.notin(["Rejected", "Quit", "Banned", "Deceased"]))
-        .where(Member.member_since.isnotnull())
-        .groupby(join_year)
-    )
-
-    results = query.run(as_dict=True)
-    # Sort by join year descending and limit to 10
-    results.sort(key=lambda x: x.get("name", 0), reverse=True)
-
-    return results[:10]
-
-
-def get_chapter_growth_over_time(year):
-    """Get chapter growth over time showing member count progression from establishment to selected year
-
-    Returns time series data for each chapter showing how membership grew from the chapter's
-    first member to the end of the selected year. Uses the earliest member join date as the
-    chapter's establishment date.
+def get_chapter_growth_over_time(year, filter_conditions="", filter_params=None, chapter=None):
+    """Number of members of each chapter over time, from its first member to the end of the year or today
 
     Args:
         year: The target year to track growth up to
+        chapter: Only this chapter
 
     Returns:
         dict: {
@@ -1275,362 +1251,111 @@ def get_chapter_growth_over_time(year):
             }
         }
     """
-    try:
-        year = int(year)
-        year_end = f"{year}-12-31"
-
-        # Get all active chapters with at least one member
-        chapters_query = """
-            SELECT DISTINCT
-                COALESCE(cm.parent, 'No Chapter') as chapter_name,
-                MIN(m.member_since) as establishment_date
-            FROM `tabMember` m
-            LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
+    last_day = min(getdate(f"{int(year)}-12-31"), getdate())
+    # DISTINCT: a member counts once in a chapter, also with two rows there.
+    rows = frappe.db.sql(
+        f"""
+        SELECT DISTINCT
+            m.name, COALESCE(cm.parent, 'No Chapter') as chapter, m.member_since, m.member_end_date
+        FROM `tabMember` m
+        LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
             AND cm.status != 'Pending'
-            WHERE m.member_since <= %s
-                AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
-            GROUP BY COALESCE(cm.parent, 'No Chapter')
-            HAVING MIN(m.member_since) IS NOT NULL
-            ORDER BY chapter_name
-        """
-
-        chapters = frappe.db.sql(chapters_query, (year_end,), as_dict=True)
-
-        frappe.logger().info(f"Found {len(chapters)} chapters for growth tracking")
-
-        time_series = {}
-    except Exception as e:
-        frappe.log_error(f"Error in get_chapter_growth_over_time: {str(e)}", "Chapter Growth Error")
+        WHERE m.member_since <= %s
+            AND (m.member_end_date IS NULL OR m.member_end_date > m.member_since)
+            AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased') {filter_conditions}
+            {"AND cm.parent = %s" if chapter else ""}
+        ORDER BY chapter
+    """,
+        [last_day, *(filter_params or [])] + ([chapter] if chapter else []),
+        as_dict=True,
+    )
+    if not rows:
         return {"chapters": [], "time_series": {}}
 
-    for chapter_info in chapters:
-        try:
-            chapter_name = chapter_info.chapter_name
-            establishment_date = chapter_info.establishment_date
+    joined, left = {}, {}
+    for row in rows:
+        joined.setdefault(row.chapter, []).append(row.member_since)
+        left.setdefault(row.chapter, []).extend([row.member_end_date] if row.member_end_date else [])
 
-            frappe.logger().info(f"Processing chapter: {chapter_name}, established: {establishment_date}")
+    # One set of dates for all chapters: the page draws them on one axis.
+    dates = _growth_dates(min(row.member_since for row in rows), last_day)
+    time_series = {}
+    for name in joined:
+        joins, ends = sorted(joined[name]), sorted(left[name])
+        time_series[name] = [
+            {"date": str(date), "member_count": bisect_right(joins, date) - bisect_right(ends, date)}
+            for date in dates
+            if date >= joins[0]
+        ]
 
-            # Get monthly member counts from establishment to selected year
-            # For each month, count members who:
-            # - Joined on or before that month's end
-            # - Either never terminated, or terminated after that month's end
-            # - Are part of this chapter
+    return {"chapters": list(time_series), "time_series": time_series}
 
-            if chapter_name == "No Chapter":
-                # Special handling for members without chapter affiliation
-                growth_query = """
-                SELECT
-                    DATE_FORMAT(dates.month_end, '%%Y-%%m-%%d') as date,
-                    COUNT(DISTINCT m.name) as member_count
-                FROM (
-                    SELECT LAST_DAY(DATE_ADD(%s, INTERVAL seq.n MONTH)) as month_end
-                    FROM (
-                        SELECT 0 as n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL
-                        SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL
-                        SELECT 8 UNION ALL SELECT 9 UNION ALL SELECT 10 UNION ALL SELECT 11 UNION ALL
-                        SELECT 12 UNION ALL SELECT 13 UNION ALL SELECT 14 UNION ALL SELECT 15 UNION ALL
-                        SELECT 16 UNION ALL SELECT 17 UNION ALL SELECT 18 UNION ALL SELECT 19 UNION ALL
-                        SELECT 20 UNION ALL SELECT 21 UNION ALL SELECT 22 UNION ALL SELECT 23 UNION ALL
-                        SELECT 24 UNION ALL SELECT 25 UNION ALL SELECT 26 UNION ALL SELECT 27 UNION ALL
-                        SELECT 28 UNION ALL SELECT 29 UNION ALL SELECT 30 UNION ALL SELECT 31 UNION ALL
-                        SELECT 32 UNION ALL SELECT 33 UNION ALL SELECT 34 UNION ALL SELECT 35 UNION ALL
-                        SELECT 36 UNION ALL SELECT 37 UNION ALL SELECT 38 UNION ALL SELECT 39 UNION ALL
-                        SELECT 40 UNION ALL SELECT 41 UNION ALL SELECT 42 UNION ALL SELECT 43 UNION ALL
-                        SELECT 44 UNION ALL SELECT 45 UNION ALL SELECT 46 UNION ALL SELECT 47 UNION ALL
-                        SELECT 48 UNION ALL SELECT 49 UNION ALL SELECT 50 UNION ALL SELECT 51 UNION ALL
-                        SELECT 52 UNION ALL SELECT 53 UNION ALL SELECT 54 UNION ALL SELECT 55 UNION ALL
-                        SELECT 56 UNION ALL SELECT 57 UNION ALL SELECT 58 UNION ALL SELECT 59
-                    ) as seq
-                ) as dates
-                LEFT JOIN `tabMember` m ON m.member_since <= dates.month_end
-                    AND (m.member_end_date IS NULL OR m.member_end_date > dates.month_end)
-                    AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
-                    AND NOT EXISTS (
-                        SELECT 1 FROM `tabChapter Member` cm
-                        WHERE cm.member = m.name AND cm.enabled = 1 AND cm.status != 'Pending'
-                    )
-                WHERE dates.month_end <= %s
-                GROUP BY dates.month_end
-                ORDER BY dates.month_end
-                """
-                growth_data = frappe.db.sql(growth_query, (establishment_date, year_end), as_dict=True)
-            else:
-                # Regular chapter with specific affiliation
-                growth_query = """
-                SELECT
-                    DATE_FORMAT(dates.month_end, '%%Y-%%m-%%d') as date,
-                    COUNT(DISTINCT m.name) as member_count
-                FROM (
-                    SELECT LAST_DAY(DATE_ADD(%s, INTERVAL seq.n MONTH)) as month_end
-                    FROM (
-                        SELECT 0 as n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL
-                        SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL
-                        SELECT 8 UNION ALL SELECT 9 UNION ALL SELECT 10 UNION ALL SELECT 11 UNION ALL
-                        SELECT 12 UNION ALL SELECT 13 UNION ALL SELECT 14 UNION ALL SELECT 15 UNION ALL
-                        SELECT 16 UNION ALL SELECT 17 UNION ALL SELECT 18 UNION ALL SELECT 19 UNION ALL
-                        SELECT 20 UNION ALL SELECT 21 UNION ALL SELECT 22 UNION ALL SELECT 23 UNION ALL
-                        SELECT 24 UNION ALL SELECT 25 UNION ALL SELECT 26 UNION ALL SELECT 27 UNION ALL
-                        SELECT 28 UNION ALL SELECT 29 UNION ALL SELECT 30 UNION ALL SELECT 31 UNION ALL
-                        SELECT 32 UNION ALL SELECT 33 UNION ALL SELECT 34 UNION ALL SELECT 35 UNION ALL
-                        SELECT 36 UNION ALL SELECT 37 UNION ALL SELECT 38 UNION ALL SELECT 39 UNION ALL
-                        SELECT 40 UNION ALL SELECT 41 UNION ALL SELECT 42 UNION ALL SELECT 43 UNION ALL
-                        SELECT 44 UNION ALL SELECT 45 UNION ALL SELECT 46 UNION ALL SELECT 47 UNION ALL
-                        SELECT 48 UNION ALL SELECT 49 UNION ALL SELECT 50 UNION ALL SELECT 51 UNION ALL
-                        SELECT 52 UNION ALL SELECT 53 UNION ALL SELECT 54 UNION ALL SELECT 55 UNION ALL
-                        SELECT 56 UNION ALL SELECT 57 UNION ALL SELECT 58 UNION ALL SELECT 59
-                    ) as seq
-                ) as dates
-                LEFT JOIN `tabMember` m ON m.member_since <= dates.month_end
-                    AND (m.member_end_date IS NULL OR m.member_end_date > dates.month_end)
-                    AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')
-                LEFT JOIN `tabChapter Member` cm ON cm.member = m.name
-                    AND cm.parent = %s
-                    AND cm.enabled = 1
-                    AND cm.status != 'Pending'
-                WHERE dates.month_end <= %s
-                    AND cm.name IS NOT NULL
-                GROUP BY dates.month_end
-                ORDER BY dates.month_end
-                """
-                growth_data = frappe.db.sql(
-                    growth_query, (establishment_date, chapter_name, year_end), as_dict=True
-                )
 
-            # Only include chapters with meaningful data (at least one non-zero member count)
-            if growth_data and any(point.get("member_count", 0) > 0 for point in growth_data):
-                time_series[chapter_name] = growth_data
-                frappe.logger().info(f"Chapter {chapter_name} has {len(growth_data)} data points")
-            else:
-                frappe.logger().info(f"Skipping chapter {chapter_name} - no meaningful member data")
-        except Exception as e:
-            frappe.log_error(f"Error processing chapter {chapter_name}: {str(e)}", "Chapter Growth Error")
-            continue
-
-    # Return only chapters that have data in time_series
-    included_chapters = [c.chapter_name for c in chapters if c.chapter_name in time_series]
-    return {"chapters": included_chapters, "time_series": time_series}
+def _growth_dates(first_day, last_day, most=60):
+    """Month ends from first_day, then last_day itself. A long time gets fewer dates, not an earlier end."""
+    first, last = (day.year * 12 + day.month for day in (first_day, last_day))
+    for step in (1, 3, 6, 12, 24, 60, 120, 1200):
+        # A multiple of 3, 6 or 12 is the end of a quarter, a half year or a year.
+        months = [month for month in range(first, last) if month % step == 0]
+        if len(months) < most:
+            break
+    return [getdate(get_last_day(f"{(m - 1) // 12}-{(m - 1) % 12 + 1:02d}-01")) for m in months] + [last_day]
 
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
-def get_cohort_analysis(year=None, cohort_interval="monthly"):
+def get_cohort_analysis(year=None, cohort_interval="monthly", filters: dict | None = None):
     """Get cohort retention analysis
 
     Args:
         year: Ignored - kept for API compatibility
-        cohort_interval: 'monthly' or 'yearly' cohort grouping
+        cohort_interval: 'monthly', 'quarterly' or 'yearly' cohort grouping
+        filters: Only the members that match, see MEMBER_FILTERS
     """
-    # Get the earliest member_since date
-    earliest_date = frappe.db.sql(
-        """
-        SELECT MIN(member_since) as earliest
-        FROM `tabMember`
-        WHERE member_since IS NOT NULL
-        AND status != 'Rejected'
+    filter_conditions, filter_params = build_filter_conditions(filters or {})
+    members = frappe.db.sql(
+        f"""
+        SELECT m.member_since, m.member_end_date
+        FROM `tabMember` m
+        WHERE m.member_since IS NOT NULL
+        AND m.status != 'Rejected' {filter_conditions}
         """,
-        as_dict=True,
-    )[0].earliest
+        filter_params,
+    )
 
-    if not earliest_date:
-        return []
+    # Months per cohort, name of a period, and the most periods to show
+    months, unit, most = {
+        "yearly": (12, "year", 10),
+        "quarterly": (3, "quarter", 12),  # 3 years
+    }.get(cohort_interval, (1, "month", 36))
 
-    # Determine cohort periods based on interval
-    if cohort_interval == "yearly":
-        return _get_yearly_cohorts(earliest_date)
-    elif cohort_interval == "quarterly":
-        return _get_quarterly_cohorts(earliest_date)
-    else:
-        return _get_monthly_cohorts(earliest_date)
+    # The number of a cohort counts periods since year 0
+    end_dates = {}
+    for joined, left in members:
+        end_dates.setdefault((joined.year * 12 + joined.month - 1) // months, []).append(left)
+    now = getdate()
+    current = (now.year * 12 + now.month - 1) // months
 
-
-def _get_monthly_cohorts(earliest_date):
-    """Generate monthly cohorts from earliest_date to now"""
     cohorts = []
-    current_date = now_datetime()
-    cohort_date = datetime(earliest_date.year, earliest_date.month, 1)
-
-    while cohort_date <= current_date:
-        # Get initial cohort size
-        initial_count = frappe.db.sql(
-            """
-            SELECT COUNT(*)
-            FROM `tabMember`
-            WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
-            AND status != 'Rejected'
-            """,
-            cohort_date.strftime("%Y-%m"),
-        )[0][0]
-
-        if initial_count > 0:
-            cohort_data = {
-                "cohort": cohort_date.strftime("%b %Y"),
-                "initial": initial_count,
-                "retention": [],
-            }
-
-            # Calculate retention for each subsequent month up to now
-            months_since_cohort = (
-                (current_date.year - cohort_date.year) * 12 + current_date.month - cohort_date.month
+    for number in sorted(number for number in end_dates if number <= current):
+        year, month = number * months // 12, number * months % 12 + 1
+        initial = len(end_dates[number])
+        retention = []
+        for offset in range(min(current - number + 1, most)):
+            # Who was still there: at the START of the month, but at the END of the quarter or the year.
+            checked = (number + offset) * months if unit == "month" else (number + offset + 1) * months
+            check_date = getdate(f"{checked // 12}-{checked % 12 + 1:02d}-01")
+            retained = sum(
+                left is None or left > check_date or (unit != "month" and left == check_date)
+                for left in end_dates[number]
             )
-
-            for month_offset in range(0, min(months_since_cohort + 1, 36)):  # Cap at 36 months
-                check_date = add_months(cohort_date, month_offset)
-
-                retained = frappe.db.sql(
-                    """
-                    SELECT COUNT(*)
-                    FROM `tabMember` m
-                    WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
-                    AND status != 'Rejected'
-                    AND (member_end_date IS NULL OR member_end_date > %s)
-                    """,
-                    (cohort_date.strftime("%Y-%m"), check_date),
-                )[0][0]
-
-                retention_rate = (retained / initial_count) * 100 if initial_count > 0 else 0
-                cohort_data["retention"].append(
-                    {"month": month_offset, "rate": retention_rate, "count": retained}
-                )
-
-            cohorts.append(cohort_data)
-
-        # Move to next month
-        cohort_date = add_months(cohort_date, 1)
-
-    return cohorts
-
-
-def _get_quarterly_cohorts(earliest_date):
-    """Generate quarterly cohorts from earliest_date to now"""
-    cohorts = []
-    current_date = now_datetime()
-
-    # Start from the beginning of the earliest quarter
-    cohort_year = earliest_date.year
-    cohort_quarter = (earliest_date.month - 1) // 3 + 1  # 1-4
-
-    while cohort_year < current_date.year or (
-        cohort_year == current_date.year and cohort_quarter <= (current_date.month - 1) // 3 + 1
-    ):
-        # Calculate quarter start date
-        quarter_start_month = (cohort_quarter - 1) * 3 + 1
-        quarter_start = datetime(cohort_year, quarter_start_month, 1)
-
-        # Get initial cohort size for the quarter
-        initial_count = frappe.db.sql(
-            """
-            SELECT COUNT(*)
-            FROM `tabMember`
-            WHERE member_since >= %s
-            AND member_since < DATE_ADD(%s, INTERVAL 3 MONTH)
-            AND status != 'Rejected'
-            """,
-            (quarter_start, quarter_start),
-        )[0][0]
-
-        if initial_count > 0:
-            quarter_label = f"Q{cohort_quarter} {cohort_year}"
-            cohort_data = {
-                "cohort": quarter_label,
-                "initial": initial_count,
-                "retention": [],
-            }
-
-            # Calculate retention for each subsequent quarter
-            current_quarter = (current_date.month - 1) // 3 + 1
-            quarters_since_cohort = (current_date.year - cohort_year) * 4 + (current_quarter - cohort_quarter)
-
-            for quarter_offset in range(
-                0, min(quarters_since_cohort + 1, 12)
-            ):  # Cap at 12 quarters (3 years)
-                check_quarter = cohort_quarter + quarter_offset
-                check_year = cohort_year + (check_quarter - 1) // 4
-                check_quarter = ((check_quarter - 1) % 4) + 1
-
-                # End of the check quarter
-                check_quarter_month = (check_quarter - 1) * 3 + 3
-                end_of_check_quarter = datetime(check_year, check_quarter_month, 1)
-                end_of_check_quarter = add_months(end_of_check_quarter, 1)  # Start of next quarter
-
-                retained = frappe.db.sql(
-                    """
-                    SELECT COUNT(*)
-                    FROM `tabMember` m
-                    WHERE member_since >= %s
-                    AND member_since < DATE_ADD(%s, INTERVAL 3 MONTH)
-                    AND status != 'Rejected'
-                    AND (member_end_date IS NULL OR member_end_date >= %s)
-                    """,
-                    (quarter_start, quarter_start, end_of_check_quarter),
-                )[0][0]
-
-                retention_rate = (retained / initial_count) * 100 if initial_count > 0 else 0
-                cohort_data["retention"].append(
-                    {"quarter": quarter_offset, "rate": retention_rate, "count": retained}
-                )
-
-            cohorts.append(cohort_data)
-
-        # Move to next quarter
-        cohort_quarter += 1
-        if cohort_quarter > 4:
-            cohort_quarter = 1
-            cohort_year += 1
-
-    return cohorts
-
-
-def _get_yearly_cohorts(earliest_date):
-    """Generate yearly cohorts from earliest_date to now"""
-    cohorts = []
-    current_date = now_datetime()
-    cohort_year = earliest_date.year
-
-    while cohort_year <= current_date.year:
-        # Get initial cohort size for the year
-        initial_count = frappe.db.sql(
-            """
-            SELECT COUNT(*)
-            FROM `tabMember`
-            WHERE YEAR(member_since) = %s
-            AND status != 'Rejected'
-            """,
-            cohort_year,
-        )[0][0]
-
-        if initial_count > 0:
-            cohort_data = {
-                "cohort": str(cohort_year),
-                "initial": initial_count,
-                "retention": [],
-            }
-
-            # Calculate retention for each subsequent year
-            years_since_cohort = current_date.year - cohort_year
-
-            for year_offset in range(0, min(years_since_cohort + 1, 10)):  # Cap at 10 years
-                check_year = cohort_year + year_offset
-                end_of_check_year = f"{check_year}-12-31"
-
-                retained = frappe.db.sql(
-                    """
-                    SELECT COUNT(*)
-                    FROM `tabMember` m
-                    WHERE YEAR(member_since) = %s
-                    AND status != 'Rejected'
-                    AND (member_end_date IS NULL OR member_end_date > %s)
-                    """,
-                    (cohort_year, end_of_check_year),
-                )[0][0]
-
-                retention_rate = (retained / initial_count) * 100 if initial_count > 0 else 0
-                cohort_data["retention"].append(
-                    {"year": year_offset, "rate": retention_rate, "count": retained}
-                )
-
-            cohorts.append(cohort_data)
-
-        cohort_year += 1
+            retention.append({unit: offset, "rate": retained / initial * 100, "count": retained})
+        label = {
+            "year": str(year),
+            "quarter": f"Q{(month - 1) // 3 + 1} {year}",
+            "month": datetime(year, month, 1).strftime("%b %Y"),
+        }[unit]
+        cohorts.append({"cohort": label, "initial": initial, "retention": retention})
 
     return cohorts
 
@@ -1761,9 +1486,12 @@ def prepare_summary_sheet(data):
         # The page shows "Error" too: a 0 would look like a real figure.
         return "Error" if revenue.get("error") else flt(revenue.get(key), 2)
 
+    filters = ", ".join(f"{MEMBER_FILTERS[name]}: {value}" for name, value in data.get("filters", {}).items())
+
     return [
         _Heading(["Metric", "Value"]),
         ["Period", summary.get("period")],
+        *([["Filters", filters]] if filters else []),
         ["Total Members", summary.get("total_members", 0)],
         ["New Members", summary.get("new_members", 0)],
         ["Lost Members", summary.get("lost_members", 0)],

@@ -137,7 +137,6 @@ class MembershipAnalytics {
 	 * @property {string|null} filters.region - Geographic region filtering
 	 * @property {string|null} filters.membership_type - Membership type segmentation
 	 * @property {string|null} filters.age_group - Demographic age grouping
-	 * @property {string|null} filters.payment_method - Payment method analysis
 	 *
 	 * @since 1.0.0
 	 */
@@ -152,8 +151,7 @@ class MembershipAnalytics {
 			chapter: null,
 			region: null,
 			membership_type: null,
-			age_group: null,
-			payment_method: null
+			age_group: null
 		};
 	}
 
@@ -217,22 +215,20 @@ class MembershipAnalytics {
 		});
 
 		// Advanced filters
-		$('#filter-chapter, #filter-region, #filter-membership-type, #filter-age-group, #filter-payment-method').on(
-			'change',
-			() => {
-				this.filters.chapter = $('#filter-chapter').val() || null;
-				this.filters.region = $('#filter-region').val() || null;
-				this.filters.membership_type = $('#filter-membership-type').val() || null;
-				this.filters.age_group = $('#filter-age-group').val() || null;
-				this.filters.payment_method = $('#filter-payment-method').val() || null;
-				this.refresh_dashboard();
-			}
-		);
+		$('#filter-chapter, #filter-region, #filter-membership-type, #filter-age-group').on('change', () => {
+			this.filters.chapter = $('#filter-chapter').val() || null;
+			this.filters.region = $('#filter-region').val() || null;
+			this.filters.membership_type = $('#filter-membership-type').val() || null;
+			this.filters.age_group = $('#filter-age-group').val() || null;
+			this.refresh_dashboard();
+		});
 
 		// Reset filters button
 		$('#btn-reset-filters').on('click', () => {
-			$('#filter-chapter, #filter-region, #filter-membership-type, #filter-age-group, #filter-payment-method')
+			// One change event reads all four, so the page loads once.
+			$('#filter-chapter, #filter-region, #filter-membership-type, #filter-age-group')
 				.val('')
+				.first()
 				.trigger('change');
 		});
 
@@ -276,7 +272,8 @@ class MembershipAnalytics {
 				if (r.message) {
 					const select = $('#filter-chapter');
 					r.message.forEach((chapter) => {
-						select.append(`<option value="${chapter.name}">${chapter.name}</option>`);
+						const name = frappe.utils.escape_html(chapter.name);
+						select.append(`<option value="${name}">${name}</option>`);
 					});
 				}
 			}
@@ -295,7 +292,8 @@ class MembershipAnalytics {
 				if (r.message) {
 					const select = $('#filter-membership-type');
 					r.message.forEach((type) => {
-						select.append(`<option value="${type.name}">${type.name}</option>`);
+						const name = frappe.utils.escape_html(type.name);
+						select.append(`<option value="${name}">${name}</option>`);
 					});
 				}
 			}
@@ -323,13 +321,6 @@ class MembershipAnalytics {
 		const ageSelect = $('#filter-age-group');
 		ageGroups.forEach((age) => {
 			ageSelect.append(`<option value="${age}">${age}</option>`);
-		});
-
-		// Payment methods
-		const paymentMethods = ['Bank Transfer', 'Direct Debit', 'Credit Card', 'PayPal'];
-		const paymentSelect = $('#filter-payment-method');
-		paymentMethods.forEach((method) => {
-			paymentSelect.append(`<option value="${method}">${method}</option>`);
 		});
 	}
 
@@ -449,7 +440,39 @@ class MembershipAnalytics {
 		});
 	}
 
+	/** Does a filter choose members? Every figure follows these filters, except the goals and the forecasts. */
+	has_member_filter() {
+		const { chapter, region, membership_type, age_group } = this.filters;
+		return Boolean(chapter || region || membership_type || age_group);
+	}
+
+	/** Say with each part which choice does not apply to it. */
+	update_filter_notes() {
+		$('.filter-note[data-note="members"]').toggle(this.has_member_filter());
+		$('.filter-note[data-note="period"]').toggle(this.filters.period !== 'year');
+	}
+
+	/** Text for a chart. frappe-charts shows it as text on the axis and as HTML in the tooltip. */
+	chart_text(text) {
+		return String(text).replace(/</g, '‹').replace(/>/g, '›');
+	}
+
+	/** Draw a chart in place of the previous one, or say that there is no data. */
+	draw_chart(element_id, options) {
+		if (this.charts[element_id]) {
+			this.charts[element_id].destroy();
+			delete this.charts[element_id];
+		}
+		if (!options.data.labels.length) {
+			$(`#${element_id}`).html(`<p class="text-muted">${__('No data for this choice')}</p>`);
+			return;
+		}
+		this.charts[element_id] = new frappe.Chart(`#${element_id}`, options);
+	}
+
 	render_dashboard(data) {
+		this.update_filter_notes();
+
 		// Update summary cards
 		this.update_summary_cards(data.summary, data.previous_period, data.current_year_revenue);
 
@@ -586,11 +609,7 @@ class MembershipAnalytics {
 		const yMax = Math.ceil(maxValue * 1.2);
 		const yMin = Math.floor(minValue * 1.2);
 
-		if (this.charts.growth) {
-			this.charts.growth.destroy();
-		}
-
-		this.charts.growth = new frappe.Chart('#growth-trend-chart', {
+		this.draw_chart('growth-trend-chart', {
 			data: chart_data,
 			type: 'axis-mixed',
 			height: 300,
@@ -609,7 +628,7 @@ class MembershipAnalytics {
 
 	render_revenue_chart(data) {
 		const chart_data = {
-			labels: data.map((d) => d.membership_type),
+			labels: data.map((d) => this.chart_text(d.membership_type)),
 			datasets: [
 				{
 					name: __('Revenue'),
@@ -622,11 +641,7 @@ class MembershipAnalytics {
 		const maxValue = Math.max(...data.map((d) => d.revenue));
 		const yMax = Math.ceil(maxValue * 1.2);
 
-		if (this.charts.revenue) {
-			this.charts.revenue.destroy();
-		}
-
-		this.charts.revenue = new frappe.Chart('#revenue-chart', {
+		this.draw_chart('revenue-chart', {
 			data: chart_data,
 			type: 'bar',
 			height: 300,
@@ -713,7 +728,7 @@ class MembershipAnalytics {
 			const breakdown_html = `
                 <div class="breakdown-item mb-3">
                     <div class="d-flex justify-content-between">
-                        <strong>${item.membership_type}</strong>
+                        <strong>${frappe.utils.escape_html(item.membership_type)}</strong>
                         <span>${item.count} members</span>
                     </div>
                     <div class="progress" style="height: 10px;">
@@ -739,7 +754,7 @@ class MembershipAnalytics {
 			const insight_html = `
                 <div class="insight-item insight-${insight.type}">
                     <i class="fa fa-${this.get_insight_icon(insight.type)}"></i>
-                    ${insight.message}
+                    ${frappe.utils.escape_html(insight.message)}
                 </div>
             `;
 			container.append(insight_html);
@@ -1090,7 +1105,7 @@ class MembershipAnalytics {
 		}
 
 		const chartData = {
-			labels: sortedData.map((d) => d.name),
+			labels: sortedData.map((d) => this.chart_text(d.name)),
 			datasets: [
 				{
 					name: __('Total Members'),
@@ -1099,12 +1114,7 @@ class MembershipAnalytics {
 			]
 		};
 
-		// Destroy existing chart if any
-		if (this.charts[elementId]) {
-			this.charts[elementId].destroy();
-		}
-
-		this.charts[elementId] = new frappe.Chart(`#${elementId}`, {
+		this.draw_chart(elementId, {
 			data: chartData,
 			type: 'bar',
 			height: 250,
@@ -1135,7 +1145,7 @@ class MembershipAnalytics {
 		const sortedData = data.sort((a, b) => a.chapter.localeCompare(b.chapter));
 
 		const chartData = {
-			labels: sortedData.map((d) => d.chapter),
+			labels: sortedData.map((d) => this.chart_text(d.chapter)),
 			datasets: [
 				{
 					name: __('Volunteers'),
@@ -1152,12 +1162,7 @@ class MembershipAnalytics {
 		const maxValue = Math.max(...sortedData.map((d) => d.volunteers + d.non_volunteers));
 		const yMax = Math.ceil(maxValue * 1.2);
 
-		// Destroy existing chart if any
-		if (this.charts['volunteer-participation-chart']) {
-			this.charts['volunteer-participation-chart'].destroy();
-		}
-
-		this.charts['volunteer-participation-chart'] = new frappe.Chart('#volunteer-participation-chart', {
+		this.draw_chart('volunteer-participation-chart', {
 			data: chartData,
 			type: 'bar',
 			height: 250,
@@ -1243,7 +1248,7 @@ class MembershipAnalytics {
 			const values = sortedDates.map((date) => dataMap[date] || null);
 
 			datasets.push({
-				name: chapter,
+				name: this.chart_text(chapter),
 				values,
 				chartType: 'line'
 			});
@@ -1262,12 +1267,7 @@ class MembershipAnalytics {
 		const maxValue = Math.max(...datasets.flatMap((ds) => ds.values.filter((v) => v !== null)));
 		const yMax = Math.ceil(maxValue * 1.2);
 
-		// Destroy existing chart if any
-		if (this.charts['region-segmentation-chart']) {
-			this.charts['region-segmentation-chart'].destroy();
-		}
-
-		this.charts['region-segmentation-chart'] = new frappe.Chart('#region-segmentation-chart', {
+		this.draw_chart('region-segmentation-chart', {
 			data: chartData,
 			type: 'line',
 			height: 250,
@@ -1290,7 +1290,7 @@ class MembershipAnalytics {
 
 	render_cohort_analysis(cohortData) {
 		const container = $('#cohort-heatmap');
-		if (!container.length || !cohortData || cohortData.length === 0) {
+		if (!container.length) {
 			return;
 		}
 
@@ -1709,8 +1709,13 @@ class MembershipAnalytics {
                 </div>`;
 		}
 
+		const filterNote = this.has_member_filter()
+			? `<p class="text-muted">${__('The filters do not apply to these forecasts. They cover all members.')}</p>`
+			: '';
+
 		return `
             <div class="predictive-analytics-content">
+                ${filterNote}
                 ${memberGrowthSection}
                 ${revenueForecastSection}
                 ${growthScenariosSection}
@@ -1818,7 +1823,7 @@ class MembershipAnalytics {
 		members.forEach((member) => {
 			html += `
                 <tr>
-                    <td>${member.member_name}</td>
+                    <td>${frappe.utils.escape_html(member.member_name)}</td>
                     <td>${(member.risk_score * 100).toFixed(0)}%</td>
                     <td>${member.risk_factors.join(', ')}</td>
                     <td><small>${member.recommended_action}</small></td>

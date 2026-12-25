@@ -101,12 +101,6 @@
                         <option value="">{{ __("All Ages") }}</option>
                     </select>
                 </div>
-                <div class="col-md-3">
-                    <label>{{ __("Payment Method") }}</label>
-                    <select class="form-control" id="filter-payment-method">
-                        <option value="">{{ __("All Methods") }}</option>
-                    </select>
-                </div>
             </div>
 
             <!-- Summary Cards -->
@@ -117,6 +111,7 @@
                             <h6 class="text-muted">{{ __("ACTIVE & SUSPENDED MEMBERS") }}</h6>
                             <h2 class="mb-0" id="total-members">-</h2>
                             <small class="text-muted" id="total-members-change"></small>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("Today, or the end of a past year.") }}</small>
                         </div>
                     </div>
                 </div>
@@ -144,6 +139,7 @@
                             <h6 class="text-muted">{{ __("CURRENT YEAR REVENUE") }}</h6>
                             <h2 class="mb-0" id="current-year-revenue">-</h2>
                             <small class="text-muted" id="current-year-estimated"></small>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
                         </div>
                     </div>
                 </div>
@@ -176,6 +172,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Revenue by Membership Type") }}</h5>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
                         </div>
                         <div class="card-body">
                             <div id="revenue-chart" style="height: 300px;"></div>
@@ -190,6 +187,8 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Goals vs Actual") }}</h5>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
+                            <small class="text-muted filter-note" data-note="members" style="display: none;">{{ __("The filters do not apply to goals. A goal has its own chapter and type.") }}</small>
                         </div>
                         <div class="card-body">
                             <div id="goals-progress"></div>
@@ -200,6 +199,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Membership Type Breakdown") }}</h5>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
                         </div>
                         <div class="card-body">
                             <div id="membership-breakdown"></div>
@@ -214,6 +214,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Key Insights") }}</h5>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
                         </div>
                         <div class="card-body">
                             <div id="insights-list"></div>
@@ -226,6 +227,7 @@
             <div class="row mt-4">
                 <div class="col-md-12">
                     <h4>{{ __("Member Segmentation") }}</h4>
+                    <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
                 </div>
             </div>
             <div class="row mt-2">
@@ -281,7 +283,8 @@
                             <div class="row">
                                 <div class="col-md-8">
                                     <h5>{{ __("Cohort Retention Analysis") }}</h5>
-                                    <small class="text-muted">{{ __("Shows member retention rates by cohort over time") }}</small>
+                                    <small class="text-muted">{{ __("Shows member retention rates by cohort over time") }}.</small>
+                                    <small class="text-muted">{{ __("All years: the choice of year and period does not apply.") }}</small>
                                 </div>
                                 <div class="col-md-4 text-right">
                                     <div class="btn-group btn-group-sm" role="group">
