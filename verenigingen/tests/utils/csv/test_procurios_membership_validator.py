@@ -113,7 +113,7 @@ class TestProcuriosMembershipValidator(unittest.TestCase):
 
     def test_4934_a_period_that_cannot_be_billed_is_a_row_error_with_the_text(self):
         for text in [
-            "2 maanden", "24 maanden", "2 jaar", "0 maanden", "-1 maand", "1,5 jaar", "13 maanden",
+            "2 maanden", "24 maanden", "2 jaar", "3 jaren", "12 jaren", "0 maanden", "-1 maand", "1,5 jaar", "13 maanden",
             "maanden", "1 maand of 1 jaar", "onbekend", "4 weken", "eenmalig",
         ]:  # fmt: skip
             with self.subTest(looptijd=text):
@@ -203,3 +203,13 @@ class TestProcuriosMembershipValidator(unittest.TestCase):
             )
             self.assertEqual(errors, [])
             self.assertIsNone(rows[0].dues_rate)
+
+    def test_4934_a_row_with_more_cells_than_the_header_is_a_row_error(self):
+        """The parser puts the surplus cells under None; the last one can be empty."""
+        for ended in ({}, {"Opgezegd": "2023-05-01"}):
+            for surplus in ("['7112']", "['']"):
+                row = {**self._row(Type="1 Maand", **ended), None: surplus}
+                rows, errors = self.v.validate_and_map([row])
+                self.assertEqual(rows, [])
+                self.assertIn("Row 2: more cells than the header", errors[0])
+                self.assertEqual(self.v.extract_membership_types([row, self._row()]), ["Maandlid"])

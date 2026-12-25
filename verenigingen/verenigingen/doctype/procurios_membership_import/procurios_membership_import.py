@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import frappe
 from frappe.utils import flt
 
+from verenigingen.services.billing.eligibility_checker import EligibilityChecker
 from verenigingen.services.csv_import.membership_import_service import (
     get_membership_import_service,
 )
@@ -54,6 +55,17 @@ DUES_TEMPLATE_SETTINGS = [
 
 # Per-reason skip counters, in the order they appear in skipped_summary.
 _SKIP_REASONS = ("no_member", "ambiguous_member", "duplicate", "already_active", "error")
+
+
+_SHOWN_ERRORS = 50
+
+
+def _error_text(errors: List[str]) -> str:
+    """The errors for the error log, with their number in front when not all of them are shown."""
+    text = format_truncated_error_log(errors, max_lines=_SHOWN_ERRORS)
+    if len(errors) > _SHOWN_ERRORS:
+        return f"{len(errors)} errors, the first {_SHOWN_ERRORS} are shown:\n{text}"
+    return text
 
 
 @dataclass
@@ -105,7 +117,7 @@ class ProcuriosMembershipImport(BaseCSVImport):
             self._sync_type_mapping(self._validator.extract_membership_types(csv_data))
 
             mapped, errors = self._validator.validate_and_map(csv_data)
-            row_error_log = format_truncated_error_log(errors) if errors else ""
+            row_error_log = _error_text(errors)
 
             preview = [
                 {
@@ -132,8 +144,8 @@ class ProcuriosMembershipImport(BaseCSVImport):
             )
 
             combined_error_log = "\n\n".join(filter(None, [row_error_log, dues_warning_log]))
-            if combined_error_log:
-                self.db_set("error_log", combined_error_log)
+            # Always written: a corrected file must not show the errors of the file before it.
+            self.db_set("error_log", combined_error_log)
 
             self.db_set("import_status", "Ready for Import" if mapped else "Failed")
             if not mapped and not errors:
@@ -306,6 +318,8 @@ class ProcuriosMembershipImport(BaseCSVImport):
         frappe.db.savepoint(savepoint)
         try:
             member_doc = frappe.get_doc("Member", member_name)
+            amount_on_member = flt(member_doc.dues_rate)
+            had_schedule = bool(self._schedule_of(member_name))
             row_data = {
                 "member_id": row.debiteur_id,
                 "membership_type": caches.type_mapping[row.procurios_type],
@@ -322,7 +336,9 @@ class ProcuriosMembershipImport(BaseCSVImport):
                     f"membership creation returned no result for member {member_name}"
                 )
 
-            self._refuse_billing_that_differs_from_the_row(row, member_name)
+            self._refuse_billing_that_differs_from_the_row(
+                row, member_name, row_data["membership_type"], had_schedule, amount_on_member
+            )
 
             # Invariant: Step 4 (already_active skip) prevents reaching this for a
             # member who already holds an active Membership, so create_membership_from_csv's
@@ -356,35 +372,85 @@ class ProcuriosMembershipImport(BaseCSVImport):
             caches.members_with_active_membership.add(member_name)
             return ("created", membership_name)
 
+    @staticmethod
+    def _schedule_of(member_name: str) -> Optional[str]:
+        return frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            "name",
+        )
+
     def _refuse_billing_that_differs_from_the_row(
-        self, row: ProcuriosMembershipRow, member_name: str
+        self,
+        row: ProcuriosMembershipRow,
+        member_name: str,
+        membership_type: str,
+        had_schedule: bool,
+        amount_on_member: float,
     ) -> None:
         """What the member will be billed must be the amount and period of the file (#4934).
 
         The shared service falls back to the membership type's own template, or keeps a schedule or amount
         that the member already had, without an error. The caller rolls the row back.
         """
-        expected = map_payment_period_to_billing_frequency(row.payment_period, unknown=None)
-        schedule = frappe.db.get_value(
-            "Membership Dues Schedule",
-            {"member": member_name, "is_template": 0, "status": ["!=", "Cancelled"]},
-            ["billing_frequency", "dues_rate"],
-            as_dict=True,
-        )
-        if not schedule:
+        schedule_name = self._schedule_of(member_name)
+        if not schedule_name:
             raise frappe.ValidationError(
                 f"member {member_name} would have no active dues schedule, so would never be invoiced. "
                 "Make the membership and its dues schedule by hand."
             )
-        same_amount = flt(schedule.dues_rate, 2) == flt(row.dues_rate, 2)
-        if schedule.billing_frequency == expected and same_amount:
+        schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
+        expected = map_payment_period_to_billing_frequency(row.payment_period, unknown=None)
+        same_period = schedule.billing_frequency == expected
+        if not same_period or flt(schedule.dues_rate, 2) != flt(row.dues_rate, 2):
+            if had_schedule:
+                advice = (
+                    f"The member already has dues schedule {schedule_name}. Make the membership by hand and "
+                    "then correct that schedule."
+                )
+            elif not same_period:
+                advice = (
+                    "Set a CSV dues schedule template of this membership type for this period in "
+                    "Verenigingen Settings, or make the membership by hand."
+                )
+            elif amount_on_member:
+                advice = (
+                    "That amount is in the member record (Dues Rate) and goes before the file. Put it in the "
+                    "file if it is right; if not, make the membership by hand and correct its dues schedule."
+                )
+            else:
+                advice = (
+                    "An amount of 0 needs a free membership type: minimum, dues rate and suggested amount 0 "
+                    "in its template. Or make the membership by hand."
+                )
+            raise frappe.ValidationError(
+                f"the file says {flt(row.dues_rate):.2f} ({expected}), but member {member_name} would be "
+                f"billed {flt(schedule.dues_rate):.2f} ({schedule.billing_frequency}). {advice}"
+            )
+        self._refuse_schedule_that_makes_no_invoices(schedule, member_name, membership_type, had_schedule)
+
+    @staticmethod
+    def _refuse_schedule_that_makes_no_invoices(
+        schedule, member_name: str, membership_type: str, had_schedule: bool
+    ) -> None:
+        """Ask the check that the invoice run uses. A period that is already invoiced is no obstacle.
+
+        The schedule can only be saved while the member has an active membership, hence the order in the advice.
+        """
+        result = EligibilityChecker(schedule).check_eligibility(skip_concurrency_check=True)
+        if result.can_generate or result.category == "duplicate":
             return
-        raise frappe.ValidationError(
-            f"the file says {flt(row.dues_rate):.2f} ({expected}), but member {member_name} would be billed "
-            f"{flt(schedule.dues_rate):.2f} ({schedule.billing_frequency}). Set a CSV dues schedule template of "
-            "this membership type for this period in Verenigingen Settings, check the dues schedule that the "
-            "member already has, or make the membership by hand."
-        )
+        if result.metadata.get("missing_customer"):
+            advice = 'Use "Create Customer" on the member and import the row again.'
+        elif had_schedule:
+            advice = (
+                f"The member already has dues schedule {schedule.name} (status {schedule.status}, type "
+                f"{schedule.membership_type}). If this member must be billed, make the membership by hand and "
+                f"then correct that schedule: Active, Auto Generate on, for type {membership_type}."
+            )
+        else:
+            advice = "Correct this and import the row again, or make the membership by hand."
+        raise frappe.ValidationError(f"member {member_name} would not be invoiced: {result.reason}. {advice}")
 
     def _create_historical_membership(
         self,
@@ -481,8 +547,7 @@ class ProcuriosMembershipImport(BaseCSVImport):
         self.memberships_skipped = sum(counters.values())
         self.import_status = "Completed"
 
-        if error_log:
-            self.error_log = format_truncated_error_log(error_log)
+        self.error_log = _error_text(error_log)
 
         self.skipped_summary = "\n".join(f"{k}: {counters.get(k, 0)}" for k in _SKIP_REASONS)
 
@@ -538,14 +603,10 @@ def process_import_background(import_doc_name: str, test_mode=False):
 
         mapped, validator_errors = doc._validator.validate_and_map(csv_data)
         if not mapped:
-            mark_import_failed(
-                doc,
-                (
-                    format_truncated_error_log(validator_errors)
-                    if validator_errors
-                    else "No valid rows to import"
-                ),
-            )
+            mark_import_failed(doc, "No valid rows to import")
+            if validator_errors:
+                # mark_import_failed() keeps one line; staff need the reason of every row.
+                doc.db_set("error_log", _error_text(validator_errors), commit=True)
             return
 
         if test_mode:

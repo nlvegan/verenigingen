@@ -70,7 +70,7 @@ class ProcuriosMembershipValidator:
         return [c for c in REQUIRED_COLUMNS if c not in present]
 
     def extract_membership_types(self, csv_data: List[Dict]) -> List[str]:
-        seen = {(row.get("Type") or "").strip() for row in csv_data}
+        seen = {(row.get("Type") or "").strip() for row in csv_data if None not in row}
         return sorted(t for t in seen if t)
 
     def validate_and_map(self, csv_data: List[Dict]) -> Tuple[List[ProcuriosMembershipRow], List[str]]:
@@ -84,6 +84,14 @@ class ProcuriosMembershipValidator:
         return mapped, errors
 
     def map_row(self, row: Dict, row_num: int) -> ProcuriosMembershipRow:
+        # The parser keeps the cells after the last header under None. An amount of 2,50 without quotes in a
+        # comma-separated file is two cells: 2.00 would be billed, and the Id would be 50 (#4934).
+        if None in row:
+            raise ValueError(
+                f"Row {row_num}: more cells than the header has columns, so the values may be in the wrong "
+                'column. Put quotes around a value with a comma in it, for example "2,50", or save the file '
+                "with semicolons and choose that delimiter; then import the row again."
+            )
         for col in REQUIRED_COLUMNS:
             if not (row.get(col) or "").strip():
                 raise ValueError(f"Row {row_num}: required column '{col}' is empty")

@@ -13,6 +13,7 @@ status, dues-schedule existence, error_log contents).
 
 import os
 import tempfile
+from unittest.mock import patch
 
 import frappe
 
@@ -22,7 +23,9 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.procurios_import_stubs import (
     _submit_import_doc_without_worker_2491,
 )
+from verenigingen.services.billing.eligibility_checker import EligibilityChecker, EligibilityResult
 from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
+from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.verenigingen.doctype.procurios_membership_import.procurios_membership_import import (
     process_import_background,
 )
@@ -34,6 +37,11 @@ SETTINGS_FIELDS = (
     "csv_quarterly_dues_schedule",
     "csv_annual_dues_schedule",
 )
+
+
+def _logged_4934(text):
+    """`text` as the error log shows it: the sanitizer takes the timestamp in a test name for a phone number."""
+    return sanitize_error_for_audit(text)
 
 
 class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
@@ -447,7 +455,8 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
     def _first_invoice_4934(self, member):
         """(amount, months covered) of the first invoice that the member's schedule makes."""
         (schedule,) = self._live_schedules_4934(member)
-        invoice = frappe.get_doc("Membership Dues Schedule", schedule.name).generate_invoice(force=True)
+        invoice = frappe.get_doc("Membership Dues Schedule", schedule.name).generate_invoice()
+        self.assertIsNotNone(invoice, "the schedule was imported but refuses to make an invoice")
         self.factory.track_document("Sales Invoice", invoice.name)
         start = frappe.utils.getdate(invoice.custom_coverage_start_date)
         after = frappe.utils.getdate(frappe.utils.add_days(invoice.custom_coverage_end_date, 1))
@@ -564,9 +573,9 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
         mtype = self._type_with_csv_templates_4934()
         member = self._member_with_an_old_schedule_4934(mtype, "493451")
         doc = self._run_import(
-            [f"493451,Test S,Lid,1 Maand,{frappe.utils.today()},,,4,493451-new"], {"Lid": mtype.name}
+            [f"493451,Test S,Lid,1 Maand,{frappe.utils.today()},,,2.51,493451-new"], {"Lid": mtype.name}
         )
-        self._assert_not_imported_4934(doc, member, "4.00", "2.50")
+        self._assert_not_imported_4934(doc, member, "2.51 (Monthly)", "2.50 (Monthly)", "already has")
         (schedule,) = self._live_schedules_4934(member)
         self.assertEqual((schedule.billing_frequency, schedule.dues_rate), ("Monthly", 2.5))
 
@@ -619,3 +628,167 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
         self.assertEqual(doc.import_status, "Ready for Import")
         self.assertIn("'2 jaar'", doc.error_log)
         self.assertIn(f"'{doc.import_status}'", doc.meta.get_field("error_section").depends_on)
+
+    def _import_again_4934(self, procurios_id, mtype):
+        """The row "1 Maand, 2.50" for a member of _member_with_an_old_schedule_4934."""
+        return self._run_import(
+            [f"{procurios_id},Test S,Lid,1 Maand,{frappe.utils.today()},,,2.5,{procurios_id}-new"],
+            {"Lid": mtype.name},
+        )
+
+    def _correct_by_hand_4934(self, member, schedule_name, mtype):
+        """Do what the message of a refused row advises."""
+        membership = frappe.get_doc(
+            {
+                "doctype": "Membership",
+                "member": member,
+                "membership_type": mtype.name,
+                "start_date": frappe.utils.today(),
+            }
+        ).insert()
+        membership.submit()
+        # Before the membership type: cancelling it saves the schedule, which needs the type.
+        self.factory.track_document("Membership", membership.name, priority=5)
+        stored = frappe.get_doc("Membership Dues Schedule", schedule_name)
+        stored.update({"status": "Active", "membership_type": mtype.name})
+        stored.save()
+
+    def test_4934_a_schedule_that_makes_no_invoices_fails_the_row(self):
+        mtype = self._type_with_csv_templates_4934()
+        for i, status in enumerate(("Paused", "Suspended")):
+            with self.subTest(status=status):
+                member = self._member_with_an_old_schedule_4934(mtype, f"49349{i}")
+                (schedule,) = self._live_schedules_4934(member)
+                frappe.db.set_value("Membership Dues Schedule", schedule.name, "status", status)
+                doc = self._import_again_4934(f"49349{i}", mtype)
+                self._assert_not_imported_4934(
+                    doc, member, _logged_4934(schedule.name), f"status {status}", "correct that schedule"
+                )
+
+                self._correct_by_hand_4934(member, schedule.name, mtype)
+                self.assertEqual(self._first_invoice_4934(member), (2.5, 1))
+
+    def test_4934_a_schedule_of_another_type_fails_the_row(self):
+        old_type = self._type_with_csv_templates_4934()
+        member = self._member_with_an_old_schedule_4934(old_type, "493495")
+        (schedule,) = self._live_schedules_4934(member)
+        new_type = self._type_with_csv_templates_4934("Monthly")
+        doc = self._import_again_4934("493495", new_type)
+        self._assert_not_imported_4934(doc, member, _logged_4934(schedule.name), "for type Proc4934 Monthly")
+
+        self._correct_by_hand_4934(member, schedule.name, new_type)
+        self.assertEqual(self._first_invoice_4934(member), (2.5, 1))
+
+    def test_4934_another_reason_for_no_invoices_is_named(self):
+        mtype = self._type_with_csv_templates_4934()
+        member = self._member_with_an_old_schedule_4934(mtype, "493496")
+        (schedule,) = self._live_schedules_4934(member)
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "auto_generate", 0)
+        doc = self._import_again_4934("493496", mtype)
+        self._assert_not_imported_4934(doc, member, _logged_4934(schedule.name), "Auto generation is disabled")
+
+    def test_4934_a_member_without_a_customer_fails_the_row_until_staff_create_it(self):
+        """A member imported without an e-mail address has no customer, so no invoice can be made."""
+        mtype = self._type_with_csv_templates_4934()
+        member = self.create_test_member(procurios_id="493501")
+        customer = member.customer
+        frappe.db.set_value("Member", member.name, "customer", None)
+        doc = self._import_again_4934("493501", mtype)
+        self._assert_not_imported_4934(doc, member.name, "does not have a customer record", "Create Customer")
+        self.assertNotIn("schedule", doc.error_log, "the new schedule was rolled back with the row")
+
+        frappe.db.set_value("Member", member.name, "customer", customer)
+        doc = self._import_again_4934("493501", mtype)
+        self.assertEqual(doc.memberships_created, 1, doc.error_log)
+
+    def test_4934_a_period_that_is_already_invoiced_does_not_stop_the_import(self):
+        """That schedule makes its next invoice later, so the member is billed as the file says."""
+        mtype = self._type_with_csv_templates_4934()
+        member = self._member_with_an_old_schedule_4934(mtype, "493497")
+        with patch.object(
+            EligibilityChecker,
+            "check_for_duplicates",
+            return_value=EligibilityResult(False, "Duplicate coverage prevented", "duplicate"),
+        ):  # Mock justified: which period is next depends on today; the reaction to this answer is tested
+            doc = self._import_again_4934("493497", mtype)
+        self.assertEqual(doc.memberships_created, 1, doc.error_log)
+
+    def test_4934_an_amount_on_the_member_is_named_as_the_cause(self):
+        """There is no dues schedule yet, so the message may not send staff to one."""
+        mtype = self._type_with_csv_templates_4934()
+        member = self.create_test_member(procurios_id="493498").name
+        frappe.db.set_value("Member", member, "dues_rate", 31)
+        doc = self._import_again_4934("493498", mtype)
+        self._assert_not_imported_4934(doc, member, "2.50 (Monthly)", "31.00 (Monthly)", "member record")
+        self.assertNotIn("already has", doc.error_log)
+        self.assertNotIn("Verenigingen Settings", doc.error_log)
+
+    def test_4934_a_free_membership_is_imported_for_a_free_type(self):
+        mtype = self._type_with_csv_templates_4934()
+        frappe.db.set_value("Membership Type", mtype.name, "minimum_amount", 0)
+        for template in frappe.get_all(
+            "Membership Dues Schedule", {"membership_type": mtype.name, "is_template": 1}, pluck="name"
+        ):
+            frappe.db.set_value(
+                "Membership Dues Schedule",
+                template,
+                {"minimum_amount": 0, "dues_rate": 0, "suggested_amount": 0},
+            )
+        member = self.create_test_member(procurios_id="493499").name
+        doc = self._run_import(
+            [f"493499,Test F,Lid,1 Maand,{frappe.utils.today()},,,0,493499"], {"Lid": mtype.name}
+        )
+        self.assertEqual(doc.memberships_created, 1, doc.error_log)
+        (schedule,) = self._live_schedules_4934(member)
+        self.assertEqual((schedule.billing_frequency, schedule.dues_rate), ("Monthly", 0))
+
+    def test_4934_old_errors_disappear_when_the_corrected_file_is_checked(self):
+        mtype = self._type_with_csv_templates_4934()
+        self.create_test_member(procurios_id="493500")
+        row = "493500,Test,Lid,{},2022-11-27,,,2.5,493500"
+        doc = self._make_import_doc(self._make_csv_file([row.format("2 jaar")]))
+        self._created_imports.append(doc.name)
+        doc._validate_and_preview_csv()
+        doc.reload()
+        self.assertEqual(doc.import_status, "Failed")
+        self.assertIn("'2 jaar'", doc.error_log)
+
+        doc.csv_file = self._make_csv_file([row.format("1 Maand")])
+        doc.save()
+        doc._validate_and_preview_csv()
+        doc.reload()
+        self.assertEqual((doc.import_status, doc.error_log or ""), ("Ready for Import", ""))
+
+        # The import itself does not leave an older text either.
+        doc.membership_type_mapping[0].membership_type = mtype.name
+        doc.save()
+        _submit_import_doc_without_worker_2491(doc)
+        doc.db_set("error_log", "a text from before the import")
+        process_import_background(doc.name, test_mode=False)
+        doc.reload()
+        self.assertEqual((doc.memberships_created, doc.error_log or ""), (1, ""))
+
+    def test_4934_more_errors_than_are_shown_are_counted(self):
+        rows = [f"4935{i},Test,Lid,2 jaar,2022-11-27,,,2.5,4935{i}" for i in range(60)]
+        doc = self._make_import_doc(self._make_csv_file(rows))
+        self._created_imports.append(doc.name)
+        doc._validate_and_preview_csv()
+        doc.reload()
+        self.assertTrue(doc.error_log.startswith("60 errors, the first 50 are shown:\nRow 2: "), doc.error_log[:90])
+
+    def test_4934_a_decimal_comma_without_quotes_is_refused(self):
+        """In a comma-separated file 2,50 is two cells: the amount would be 2 and the Id 50."""
+        mtype = self._type_with_csv_templates_4934()
+        member = self.create_test_member(procurios_id="493510").name
+        doc = self._run_import(
+            [
+                f"493510,Test K,Lid,1 Maand,{frappe.utils.today()},,,2,50,493510",
+                f"493511,Vries, de,Lid,1 Maand,{frappe.utils.today()},,,5,493511",
+            ],
+            {"Lid": mtype.name},
+        )
+        self.assertEqual((doc.import_status, doc.memberships_created), ("Failed", 0))
+        self.assertIn("Row 2: more cells than the header", doc.error_log)
+        self.assertIn("Row 3: more cells than the header", doc.error_log)
+        self.assertEqual(doc.membership_type_mapping, [], "a shifted cell is not a membership type")
+        self.assertFalse(frappe.db.exists("Membership", {"member": member}))
