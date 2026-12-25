@@ -622,7 +622,7 @@ describe('OperationResult helpers', () => {
 			test.each(['&copy;', '&nbsp;', '&lt', '&#169;', '&unknown;'])(
 				'text that only looks like an entity (%p) is kept as typed, with its ampersand escaped',
 				(text) => {
-					expect(utils.escapeTextOnce(text)).toBe(text.replace('&', '&amp;'));
+					expect(utils.escapeTextOnce(text)).toBe(text.replace(/&/g, '&amp;'));
 				}
 			);
 
