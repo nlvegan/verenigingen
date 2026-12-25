@@ -453,17 +453,41 @@ function process_single_payment(payment_id, page) {
 					// Refresh the results
 					run_discovery(page);
 				} else {
-					frappe.msgprint({
-						title: __('Processing Failed'),
-						message: esc(
-							(r.message && (r.message.error || (r.message.data && r.message.data.error))) ||
-								'Unknown error'
-						),
-						indicator: 'red'
-					});
+					show_single_failure(r.message || {});
 				}
+			},
+			error() {
+				frappe.dom.unfreeze();
+				frappe.msgprint({
+					title: __('Error'),
+					message: __(
+						'No answer from the server. The payment can already be booked. Use "Run Discovery" to see if it is left.'
+					),
+					indicator: 'red'
+				});
 			}
 		});
+	});
+}
+
+function show_single_failure(answer) {
+	const data = answer.data || {};
+	const error = answer.error || data.error;
+	if (!data.booked) {
+		frappe.msgprint({
+			title: __('Processing Failed'),
+			message: esc(error || 'Unknown error'),
+			indicator: 'red'
+		});
+		return;
+	}
+	// A donation can be booked while a later step failed; another process can have booked it too
+	const name = data.payment_entry || data.bank_transaction;
+	const booked = name ? __('This payment is booked: {0}.', [esc(name)]) : __('This payment is booked.');
+	frappe.msgprint({
+		title: __('Payment Is Booked'),
+		message: `<p>${booked}</p>${error ? `<p>${esc(error)}</p>` : ''}`,
+		indicator: 'orange'
 	});
 }
 
