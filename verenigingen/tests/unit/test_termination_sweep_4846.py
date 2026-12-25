@@ -64,7 +64,16 @@ class TerminationSweep4846Base(TeamRoles4821Base):
         real_mail = patch("frappe.sendmail", sendmail)
         real_mail.start()
         self.addCleanup(real_mail.stop)
+        mails = self._mails_4846()
         self._create_member_with_everything_open_4846()
+        self.addCleanup(self._delete_new_mails_4846, mails)  # runs before the commit registered above
+
+    def _mails_4846(self):
+        return set(frappe.get_all("Email Queue", pluck="name"))
+
+    def _delete_new_mails_4846(self, old):
+        for name in self._mails_4846() - old:
+            frappe.delete_doc("Email Queue", name, force=True)
 
     def _create_member_with_everything_open_4846(self):
         # An association-wide team gives its roles next to those of a board seat (#1969)
@@ -261,6 +270,14 @@ class TestAfterTheConflict4846(TerminationSweep4846Base):
         for text in (run.told, failed[0]):
             self.assertIn("The termination was not carried out", text)
             self.assertIn("execute it again", text)
+        self._undo_4846()
+
+    def test_a_lost_audit_row_of_the_whole_call_is_told_in_plain_words(self):
+        _done, run = self._deadlock_at_4846("API Audit Log")
+        self.assertIsInstance(run.error, frappe.QueryDeadlockError)
+        self.assertEqual(run.request.status, "Approved")
+        self.assertIn("Check the result before you try it again", run.told)
+        self.assertNotIn(SUCCESS_4846, run.told)
         self._undo_4846()
 
     def test_executing_again_finishes_everything(self):

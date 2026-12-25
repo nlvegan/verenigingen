@@ -1358,6 +1358,14 @@ def api_security_framework(
                 except frappe.QueryDeadlockError:
                     # The server undid what the endpoint just reported as done (#4846)
                     frappe.clear_messages()
+                    frappe.msgprint(
+                        _(
+                            "This was not saved completely: another user or process was changing the "
+                            "same records. Check the result before you try it again."
+                        ),
+                        title=_("Not saved"),
+                        indicator="red",
+                    )
                     raise
 
                 # Add security headers to response. They go on `response_headers`, the werkzeug
