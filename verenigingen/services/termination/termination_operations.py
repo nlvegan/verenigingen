@@ -14,6 +14,7 @@ import frappe
 
 from verenigingen.utils.status_transition_guard import status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
@@ -280,13 +281,16 @@ class SuspendTeamMembershipsOperation(TerminationOperation):
     def execute(self, results: TerminationResults) -> None:
         from frappe.utils import today
 
-        from verenigingen.services.termination.termination_integration import suspend_team_memberships_safe
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            suspend_team_memberships_safe,
+        )
 
         failures = []
         teams_suspended = suspend_team_memberships_safe(
             self.member_name,
             self.termination_request.termination_date or today(),
-            f"Member terminated - Request: {self.termination_request.name}",
+            f"{MEMBER_TERMINATED_REASON} Request: {self.termination_request.name}",
             failures=failures,
         )
         results.teams_suspended = teams_suspended
@@ -673,6 +677,7 @@ class TerminationExecutor:
             except MemberStatusUpdateFailed:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 error_msg = f"{operation.operation_name} failed: {str(e)}"
                 results.record_error(error_msg)
                 frappe.logger().error(error_msg)

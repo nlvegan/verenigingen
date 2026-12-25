@@ -8,9 +8,26 @@ Author: Verenigingen Development Team
 Last Updated: 2025-10-09
 """
 
+from contextlib import contextmanager
+
 import frappe
 
+from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+
+_LEAD_HANDLED_FLAG = "team_lead_access_handled_by_caller"
+
+
+@contextmanager
+def lead_access_handled_by_caller(user):
+    """Team saves in this block leave the lead's profile and "Team Lead" role to the caller (#4821).
+
+    Only for ``user``; another person who becomes or stops being lead is handled as always.
+    """
+    with restored_flags(_LEAD_HANDLED_FLAG):
+        frappe.flags[_LEAD_HANDLED_FLAG] = user
+        yield
 
 
 def invalidate_team_profile_cache(doc, method):
@@ -48,15 +65,17 @@ def on_team_lead_change(doc, method):
 
     from verenigingen.utils.user_role_profile_calculator import auto_sync_on_role_change
 
-    # Recalculate for old team lead (may lose Team Leader profile and role)
-    if old_lead:
-        auto_sync_on_role_change(old_lead)
-        _sync_team_lead_role(old_lead)
+    # The old lead may lose the Team Leader profile and role, the new lead may gain them
+    for user in (old_lead, new_lead):
+        if user and user != frappe.flags.get(_LEAD_HANDLED_FLAG):
+            auto_sync_on_role_change(user)
+            _sync_team_lead_role(user)
 
-    # Recalculate for new team lead (may gain Team Leader profile and role)
-    if new_lead:
-        auto_sync_on_role_change(new_lead)
-        _sync_team_lead_role(new_lead)
+
+def team_lead_role_is_right(user):
+    """Whether ``user`` holds the "Team Lead" role exactly when they lead a team."""
+    leads = frappe.db.exists("Team", {"team_lead": user})
+    return bool(leads) == bool(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
 
 
 def _sync_team_lead_role(user):
@@ -71,13 +90,8 @@ def _sync_team_lead_role(user):
         has_role = frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"})
 
         if is_still_leading and not has_role:
-            user_doc = frappe.get_doc("User", user)
-            user_doc.append("roles", {"role": "Team Lead"})
-            user_doc.save(ignore_permissions=True)
-            # #1195: the append above is silently defeated by User.validate()'s
-            # role-profile re-derivation whenever `user` carries a Role Profile
-            # that doesn't include "Team Lead" (none of this app's shipped
-            # profiles do) -- verify and fall back to a direct Has Role insert.
+            # Not append + save: that rebuilds the roles from the role profiles, which drops every
+            # role that was given by hand (#4821), and "Team Lead" itself (#1195).
             from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
             ensure_role_survives_profile_resync(user, "Team Lead")
@@ -88,6 +102,7 @@ def _sync_team_lead_role(user):
     except NON_RESUMABLE_DB_ERRORS:
         raise  # #2669: a 1213/1205 here leaves the Team save on a dead/half-applied transaction
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(
             f"Failed to sync Team Lead role for {user}: {e}",
             "Team Lead Role Sync",
