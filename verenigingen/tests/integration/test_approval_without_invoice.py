@@ -1100,6 +1100,11 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(frappe.db.get_value("Member", member, "status"), "Active", "precondition")
         return own
 
+    def _track_above_its_type(self, membership):
+        """The drain takes a higher priority first. Cancelling a Membership saves its dues schedule, which is
+        refused when the Membership Type (priority 1) is already gone; the Membership then stays behind."""
+        self.factory.track_document("Membership", membership, priority=5)
+
     def _later_membership(self, member):
         """A membership of another type: 90 a year, where the application was for 25 a month."""
         later_type = self.factory.ensure_membership_type(
@@ -1115,7 +1120,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
                     "start_date": add_days(today(), 40),
                 }
             ).insert()
-            self.track_doc("Membership", membership.name)
+            self._track_above_its_type(membership.name)
             membership.submit()
         finally:
             frappe.flags.allow_multiple_memberships = False
@@ -1271,7 +1276,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         amended = frappe.copy_doc(frappe.get_doc("Membership", name))
         amended.update({"amended_from": name, "docstatus": 0, "status": "Active", "cancellation_date": None})
         amended.insert()
-        self.track_doc("Membership", amended.name)
+        self._track_above_its_type(amended.name)
         amended.submit()
         return amended.name
 
