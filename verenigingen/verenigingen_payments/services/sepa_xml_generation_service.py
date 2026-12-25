@@ -79,7 +79,8 @@ class SEPAXMLGenerationService:
             #
             # INVARIANT (safe against cross-batch MsgId reuse): sepa_message_id is
             # written ONLY here (db_set below) — there is no other setter in the
-            # codebase and no copy_doc path that carries it onto a different batch.
+            # codebase, and a save, also of a copy, cannot fill it in
+            # (`DirectDebitBatch.refuse_a_changed_file_record`).
             # The id is namespaced by batch_doc.name (unique per batch), so reuse
             # can only ever return THIS batch's own previously-minted id, never one
             # a bank already received for a different batch.

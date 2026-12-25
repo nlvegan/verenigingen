@@ -226,8 +226,8 @@ class TestWhichExistingBatchesTheGuardCanStrand(_DuplicateInvoiceBase):
         # Declare the SEPA file already produced so submit() does not run
         # generate_sepa_xml(); this test is about WHICH lifecycle methods run on a
         # submitted document, not about XML generation.
-        batch.sepa_file_generated = 1
         batch.insert()
+        batch.db_set("sepa_file_generated", 1)
         self._track("Direct Debit Batch", batch.name)
         batch.submit()
         self.assertEqual(batch.docstatus, 1)

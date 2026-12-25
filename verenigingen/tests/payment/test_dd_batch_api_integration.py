@@ -131,7 +131,7 @@ class DDEligibilityFixture4204(SepaBatchUITestBase):
         )
         batch.insert()
         if cancel:
-            batch.sepa_file_generated = 1
+            batch.db_set("sepa_file_generated", 1)
             batch.save()
             batch.submit()
             batch.cancel()

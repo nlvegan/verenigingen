@@ -76,7 +76,7 @@ class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
             batch_date=_next_weekday(add_days(today(), 5)), invoice_count=1
         )
         self._batches3055.append(batch.name)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         self.assertEqual(batch_processing_service.mark_batch_invoices_as_paid(batch), 1)

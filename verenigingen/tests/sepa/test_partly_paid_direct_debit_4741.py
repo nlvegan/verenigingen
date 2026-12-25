@@ -171,7 +171,7 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         (name,) = self._optimizer_batches_4741()
         batch = frappe.get_doc("Direct Debit Batch", name)
         self.assertEqual({r.invoice for r in batch.invoices}, {c["invoice"].name for c in chains})
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         return batch
@@ -520,7 +520,7 @@ class TestAStaleRowNeverCollectsTheFullAmount4741(PartlyPaidBase4741):
     def test_a_draft_whose_file_exists_can_still_be_submitted(self):
         """Its file may be at the bank already: refusing would keep the collection out of the books."""
         _chain, batch = self._draft_with_stale_row_4741("StaleFile")
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.submit()
         self.assertEqual(batch.docstatus, 1)
 
