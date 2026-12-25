@@ -10,7 +10,7 @@ Administrator (#1876).
 """
 
 from contextlib import contextmanager
-from functools import wraps
+from functools import partial, wraps
 
 import frappe
 
@@ -119,24 +119,92 @@ def require_service_user(settings_doctype: str, user_field: str, service_name: s
     raise ServiceUserUnavailable(f"{service_name}: no usable {user_field}")
 
 
+def _stored_login(session_obj):
+    """The stored data of this login as JSON text; None when the login has ended.
+
+    Read from the database: a login that is not in Redis may still be valid (Redis was emptied)."""
+    # sid_hash: newer Frappe versions store a hash instead of the sid
+    stored_as = getattr(session_obj, "sid_hash", session_obj.sid)
+    rows = frappe.db.sql("select sessiondata from tabSessions where sid=%s", stored_as)
+    return (rows[0][0] or "{}") if rows else None
+
+
+def _check_login_after_response(session_obj):
+    """Compare the session with what is stored now, just before Frappe's own ``Session.update``.
+
+    During the request that cannot be done well: the transaction does not see what other requests changed,
+    and ``update()`` commits while the caller may still roll back.
+    """
+    # Runs after Session.update, which frappe.app put in the queue when the request was done
+    frappe.local.request.after_response.add(partial(_forget_ended_login, session_obj))
+    if frappe.local.session_obj is not session_obj or frappe.local.session.sid != session_obj.sid:
+        return  # somebody logged in or out later in this request, or the user was switched again
+
+    frappe.db.commit()  # to see what other requests changed; the request itself is done
+    stored, data = _stored_login(session_obj), frappe.local.session.data
+    if stored is None:
+        frappe.local.session.data = frappe._dict()
+        return
+    stored_token = frappe.parse_json(stored).get("csrf_token")
+    if stored_token != data.get("csrf_token"):
+        # A secured endpoint called in the block stored its own token. The open page has the caller's token,
+        # so store the caller's session again.
+        data.csrf_token = data.get("csrf_token") or stored_token
+        session_obj.update(force=True)
+
+
+def _forget_ended_login(session_obj):
+    """Removes the cached copy when the login no longer exists."""
+    if _stored_login(session_obj) is None:
+        frappe.cache.hdel("session", getattr(session_obj, "sid_hash", session_obj.sid))
+
+
+def _put_session_back(session_obj, user, sid, data, lang):
+    """The last step of ``restoring_session_user``."""
+    current = getattr(frappe.local, "session_obj", None)
+    if current is not None and current is not session_obj:
+        # Somebody logged in or out in the block: that session counts. Only undo a switch made after it.
+        if frappe.local.session.user != current.user:
+            frappe.set_user(current.user)
+            frappe.local.session.sid = current.sid
+        return
+
+    session = frappe.local.session
+    # set_user also clears the caches of roles and permissions, but it wipes form_dict and jenv too, so
+    # only call it when the block switched user (it then left another user, or other data)
+    if session.user != user or session.data is not data:
+        frappe.set_user(user)
+    session.sid, frappe.local.lang = sid, lang
+
+    # A job, an API key and a Guest have no login: their sid is not the one of session_obj, or is "Guest"
+    if session_obj is not None and sid == session_obj.sid != "Guest":
+        request = getattr(frappe.local, "request", None)
+        after_response = getattr(request, "after_response", None)
+        if after_response is not None and getattr(request, "_checks_login", None) is not session_obj:
+            request._checks_login = session_obj  # once per request, however often it switches user
+            after_response.add(partial(_check_login_after_response, session_obj))
+        if _stored_login(session_obj) is None:  # ended in the block
+            session.data = frappe._dict()
+            return
+    session.data = data
+
+
 @contextmanager
 def restoring_session_user():
-    """Put the request's own user, sid and session data back when the block ends.
+    """Put the request's own user, sid, session data and language back when the block ends.
 
     ``frappe.set_user`` rewrites the live session, resets ``session.sid`` to the username and
-    empties ``session.data``, so all three are restored, in a ``finally`` (#2275, #2515). The
-    block may switch user as often as it likes and keep that user for as long as it runs.
+    empties ``session.data``, which holds the CSRF token, so all of them are restored, in a
+    ``finally`` (#2275, #2515, #4942). The block may switch user as often as it likes and keep that
+    user for as long as it runs. A login or logout in the block counts, and is not undone.
     """
     session = frappe.local.session
-    original = (session.user, session.sid, session.data)
+    original = (session.user, session.sid, session.data, frappe.local.lang)
+    session_obj = getattr(frappe.local, "session_obj", None)
     try:
         yield
     finally:
-        # set_user also wipes form_dict, local.cache and jenv, so only call it when the block
-        # actually left a different user behind
-        if session.user != original[0]:
-            frappe.set_user(original[0])
-        session.sid, session.data = original[1], original[2]
+        _put_session_back(session_obj, *original)
 
 
 def restores_session_user(fn):
