@@ -707,20 +707,20 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
     # ------------------------------------------------------------------
     # the template builders that write an explicit Annual
     # ------------------------------------------------------------------
-    def test_the_auto_created_template_takes_the_types_billing_period(self):
-        mt = self._make_membership_type(billing_period="Quarterly")
-        template = frappe.db.get_value(
-            "Membership Dues Schedule", {"is_template": 1, "membership_type": mt.name}, "billing_frequency"
-        )
-        self.assertEqual(template, "Quarterly")
-
-    def test_a_type_without_a_billing_period_keeps_the_annual_template(self):
-        """Control, and the listed exception: a fixed suggested amount is sized for the period."""
-        mt = self._make_membership_type()
-        template = frappe.db.get_value(
-            "Membership Dues Schedule", {"is_template": 1, "membership_type": mt.name}, "billing_frequency"
-        )
-        self.assertEqual(template, "Annual")
+    def test_the_auto_created_template_is_the_same_whatever_period_the_type_names(self):
+        """The template builders keep their own Annual frequency next to their fixed suggested amount
+        (see the blank-frequency module for the amount): a per-period frequency there would change what
+        people pay."""
+        for period in (None, "Daily", "Monthly", "Quarterly", "Biannual", "Annual"):
+            with self.subTest(billing_period=period):
+                mt = self._make_membership_type(billing_period=period)
+                template = frappe.db.get_value(
+                    "Membership Dues Schedule",
+                    {"is_template": 1, "membership_type": mt.name},
+                    ["billing_frequency"],
+                    as_dict=True,
+                )
+                self.assertEqual(template.billing_frequency, "Annual")
 
     def test_enhanced_preview_mode_does_not_create(self):
         mt = self._make_membership_type(minimum_amount=33.0)

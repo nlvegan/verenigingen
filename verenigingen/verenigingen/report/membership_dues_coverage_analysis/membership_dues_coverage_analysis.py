@@ -881,6 +881,7 @@ def calculate_catchup_requirements(member_name, gaps):
         }
 
     customer = frappe.db.get_value("Member", member_name, "customer")
+    end_bound = get_billing_end_bound(member_name)
     catchup_periods = []
     conflicts = []
     total_catchup_amount = 0
@@ -896,6 +897,8 @@ def calculate_catchup_requirements(member_name, gaps):
         )
 
         for period in periods:
+            if end_bound and getdate(period["start"]) > end_bound:
+                continue  # not owed: it starts after the member left
             if period.get("overlaps_coverage_from"):
                 conflicts.append(period)
                 continue
@@ -913,6 +916,30 @@ def calculate_catchup_requirements(member_name, gaps):
         "required": len(catchup_periods) > 0,
         "summary": summary,
     }
+
+
+def get_billing_end_bound(member_name):
+    """The last day a period may START on, for a member who is leaving; None when there is no bound.
+
+    A member is billed for the period that was paid for, to its end, but no period that starts after
+    the end date is owed. The report and the generator share this bound (the generator takes its periods
+    from the report's analysis). It does not apply to:
+      * a Suspended member, who is still billed (as the eligibility checker decides), or
+      * an end date that is older than the start of the member's current membership: the member
+        re-joined and the date is stale.
+    """
+    member = frappe.db.get_value("Member", member_name, ["member_end_date", "status"], as_dict=True)
+    if not member or not member.member_end_date or member.status == "Suspended":
+        return None
+    latest_start = frappe.db.get_value(
+        "Membership",
+        {"member": member_name, "docstatus": 1},
+        "start_date",
+        order_by="start_date desc",
+    )
+    if latest_start and getdate(member.member_end_date) < getdate(latest_start):
+        return None
+    return getdate(member.member_end_date)
 
 
 def _next_coverage_start_after(customer, after_date):
@@ -1289,11 +1316,13 @@ def format_catchup_text(catchup):
     """The row's catch-up text: the refusal, or the periods to bill plus any period held back."""
     if catchup.get("error"):
         return _("Catch-up refused: {0}").format(catchup["error"])
-    text = format_catchup_periods_for_display(catchup["periods"])
     conflicts = catchup.get("conflicts")
-    if conflicts:
-        text += " | " + "; ".join(_conflict_text(c) for c in conflicts)
-    return text
+    if not conflicts:
+        return format_catchup_periods_for_display(catchup["periods"])
+    held_back = "; ".join(_conflict_text(c) for c in conflicts)
+    if not catchup["periods"]:
+        return held_back
+    return format_catchup_periods_for_display(catchup["periods"]) + " | " + held_back
 
 
 def _uncovered_dates(conflict):
@@ -1436,12 +1465,6 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 # Fix period end date if it's clipped to "today" - extend to proper billing period end
                 period_start = period["start"]
                 period_end = period["end"]
-
-                # A member who leaves is billed for the period that was paid for, to its END, also
-                # past the end date; but no period that STARTS after the end date is created.
-                member_end_date = getattr(member_doc, "member_end_date", None)
-                if member_end_date and getdate(period_start) > getdate(member_end_date):
-                    continue
 
                 # The current/most recent period (ends close to today, or later) is extended to a
                 # full RUNNING period from period_start (the member's own anchor) - NOT the calendar

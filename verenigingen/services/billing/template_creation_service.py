@@ -38,7 +38,6 @@ from frappe.utils import today
 from verenigingen.services.billing.billing_period_calculator import (
     NOMINAL_PERIOD_DAYS,
     frequency_for_new_schedule,
-    frequency_from_membership_type,
     get_nominal_period_days,
 )
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -125,14 +124,7 @@ class TemplateCreationService(StatelessService):
             template.schedule_name = f"Default-Template-{membership_type}"
             template.membership_type = membership_type
             template.status = "Active"
-            # The type's billing_period where it has one; the long-standing Annual otherwise
-            # (a fixed suggested amount below is sized for that period).
-            frequency, number, unit = frequency_from_membership_type(
-                membership_type_doc.billing_period, membership_type_doc.billing_period_in_months
-            ) or ("Annual", None, None)
-            template.billing_frequency = frequency
-            template.custom_frequency_number = number
-            template.custom_frequency_unit = unit
+            template.billing_frequency = "Annual"
             template.contribution_mode = "Income-Based"
             template.minimum_amount = 0
             template.suggested_amount = 15.0  # Default template value

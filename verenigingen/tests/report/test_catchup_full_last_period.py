@@ -472,3 +472,52 @@ class TestCatchupAgainstRealInvoices(ScheduleFrequencyFixtureMixin, Vereninginge
         self._assert_chain_is_contiguous_and_never_overlaps(after)
         self.assertEqual(after[:2], chain[:2], result)
         self.assertEqual(after[2][0], add_days(chain[1][1], 1), "the next period starts after the paid one")
+
+    # ------------------------------------------------------------ where the end date stops billing
+
+    def _billed_with(self, end_date_of, status=None):
+        """Catch-up for a Monthly member from 100 days ago. `end_date_of(chain)` gives the member's
+        end date (or None); returns (chain, what was billed, the report row for the member)."""
+        start = add_days(today(), -100)
+        member, _schedule = self._monthly_member_since(start)
+        chain = self._running_chain_from(start)
+        end_date = end_date_of(chain)
+        frappe.db.set_value("Member", member.name, "member_end_date", end_date)
+        if status:
+            frappe.db.set_value("Member", member.name, "status", status)
+        _columns, rows = report.execute({"show_only_catchup_required": 1, "member": member.name})
+        before = rows[0] if rows else None
+        report.generate_catchup_invoices([{"member": member.name}])
+        _columns, after = report.execute({"show_only_catchup_required": 1, "member": member.name})
+        return chain, self._coverage_chain(member), before, after
+
+    def test_an_end_date_one_day_before_a_periods_start_excludes_that_period(self):
+        chain, billed, before, after = self._billed_with(lambda c: add_days(c[2][0], -1))
+        self.assertEqual(billed, chain[:2])
+        self.assertNotIn(str(chain[2][0]), before["catchup_periods"], "the report lists what is owed, no more")
+        self.assertEqual(after, [], "the row clears when nothing is left to bill")
+
+    def test_an_end_date_on_a_periods_first_day_includes_that_period_in_full(self):
+        chain, billed, _before, _after = self._billed_with(lambda c: c[2][0])
+        self.assertEqual(billed, chain[:3])
+
+    def test_an_end_date_on_a_periods_last_day_stops_after_that_period(self):
+        chain, billed, _before, _after = self._billed_with(lambda c: c[1][1])
+        self.assertEqual(billed, chain[:2])
+
+    def test_a_blank_or_future_end_date_does_not_bound_the_catchup(self):
+        for name, end_of in (("blank", lambda c: None), ("future", lambda c: add_days(today(), 30))):
+            with self.subTest(end_date=name):
+                chain, billed, _before, _after = self._billed_with(end_of)
+                self.assertEqual(billed, chain)
+
+    def test_a_stale_end_date_from_before_the_membership_does_not_block_the_catchup(self):
+        """Red before the rule: an Active member whose old end date was never cleared on re-join was
+        never billed."""
+        chain, billed, _before, _after = self._billed_with(lambda c: add_days(c[0][0], -40))
+        self.assertEqual(billed, chain)
+
+    def test_a_suspended_member_with_an_end_date_is_still_billed(self):
+        """The regular generator bills Suspended members; the end date written for them must not stop it."""
+        chain, billed, _before, _after = self._billed_with(lambda c: add_days(c[1][0], 3), status="Suspended")
+        self.assertEqual(billed, chain)
