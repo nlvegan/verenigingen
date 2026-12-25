@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 107 sites across 89 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 93
+# Totals at generation: 106 sites across 88 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 92
 
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
@@ -54,7 +54,6 @@ verenigingen/e_boekhouden/utils/security_helper.py::batch_insert::1
 verenigingen/e_boekhouden/utils/uom_manager.py::UOMManager._ensure_uom_exists::1
 verenigingen/email/email_group_sync.py::add_to_email_group::1
 verenigingen/email/email_group_sync.py::create_initial_email_groups::2
-verenigingen/fix_test_issues.py::analyze_test_failures::1
 verenigingen/mijnrood_sync/services/event_application/related_records_orchestrator.py::MijnRoodRelatedRecordsOrchestrator._ensure_address::1
 verenigingen/mijnrood_sync/services/event_application/volunteer_sync_service.py::MijnRoodVolunteerSyncService._ensure_chapter_board_membership::1
 verenigingen/mijnrood_sync/services/event_application/volunteer_sync_service.py::MijnRoodVolunteerSyncService._ensure_team_membership::1
