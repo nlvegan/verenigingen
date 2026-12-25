@@ -436,8 +436,7 @@ def alert_payment_entry_conflict(doc, reason, entries):
         outcome = (
             f"No Payment Entry was made and the {doc.doctype} was not changed (it stays Executed with no "
             "Payment Entry). Nothing retries it. Action required: open the Payment Entry named above "
-            "and correct it or cancel it, then book the payment against the invoice by hand (or have the "
-            "executed-payment job re-run for this link once exactly one matching entry remains)."
+            "and correct it or cancel it, then book the payment against the invoice by hand."
         )
     else:
         outcome = (
