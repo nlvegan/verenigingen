@@ -22,6 +22,7 @@ from frappe.utils import get_url, now_datetime
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.single_check_defaults import apply_safe_default, ponto_has_live_credentials
 from verenigingen.utils.single_writer_fields import keep_stored_single_fields, stored_child_rows
+from verenigingen.utils.stored_row import reload_from_stored_row
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import (
     IMPORT_REFUSED,
@@ -723,6 +724,9 @@ class PontoSettings(Document):
             dict: Result with user info and activation status
         """
         from frappe.utils import now_datetime
+
+        # No row lock: the Ponto call below can be slow and must not hold it.
+        reload_from_stored_row(self, lock=False)
 
         try:
             from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient

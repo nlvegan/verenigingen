@@ -13,6 +13,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.stored_row import reload_from_stored_row
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
 PROJECT_CLAIM_ROLLUP_FIELDS = ("total_expense_claim", "gross_margin", "per_gross_margin")
@@ -183,7 +184,8 @@ class DonationCampaign(Document):
     @frappe.whitelist()
     @high_security_api(operation_type=OperationType.ADMIN)
     def create_project(self, project_name: str = None):
-        """Create a project for this campaign"""
+        """Create a project for the stored campaign"""
+        reload_from_stored_row(self)
         if self.project:
             frappe.throw(_("Campaign already has a project linked"))
 
