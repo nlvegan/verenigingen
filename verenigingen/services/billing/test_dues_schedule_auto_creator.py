@@ -560,7 +560,13 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         return frappe.db.get_value(
             "Membership Dues Schedule",
             schedule["name"],
-            ["billing_frequency", "custom_frequency_number", "custom_frequency_unit", "next_invoice_date"],
+            [
+                "billing_frequency",
+                "custom_frequency_number",
+                "custom_frequency_unit",
+                "next_invoice_date",
+                "dues_rate",
+            ],
             as_dict=True,
         )
 
@@ -640,9 +646,21 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
     # ------------------------------------------------------------------
     # a Membership Type that names a billing_period, with no template frequency
     # ------------------------------------------------------------------
-    def _type_without_template_frequency(self, billing_period, billing_period_in_months=None):
-        mt = self._make_membership_type(minimum_amount=60.0)
+    def _type_without_template_frequency(
+        self, billing_period, billing_period_in_months=None, minimum_amount=60.0
+    ):
+        mt = self._make_membership_type(minimum_amount=minimum_amount)
         self._template_terms(mt, billing_frequency="")
+        frappe.db.set_value(
+            "Membership Type",
+            mt.name,
+            {"billing_period": billing_period, "billing_period_in_months": billing_period_in_months or 0},
+        )
+        return mt
+
+    def _type_without_template(self, billing_period, billing_period_in_months=None):
+        """A type with no template: its rate is the type's own minimum, priced for its period."""
+        mt = self._make_membership_type(minimum_amount=60.0, with_template=False)
         frappe.db.set_value(
             "Membership Type",
             mt.name,
@@ -661,9 +679,36 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         self.assertEqual([e for e in result["errors"] if member.name in e], [], result["errors"])
         return self._created_schedule(member)
 
-    def test_an_annual_type_with_no_template_frequency_is_not_billed_per_month(self):
+    def test_a_blank_template_frequency_keeps_the_templates_rate_per_month_whatever_the_type_bills(self):
+        """The rate comes from the template, so its period must not come from the type: a template
+        rate of 30 under a Quarterly type was 120 a year here and 360 on develop (Monthly).
+        Red before: the type's period was used next to the template's rate."""
+        for type_period in ("Quarterly", "Annual", "Weekly"):
+            for route in ("selective", "bulk"):
+                with self.subTest(type_period=type_period, route=route):
+                    mt = self._type_without_template_frequency(type_period, minimum_amount=30.0)
+                    created = self._create_for(mt, route)
+                    self.assertEqual(created.dues_rate, 30.0)
+                    self.assertEqual(created.billing_frequency, "Monthly")
+                    self.assertEqual(created.dues_rate * 12, 360.0, "the amount per year develop charges")
+
+    def test_the_types_period_is_used_when_no_template_supplies_the_rate(self):
+        """Control with a real row for an 'always Monthly' wrong fix to find: with no template the rate
+        is the type's own minimum, which is priced for the type's period."""
+        for type_period, per_year in (("Quarterly", 120.0), ("Annual", 30.0)):
+            for route in ("selective", "bulk"):
+                with self.subTest(type_period=type_period, route=route):
+                    mt = self._make_membership_type(minimum_amount=30.0, with_template=False)
+                    frappe.db.set_value("Membership Type", mt.name, "billing_period", type_period)
+                    created = self._create_for(mt, route)
+                    self.assertEqual(created.dues_rate, 30.0)
+                    self.assertEqual(created.billing_frequency, type_period)
+                    periods = {"Quarterly": 4, "Annual": 1}[type_period]
+                    self.assertEqual(created.dues_rate * periods, per_year)
+
+    def test_an_annual_type_with_no_template_is_not_billed_per_month(self):
         """Red before: both creators looked only at the template and billed 60 per MONTH."""
-        mt = self._type_without_template_frequency("Annual")
+        mt = self._type_without_template("Annual")
         for route in ("selective", "bulk"):
             with self.subTest(route=route):
                 created = self._create_for(mt, route)
@@ -671,7 +716,7 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
                 self.assertEqual(getdate(created.next_invoice_date), calculate_next_invoice_date("Annual"))
 
     def test_a_custom_type_period_supplies_the_number_and_unit(self):
-        mt = self._type_without_template_frequency("Custom", 2)
+        mt = self._type_without_template("Custom", 2)
         for route in ("selective", "bulk"):
             with self.subTest(route=route):
                 created = self._create_for(mt, route)
@@ -692,11 +737,11 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
 
     def test_a_type_that_names_no_period_still_gives_monthly(self):
         """Control: Lifetime has no running period, so the Monthly default applies."""
-        mt = self._type_without_template_frequency("Lifetime")
+        mt = self._type_without_template("Lifetime")
         self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Monthly")
 
     def test_the_preview_follows_the_type_like_creation_does(self):
-        mt = self._type_without_template_frequency("Annual")
+        mt = self._type_without_template("Annual")
         member = self._make_member()
         self._make_membership_without_schedule(member, mt)
         self._as_admin()
