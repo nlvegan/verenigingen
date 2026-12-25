@@ -108,6 +108,7 @@ def _remove_team_lead_role(user, has_role):
         raise
     except Exception as e:
         refuse_withdrawal(user, e)
+        return
     frappe.logger().info(f"Removed Team Lead role from {user}")
 
 

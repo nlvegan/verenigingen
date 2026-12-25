@@ -47,6 +47,9 @@ class TerminationResults:
     member_updated: bool = False
     user_deactivated: bool = False
 
+    # (user, error) of a team lead removed although the roles could not be recalculated; judged at the end
+    unwithdrawn_access: list = field(default_factory=list)
+
     def record_action(self, action: str) -> None:
         """Record a successful action"""
         self.actions_taken.append(action)
@@ -288,6 +291,7 @@ class SuspendTeamMembershipsOperation(TerminationOperation):
             self.termination_request.termination_date or today(),
             f"Member terminated - Request: {self.termination_request.name}",
             failures=failures,
+            unwithdrawn=results.unwithdrawn_access,
         )
         results.teams_suspended = teams_suspended
         if teams_suspended > 0:
@@ -655,8 +659,20 @@ class TerminationExecutor:
         # #3219: classify the member's User once, before any step can change its roles.
         with termination_user_protection(self.operations[0].member_name):
             self._execute_operations(results)
+            self._judge_unwithdrawn_access(results)
 
         return results.to_dict()
+
+    @staticmethod
+    def _judge_unwithdrawn_access(results: TerminationResults) -> None:
+        """Once every step has run: the final state of each account decides whether staff are alerted."""
+        from verenigingen.services.termination.termination_integration import report_unwithdrawn_access
+
+        errors, notes = report_unwithdrawn_access(results.unwithdrawn_access)
+        for error in errors:
+            results.record_error(error)
+        for note in notes:
+            results.record_action(note)
 
     def _execute_operations(self, results: TerminationResults) -> None:
         for operation in self.operations:

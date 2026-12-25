@@ -20,6 +20,7 @@ Last Updated: 2025-10-09
 """
 
 import json
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Optional
 
@@ -1459,6 +1460,31 @@ class RoleProfileWithdrawalError(frappe.ValidationError):
     """A user's roles could not be recalculated after they lost a seat."""
 
 
+TOLERATED_WITHDRAWALS_FLAG = "tolerated_withdrawal_failures"
+
+
+@contextmanager
+def tolerate_failed_withdrawal():
+    """A termination removes the person from the team whatever happens to their rights.
+
+    Inside the block ``refuse_withdrawal`` does not refuse: it records ``(user, error)`` in the list
+    this yields and the save goes on. The caller decides afterwards what a failure means (it is the
+    termination, once the account is final). The marker lives in ``frappe.flags`` of the running
+    process: only server code that enters this block sets it, and it is restored on exit, so an
+    ordinary Team change outside the block is still refused.
+    """
+    had_flag = TOLERATED_WITHDRAWALS_FLAG in frappe.flags
+    previous = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
+    frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = failed = []
+    try:
+        yield failed
+    finally:
+        if had_flag:
+            frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = previous
+        else:
+            frappe.flags.pop(TOLERATED_WITHDRAWALS_FLAG, None)
+
+
 def withdraw_access_sync(user: str, team: str = None) -> dict:
     """Recalculate a user's profiles after they LOST a seat (team, lead, active volunteer).
 
@@ -1480,7 +1506,17 @@ def withdraw_access_sync(user: str, team: str = None) -> dict:
 
 
 def refuse_withdrawal(user: str, error, team: str = None) -> None:
-    """The ONE place that refuses a save because a seat could not be taken away: alert staff, then throw."""
+    """The ONE place that refuses a save because a seat could not be taken away: alert staff, then throw.
+
+    Inside ``tolerate_failed_withdrawal`` (a termination) it only records the failure and returns."""
+    tolerated = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
+    if tolerated is not None:
+        tolerated.append((user, str(error)))
+        frappe.log_error(
+            title="Role profile withdrawal failed during a termination",
+            message=f"User {user}: {error}",
+        )
+        return
     _alert_staff_of_failed_withdrawal(user, error)
     # frappe.throw renders the message as HTML, and both names are typed by people
     person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
@@ -1492,7 +1528,7 @@ def refuse_withdrawal(user: str, error, team: str = None) -> None:
     frappe.throw(message, RoleProfileWithdrawalError)
 
 
-def _alert_staff_of_failed_withdrawal(user: str, error) -> None:
+def _alert_staff_of_failed_withdrawal(user: str, error, after_termination: bool = False) -> None:
     """Queue the staff alert on a worker, which has its own transaction.
 
     Written in the caller's transaction it would be lost whenever the caller rolls back, and a
@@ -1508,20 +1544,28 @@ def _alert_staff_of_failed_withdrawal(user: str, error) -> None:
             deduplicate=True,
             user=user,
             error=str(error)[:500],
+            **({"after_termination": True} if after_termination else {}),
         )
     except Exception:
         frappe.log_error(title="Role profile withdrawal alert not queued", message=frappe.get_traceback())
 
 
-def record_withdrawal_failure_alert(user: str, error: str = "") -> None:
+def record_withdrawal_failure_alert(user: str, error: str = "", after_termination: bool = False) -> None:
     """Worker side: one System Alert per user. create_alert re-fires the unresolved alert of the same
     type instead of adding a row, so repeated failures do not repeat the alert."""
     from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
 
+    if after_termination:
+        message = _(
+            "{0} was terminated and removed from a team, but the roles of the account could not be "
+            "recalculated and the account is still enabled. Repair the account, or remove its roles by hand."
+        ).format(user)
+    else:
+        message = _("The roles of {0} could not be recalculated after a seat was removed.").format(user)
     SystemAlert.create_alert(
         f"role_profile_withdrawal_failed:{user}",
         "HIGH",
-        _("The roles of {0} could not be recalculated after a seat was removed.").format(user),
+        message,
         {"user": user, "error": error},
     )
 

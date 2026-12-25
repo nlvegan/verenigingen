@@ -21,8 +21,16 @@ from verenigingen.services.member.account.user_role_profile_calculator import (
     record_withdrawal_failure_alert,
     refuse_withdrawal,
 )
+from verenigingen.services.termination import TerminationExecutionService
+from verenigingen.services.termination.termination_integration import (
+    reactivate_user_account_safe,
+    suspend_member_safe,
+    suspend_team_memberships_safe,
+    unsuspend_member_safe,
+)
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
 SYNC_FRAME = {"sync_user_role_profile"}
 ORDINARY_DRIVER_ERROR = 1064  # not a 1205/1213: those already propagate (#1888)
@@ -40,7 +48,20 @@ def _fault_in_recalculation(of_user=None):
     )
 
 
-class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
+def _fault_in_recalculation_of(user):
+    """Every recalculation statement for ``user`` fails with an ordinary error (persistent)."""
+    return driver_fault(
+        ORDINARY_DRIVER_ERROR,
+        frames=SYNC_FRAME,
+        predicate=lambda text, args: user in str(args),
+        persistent=True,
+        error_class=MySQLdb.ProgrammingError,
+    )
+
+
+class SeatWithdrawalFixtures(VereningingenTestCase):
+    """Teams, seats and people for the withdrawal tests (no tests of its own)."""
+
     def _withdrawal_alert_type(self, user):
         return f"role_profile_withdrawal_failed:{user}"
 
@@ -142,6 +163,8 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
         self.assertTrue(fired, "the driver fault never fired inside the recalculation")
         return caught.exception
 
+
+class TestTeamRemovalRoleWithdrawal(SeatWithdrawalFixtures):
     # ------------------------------------------------------------ leaving a team
 
     def test_removal_is_refused_when_the_recalculation_fails(self):
@@ -367,3 +390,165 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
         self.assertFalse(held() & {profile_a, profile_b})
         self.assertNotIn(kept_role, frappe.get_roles(user))
         self.assertNotIn(other_role, frappe.get_roles(user))
+
+
+class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixtures):
+    """A termination takes the person off the team completely, lead included, even when their roles cannot
+    be recalculated; the staff alert depends on whether the account is still enabled at the END.
+
+    Driven through ``TerminationExecutionService.execute`` with a real request. The fault is injected at the
+    MySQLdb driver, persistent, in the role recalculation of the terminated person only."""
+
+    def _member_of(self, user):
+        return frappe.db.get_value("Member", {"user": user}, "name")
+
+    def _terminate(self, user, termination_type="Voluntary"):
+        """Terminate the member of ``user`` through the real service; return (request, queued alert jobs)."""
+        request = frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": self._member_of(user),
+                "termination_type": termination_type,
+                "termination_reason": "team lead withdrawal",
+                "termination_date": frappe.utils.today(),
+                "requested_by": frappe.session.user,
+                "request_date": frappe.utils.today(),
+                "status": "Approved",
+                "approved_by": frappe.session.user,
+                "approval_date": frappe.utils.now(),
+            }
+        )
+        request.insert()
+        request.submit()
+        return request
+
+    def _terminate_under_fault(self, user, *extra_faults, termination_type="Voluntary"):
+        request = self._terminate(user, termination_type)
+        # begin/commit are patched (execute() commits); rollback is NOT, so the savepoint rollback is real
+        with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation_of(user) as fired:
+                TerminationExecutionService().execute(request)
+        self.assertTrue(fired, "the driver fault never fired inside the recalculation")
+        return request, self._alert_jobs(queued)
+
+    def _audit_details(self, request):
+        return " | ".join(str(row.details) for row in request.audit_trail)
+
+    def _lead_team(self):
+        profile = self._seat_profile()
+        team, [(user, volunteer)] = self._team_with_seats(lead=True, profile=profile)
+        self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user)
+        return team, user, volunteer, profile
+
+    def _assert_taken_off_the_team(self, team, volunteer):
+        self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"), "the lead was left on the team")
+        self.assertEqual(
+            frappe.db.get_value("Team Member", {"parent": team.name, "volunteer": volunteer}, "is_active"), 0
+        )
+
+    def test_a_failed_withdrawal_does_not_keep_the_lead_on_the_team_and_a_disabled_account_gets_one_audit_line(self):
+        team, user, volunteer, _profile = self._lead_team()
+        request, alerts = self._terminate_under_fault(user)
+        self._assert_taken_off_the_team(team, volunteer)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertEqual(alerts, [], "a disabled account has nothing to protect: no staff alert")
+        self.assertIn("could not be recalculated", self._audit_details(request))
+
+    def test_a_system_manager_account_stays_enabled_so_staff_are_alerted(self):
+        team, user, volunteer, _profile = self._lead_team()
+        staff = frappe.get_doc("User", user)
+        staff.append("roles", {"role": "System Manager"})
+        staff.save()
+        ensure_role_survives_profile_resync(user, "System Manager")  # the seat's profile would strip it
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user, "role": "System Manager"}))
+        request, alerts = self._terminate_under_fault(user)
+        self._assert_taken_off_the_team(team, volunteer)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertEqual([job.kwargs["user"] for job in alerts], [user])
+        self.assertTrue(alerts[0].kwargs["after_termination"])
+        self.assertIn("still enabled", self._audit_details(request))
+
+    def test_an_account_whose_save_fails_stays_enabled_so_staff_are_alerted(self):
+        team, user, volunteer, _profile = self._lead_team()
+        request = self._terminate(user)
+        with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation_of(user) as recalculation_fired, driver_fault(
+                ORDINARY_DRIVER_ERROR,
+                frames={"deactivate_user_account_safe"},
+                write_only=True,
+                error_class=MySQLdb.ProgrammingError,
+            ) as save_fired:
+                TerminationExecutionService().execute(request)
+        self.assertTrue(recalculation_fired and save_fired, "a fault never fired")
+        self._assert_taken_off_the_team(team, volunteer)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertEqual([job.kwargs["user"] for job in self._alert_jobs(queued)], [user])
+
+    def test_the_direct_termination_endpoint_judges_the_final_account_state_too(self):
+        from verenigingen.api.termination_api import execute_safe_termination
+
+        team, user, volunteer, _profile = self._lead_team()
+        with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation_of(user) as fired:
+                result = execute_safe_termination(self._member_of(user), "Voluntary")
+        self.assertTrue(fired)
+        self._assert_taken_off_the_team(team, volunteer)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertEqual(self._alert_jobs(queued), [])
+        self.assertTrue(any("account is disabled" in note for note in result["actions_taken"]), result)
+
+    def test_control_without_a_failure_no_alert_and_no_audit_line(self):
+        team, user, volunteer, _profile = self._lead_team()
+        request = self._terminate(user)
+        with patch("frappe.enqueue") as queued, patch("frappe.db.begin"), patch("frappe.db.commit"):
+            TerminationExecutionService().execute(request)
+        self._assert_taken_off_the_team(team, volunteer)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertEqual(self._alert_jobs(queued), [])
+        self.assertNotIn("could not be recalculated", self._audit_details(request))
+
+    def test_after_a_termination_an_ordinary_team_change_is_still_refused(self):
+        _team, user, _volunteer, _profile = self._lead_team()
+        self._terminate_under_fault(user)
+        other_team, _people = self._team_with_seats()
+        self._refused_removal(other_team)
+
+    def test_a_lock_error_in_the_recalculation_still_propagates_out_of_the_termination_step(self):
+        _team, user, _volunteer, _profile = self._lead_team()
+        member = self._member_of(user)
+        with driver_fault(1205, frames=SYNC_FRAME, predicate=lambda text, args: user in str(args)) as fired:
+            with self.assertRaises(frappe.QueryTimeoutError):
+                suspend_team_memberships_safe(member, frappe.utils.today(), "t", unwithdrawn=[])
+        self.assertTrue(fired)
+
+    def test_a_reactivated_account_gets_no_lead_and_no_seat_rights_back(self):
+        team, user, volunteer, profile = self._lead_team()
+        self._terminate_under_fault(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        reactivate_user_account_safe(self._member_of(user), "appeal")
+        self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"))
+        self.assertNotIn(profile, get_user_role_profiles(user))
+        self.assertNotIn(self.seat_role, frappe.get_roles(user))
+        self.assertFalse(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+
+    # ------------------------------------------- suspension (not termination) keeps the ordinary rule
+
+    def test_a_suspension_whose_withdrawal_fails_leaves_the_lead_and_says_so(self):
+        team, user, volunteer, _profile = self._lead_team()
+        member = self._member_of(user)
+        with patch("frappe.enqueue"), _fault_in_recalculation_of(user) as fired:
+            result = suspend_member_safe(member, "pause")
+        self.assertTrue(fired)
+        self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user, "a suspension lifted the refusal")
+        self.assertTrue(any("team lead was NOT removed" in str(e).lower() or "NOT removed" in str(e) for e in result["errors"]))
+
+    def test_suspension_and_unsuspension_remove_the_lead_and_restore_only_the_seats(self):
+        team, user, volunteer, _profile = self._lead_team()
+        member = self._member_of(user)
+        result = suspend_member_safe(member, "pause")
+        self.assertEqual(result["errors"], [])
+        self._assert_taken_off_the_team(team, volunteer)
+        result = unsuspend_member_safe(member, "back")
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(frappe.db.get_value("Team Member", {"parent": team.name, "volunteer": volunteer}, "is_active"), 1)
+        self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"), "the lead came back with the seat")

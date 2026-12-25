@@ -989,9 +989,15 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
         return 0
 
 
-def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None):
+def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None, unwithdrawn=None):
     """
     Soft-disable all active team memberships for a suspended/terminated member.
+
+    `unwithdrawn`: only a TERMINATION passes a list. Then a lead removal is not refused when the
+    person's roles cannot be recalculated (the lead field is cleared whatever happens to the rights)
+    and each such `(user, error)` is appended to it, for `report_unwithdrawn_access` to judge once
+    the account is final. Without it (a suspension) such a failure refuses the removal as for any
+    ordinary Team change: the lead stays and the failure goes to `failures`.
 
     Rows are marked inactive (and stamped with a suspension marker in `notes`)
     rather than deleted, so `restore_team_memberships_safe` can re-enable them on
@@ -1103,7 +1109,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                     savepoint_name = "suspend_team_lead_removal"
                     frappe.db.savepoint(savepoint_name)
                     try:
-                        team_doc.save()
+                        _save_team_without_lead(team_doc, unwithdrawn)
                         frappe.db.release_savepoint(savepoint_name)
                     except NON_RESUMABLE_DB_ERRORS:
                         raise
@@ -1147,6 +1153,48 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
             "Team memberships could not be suspended: unexpected error (see Error Log)",
         )
         return 0
+
+
+def _save_team_without_lead(team_doc, unwithdrawn):
+    """Save the Team; for a termination (`unwithdrawn` is a list) a failed withdrawal does not refuse it."""
+    if unwithdrawn is None:
+        team_doc.save()
+        return
+    from verenigingen.services.member.account.user_role_profile_calculator import tolerate_failed_withdrawal
+
+    with tolerate_failed_withdrawal() as failed:
+        team_doc.save()
+    unwithdrawn.extend(failed)
+
+
+def report_unwithdrawn_access(unwithdrawn):
+    """Judge the `(user, error)` pairs a termination collected, on the FINAL state of each account.
+
+    Called once, after every termination step: the teams are handled before the account is
+    disabled, so only now is it known whether the person can still log in. Returns
+    `(errors, notes)`. An account still enabled keeps rights nobody could take away: staff are
+    alerted (one System Alert per user, queued on a worker) and an error line says what to do.
+    A disabled account has nothing to protect: one note for the audit trail.
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        _alert_staff_of_failed_withdrawal,
+    )
+
+    errors, notes = [], []
+    for user in dict.fromkeys(user for user, _error in unwithdrawn):
+        error = next(error for failed_user, error in unwithdrawn if failed_user == user)
+        if frappe.db.get_value("User", user, "enabled"):
+            _alert_staff_of_failed_withdrawal(user, error, after_termination=True)
+            errors.append(
+                f"The roles of {user} could not be recalculated after the team lead was removed, and the "
+                "account is still enabled. Staff were alerted: repair the account, or remove its roles by hand."
+            )
+        else:
+            notes.append(
+                f"The roles of {user} could not be recalculated after the team lead was removed; "
+                "the account is disabled."
+            )
+    return errors, notes
 
 
 def restore_team_memberships_safe(member_name, restoration_reason, failures=None):

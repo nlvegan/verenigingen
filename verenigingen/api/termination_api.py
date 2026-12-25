@@ -47,7 +47,10 @@ def execute_safe_termination(
         if not can_terminate_member(member_name):
             return {"success": False, "error": "You don't have permission to terminate this member"}
 
-        from verenigingen.services.termination.termination_integration import termination_user_protection
+        from verenigingen.services.termination.termination_integration import (
+            report_unwithdrawn_access,
+            termination_user_protection,
+        )
         from verenigingen.utils.termination_integration import (
             cancel_membership_safe,
             cancel_sepa_mandate_safe,
@@ -126,11 +129,13 @@ def execute_safe_termination(
             results["errors"].extend(board_failures)
 
             # 4. Suspend team memberships
+            unwithdrawn_access = []
             teams_suspended = suspend_team_memberships_safe(
                 member_name,
                 termination_date,
                 f"Member terminated - Request: {request_name or 'Direct'}",
                 failures=results["errors"],
+                unwithdrawn=unwithdrawn_access,
             )
             if teams_suspended > 0:
                 results["actions_taken"].append(f"Suspended {teams_suspended} team membership(s)")
@@ -167,6 +172,11 @@ def execute_safe_termination(
                 results["actions_taken"].append("Updated customer record")
             else:
                 results["errors"].append("Failed to update customer record")
+
+        # The teams are handled before the account is disabled: judge the rights that stayed on the final state
+        errors, notes = report_unwithdrawn_access(unwithdrawn_access)
+        results["errors"].extend(errors)
+        results["actions_taken"].extend(notes)
 
         # Final assessment
         if results["errors"]:
