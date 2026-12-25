@@ -157,7 +157,16 @@ class TestNewMembersAndTrend4914(AnalyticsFigures4914):
     def test_the_goal_for_member_growth_leaves_out_a_rejected_application(self):
         chapter = self._chapter_4914()
         goal = frappe.new_doc("Membership Goal")
-        goal.update({"start_date": today(), "end_date": today(), "chapter": chapter})
+        goal.update(
+            {
+                "start_date": today(),
+                "end_date": today(),
+                "applies_to_all_chapters": 0,
+                "chapter": chapter,
+            }
+        )
+        # A member of another chapter, who also joined today, does not count.
+        self._member_4914([self._chapter_4914()])
         self._member_4914([chapter])
         self._member_4914([chapter], status="Rejected")
         self.assertEqual(goal.calculate_member_growth(), 1)
