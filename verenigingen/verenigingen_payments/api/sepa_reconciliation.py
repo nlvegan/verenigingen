@@ -986,7 +986,7 @@ def _return_file_message(return_items, results):
             place += f" ({str(reference)[:60]})"
         place = ", ".join([place, *(result.get("batches_to_mark") or [])])
         places.setdefault(_return_outcome(item, result), []).append(place)
-        reasons[place] = strip_html(result.get("error") or "").strip()[:200] or _("no reason given")
+        reasons[place] = strip_html(result.get("error") or "").strip()[:200]
 
     def count(*outcomes):
         return sum(len(places.get(outcome, [])) for outcome in outcomes)
@@ -1073,8 +1073,9 @@ def _return_file_message(return_items, results):
         ),
         "error_undone": _(
             "Not reversed, because of an error: {0}. Nothing of these lines was stored: the payment and the "
-            "invoice are as they were. Solve the cause first; if the accounts are frozen or the period is "
-            "closed, ask the treasurer to open them. Then upload only these lines again, with the header line. "
+            "invoice are as they were. If you do not have the permission, ask the treasurer to upload these lines. "
+            "Otherwise solve the cause first; if the accounts are frozen or the period is closed, ask the "
+            "treasurer to open them. Then upload only these lines again, with the header line. "
             "If they stop with an error again, ask a system administrator."
         ),
         "error_during": _(
@@ -1304,8 +1305,14 @@ class _ReturnLine:
     def __init__(self):
         self.committed = False
         frappe.db.after_commit.add(self._note_commit)
-        frappe.db.savepoint(self.SAVEPOINT)
+        self._reach_savepoint(self._set_savepoint)
         self.messages = len(frappe.local.message_log)
+        frappe.flags.error_message = None  # _error_text() reads it
+
+    @staticmethod
+    def _set_savepoint(name) -> bool:
+        frappe.db.savepoint(name)
+        return True
 
     def _note_commit(self):
         self.committed = True
@@ -1322,12 +1329,15 @@ class _ReturnLine:
         self._reach_savepoint(release_savepoint_if_present)
 
     def _reach_savepoint(self, action) -> bool:
-        cause = None
+        failed = False
         try:
             present = action(self.SAVEPOINT)
-        except Exception as error:  # a lost connection, for example
-            present, cause = False, error
-        if cause or not (present or self.committed):
+        except Exception:  # a lost connection, for example
+            present, failed = False, True
+            # The next query connects again. Without that the audit log and the rollback of the request
+            # fail too, and staff read their error instead of this one.
+            frappe.db.close()
+        if failed or not (present or self.committed):
             # No commit took the savepoint, so the transaction is gone: a step hid a deadlock. Not translated:
             # that can need the database.
             frappe.throw(
@@ -1336,6 +1346,14 @@ class _ReturnLine:
                 exc=ReturnUploadUndone,
             )
         return present
+
+
+def _error_text(error) -> str:
+    """The text of the error, never empty: a refused permission has its text only in the flags."""
+    text = str(error)
+    if not text and isinstance(error, frappe.PermissionError):
+        text = frappe.flags.error_message
+    return text or type(error).__name__
 
 
 def process_individual_return(return_item):
@@ -1613,14 +1631,14 @@ def _process_return_line(return_item, line):
             message=(
                 f"SEPA return for member reference {return_item.get('member_reference')} "
                 f"(amount {return_item.get('amount')}, return code "
-                f"{return_item.get('return_code')}) {state}: {e}\n\n"
+                f"{return_item.get('return_code')}) {state}: {_error_text(e)}\n\n"
                 f"{frappe.get_traceback()}"
             ),
         )
         result = {
             "member_reference": return_item.get("member_reference"),
             "status": "error",
-            "error": str(e),
+            "error": _error_text(e),
             "reversal": reversal,
         }
         if reversal == "none" and invoice_name and not debit.already_returned:
@@ -1770,6 +1788,14 @@ def reverse_failed_sepa_payment(invoice_name, return_item, payment_entry_name=No
             # Cancelling the original Receive PE auto-restores the invoice to its
             # unpaid state (outstanding == grand_total) and removes the allocation,
             # leaving no orphaned on-account credit.
+            if not payment_entry.has_permission("cancel"):
+                # Frappe's own refusal does not say which right is missing.
+                frappe.throw(
+                    _("You do not have the permission to cancel Payment Entry {0}").format(
+                        payment_entry.name
+                    ),
+                    frappe.PermissionError,
+                )
             payment_entry.cancel()
 
             # Record the return reason on the cancelled entry for the audit trail.
@@ -1806,7 +1832,8 @@ Action Required: Follow up with member for alternative payment method
         """,
         }
     )
-    failed_payment.insert()
+    # Security: a record of a return that this user was allowed to reverse; a treasurer may not create a Comment.
+    failed_payment.insert(ignore_permissions=True)
 
     return failed_payment.name
 
@@ -1844,7 +1871,8 @@ def notify_member_of_failed_payment(member_name, invoice_name, return_item):
             "reference_name": member_name,
         }
     )
-    task.insert()
+    # Security: as in create_failed_payment_record; the reversal itself was checked.
+    task.insert(ignore_permissions=True)
 
     return task.name
 

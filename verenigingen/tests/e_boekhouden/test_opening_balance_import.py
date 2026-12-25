@@ -923,6 +923,16 @@ class TestOpeningBalanceForceReimport(EnhancedTestCase):
         self.assertEqual(frappe.db.get_value("Journal Entry", seeded, "docstatus"), 1)
         self.assertEqual(frappe.db.count("GL Entry", {"voucher_no": seeded, "is_cancelled": 0}), 2)
 
+    def test_force_that_cannot_delete_the_existing_entry_does_not_leave_it_cancelled(self):
+        self._purge_ob_jes()
+        seeded = self._seed_ob_je()
+        # Mock justified: a link from another document can refuse the delete after the cancel.
+        with patch.object(frappe, "delete_doc", side_effect=frappe.LinkExistsError("linked-4887")):
+            result = _import_opening_balances(FORCE_COMPANY, self.cost_center, [], dry_run=False, force=True)
+        self.assertIn("linked-4887", result["error"])
+        self.assertEqual(frappe.db.get_value("Journal Entry", seeded, "docstatus"), 1)
+        self.assertEqual(frappe.db.count("GL Entry", {"voucher_no": seeded, "is_cancelled": 0}), 2)
+
     def test_without_force_keeps_existing_and_reports_already_imported(self):
         self._purge_ob_jes()
         seeded = self._seed_ob_je()

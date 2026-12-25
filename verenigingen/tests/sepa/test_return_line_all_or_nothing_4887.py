@@ -105,8 +105,10 @@ class TestReturnLineAllOrNothing4887(SecondDebitBase4741):
         self.assertEqual(before[frozen["number"]]["mandate usage"], ["Collected"])
 
         with self._frozen_4887(frozen):
+            frappe.msgprint("earlier-4887")
             shown = len(frappe.local.message_log)
             answer = self._upload_4887(first, frozen, last)
+        self.assertIn("earlier-4887", str(frappe.local.message_log[:shown]))
         # The report has the reason, so ERPNext's own message does not pop up without a line number.
         self.assertFalse([m for m in frappe.local.message_log[shown:] if "not authorized" in str(m)])
         self.assertEqual(self._state_4887(frozen), before[frozen["number"]])
@@ -176,7 +178,8 @@ class TestReturnLineAllOrNothing4887(SecondDebitBase4741):
             frappe.db.commit()
             raise RuntimeError("boom-4887")
 
-        # Mock justified: no step commits today; a hook on Payment Entry could.
+        # Mock justified: no step commits today. Frappe ignores a commit in a hook of the payment; a change
+        # of a table's structure does commit, also there.
         with patch.object(recon, "reverse_failed_sepa_payment", side_effect=cancel_commit_fail_4887):
             message = self._upload_4887(chain)["message"]
         self.assertEqual(self._docstatus_4741(chain["entry"]), 2)
@@ -235,3 +238,95 @@ class TestReturnLineAllOrNothing4887(SecondDebitBase4741):
                 with self.assertRaises(recon.ReturnUploadUndone):
                     self._upload_4887(chain)
         self.assertTrue(fired)
+
+    def _upload_as_4887(self, role_profile, chain):
+        """Upload as a user who has only what this shipped role profile gives."""
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"return4887-{frappe.generate_hash(length=8)}@example.com",
+                "first_name": "Return4887",
+                "send_welcome_email": 0,
+                "role_profiles": [{"role_profile": role_profile}],
+            }
+        ).insert(ignore_permissions=True)
+        frappe.set_user(user.name)
+        try:
+            return self._upload_4887(chain)
+        finally:
+            frappe.set_user("Administrator")
+
+    def test_the_treasurer_and_the_administrator_can_reverse_a_return(self):
+        for role_profile in ("Verenigingen Treasurer", "Verenigingen Administrator"):
+            with self.subTest(role_profile):
+                chain = self._debit_4887("Right" + role_profile[-4:])
+                before = self._state_4887(chain)
+                answer = self._upload_as_4887(role_profile, chain)
+                self.assertTrue(answer["success"], answer)
+                self._assert_reversed_once_4887(chain, before)
+
+    def test_a_user_who_may_not_cancel_a_payment_reads_which_right_is_missing(self):
+        for role_profile in ("Verenigingen System Administrator", "Verenigingen National Board Member"):
+            with self.subTest(role_profile):
+                chain = self._debit_4887("NoRight" + role_profile[-4:])
+                before = self._state_4887(chain)
+                since = frappe.utils.now()
+                with self.assertErrorLog(FAILED_4887):
+                    message = self._upload_as_4887(role_profile, chain)["message"]
+                self.assertEqual(self._state_4887(chain), before)
+                missing = f"You do not have the permission to cancel Payment Entry {chain['entry']}"
+                self.assertIn(missing, message)
+                self.assertIn("If you do not have the permission, ask the treasurer to upload these lines", message)
+                (logged,) = frappe.get_all(
+                    "Error Log", {"method": FAILED_4887, "creation": [">=", since]}, pluck="error"
+                )
+                self.assertIn(missing, logged)
+
+    def test_the_reason_is_never_empty_and_never_of_another_check(self):
+        self.expectErrorLog(FAILED_4887)
+        chain = self._debit_4887("NoText")
+        for error in (RuntimeError(), frappe.PermissionError()):
+            frappe.flags.error_message = "of-another-check-4887"
+            since = frappe.utils.now()
+            # Mock justified: errors without a text, at a moment that no real input makes fail.
+            with patch.object(recon, "reverse_failed_sepa_payment", side_effect=error):
+                message = self._upload_4887(chain)["message"]
+            self.assertIn(f'"{type(error).__name__}"', message)
+            self.assertNotIn("of-another-check-4887", message)
+            (logged,) = frappe.get_all(
+                "Error Log", {"method": FAILED_4887, "creation": [">=", since]}, pluck="error"
+            )
+            self.assertIn(f"was undone: {type(error).__name__}\n", logged)
+        # Frappe puts the text of its own refusal in the flags only.
+        guest_may_not = lambda *args: frappe.has_permission("Payment Entry", "cancel", user="Guest", throw=True)
+        with patch.object(recon, "reverse_failed_sepa_payment", side_effect=guest_may_not):
+            self.assertIn('"No permission for Payment Entry"', self._upload_4887(chain)["message"])
+
+    def test_a_connection_that_is_really_killed_stops_the_upload_with_the_sentence(self):
+        first, second = self._debit_4887("Kill1"), self._debit_4887("Kill2")
+        frappe.db.commit()
+        before = [self._state_4887(chain) for chain in (first, second)]
+
+        def kill_4887():
+            other = frappe.db.get_connection()
+            other.cursor().execute(f"KILL {frappe.db.sql('SELECT CONNECTION_ID()')[0][0]}")
+            other.close()
+
+        for name in ("create_failed_payment_record", "process_individual_return"):  # inside a line, between two
+            real, calls = getattr(recon, name), []
+
+            def second_time_4887(*args, real=real, calls=calls):
+                calls.append(1)
+                if len(calls) == 2:
+                    kill_4887()
+                return real(*args)
+
+            with self.subTest(name), patch.object(recon, name, side_effect=second_time_4887):
+                try:
+                    with self.assertRaises(recon.ReturnUploadUndone) as stopped:
+                        self._upload_4887(first, second)
+                    frappe.db.sql("SELECT 1")  # the request still has to write its audit log and roll back
+                finally:
+                    frappe.db.close()  # or every later test fails; the next query connects again
+                self.assertIn("The database stopped the upload and undid it.", str(stopped.exception))
+                self.assertEqual([self._state_4887(chain) for chain in (first, second)], before)
