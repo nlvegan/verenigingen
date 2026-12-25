@@ -43,6 +43,11 @@ from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_CSV_IMPORT,
+    MEMBER_SYSTEM_UPDATE,
+    in_server_context,
+)
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -115,8 +120,9 @@ class MemberFeeValidationService(StatelessService):
             return
 
         # Get context flags
-        is_csv_import = getattr(member_doc, "_csv_import", False)
-        is_system_update = getattr(member_doc, "_system_update", False)
+        # Server-side contexts only: a document attribute can arrive with the document being saved.
+        is_csv_import = in_server_context(MEMBER_CSV_IMPORT, member_doc.name)
+        is_system_update = in_server_context(MEMBER_SYSTEM_UPDATE, member_doc.name)
         is_in_test = getattr(frappe.flags, "in_test", False)
         fee_override_reason = getattr(member_doc, "fee_override_reason", None)
 
@@ -163,7 +169,7 @@ class MemberFeeValidationService(StatelessService):
         Business Logic:
             - Compares current value with database value to detect changes
             - Only validates when fee override actually changes
-            - System updates (_system_update flag) bypass validation
+            - System updates (the member_system_update server context) bypass validation
             - New documents skip validation (no existing value to compare)
 
         Example:
@@ -180,7 +186,7 @@ class MemberFeeValidationService(StatelessService):
             return
 
         # Skip validation if this is a system update (e.g., from amendment request)
-        if getattr(member_doc, "_system_update", False):
+        if in_server_context(MEMBER_SYSTEM_UPDATE, member_doc.name):
             return
 
         # Check if fee override value has actually changed

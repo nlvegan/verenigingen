@@ -7,8 +7,8 @@ by creating factory users with concrete roles and passing them as the `user=`
 argument to the service methods (the methods accept user explicitly). There is NO
 permission escalation: we never call frappe.set_user to bypass checks, never set
 ignore_permissions in a test body. The one ignore-permissions branch we DO test is
-the service's OWN documented short-circuit (schedule_doc._ignore_permissions), which
-is the production behaviour under test.
+the service's OWN documented short-circuit (the dues_schedule_ignore_permissions server
+context), which is the production behaviour under test.
 
 Real Members / Volunteers / Chapters / Chapter Board Members back the board-finance
 path so the chapter resolution is genuine.
@@ -28,6 +28,11 @@ from verenigingen.services.termination.termination_integration import disable_ch
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.utils.chapter_member_row import get_chapter_member_row
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.status_transition_guard import (
+    ANY_DOCUMENT,
+    DUES_SCHEDULE_IGNORE_PERMISSIONS,
+    server_context,
+)
 
 
 class _BasePermissionTest(EnhancedTestCase):
@@ -149,26 +154,24 @@ class _BasePermissionTest(EnhancedTestCase):
         frappe.db.commit()
         return board_user, chapter
 
-    def _with_ignore_permissions(self, doc):
-        """Set the schedule's documented ignore-permissions short-circuit flag.
-
-        This mutates the doc the same way production callers do before saving with
-        permissions bypassed; the test then verifies validate_permissions honours it.
-        """
-        doc._ignore_permissions = True
-        return doc
-
 
 class TestValidatePermissions(_BasePermissionTest):
     def test_factory_returns_singleton(self):
         self.assertIsInstance(self.service, DuesSchedulePermissionService)
 
-    def test_ignore_permissions_flag_short_circuits(self):
+    def test_ignore_permissions_context_short_circuits(self):
         member, sched = self._member_with_active_schedule()
-        sched = self._with_ignore_permissions(sched)
-        result = self.service.validate_permissions(sched, user="random@example.com")
+        with server_context(DUES_SCHEDULE_IGNORE_PERMISSIONS, subject=ANY_DOCUMENT):
+            result = self.service.validate_permissions(sched, user="random@example.com")
         self.assertTrue(result.allowed)
         self.assertEqual(result.permission_level, "admin")
+
+    def test_an_attribute_of_the_document_does_not_short_circuit(self):
+        """CONTROL: the same document carrying the old attribute is judged like any other."""
+        member, sched = self._member_with_active_schedule()
+        sched.update({"_ignore_permissions": True})  # what extra document keys do to a loaded document
+        result = self.service.validate_permissions(sched, user="random@example.com")
+        self.assertFalse(result.allowed)
 
     def test_system_manager_full_access(self):
         member, sched = self._member_with_active_schedule()

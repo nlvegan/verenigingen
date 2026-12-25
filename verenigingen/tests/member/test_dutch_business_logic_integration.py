@@ -35,6 +35,12 @@ from frappe.utils import add_days, add_years, flt, getdate, now_datetime, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.test_data_factory import ensure_membership_type_exists
+from verenigingen.utils.status_transition_guard import (
+    ANY_DOCUMENT,
+    DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+    MEMBERSHIP_CSV_IMPORT,
+    server_context,
+)
 
 
 class TestDutchPostalCodeValidation(EnhancedTestCase):
@@ -467,7 +473,7 @@ class TestDutchMembershipLifecycle(EnhancedTestCase):
         self.assertIsNotNone(schedule_name, "Membership submit should auto-create a dues schedule")
         dues_schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
         # Use a rate at/above the membership type minimum (the minimum check is
-        # enforced regardless of _skip_minimum_validation).
+        # enforced regardless of the skip-minimum server context).
         minimum = flt(frappe.db.get_value("Membership Type", "Standard Member", "minimum_amount"))
         dues_schedule.dues_rate = max(25.0, minimum)
         dues_schedule.save()
@@ -717,18 +723,18 @@ class TestDutchFinancialCompliance(EnhancedTestCase):
         # Create active membership first. Submitting auto-creates the member's
         # single Active dues schedule (only one allowed per member), so reuse it
         # rather than inserting a colliding new one.
-        # The start date is backdated to Jan 1; without _is_csv_import the
+        # The start date is backdated to Jan 1; without the membership_csv_import server context the
         # renewal date lands in the past and the membership resolves to "Expired"
-        # (so no active membership -> no dues schedule). _is_csv_import keeps a
+        # (so no active membership -> no dues schedule). The context keeps a
         # backdated membership Active (renewal computed from today).
         membership = frappe.new_doc("Membership")
         membership.member = member.name
         membership.membership_type = "Standard Member"
         membership.start_date = f"{current_year}-01-01"
         membership.status = "Active"
-        membership._is_csv_import = True
-        membership.save()
-        membership.submit()  # Make it active
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT):
+            membership.save()
+            membership.submit()  # Make it active
 
         # Reuse the auto-created dues schedule for financial tracking
         schedule_name = frappe.db.get_value(
@@ -738,9 +744,9 @@ class TestDutchFinancialCompliance(EnhancedTestCase):
         )
         self.assertIsNotNone(schedule_name, "Membership submit should auto-create a dues schedule")
         dues_schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
-        dues_schedule._skip_minimum_validation = True  # Skip template validation for test
         dues_schedule.dues_rate = 100.0
-        dues_schedule.save()
+        with server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, subject=ANY_DOCUMENT):  # Skip template validation for test
+            dues_schedule.save()
 
         # Test financial data aggregation (real business logic)
         if hasattr(dues_schedule, "get_annual_revenue"):

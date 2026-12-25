@@ -31,6 +31,7 @@ from verenigingen.services.member.financial.member_item_service import (
     get_member_item_service,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBER_SYSTEM_UPDATE, server_context
 
 
 class TestFeeChangeRecordingServiceRealDB(EnhancedTestCase):
@@ -139,8 +140,8 @@ class TestFeeChangeRecordingServiceRealDB(EnhancedTestCase):
         self.member.dues_rate = rate
         self.member.fee_override_reason = "test target rate"
         self.member.flags.ignore_validate_update_after_submit = True
-        self.member._system_update = True
-        self.member.save()
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            self.member.save()
         self.member.reload()
 
 
@@ -156,9 +157,9 @@ class TestMemberFeeCalculationServiceRealDB(EnhancedTestCase):
         member = self.create_test_member(first_name="Override", last_name="Fee")
         member.dues_rate = 42.0
         member.fee_override_reason = "Board decision"
-        member._system_update = True
         member.flags.ignore_validate_update_after_submit = True
-        member.save()
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            member.save()
         member.reload()
 
         result = self.service.get_current_membership_fee(member)
@@ -261,20 +262,19 @@ class TestMemberFeeValidationServiceRealDB(EnhancedTestCase):
     def test_validate_permissions_skips_system_update(self):
         """A system update bypasses permission validation entirely."""
         self.member.dues_rate = 30.0
-        self.member._system_update = True
-        # Member is not new (already inserted), but system flag short-circuits.
-        self.service.validate_fee_override_permissions(self.member)  # must not raise
+        # Member is not new (already inserted), but the system-update context short-circuits.
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            self.service.validate_fee_override_permissions(self.member)  # must not raise
 
     def test_validate_permissions_skips_when_unchanged(self):
         """When dues_rate matches the DB value, no permission check runs."""
         # Persist a rate, then re-validate with the SAME value.
         self.member.dues_rate = 20.0
         self.member.fee_override_reason = "set once"
-        self.member._system_update = True
         self.member.flags.ignore_validate_update_after_submit = True
-        self.member.save()
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            self.member.save()
         self.member.reload()
 
-        # Clear the system flag; value is unchanged vs DB so it returns early.
-        self.member._system_update = False
+        # Outside the system-update context; value is unchanged vs DB so it returns early.
         self.service.validate_fee_override_permissions(self.member)  # must not raise

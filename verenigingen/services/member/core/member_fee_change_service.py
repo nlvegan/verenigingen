@@ -40,6 +40,11 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.financial.member_fee_validation_service import (
     get_member_fee_validation_service,
 )
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_CSV_IMPORT,
+    MEMBER_SYSTEM_UPDATE,
+    in_server_context,
+)
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -87,8 +92,9 @@ class MemberFeeChangeService(StatelessService):
               (amendments, dues-schedule edits) record history on their own paths
         """
         # Skip all fee override handling for CSV imports and bulk operations
-        csv_flag = getattr(member_doc, "_csv_import", False)
-        system_flag = getattr(member_doc, "_system_update", False)
+        # Server-side contexts only: a document attribute can arrive with the document being saved.
+        csv_flag = in_server_context(MEMBER_CSV_IMPORT, member_doc.name)
+        system_flag = in_server_context(MEMBER_SYSTEM_UPDATE, member_doc.name)
         # Check if member is part of an active bulk import (persists across saves)
         in_bulk_import = (
             hasattr(frappe.local, "bulk_import_members")
@@ -111,7 +117,7 @@ class MemberFeeChangeService(StatelessService):
                 get_member_fee_validation_service().validate_fee_override_reason(member_doc)
 
                 # For CSV imports, create audit log entry instead of requiring override fields
-                if getattr(member_doc, "_csv_import", False) and member_doc.dues_rate:
+                if in_server_context(MEMBER_CSV_IMPORT, member_doc.name) and member_doc.dues_rate:
                     self.logger.info(
                         f"CSV Import: Member {member_doc.name or 'NEW'} imported with dues_rate {member_doc.dues_rate}"
                     )
@@ -127,7 +133,7 @@ class MemberFeeChangeService(StatelessService):
         # that applies here. `dues_rate` is a denormalized mirror of the active
         # Membership Dues Schedule rate; genuine fee changes flow through the
         # amendment / dues-schedule paths, which record fee_change_history and
-        # save with _system_update=True (skipped above).
+        # save inside the member_system_update context (skipped above).
         #
         # A former change-detection branch here re-validated the amount/reason
         # whenever an existing member's dues_rate differed on save (reachable via

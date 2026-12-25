@@ -64,7 +64,6 @@ SCRIPT = textwrap.dedent(
         tpl.progressive_min_percentage = min_pct
         tpl.progressive_max_percentage = max_pct
         tpl.suggested_amount = 30
-        tpl._skip_template_validation = True
         tpl.save(ignore_permissions=True)
         if broken:
             # #3715: save now refuses lower > reference on a template, so write the broken band raw

@@ -694,6 +694,23 @@ repos:
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/|verenigingen/tests/)'
 
+      - id: validation-context-gate-validator
+        name: 🧭 Validation Shortcuts Read From Document Attributes (ratchet)
+        description: >-
+          A validation or permission decision that reads a non-field attribute of a Document
+          (`getattr(doc, "_x")`, `hasattr`, `.get("_x")`) reads something a request can set:
+          `frappe.get_doc(dict)` puts every payload key on the document. Shortcuts belong to
+          server-side context (`status_transition_guard.server_context` around the legitimate save,
+          `in_server_context` in the validation). Ratcheted against
+          scripts/validation/validation_context_gate_baseline.txt: only NEW sites fail. Touched
+          files only; CI's validation-context-gate-ratchet job runs the whole tree.
+        entry: python scripts/validation/validation_context_gate_validator.py
+        language: system
+        pass_filenames: false
+        files: '^verenigingen/.*\.py$'
+        exclude: '^verenigingen/(tests/|.*/test_[^/]*\.py$)'
+        stages: [pre-commit]
+
       - id: guarded-assert-validator
         name: 🚧 Test Assertions Behind A Guard (ratchet)
         description: >-

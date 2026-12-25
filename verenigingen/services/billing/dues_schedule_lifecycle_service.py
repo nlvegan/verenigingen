@@ -23,6 +23,10 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    server_context,
+)
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -107,8 +111,8 @@ class DuesScheduleLifecycleService(StatelessService):
             )
 
         # Skip membership validation when pausing (allows cancellation workflow)
-        schedule_doc._skip_membership_validation = True
-        schedule_doc.save()
+        with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=schedule_doc.name):
+            schedule_doc.save()
 
         self.logger.info(f"Schedule {schedule_doc.name} paused. Reason: {reason or 'Not specified'}")
 
@@ -306,8 +310,8 @@ class DuesScheduleLifecycleService(StatelessService):
                 else f"Cancelled on {today()}: {reason}"
             )
 
-        schedule_doc._skip_membership_validation = True
-        schedule_doc.save()
+        with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=schedule_doc.name):
+            schedule_doc.save()
 
         self.logger.info(f"Schedule {schedule_doc.name} cancelled. Reason: {reason or 'Not specified'}")
 

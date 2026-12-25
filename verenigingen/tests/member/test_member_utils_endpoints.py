@@ -16,6 +16,11 @@ from frappe.utils import add_days, add_months, get_datetime, getdate, now_dateti
 
 from verenigingen.tests.support.termination_request import execute_real_termination
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_TERMINATION_FINAL_STATUS,
+    server_context,
+    status_flow,
+)
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.verenigingen.doctype.member import member_utils as mu
 
@@ -358,12 +363,30 @@ class TestMemberUtilsEndpoints(VereningingenTestCase):
 
     def test_update_termination_status_display_in_progress_short_circuit(self):
         member_doc = frappe.get_doc("Member", self.member.name)
+        member_doc.status = "Active"
+        with status_flow("member_termination"), server_context(
+            MEMBER_TERMINATION_FINAL_STATUS, subject=member_doc.name, value="Banned"
+        ):
+            mu.update_termination_status_display(member_doc)
+        # Short-circuit path forces status to the final status without a DB query.
+        self.assertEqual(member_doc.status, "Banned")
+
+    def test_update_termination_status_display_ignores_a_final_status_on_the_document(self):
+        """CONTROL: the former document attributes no longer pin a status (a request can set them)."""
+        member_doc = frappe.get_doc("Member", self.member.name)
         member_doc._termination_in_progress = True
         member_doc._termination_final_status = "Banned"
         member_doc.status = "Active"
         mu.update_termination_status_display(member_doc)
-        # Short-circuit path forces status to the final status without a DB query.
-        self.assertEqual(member_doc.status, "Banned")
+        self.assertEqual(member_doc.status, "Active")
+
+    def test_update_termination_status_display_context_is_scoped_to_its_member(self):
+        """CONTROL: a final status pinned for another member does not rewrite this one."""
+        member_doc = frappe.get_doc("Member", self.member.name)
+        member_doc.status = "Active"
+        with server_context(MEMBER_TERMINATION_FINAL_STATUS, subject="Some-Other-Member", value="Banned"):
+            mu.update_termination_status_display(member_doc)
+        self.assertEqual(member_doc.status, "Active")
 
     def test_update_termination_status_display_no_termination_keeps_status(self):
         member_doc = frappe.get_doc("Member", self.member.name)

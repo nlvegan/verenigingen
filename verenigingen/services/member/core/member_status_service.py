@@ -21,6 +21,7 @@ import frappe
 from verenigingen.utils.member_utils import get_active_membership_for_member
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.service_error_handler import handle_service_error, safe_import
+from verenigingen.utils.status_transition_guard import MEMBER_CSV_IMPORT, in_server_context
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ def set_member_application_status_defaults(member_doc) -> OperationResult[str]:
     try:
         # Skip application_status setting during CSV import
         # CSV imported members are backend-created, not application-created
-        if getattr(member_doc, "_csv_import", False) or getattr(member_doc, "_skip_status_validation", False):
+        if in_server_context(MEMBER_CSV_IMPORT, member_doc.name):
             current_status = getattr(member_doc, "application_status", None)
             return OperationResult.ok(current_status, skipped=True)
 

@@ -18,6 +18,11 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
     utility_api,
 )
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+    in_server_context,
+)
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -37,7 +42,8 @@ class MembershipDuesSchedule(Document):
             schedule_doc=self,
             membership_type=self.membership_type,
             is_template=self.is_template,
-            skip_validation=getattr(self, "_skip_template_validation", False),
+            # Server context only: a document attribute can arrive with the document being saved.
+            skip_validation=in_server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, self.name),
         )
 
     def before_save(self):
@@ -165,7 +171,7 @@ class MembershipDuesSchedule(Document):
         if self.member:
             # Skip active membership validation if we're pausing the schedule
             # This allows membership cancellation to pause dues schedules properly
-            if getattr(self, "_skip_membership_validation", False):
+            if in_server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, self.name):
                 return
 
             # Skip validation when cancelling or pausing the schedule

@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import add_to_date, today, getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBERSHIP_CSV_IMPORT, server_context
 
 
 class TestMembershipCommitmentPeriod(EnhancedTestCase):
@@ -89,8 +90,8 @@ class TestMembershipCommitmentPeriod(EnhancedTestCase):
                 "start_date": historic_start,
             }
         )
-        membership._is_csv_import = True
-        membership.insert()
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT):
+            membership.insert()
 
         # Verify commitment_end_date is calculated from original start_date
         # (not from import date - that was the bug we fixed)
@@ -124,8 +125,8 @@ class TestMembershipCommitmentPeriod(EnhancedTestCase):
                 "start_date": today(),
             }
         )
-        membership._is_csv_import = True  # Even with CSV import flag
-        membership.insert()
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT):  # Even with the CSV import context
+            membership.insert()
 
         # Verify commitment_end_date is NOT set
         self.assertIsNone(membership.commitment_end_date)

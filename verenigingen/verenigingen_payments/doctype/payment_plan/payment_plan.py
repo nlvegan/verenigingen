@@ -11,8 +11,10 @@ from frappe.utils import add_days, add_months, flt, getdate, today
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
     mark_doc_in_status_flow,
     refuse_unowned_status_change,
+    server_context,
 )
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -347,14 +349,14 @@ class PaymentPlan(Document):
 
             # Pause regular billing while payment plan is active. This is a status-only
             # change (we are not editing the dues rate), so bypass the rate-boundary /
-            # template-minimum checks which would otherwise block the pause for schedules
-            # whose rate differs from the membership-type minimum.
-            schedule._skip_minimum_validation = True
-            schedule._skip_template_validation = True
+            # template-minimum checks (the server context entered around the save below) which
+            # would otherwise block the pause for schedules whose rate differs from the
+            # membership-type minimum.
             schedule.status = "Payment Plan Active"
             schedule.payment_plan = self.name
             schedule.add_comment(text=f"Payment plan {self.name} activated. Regular billing paused.")
-            schedule.save()
+            with server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, subject=schedule.name):
+                schedule.save()
 
         except Exception as e:
             frappe.log_error(f"Error updating dues schedule: {str(e)}")

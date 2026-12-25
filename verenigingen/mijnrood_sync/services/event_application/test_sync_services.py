@@ -35,6 +35,7 @@ from verenigingen.mijnrood_sync.services.event_application.volunteer_sync_servic
     get_volunteer_sync_service,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBER_CSV_IMPORT, server_context
 
 
 def _next_id():
@@ -66,14 +67,14 @@ class SyncServiceBase(EnhancedTestCase):
     def _make_member(self, **kwargs):
         """Create a Member directly (bypassing workflow) for lookups."""
         m = frappe.new_doc("Member")
-        m._csv_import = True
         m.flags.ignore_workflow = True
         m.first_name = kwargs.pop("first_name", "Sync")
         m.last_name = kwargs.pop("last_name", "Member")
         m.status = kwargs.pop("status", "Active")
         for k, v in kwargs.items():
             m.set(k, v)
-        m.insert(ignore_permissions=True)
+        with server_context(MEMBER_CSV_IMPORT, subject=ANY_DOCUMENT):
+            m.insert(ignore_permissions=True)
         return m
 
 

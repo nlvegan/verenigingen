@@ -29,6 +29,7 @@ from verenigingen.services.member.application.short_application_confirm import C
 from verenigingen.tests.integration.test_application_record_approval import IBAN, SUBMISSION, ApprovalCase
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.tests.utils.clock_race import assert_written_today
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
 
 
@@ -401,8 +402,8 @@ class TestFixedDateTypeChange(FixedDateCase):
         if amendment.status == "Pending Approval":
             amendment.approve_amendment("approved in test")
             amendment.reload()
-        amendment._force_apply = True
-        result = amendment.apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = amendment.apply_amendment()
         self.assertEqual(result["status"], "success", result)
         return amendment
 

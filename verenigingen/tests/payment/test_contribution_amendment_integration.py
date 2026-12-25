@@ -15,6 +15,7 @@ import frappe
 from frappe.utils import today, add_days
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.sepa_test_company import ensure_sepa_payment_terms_template
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 import unittest
 
 
@@ -180,8 +181,8 @@ class TestContributionAmendmentIntegration(EnhancedTestCase):
         self.assertEqual(amendment.status, "Approved")
 
         # Force apply the amendment
-        amendment._force_apply = True
-        result = amendment.apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = amendment.apply_amendment()
 
         self.assertEqual(result["status"], "success")
         self.assertEqual(amendment.status, "Applied")

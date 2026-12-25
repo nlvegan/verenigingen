@@ -92,6 +92,116 @@ def flow_is_running(name):
     return name in (frappe.flags.get(_FLAGS_KEY) or ())
 
 
+# ---- server-side validation contexts ---------------------------------------------------------
+#
+# A validation shortcut (skip the fee permission check, take the back-dated start date as given,
+# record a batch error instead of raising, ...) belongs to the server code that legitimately needs
+# it. That code wraps its save in ``with server_context(<name>):`` and the validation reads
+# ``in_server_context(<name>)``. The marker lives in ``frappe.flags`` only, so it is never a field
+# or an attribute of the document and request data cannot set it (see ``flow_is_running``).
+# Names are a closed set: a misspelt name raises instead of silently making a shortcut dead.
+
+_CONTEXT_KEY = "validation_server_contexts"
+
+MEMBER_SYSTEM_UPDATE = "member_system_update"  # fee permission/reason checks for system fee writes
+MEMBER_CSV_IMPORT = "member_csv_import"  # same checks, plus the application-status default, for imports
+MEMBER_TERMINATION_FINAL_STATUS = "member_termination_final_status"  # value: the status to end on
+DUES_SCHEDULE_IGNORE_PERMISSIONS = "dues_schedule_ignore_permissions"
+DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION = "dues_schedule_skip_membership_validation"
+DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION = "dues_schedule_skip_minimum_validation"
+MEMBERSHIP_CSV_IMPORT = "membership_csv_import"  # back-dated start date keeps the renewal date current
+AMENDMENT_FORCE_APPLY = "amendment_force_apply"
+AUTOMATED_BATCH_PROCESSING = "automated_batch_processing"
+
+SERVER_CONTEXT_NAMES = frozenset(
+    {
+        MEMBER_SYSTEM_UPDATE,
+        MEMBER_CSV_IMPORT,
+        MEMBER_TERMINATION_FINAL_STATUS,
+        DUES_SCHEDULE_IGNORE_PERMISSIONS,
+        DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+        DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+        MEMBERSHIP_CSV_IMPORT,
+        AMENDMENT_FORCE_APPLY,
+        AUTOMATED_BATCH_PROCESSING,
+    }
+)
+
+
+# Contexts that shortcut a check on ONE named document (a dues schedule being edited, a member being
+# terminated). Entering one without a subject would silently cover every document saved inside the block, so
+# ``server_context`` refuses it: pass the saved name, or ``ANY_DOCUMENT`` where covering every document is meant.
+SUBJECT_REQUIRED_NAMES = frozenset(
+    {
+        MEMBER_TERMINATION_FINAL_STATUS,
+        MEMBER_SYSTEM_UPDATE,
+        MEMBER_CSV_IMPORT,
+        MEMBERSHIP_CSV_IMPORT,
+        DUES_SCHEDULE_IGNORE_PERMISSIONS,
+        DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+        DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+    }
+)
+
+
+class _AnyDocument:
+    def __repr__(self):
+        return "ANY_DOCUMENT"
+
+
+ANY_DOCUMENT = (
+    _AnyDocument()
+)  # explicit "every document": the only way to enter a subject-required name globally
+
+
+def _known_context(name):
+    if name not in SERVER_CONTEXT_NAMES:
+        raise ValueError(f"unknown server context {name!r}")
+    return name
+
+
+@contextmanager
+def server_context(name, subject=None, value=True):
+    """Mark validation context ``name`` active for the duration of the block (nestable).
+
+    ``subject`` limits the context to the document with that name (an entry without a subject
+    applies to every document saved inside the block); ``value`` is what ``server_context_value``
+    returns. The previous state is restored on every exit, exceptions included.
+
+    Names in ``SUBJECT_REQUIRED_NAMES`` refuse a missing subject (an unsaved document has no name yet, and
+    ``None`` would silently make the context global); ``ANY_DOCUMENT`` says global on purpose.
+    """
+    _known_context(name)
+    if name in SUBJECT_REQUIRED_NAMES and not subject:
+        raise ValueError(
+            f"server context {name!r} needs the name of the document it covers (or ANY_DOCUMENT)"
+        )
+    previous = frappe.flags.get(_CONTEXT_KEY) or ()
+    frappe.flags[_CONTEXT_KEY] = (*previous, (name, subject, value))
+    try:
+        yield
+    finally:
+        frappe.flags[_CONTEXT_KEY] = previous
+
+
+def server_context_value(name, subject=None, default=None):
+    """The value of the innermost active ``name`` context that covers ``subject``, else ``default``.
+
+    Reads ``frappe.flags`` alone, never the document or ``doc.flags``: both can carry values that
+    arrived with the document being saved.
+    """
+    _known_context(name)
+    for entry_name, entry_subject, value in reversed(frappe.flags.get(_CONTEXT_KEY) or ()):
+        if entry_name == name and (entry_subject is ANY_DOCUMENT or entry_subject in (None, subject)):
+            return value
+    return default
+
+
+def in_server_context(name, subject=None):
+    """True only inside a server-side ``with server_context(name):`` block covering ``subject``."""
+    return bool(server_context_value(name, subject, default=False))
+
+
 def _in_flow(doc, name):
     return name in (frappe.flags.get(_FLAGS_KEY) or ()) or name in (doc.flags.get(_FLAGS_KEY) or ())
 

@@ -14,6 +14,11 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.settings_utils import is_chapter_management_enabled as _is_chapter_management_enabled
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_TERMINATION_FINAL_STATUS,
+    refuse_unowned_member_status_change,
+    server_context_value,
+)
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
@@ -643,13 +648,17 @@ def update_termination_status_display(doc, method=None):
     member = doc
 
     # CRITICAL: During termination execution, termination_integration.py sets status correctly
-    # Don't override it - respect the _termination_in_progress flag and _termination_final_status
-    if getattr(member, "_termination_in_progress", False):
+    # Don't override it - respect the termination's final status. It comes from the running
+    # server flow (a validation context), never from an attribute of the document: a request
+    # can put any attribute on the document it saves.
+    final_status = server_context_value(MEMBER_TERMINATION_FINAL_STATUS, member.name)
+    if final_status:
         # Termination is being executed - status already set correctly by termination_integration.py
-        if hasattr(member, "_termination_final_status"):
-            # Ensure status matches what termination execution set
-            if member.status != member._termination_final_status:
-                member.status = member._termination_final_status
+        # Ensure status matches what termination execution set, and let the transition guard
+        # (which ran in validate, before this hook) judge that final value too.
+        if member.status != final_status:
+            member.status = final_status
+            refuse_unowned_member_status_change(member)
         return  # Skip database query and other logic
 
     # #1554: member_end_date can be written by a path that never creates an

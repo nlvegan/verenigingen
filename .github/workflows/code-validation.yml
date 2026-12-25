@@ -1340,6 +1340,135 @@ jobs:
         fi
         echo "Baseline did not grow."
 
+  # Validation shortcuts depend on server-side context only: a validation or permission decision
+  # must not read a non-field attribute of a Document (request data can set one). Own job, modelled
+  # on the admin-label tier ratchet above. Baseline lines are `file::qualname::form  # reason` with no
+  # `::<count>`, the same shape as the harness baseline, so the hand-written sync/growth steps apply
+  # and the shared baseline_shrink_gate.py does not (it refuses that shape).
+  validation-context-gate-ratchet:
+    name: 🧭 Validation Context Gate (ratchet)
+    # #4118: optional job; trusted events (merge_group, push, same-repo PR) use the org self-hosted runners labelled hybrid, fork PRs stay GitHub-hosted. Set repo variable HYBRID_RUNNERS_DISABLED=true to send all hybrid jobs back to GitHub-hosted (runner outage).
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
+    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        # Needed by the growth check below, which diffs against the base branch.
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    # Stdlib-only (ast, argparse, pathlib) by design: no bench, no site, no install.
+    - name: Unit-test the validator itself
+      run: python -m unittest discover -s scripts/validation/tests -p 'test_validation_context_gate_validator.py' -v
+
+    - name: Ratchet check (whole tree, no new document-attribute gate)
+      run: python scripts/validation/validation_context_gate_validator.py
+
+    # Self-heal a stale (over-large) committed baseline on pull_request -- nothing
+    # downstream is blocked by a baseline that lists more than the tree currently
+    # produces. Fail on push (nothing merged is blocked either, but this is the
+    # forcing function that keeps the committed file from silently drifting).
+    # A NEW finding not yet in the committed baseline always fails, on either
+    # trigger -- that is real, unfixed debt, not staleness.
+    - name: Baseline is in sync with the tree
+      env:
+        # NOT a bare boolean `FAIL_ON_SHRINK`: `[ -n "false" ]` is true, so the old form failed
+        # any shrink on a PR as well (drift included). #1641.
+        # merge_group: push semantics ON PURPOSE. A queue run is the pre-merge copy of the
+        # develop push, so a stale or grown baseline fails here, before the merge, instead
+        # of turning develop red after it (#2184).
+        IS_PR: ${{ github.event_name == 'pull_request' }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        BASELINE=scripts/validation/validation_context_gate_baseline.txt
+        VALIDATOR=scripts/validation/validation_context_gate_validator.py
+        cp "$BASELINE" "$RUNNER_TEMP/committed.txt"
+        python "$VALIDATOR" --update-baseline "$BASELINE"
+        if diff -q "$RUNNER_TEMP/committed.txt" "$BASELINE" > /dev/null; then
+          echo "Baseline matches the tree."
+          exit 0
+        fi
+        grep -v -e '^#' -e '^$' "$RUNNER_TEMP/committed.txt" | sort -u > "$RUNNER_TEMP/old.txt"
+        grep -v -e '^#' -e '^$' "$BASELINE" | sort -u > "$RUNNER_TEMP/new.txt"
+        appeared=$(comm -13 "$RUNNER_TEMP/old.txt" "$RUNNER_TEMP/new.txt")
+        if [ -n "$appeared" ]; then
+          echo "::error file=$BASELINE::Baseline is out of sync with the tree -- unrecorded finding(s):"
+          echo "$appeared"
+          echo "Fix the violation(s), or commit the regenerated baseline deliberately (state before/after counts in the PR)."
+          exit 1
+        fi
+        if [ "$IS_PR" != "true" ]; then
+          echo "::error file=$BASELINE::Baseline is stale -- these finding(s) were fixed but the file was never regenerated:"
+          comm -23 "$RUNNER_TEMP/old.txt" "$RUNNER_TEMP/new.txt"
+          echo "Regenerate and commit:"
+          echo "    python $VALIDATOR --update-baseline $BASELINE"
+          exit 1
+        fi
+        # #1641: on a PR, fail only what THIS PR removed (present in the BASE tree's census,
+        # absent now); entries already stale at the base are drift it did not cause.
+        # Same policy as baseline_shrink_gate.py --base-sha: an unresolvable base or a base
+        # validator that fails is a hard error (with stderr); only a baseline that did not
+        # exist at the base (validator new in this PR) self-heals.
+        # #4504: one canonical probe: 0 present, 3 absent at a valid base, else fail closed.
+        rc=0
+        python scripts/validation/baseline_base_probe.py "$BASE_SHA" "$BASELINE" || rc=$?
+        if [ "$rc" = 3 ]; then
+          echo "::warning file=$BASELINE::Baseline absent at the base (new validator in this PR); the shrink self-heals."
+          exit 0
+        elif [ "$rc" != 0 ]; then
+          exit 1
+        fi
+        git worktree add --detach "$RUNNER_TEMP/base_tree" "$BASE_SHA" >/dev/null
+        if ! (cd "$RUNNER_TEMP/base_tree" && python "$VALIDATOR" --update-baseline "$BASELINE") 2> "$RUNNER_TEMP/base_err.txt"; then
+          echo "::error file=$BASELINE::The base tree's validator failed; refusing to guess whether this PR caused the shrink:"
+          cat "$RUNNER_TEMP/base_err.txt"
+          exit 1
+        fi
+        grep -v -e '^#' -e '^$' "$RUNNER_TEMP/base_tree/$BASELINE" | sort -u > "$RUNNER_TEMP/base_census.txt"
+        caused=$(comm -23 "$RUNNER_TEMP/base_census.txt" "$RUNNER_TEMP/new.txt")
+        if [ -n "$caused" ]; then
+          echo "::error file=$BASELINE::This PR fixes finding(s) but does not commit the shrunk baseline:"
+          echo "$caused"
+          echo "Regenerate and commit:"
+          echo "    python $VALIDATOR --update-baseline $BASELINE"
+          exit 1
+        fi
+        echo "Baseline shrank, but every entry was already stale at the base -- not caused by this PR."
+
+    # The step above cannot catch the abuse that actually defeats this gate: adding
+    # a NEW violation and ALSO committing it straight into the baseline in the same
+    # PR, so the committed file already matches what regenerating produces. Compare
+    # against the PR's BASE branch instead -- growth there can only be legitimate
+    # when the validator's own detection rules changed in this PR.
+    - name: Baseline did not grow
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: |
+        BASELINE=scripts/validation/validation_context_gate_baseline.txt
+        VALIDATOR=scripts/validation/validation_context_gate_validator.py
+
+        # Per key, not by total (#4223): fix-one-add-one with a regenerated baseline keeps the
+        # total and used to pass. If the validator changed, the base tree is re-scanned with the PR's.
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" -- --update-baseline '{baseline}' || rc=$?
+        if [ "$rc" -eq 1 ]; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
+          echo "A new document-attribute gate was recorded into the baseline instead of moved to a server context."
+          exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
+        fi
+        echo "Baseline did not grow."
+
   # #1276: same mechanism as harness-super-skip-ratchet above (hand-written set-of-lines
   # sync/growth steps; see its comment for why not baseline_shrink_gate.py). The scan walks the
   # whole tree and runs three times below (check, regenerate, base tree), hence the longer timeout.

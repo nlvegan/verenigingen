@@ -52,12 +52,15 @@ delegates core entity creation to this class.
 """
 
 import random
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Dict
 
 import frappe
 from frappe.utils import add_days, random_string, today, flt, getdate
 from faker import Faker
+
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBERSHIP_CSV_IMPORT, server_context
 
 # Deterministic name pools for reproducible test data (Dutch-flavored)
 _FIRST_NAMES = [
@@ -511,17 +514,17 @@ class CoreTestDataFactory:
         # Keep backdated Active memberships Active: a past start_date computes a
         # past renewal_date, so set_status() would mark the membership Expired and
         # on_submit skips dues schedule creation. Mirror the production
-        # backdated-start path (_is_csv_import -> renewal from today). Skip when the
-        # caller explicitly wants a non-Active status (e.g. an Expired fixture).
-        if defaults.get("status", "Active") == "Active" and getdate(
+        # backdated-start path (membership_csv_import server context -> renewal from today). Skip
+        # when the caller explicitly wants a non-Active status (e.g. an Expired fixture).
+        keep_active = defaults.get("status", "Active") == "Active" and getdate(
             defaults.get("start_date", today())
-        ) < getdate(today()):
-            membership._is_csv_import = True
+        ) < getdate(today())
         # Use proper admin context for test data creation
         original_user = frappe.session.user
         try:
             frappe.set_user("Administrator")
-            membership.insert()
+            with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT) if keep_active else nullcontext():
+                membership.insert()
         finally:
             frappe.session.user = original_user
         self.track_doc("Membership", membership.name)

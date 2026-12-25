@@ -24,7 +24,14 @@ from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepos
 from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
-from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
+from verenigingen.utils.status_transition_guard import (
+    AMENDMENT_FLOW,
+    AMENDMENT_FORCE_APPLY,
+    MEMBER_SYSTEM_UPDATE,
+    in_server_context,
+    mark_doc_in_status_flow,
+    server_context,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator
 
@@ -215,7 +222,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
         # For future-dated amendments, only apply if explicitly requested
         if DateRangeValidator.is_date_in_future(self.request.effective_date):
-            if not getattr(self.request, "_force_apply", False):
+            if not in_server_context(AMENDMENT_FORCE_APPLY):
                 effective_date_formatted = frappe.utils.formatdate(self.request.effective_date)
                 frappe.msgprint(
                     _(
@@ -364,14 +371,14 @@ class ContributionAmendmentApprovalService(StatefulService):
         member_doc.fee_override_reason = f"Amendment: {self.request.reason}"
         member_doc.fee_override_date = today()
         member_doc.fee_override_by = frappe.session.user
-        member_doc._system_update = True
 
-        member_result = secure_document_operation(
-            operation="save",
-            doc=member_doc,
-            justification=f"Apply fee override from amendment {self.request.name}",
-            required_permissions=["Member:write"],
-        )
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=member_doc.name):
+            member_result = secure_document_operation(
+                operation="save",
+                doc=member_doc,
+                justification=f"Apply fee override from amendment {self.request.name}",
+                required_permissions=["Member:write"],
+            )
 
         if not member_result.success:
             frappe.throw(
@@ -459,13 +466,13 @@ class ContributionAmendmentApprovalService(StatefulService):
             # Update current_membership_type on member
             member_doc.current_membership_type = self.request.requested_membership_type
 
-            member_doc._system_update = True
-            member_result = secure_document_operation(
-                operation="save",
-                doc=member_doc,
-                justification=f"Update member for membership type change amendment {self.request.name}",
-                required_permissions=["Member:write"],
-            )
+            with server_context(MEMBER_SYSTEM_UPDATE, subject=member_doc.name):
+                member_result = secure_document_operation(
+                    operation="save",
+                    doc=member_doc,
+                    justification=f"Update member for membership type change amendment {self.request.name}",
+                    required_permissions=["Member:write"],
+                )
             if not member_result.success:
                 frappe.throw(_("Failed to update member: {0}").format("; ".join(member_result.errors)))
 

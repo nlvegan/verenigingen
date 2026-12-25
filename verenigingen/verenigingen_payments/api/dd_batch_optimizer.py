@@ -20,6 +20,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.utils.transaction_errors import rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
@@ -832,9 +833,6 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
         }
     )
 
-    # Set flag for automated processing (affects validation behavior)
-    batch_doc._automated_processing = True
-
     for invoice, mandate_name in undeterminable:
         _record_undeterminable_sequence_type(batch_doc, invoice, mandate_name)
 
@@ -882,9 +880,10 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
                     "Mandate Usage Creation Error",
                 )
 
-    # Save and validate
+    # Save and validate (automated processing: a server context, which affects validation behavior)
     try:
-        batch_doc.insert()
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch_doc.insert()
     except frappe.ValidationError:
         rollback_to_savepoint(savepoint)
         raise
