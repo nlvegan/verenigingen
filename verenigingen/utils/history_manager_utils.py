@@ -13,6 +13,7 @@ import frappe
 
 from verenigingen.utils.safe_error_logging import safe_log_error
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, is_statement_timeout
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class HistoryOperationResult:
@@ -237,6 +238,7 @@ def safe_child_table_update(
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as retry_error:
+                    reraise_if_job_timeout(retry_error)
                     # Same gap as the guard above, on the retry's own write: a
                     # 1969 here is not NON_RESUMABLE_DB_ERRORS (see
                     # transaction_errors.is_statement_timeout) and would
@@ -257,6 +259,7 @@ def safe_child_table_update(
         return HistoryOperationResult(success=False, message="Validation failed", errors=[error_msg])
 
     except Exception as e:
+        reraise_if_job_timeout(e)
         # Same gap the NON_RESUMABLE_DB_ERRORS guard above closes for 1213/1205: a
         # MariaDB 1969 (statement-timeout kill) on the update_child_table() write is
         # never wrapped into one of those typed exceptions (see
