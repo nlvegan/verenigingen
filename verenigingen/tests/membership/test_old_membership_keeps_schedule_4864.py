@@ -509,7 +509,7 @@ class TestTwoSessions4864(_TwoMemberships4864):
         for member in self.members:
             for name in frappe.get_all(SCHEDULE, {"member": member}, pluck="name"):
                 frappe.db.set_value("Member", member, "current_dues_schedule", None)
-                frappe.delete_doc(SCHEDULE, name, force=True, ignore_permissions=True)
+                frappe.delete_doc("Membership Dues Schedule", name, force=True, ignore_permissions=True)
             frappe.db.set_value("Member", member, "current_membership_plan", None)
             for name in frappe.get_all("Membership", {"member": member}, pluck="name"):
                 frappe.db.set_value("Membership", name, "docstatus", 2, update_modified=False)
