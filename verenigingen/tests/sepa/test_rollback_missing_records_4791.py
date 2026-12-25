@@ -189,6 +189,18 @@ class TestRollbackMissingRecords4791(SecondDebitBase4741):
             self.assertIn("rollback_initiated", text)
             self.assertNotIn("The rollback itself is done", text)
 
+    def test_a_missing_status_is_named_with_what_it_should_be(self):
+        failed = {"frames": {"_rollback_batch_status"}, "code": 1205}
+        for first, status in ((None, "completed"), (failed, "failed")):
+            with self.subTest(status=status):
+                seen = self._rolled_back_4791(
+                    match=OPERATION_STATUS, persistent=True, first=first, **LOCK_ERRORS[0]
+                )
+                self.assertEqual((seen.result["success"], seen.operation), (first is None, ["pending"]))
+                (mail,) = seen.mails
+                for text in (seen.result["message"], mail["message"]):
+                    self.assertIn(f"(should be {status})", text)
+
     def test_no_broad_handler_hides_the_end_of_the_job(self):
         checked = 0
         for function in ast.walk(ast.parse(inspect.getsource(srm))):
