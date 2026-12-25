@@ -37,6 +37,7 @@ from verenigingen.utils.webhook_rate_limiter import WebhookRateLimitExceeded, ge
 from verenigingen.verenigingen_payments.ing_checkout.models import TransactionStatus
 from verenigingen.verenigingen_payments.ing_checkout.utils.webhook_security import (
     INGCheckoutWebhookError,
+    WebhookSecretUnreadable,
     authenticate_webhook,
     compute_webhook_hash,
     is_duplicate_webhook,
@@ -233,6 +234,10 @@ def handle_payment():
             frappe.local.response["http_status_code"] = 401
             error_handler.handle_validation_error("Signature verification failed")
             return webhook_ack(messages_before)
+        except WebhookSecretUnreadable:
+            # Not the caller's fault: retryable, nothing processed (the Error Log row is written once)
+            frappe.local.response["http_status_code"] = 503
+            return webhook_ack(messages_before)
 
         # Signature verified: only now does this request earn the service user's rights
         if not _switch_to_webhook_user():
@@ -397,6 +402,10 @@ def handle_mandate():
             frappe.local.response["http_status_code"] = 401
             error_handler.handle_validation_error("Signature verification failed")
             return webhook_ack(messages_before)
+        except WebhookSecretUnreadable:
+            # Not the caller's fault: retryable, nothing processed (the Error Log row is written once)
+            frappe.local.response["http_status_code"] = 503
+            return webhook_ack(messages_before)
 
         # Signature verified: only now does this request earn the service user's rights
         if not _switch_to_webhook_user():
@@ -516,6 +525,10 @@ def handle_direct_debit():
             error_handler.log_error("Signature verification failed", e, {"details": e.details})
             frappe.local.response["http_status_code"] = 401
             error_handler.handle_validation_error("Signature verification failed")
+            return webhook_ack(messages_before)
+        except WebhookSecretUnreadable:
+            # Not the caller's fault: retryable, nothing processed (the Error Log row is written once)
+            frappe.local.response["http_status_code"] = 503
             return webhook_ack(messages_before)
 
         # Signature verified: only now does this request earn the service user's rights

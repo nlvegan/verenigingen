@@ -157,15 +157,19 @@ class INGCheckoutTransaction(Document):
         self._mark_payment_entry_failed(service, error)
 
     def _same_reference_entry_note(self) -> str:
-        """Name an existing submitted entry with this order's reference, for staff to link (not adopted)."""
+        """Name an existing draft or submitted entry with this order's reference, for staff to link (not adopted)."""
         existing = frappe.db.get_value(
-            "Payment Entry", {"reference_no": self.transaction_id, "docstatus": 1}, "name"
+            "Payment Entry",
+            {"reference_no": self.transaction_id, "docstatus": ["<", 2]},
+            ["name", "docstatus"],
+            as_dict=True,
         )
         if not existing:
             return ""
+        kind = "a draft Payment Entry" if existing.docstatus == 0 else "Payment Entry"
         return (
-            f"\n\nPayment Entry {existing} has the same reference number. It is not linked to this "
-            "transaction; check customer and amount, and link it if it is this payment."
+            f"\n\nThere is {kind} {existing.name} with the same reference number. It is not linked to "
+            "this transaction; check customer and amount, and link it if it is this payment."
         )
 
     def _mark_payment_entry_failed(self, service, error: str):

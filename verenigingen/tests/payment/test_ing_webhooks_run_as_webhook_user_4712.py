@@ -457,6 +457,63 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
         self.assertIn(stray.name, alert.call_args.kwargs["error_message"], "staff are told which entry to check")
         self.assertEqual([r.status for r in self._log_rows("ing_checkout_payment", order_id)], ["error"])
 
+    def test_a_draft_entry_with_the_orders_reference_is_named_as_a_draft(self):
+        invoice = self._make_invoice(tag="B", rate=25)
+        other = self._make_invoice(tag="A", rate=10)
+        order_id = f"EX-4712D-{self.suffix}"
+        payload = self._payment_payload(invoice, order_id)
+        self._settle_elsewhere(invoice)
+        from decimal import Decimal
+
+        from verenigingen.verenigingen_payments.services.payment import payment_entry_service
+
+        stray = payment_entry_service.create_payment_entry_from_invoice(
+            invoice_name=other.name,
+            amount=Decimal("10"),
+            posting_date=frappe.utils.getdate(frappe.utils.today()),
+            reference_no=order_id,
+            reference_date=frappe.utils.getdate(frappe.utils.today()),
+            mode_of_payment="iDEAL",
+            bank_account=BANK_ACCOUNT,
+            remarks="a draft entry",
+        )
+        self.track_doc("Payment Entry", stray.name)
+        # DB shortcut standing in for an entry staff left as a draft
+        frappe.db.set_value("Payment Entry", stray.name, "docstatus", 0)
+
+        with patch(ALERT) as alert:
+            self._deliver(wh.handle_payment, payload)
+
+        txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
+        self.track_doc("ING Checkout Transaction", txn_name)
+        message = alert.call_args.kwargs["error_message"]
+        self.assertIn(stray.name, message)
+        self.assertIn("draft", message)
+
+    def test_an_entry_cancelled_on_purpose_is_booked_again_only_by_a_new_paid_status_change(self):
+        invoice = self._make_invoice()
+        order_id = f"EX-4712C-{self.suffix}"
+        payload = self._payment_payload(invoice, order_id)
+        self._deliver(wh.handle_payment, payload)
+        first = self._payment_entries(order_id)
+        self.assertEqual(len(first), 1, "premise: booked")
+        txn_name = frappe.db.get_value("ING Checkout Transaction", {"transaction_id": order_id}, "name")
+        self.track_doc("ING Checkout Transaction", txn_name)
+        self.track_doc("Payment Entry", first[0])
+        frappe.set_user(self.webhook_user)
+        frappe.get_doc("Payment Entry", first[0]).cancel()
+
+        self._deliver(wh.handle_payment, {**payload, "retry": 1})
+        self.assertEqual(self._payment_entries(order_id), [], "a redelivery with the status still Paid books nothing")
+
+        # DB shortcut standing in for a status change away from Paid and back
+        frappe.db.set_value("ING Checkout Transaction", txn_name, "status", "Pending")
+        self._deliver(wh.handle_payment, {**payload, "retry": 2})
+        again = self._payment_entries(order_id)
+        self.assertEqual(len(again), 1)
+        self.assertNotEqual(again[0], first[0])
+        self.track_doc("Payment Entry", again[0])
+
     def test_an_order_that_cannot_be_booked_alerts_once_and_a_later_booking_clears_it(self):
         invoice = self._make_invoice()
         order_id = f"EX-4712O-{self.suffix}"

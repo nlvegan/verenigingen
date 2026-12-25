@@ -44,6 +44,7 @@ from verenigingen.utils.security.client_ip import get_client_ip
 from verenigingen.utils.security.constant_time import safe_compare_digest
 from verenigingen.utils.service_user import get_service_user, require_service_user
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.webhook.logging import (
     compute_webhook_hash as _unified_compute_hash,
     create_webhook_log as _unified_create_log,
@@ -67,22 +68,51 @@ class INGCheckoutWebhookError(Exception):
         super().__init__(self.message)
 
 
+class WebhookSecretUnreadable(Exception):
+    """A secret key is stored (or its settings cannot be read) but its value cannot be read.
+
+    Not an INGCheckoutWebhookError: the caller did nothing wrong, so the handlers answer with a
+    retryable 5xx instead of 401. It is never the same as "no secret configured".
+    """
+
+
+def _secret_is_stored() -> bool:
+    """Whether a non-empty value is stored for the secret key (``__Auth``), readable or not."""
+    row = frappe.db.sql(
+        "select 1 from `__Auth` where doctype=%s and name=%s and fieldname=%s and encrypted=1 "
+        "and password is not null and password != '' limit 1",
+        ("Verenigingen Payments Settings", "Verenigingen Payments Settings", "ing_checkout_webhook_secret"),
+    )
+    return bool(row)
+
+
 def get_webhook_secret() -> Optional[str]:
     """
     Get the ING Checkout webhook secret from settings.
 
     Returns:
-        Webhook secret string or None if not configured
+        Webhook secret string, or None when no secret is stored
+
+    Raises:
+        WebhookSecretUnreadable: a secret is stored but cannot be decrypted, or the settings
+            cannot be read. That must never read as "no secret configured".
     """
     try:
         settings = get_payments_settings()
         # raise_exception=False: the default frappe.throws "Password not found ...
         # ing_checkout_webhook_secret", which lands in message_log and so in the
         # anonymous caller's _server_messages, telling them whether a secret is set
-        # (#1772). Returns None when unset.
-        return settings.get_password("ing_checkout_webhook_secret", raise_exception=False)
-    except Exception:
-        return None
+        # (#1772). Returns None when unset, and also when the stored value cannot be decrypted.
+        secret = settings.get_password("ing_checkout_webhook_secret", raise_exception=False)
+        if not secret and _secret_is_stored():
+            raise WebhookSecretUnreadable("the stored secret key cannot be decrypted")
+        return secret or None
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except WebhookSecretUnreadable:
+        raise
+    except Exception as e:
+        raise WebhookSecretUnreadable(type(e).__name__) from e
 
 
 def fetch_paynl_ip_addresses() -> List[str]:
@@ -220,7 +250,7 @@ def _warn_once_a_day_that_no_secret_is_configured() -> None:
     """Tell administrators, once a day, that deliveries are accepted on the caller's address alone."""
     if first_in_window("ing_webhook_no_secret_warning", seconds=24 * 60 * 60):
         frappe.log_error(
-            title="ING Checkout webhook accepted without a secret key",
+            title="ING Checkout Webhook accepted without a secret key",
             message=(
                 "A webhook was accepted on the caller's address alone because no secret key is "
                 "configured. Set ing_checkout_webhook_secret in Verenigingen Payments Settings "
@@ -250,7 +280,17 @@ def verify_ing_checkout_webhook(
     Raises:
         INGCheckoutWebhookError: If verification fails
     """
-    secret = get_webhook_secret()
+    try:
+        secret = get_webhook_secret()
+    except WebhookSecretUnreadable as e:
+        # Once an hour per cause, never the value; the caller gets a retryable 5xx from the handler.
+        log_error_once(
+            "ING Checkout Webhook secret key cannot be read",
+            "The ING Checkout secret key in Verenigingen Payments Settings cannot be read "
+            f"({e}). Webhooks are refused until it is entered again.",
+            "secret_unreadable",
+        )
+        raise
     ip_validated = False
     signature_validated = False
 
