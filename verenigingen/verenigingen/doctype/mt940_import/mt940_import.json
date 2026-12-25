@@ -183,14 +183,14 @@
       "fieldname": "mollie_import_strategy",
       "fieldtype": "Select",
       "label": "Import Strategy",
-      "options": "hybrid\nbalances_only\npayments_only",
+      "options": "hybrid\nbalances_only",
       "reqd": 0
     }
   ],
   "index_web_pages_for_search": 1,
   "is_submittable": 1,
   "links": [],
-  "modified": "2025-06-23 07:30:00.000000",
+  "modified": "2026-12-24 09:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "MT940 Import",

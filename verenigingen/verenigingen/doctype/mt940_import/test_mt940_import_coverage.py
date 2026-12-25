@@ -108,19 +108,6 @@ class TestMT940CreateMollieBulkImportGuards(MT940ControllerTestBase):
         created = frappe.get_doc("MT940 Import", name)
         self.assertEqual(created.mollie_import_strategy, "balances_only")
 
-    def test_unknown_strategy_defaults_to_hybrid(self):
-        result = C.create_mollie_bulk_import(
-            from_date=str(add_days(today(), -5)),
-            to_date=str(today()),
-            strategy="nonsense-strategy",
-            company=self.company,
-            bank_account=self.bank_account,
-        )
-        self.assertTrue(result["success"], msg=result.get("error"))
-        name = result["import_doc_name"]
-        self.created_records.append(("MT940 Import", name))
-        self.assertEqual(frappe.get_doc("MT940 Import", name).mollie_import_strategy, "hybrid")
-
     def test_nonexistent_bank_account_returns_error(self):
         # An explicit bank account that does not exist must be rejected by the
         # frappe.db.exists guard (returns {"success": False, ...}, no raise).

@@ -4,6 +4,7 @@
 import base64
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import formatdate, getdate, today
 
@@ -74,8 +75,10 @@ class MT940Import(Document):
                 self.extract_date_range_from_result(result)
             else:
                 self.import_status = "Failed"
-                self.import_summary = result.get("message", "Import failed")
-                self.error_log = str(result.get("errors", []))
+                errors = result.get("errors") or []
+                # The Mollie bulk importer sends its reasons as "errors", without a message (#4776)
+                self.import_summary = result.get("message") or (str(errors[0]) if errors else "Import failed")
+                self.error_log = str(errors)
 
             self.save()
 
@@ -239,11 +242,11 @@ class MT940Import(Document):
             # Map DocType strategy values back to bulk importer expected values
             doctype_strategy = self.mollie_import_strategy or "hybrid"
             strategy_to_importer = {
-                "payments_only": "payments",
                 "balances_only": "settlements",
                 "hybrid": "hybrid",
             }
-            import_strategy = strategy_to_importer.get(doctype_strategy, "hybrid")
+            # A value with no mapping (a stored "payments_only", #4009) goes on as it is: the importer refuses it.
+            import_strategy = strategy_to_importer.get(doctype_strategy, doctype_strategy)
 
             # Convert date strings to date objects, then to datetime objects
             if mollie_from_date:
@@ -398,17 +401,21 @@ def create_mollie_bulk_import(from_date, to_date, strategy="hybrid", company=Non
         # Map strategy values to DocType field options
         strategy_mapping = {
             # Bulk importer uses these values
-            "payments": "payments_only",
             "settlements": "balances_only",
             "balances": "balances_only",
             "hybrid": "hybrid",
             # DocType field options (already correct)
-            "payments_only": "payments_only",
             "balances_only": "balances_only",
         }
 
-        # Normalize strategy
-        mapped_strategy = strategy_mapping.get(strategy, "hybrid")
+        strategy = strategy or "hybrid"
+        if strategy not in strategy_mapping:
+            frappe.throw(
+                _('Unknown Mollie import strategy "{0}". Use one of: {1}.').format(
+                    strategy, ", ".join(strategy_mapping)
+                )
+            )
+        mapped_strategy = strategy_mapping[strategy]
 
         # Final validation before document creation
         if not bank_account:

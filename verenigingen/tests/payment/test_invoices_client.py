@@ -65,8 +65,8 @@ class TestInvoicesClient(FrappeTestCase):
         with patch.object(self.client, 'get', return_value=mock_response) as mock_get:
             invoice = self.client.get_invoice(invoice_id)
             
-            # Verify API call
-            mock_get.assert_called_once_with(f"/invoices/{invoice_id}")
+            # Verify API call (no leading slash, #4687)
+            mock_get.assert_called_once_with(f"invoices/{invoice_id}")
             
             # Verify response
             self.assertIsInstance(invoice, Invoice)
@@ -121,7 +121,7 @@ class TestInvoicesClient(FrappeTestCase):
                 "from": "2024-01-01",
                 "until": "2024-01-31"
             }
-            mock_get.assert_called_once_with("/invoices", params=expected_params, paginated=True)
+            mock_get.assert_called_once_with("invoices", params=expected_params, paginated=True)
             
             self.assertEqual(len(invoices), 2)
             self.assertIsInstance(invoices[0], Invoice)
