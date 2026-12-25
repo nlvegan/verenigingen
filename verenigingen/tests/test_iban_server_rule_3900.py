@@ -1,4 +1,4 @@
-"""#3900 (server half): one whitespace rule, one NL bank table, and the SEPA-country rule.
+"""#3900 (server half): one spacing rule, one NL bank table, and the SEPA-country rule.
 
 Pure-function tests (no database rows). Valid IBANs are built with the app's own mod-97
 routine so no value is copied from a source; the non-SEPA ones are real-shape IBANs of countries
@@ -43,14 +43,24 @@ def _spaced_iban_3900(iban, sep):
 
 
 class TestWhitespaceRule(IntegrationTestCase):
-    def test_every_kind_of_whitespace_is_accepted_by_every_function(self):
-        for sep in (" ", NBSP, "\t", "\n", " " + NBSP):
+    def test_spaces_and_non_breaking_spaces_are_accepted_by_every_function(self):
+        for sep in (" ", NBSP, " " + NBSP):
             pasted = _spaced_iban_3900(NL_ING, sep)
             with self.subTest(sep=repr(sep)):
                 self.assertTrue(validate_iban(pasted)["valid"])
                 self.assertEqual(derive_bic_from_iban(pasted), "INGBNL2A")
                 self.assertEqual(get_bank_from_iban(pasted)["bank_code"], "INGB")
                 self.assertEqual(format_iban(pasted), _spaced_iban_3900(NL_ING, " "))
+
+    def test_tabs_and_line_breaks_are_refused(self):
+        for sep in ("\t", "\n", "\r\n", "\v", "\f"):
+            with self.subTest(sep=repr(sep)):
+                damaged = NL_ING[:4] + sep + NL_ING[4:]
+                self.assertEqual(
+                    validate_iban(damaged), {"valid": False, "message": "IBAN contains invalid characters"}
+                )
+                self.assertIsNone(derive_bic_from_iban(damaged))
+                self.assertIsNone(get_bank_from_iban(damaged))
 
     def test_control_hyphens_are_still_refused(self):
         """A hyphen is not whitespace (#3941); a rule that stripped everything non-alphanumeric

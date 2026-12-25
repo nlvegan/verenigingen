@@ -37,8 +37,10 @@ def validate_iban(iban: str) -> dict:
     if not iban:
         return {"valid": False, "message": _("IBAN is required")}
 
-    # All whitespace (NBSP, tabs, line breaks from pasted statements) and case, like every other
-    # IBAN comparison key (#3941)
+    # A tab or line break means damaged input, not formatting: refuse it, because not every reader
+    # of a stored IBAN strips more than spaces. Spaces, NBSP and case are formatting (#3941).
+    if re.search(r"[\t\n\r\f\v]", iban):
+        return {"valid": False, "message": _("IBAN contains invalid characters")}
     iban_clean = normalize_iban(iban)
 
     # Check for too short IBAN
