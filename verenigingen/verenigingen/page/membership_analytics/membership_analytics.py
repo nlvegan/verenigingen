@@ -5,7 +5,9 @@ import json
 from datetime import datetime, timedelta
 
 import frappe
-from frappe.utils import add_months, flt, fmt_money, getdate, now_datetime, today
+from frappe import _
+from frappe.utils import add_months, cint, flt, fmt_money, getdate, now_datetime, today
+from xlsxwriter.worksheet import Worksheet
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.constants import (
@@ -13,6 +15,7 @@ from verenigingen.utils.constants import (
     build_billing_frequency_multiplier_sql,
     get_year_date_range,
 )
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -1634,25 +1637,50 @@ def _get_yearly_cohorts(earliest_date):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
-def export_dashboard_data(year=None, period="year", format="excel"):
-    """Export dashboard data in various formats"""
-    data = get_dashboard_data(year, period)
+def export_dashboard_data(
+    year=None,
+    period="year",
+    format="excel",
+    cohort_interval="monthly",
+    filters: dict | str | None = None,
+):
+    """Export the figures of the page, for the same choices, as a file"""
+    if format == "pdf":
+        frappe.throw(_("PDF export is not available. Choose Excel or CSV."))
+
+    data = get_dashboard_data(year, period, cohort_interval=cohort_interval, filters=filters)
 
     if format == "excel":
         return export_to_excel(data)
-    elif format == "pdf":
-        return export_to_pdf(data)
     elif format == "csv":
         return export_to_csv(data)
     else:
         return data
 
 
+class _Heading(list):
+    """A row of headings in an export: bold."""
+
+
+class _Percent(float):
+    """A share in an export (0.125): a number that Excel shows as 12.5%."""
+
+
+class _TextWorksheet(Worksheet):
+    """Text stays text. xlsxwriter turns "{=1+1}" into a formula and "http://..." into a link."""
+
+    def __init__(self):
+        super().__init__()
+        self.add_write_handler(str, lambda sheet, *cell: sheet.write_string(*cell))
+
+
 def export_to_excel(data):
-    """Export data to Excel format"""
+    """Export data to one workbook with four sheets"""
+    from io import BytesIO
+
+    import xlsxwriter
     from frappe.utils.xlsxutils import make_xlsx
 
-    # Prepare data for Excel
     sheets = {
         "Summary": prepare_summary_sheet(data),
         "Growth Trend": prepare_growth_sheet(data),
@@ -1660,82 +1688,95 @@ def export_to_excel(data):
         "Cohort Analysis": prepare_cohort_sheet(data),
     }
 
-    xlsx_data = make_xlsx(sheets, "Membership Analytics")
+    output = BytesIO()
+    workbook = xlsxwriter.Workbook(output)
+    workbook.worksheet_class = _TextWorksheet
+    for name, rows in sheets.items():
+        make_xlsx(rows, name, wb=workbook, column_widths=_column_widths(rows), styles=_cell_styles(rows))
+    # make_xlsx closes only a workbook that it made itself.
+    workbook.close()
 
-    frappe.response["filename"] = f"membership_analytics_{frappe.utils.today()}.xlsx"
-    frappe.response["filecontent"] = xlsx_data.getvalue()
+    frappe.response["filename"] = f"membership_analytics_{today()}.xlsx"
+    frappe.response["filecontent"] = output.getvalue()
     frappe.response["type"] = "binary"
 
 
-def export_to_pdf(data):
-    """Export data to PDF format"""
-    # For now, return a message that PDF export is under development
-    # In a full implementation, you would use reportlab or similar
-    frappe.throw("PDF export is under development")
+def _column_widths(rows):
+    """Widths that fit the text of each column; a title alone on its row may run over."""
+    widths = {}
+    for row in rows:
+        if len(row) > 1:
+            for column, value in enumerate(row):
+                widths[column] = max(widths.get(column, 12), min(len(str(value)) + 2, 50))
+    return list(widths.values())
+
+
+def _cell_styles(rows):
+    """Styles for make_xlsx: bold headings, percentages, and two decimals for amounts (floats)."""
+    bold, percent, amount = 0, 1, 2
+    cells = {}
+    for row_index, row in enumerate(rows):
+        for column, value in enumerate(row):
+            if isinstance(value, float):
+                cells[(row_index, column)] = [percent if isinstance(value, _Percent) else amount]
+    return {
+        "styles": [{"bold": True}, {"num_format": "0.0%"}, {"num_format": "#,##0.00"}],
+        "row_styles": {index: [bold] for index, row in enumerate(rows) if isinstance(row, _Heading)},
+        "cell_styles": cells,
+    }
 
 
 def export_to_csv(data):
-    """Export summary data to CSV format"""
+    """Export the summary and the growth trend to CSV format"""
     import csv
     from io import StringIO
 
+    def cell(value):
+        return f"{value:.1%}" if isinstance(value, _Percent) else neutralise_csv_cell(value)
+
     output = StringIO()
     writer = csv.writer(output)
+    for rows in (
+        [["Membership Analytics Summary"], ["Generated on", frappe.utils.now()], []],
+        prepare_summary_sheet(data),
+        [[], ["Growth Trend"]],
+        prepare_growth_sheet(data),
+    ):
+        writer.writerows([cell(value) for value in row] for row in rows)
 
-    # Write summary data
-    writer.writerow(["Membership Analytics Summary"])
-    writer.writerow(["Generated on", frappe.utils.now()])
-    writer.writerow([])
-
-    summary = data.get("summary", {})
-    writer.writerow(["Metric", "Value"])
-    writer.writerow(["Total Members", summary.get("total_members", 0)])
-    writer.writerow(["New Members", summary.get("new_members", 0)])
-    writer.writerow(["Lost Members", summary.get("lost_members", 0)])
-    writer.writerow(["Net Growth", summary.get("net_growth", 0)])
-    writer.writerow(["Growth Rate", f"{summary.get('growth_rate', 0):.1f}%"])
-    writer.writerow(["Projected Revenue", summary.get("projected_revenue", 0)])
-    writer.writerow([])
-
-    # Growth trend
-    writer.writerow(["Growth Trend"])
-    writer.writerow(["Period", "New Members", "Lost Members", "Net Growth"])
-    for item in data.get("growth_trend", []):
-        writer.writerow(
-            [
-                item.get("period"),
-                item.get("new_members", 0),
-                item.get("lost_members", 0),
-                item.get("net_growth", 0),
-            ]
-        )
-
-    frappe.response["filename"] = f"membership_analytics_{frappe.utils.today()}.csv"
+    frappe.response["filename"] = f"membership_analytics_{today()}.csv"
     frappe.response["filecontent"] = output.getvalue()
     frappe.response["type"] = "download"
 
 
 def prepare_summary_sheet(data):
-    """Prepare summary data for Excel export"""
+    """Rows of the summary: the cards of the page"""
     summary = data.get("summary", {})
+    revenue = data.get("current_year_revenue") or {}
+
+    def revenue_figure(key):
+        # The page shows "Error" too: a 0 would look like a real figure.
+        return "Error" if revenue.get("error") else flt(revenue.get(key), 2)
+
     return [
-        ["Metric", "Value"],
+        _Heading(["Metric", "Value"]),
+        ["Period", summary.get("period")],
         ["Total Members", summary.get("total_members", 0)],
         ["New Members", summary.get("new_members", 0)],
         ["Lost Members", summary.get("lost_members", 0)],
         ["Net Growth", summary.get("net_growth", 0)],
-        ["Growth Rate", f"{summary.get('growth_rate', 0):.1f}%"],
-        ["Projected Revenue", summary.get("projected_revenue", 0)],
+        ["Growth Rate", _Percent(summary.get("growth_rate", 0) / 100)],
+        ["Current Year Revenue", revenue_figure("actual_revenue")],
+        ["Estimated for Uncovered Periods", revenue_figure("estimated_remaining")],
+        ["Projected Revenue (Next Year)", flt(summary.get("projected_revenue"), 2)],
     ]
 
 
 def prepare_growth_sheet(data):
-    """Prepare growth trend data for Excel export"""
-    growth = data.get("growth_trend", [])
-    headers = ["Period", "New Members", "Lost Members", "Net Growth"]
-    rows = [headers]
+    """Rows of the growth trend"""
+    rows = [_Heading(["Period", "New Members", "Lost Members", "Net Growth"])]
 
-    for item in growth:
+    for item in data.get("growth_trend", []):
         rows.append(
             [
                 item.get("period"),
@@ -1749,46 +1790,43 @@ def prepare_growth_sheet(data):
 
 
 def prepare_segmentation_sheet(data):
-    """Prepare segmentation data for Excel export"""
+    """Rows of the segmentation: one table below the other"""
     seg = data.get("segmentation", {})
-    rows = [["Segmentation Analysis"]]
 
-    # By Chapter
-    rows.extend([[], ["By Chapter"], ["Chapter", "Total Members", "New Members", "Avg Fee"]])
+    rows = [_Heading(["By Chapter"]), _Heading(["Chapter", "Total Members", "New Members", "Avg Fee"])]
     for item in seg.get("by_chapter", []):
-        rows.append(
-            [
-                item.get("name"),
-                item.get("total_members", 0),
-                item.get("new_members", 0),
-                item.get("avg_fee", 0),
-            ]
-        )
+        # The database returns sums and averages as Decimal.
+        rows.append([item["name"], item["total_members"], cint(item["new_members"]), flt(item["avg_fee"], 2)])
 
-    # By Region
-    rows.extend([[], ["By Region"], ["Region", "Total Members", "New Members"]])
-    for item in seg.get("by_region", []):
-        rows.append([item.get("name"), item.get("total_members", 0), item.get("new_members", 0)])
+    rows += [[], _Heading(["By Age Group"]), _Heading(["Age", "Total Members", "Avg Fee"])]
+    for item in seg.get("by_age", []):
+        rows.append([item["name"], item["total_members"], flt(item["avg_fee"], 2)])
+
+    rows += [
+        [],
+        _Heading(["Volunteer Participation by Chapter"]),
+        _Heading(["Chapter", "Volunteers", "Non-Volunteers", "Total Members"]),
+    ]
+    for item in seg.get("volunteer_participation_by_chapter", []):
+        rows.append(
+            [item["chapter"], cint(item["volunteers"]), cint(item["non_volunteers"]), item["total_members"]]
+        )
 
     return rows
 
 
 def prepare_cohort_sheet(data):
-    """Prepare cohort data for Excel export"""
+    """Rows of the cohort analysis: the share of each cohort that stayed, per period"""
     cohorts = data.get("cohort_analysis", [])
-    if not cohorts:
-        return [["No cohort data available"]]
 
-    # Create header row
-    max_months = max(len(c.get("retention", [])) for c in cohorts)
-    headers = ["Cohort", "Initial Count"] + [f"Month {i}" for i in range(max_months)]
-    rows = [headers]
+    # Each period is {"month"|"quarter"|"year": 0.., "rate": .., "count": ..}
+    longest = max((cohort["retention"] for cohort in cohorts), key=len, default=[])
+    unit = next((key for key in ("quarter", "year") if longest and key in longest[0]), "month").title()
 
-    # Add cohort data
+    rows = [_Heading(["Cohort", "Initial Count"] + [f"{unit} {i}" for i in range(len(longest))])]
     for cohort in cohorts:
-        row = [cohort.get("cohort"), cohort.get("initial", 0)]
-        for ret in cohort.get("retention", []):
-            row.append(f"{ret.get('rate', 0):.1f}%")
-        rows.append(row)
+        rows.append(
+            [cohort["cohort"], cohort["initial"]] + [_Percent(r["rate"] / 100) for r in cohort["retention"]]
+        )
 
     return rows
