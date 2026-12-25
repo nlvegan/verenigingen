@@ -79,15 +79,21 @@ PURPOSE_LABELS = {
 
 
 # The items that the app makes for dues have no mark, only a fixed code: the dues generator and Mollie use
-# "Membership Dues - ...", the monthly job "DUES-...", MemberItemService and the setup the exact codes.
-DUES_ITEM_CODES = ("MEMBERSHIP", "MEMBERSHIP-FEE", "Membership Dues")
+# "Membership Dues - ...", the monthly job "DUES-...", MemberItemService and the setup the exact codes, and
+# the e-Boekhouden item mapping "Membership Contribution". Other imported items get their code from a text or
+# an account, so they cannot be known here. A test searches the app for codes that are not in this list.
+DUES_ITEM_CODES = ("MEMBERSHIP", "MEMBERSHIP-FEE", "Membership Dues", "Membership Contribution")
 DUES_ITEM_PREFIXES = ("Membership Dues - ", "DUES-")
+
+
+def is_dues_item_code(code: Optional[str]) -> bool:
+    return code in DUES_ITEM_CODES or (code or "").startswith(DUES_ITEM_PREFIXES)
 
 
 def _has_dues_item(invoice: str) -> bool:
     """True when the invoice has an item that the app itself makes for dues. Names and texts do not count."""
     codes = frappe.get_all("Sales Invoice Item", {"parent": invoice}, pluck="item_code")
-    if any(code in DUES_ITEM_CODES or (code or "").startswith(DUES_ITEM_PREFIXES) for code in codes):
+    if any(map(is_dues_item_code, codes)):
         return True
     # The item of a Membership Type. Its group tells it apart from an item of staff with such a code.
     of_a_type = [code for code in codes if (code or "").startswith("MEM-")]

@@ -4,6 +4,9 @@ The files are made by the real generator. A member can have one mandate for memb
 often of another account, for donations.
 """
 
+import ast
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import frappe
@@ -23,6 +26,47 @@ from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
+
+
+DUES_WORD_4847 = re.compile("member|contribut|lidmaat|dues|bijdrage", re.IGNORECASE)
+
+
+def _leading_text(node):
+    """The fixed text that a string, an f-string or ``"...".upper()`` starts with, else an empty string."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        return _leading_text(node.func.value)
+    if isinstance(node, ast.JoinedStr) and node.values:
+        return _leading_text(node.values[0])
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+
+def _item_codes_for_dues_in_the_app():
+    """Where the app writes the code of an item for dues: ``{code: file}``.
+
+    That is a variable or key ``item_code``, a variable ``item_name`` (the generators use the name as the
+    code), and in the e-Boekhouden files that make items also a table from a word for dues to an item.
+    """
+    found = {}
+    app = Path(frappe.get_app_path("verenigingen"))
+    for path in app.rglob("*.py"):
+        if "tests" in path.parts or path.name.startswith("test_"):
+            continue
+        source = path.read_text()
+        importer = "e_boekhouden" in path.parts and 'new_doc("Item")' in source
+        for node in ast.walk(ast.parse(source)):
+            codes = []
+            if isinstance(node, ast.Dict):
+                for key, value in zip(map(_leading_text, node.keys), node.values, strict=True):
+                    for_dues = importer and DUES_WORD_4847.search(key)
+                    if for_dues or (key == "item_code" and DUES_WORD_4847.search(_leading_text(value))):
+                        codes.append(_leading_text(value))
+            elif isinstance(node, ast.Assign) and DUES_WORD_4847.search(_leading_text(node.value)):
+                variables = {target.id for target in node.targets if isinstance(target, ast.Name)}
+                fields = {target.attr for target in node.targets if isinstance(target, ast.Attribute)}
+                if variables & {"item_code", "item_name"} or "item_code" in fields:
+                    codes.append(_leading_text(node.value))
+            found.update({code: str(path.relative_to(app)) for code in codes if code})
+    return found
 
 
 class MandatePurposeBase4847(SecondDebitBase4741):
@@ -161,10 +205,23 @@ class TestRowIsRefused4847(MandatePurposeBase4847):
             {"item_code": "DUES-REGULAR-MONTHLY"},
             {"item_code": "MEMBERSHIP-FEE"},
             {"item_code": "MEMBERSHIP"},
+            {"item_code": "Membership Dues"},
+            {"item_code": "Membership Contribution"},
         ):
             with self.subTest(**fields):
                 dues = self._invoice_4847(chain, **fields)
                 self._refused_4847(lambda c=dues: self._draft_4847(c), dues, "invoice is for memberships")
+
+    def test_every_item_code_for_dues_in_the_app_is_known(self):
+        """Red here: the app got another item for dues. Add its code to DUES_ITEM_CODES or DUES_ITEM_PREFIXES."""
+        found = _item_codes_for_dues_in_the_app()
+        self.assertLessEqual(
+            {"MEMBERSHIP", "MEMBERSHIP-FEE", "Membership Contribution", "Membership Dues - ", "DUES-"},
+            set(found),
+            "the search no longer finds the codes that are there",
+        )
+        unknown = {code: path for code, path in found.items() if not mandate_candidates.is_dues_item_code(code)}
+        self.assertEqual(unknown, {})
 
     def test_the_item_of_a_membership_type(self):
         chain = self._with_donation_mandate_4847(self._chain_4741("TypeItem"))
