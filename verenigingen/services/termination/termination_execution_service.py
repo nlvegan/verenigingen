@@ -198,7 +198,13 @@ class TerminationExecutionService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS as e:
             self.logger.error(f"Savepoint rolled back for {termination_request.name} due to error: {str(e)}")
             self._rollback_savepoint(savepoint_name)
-            self._record_failure_for_retry(termination_request, str(e))
+            # Said here, because the error itself reaches staff as an SQL error or not at all (#4846).
+            message = _(
+                "The termination was not carried out: another user or process was changing the same records."
+                " This attempt changed nothing. If the status of the request is Approved, execute it again."
+            )
+            self._record_failure_for_retry(termination_request, f"{message} ({e})")
+            frappe.msgprint(message, title=_("Termination not carried out"), indicator="red")
             raise
 
         except Exception as e:  # non-resumable-ok: does not swallow -- _handle_error re-raises

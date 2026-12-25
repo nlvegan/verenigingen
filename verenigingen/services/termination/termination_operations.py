@@ -612,6 +612,7 @@ class UpdateMemberStatusOperation(TerminationOperation):
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as duration_error:
+                reraise_if_job_timeout(duration_error)
                 error_msg = f"Failed to recalculate membership duration: {str(duration_error)}"
                 results.record_error(error_msg)
                 frappe.logger().error(f"Member {self.member_name} duration calculation failed: {error_msg}")

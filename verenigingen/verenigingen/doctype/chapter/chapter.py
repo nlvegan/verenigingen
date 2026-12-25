@@ -84,6 +84,7 @@ from verenigingen.utils.security.api_security_framework import (
     utility_api,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Import managers and validators
 from .managers import (
@@ -237,6 +238,7 @@ class Chapter(Document):
             # Caller-declared failures that must reach the user rather than a log file.
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             error_context = {"chapter": self.name, "operation": operation_name}
             log_error(e, context=error_context, module="verenigingen.doctype.chapter")
             # Don't block save for manager operation errors, just log them
@@ -884,6 +886,7 @@ class Chapter(Document):
             # discarded; logging it and returning would let the save report success (#2602).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Failed to emit chapter change events for {self.name}: {str(e)}",
                 "Chapter Event Emission Error",

@@ -479,6 +479,7 @@ COMMIT_EXEMPT tests/test_vacate_board_seats_surfaces_failures_4392.py::3  # orde
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/unit/test_compare_digest_non_ascii_1164.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/unit/test_suspension_team_roles_4821.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_termination_sweep_4846.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/base.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/factories.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/reminder_mail_state.py::1  # order-dep-exempt
