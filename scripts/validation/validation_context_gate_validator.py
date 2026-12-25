@@ -42,6 +42,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from admin_label_tier_validator import _tail  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "verenigingen"
 BASELINE = Path(__file__).with_name("validation_context_gate_baseline.txt")
@@ -106,14 +109,6 @@ REASONS = {
     "_MijnroodCSVImport__parser": "private name-mangled cache of the import controller",
     "_MijnroodCSVImport__validator": "private name-mangled cache of the import controller",
 }
-
-
-def _tail(node):
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
 
 
 def _is_doc_class(node, rel):

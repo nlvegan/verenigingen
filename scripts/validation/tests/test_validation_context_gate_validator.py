@@ -32,17 +32,17 @@ class Thing(Document):
 """
 
 
-def _keys(src, rel="verenigingen/m.py"):
+def _gate_keys(src, rel="verenigingen/m.py"):
     return set(vcg.scan_source(src, rel))
 
 
 class ScanTest(unittest.TestCase):
     def test_a_getattr_gate_on_a_doc_like_name_is_found(self):
-        self.assertEqual(_keys(SERVICE_GATE), {"verenigingen/m.py::validate::getattr(_skip_checks)"})
+        self.assertEqual(_gate_keys(SERVICE_GATE), {"verenigingen/m.py::validate::getattr(_skip_checks)"})
 
     def test_hasattr_and_get_gates_on_a_controller_self_are_found(self):
         self.assertEqual(
-            _keys(CONTROLLER_GATE),
+            _gate_keys(CONTROLLER_GATE),
             {
                 "verenigingen/m.py::Thing.validate::getattr(_skip_checks)",
                 "verenigingen/m.py::Thing.validate::hasattr(_other)",
@@ -52,11 +52,11 @@ class ScanTest(unittest.TestCase):
 
     def test_control_the_server_context_form_is_not_a_finding(self):
         src = "def validate(member_doc):\n    if in_server_context(MEMBER_CSV_IMPORT):\n        return\n"
-        self.assertEqual(_keys(src), set())
+        self.assertEqual(_gate_keys(src), set())
 
     def test_control_private_state_of_a_plain_helper_class_is_not_a_finding(self):
         src = "class Helper:\n    def f(self):\n        return getattr(self, '_cache', None)\n"
-        self.assertEqual(_keys(src), set())
+        self.assertEqual(_gate_keys(src), set())
 
     def test_control_frappe_flags_and_dunders_and_standard_keys_are_not_findings(self):
         src = (
@@ -67,11 +67,11 @@ class ScanTest(unittest.TestCase):
             "    getattr(frappe.flags, '_x', None)\n"
             "    getattr(member_doc, 'status', None)\n"
         )
-        self.assertEqual(_keys(src), set())
+        self.assertEqual(_gate_keys(src), set())
 
     def test_a_qualified_name_with_a_doc_suffix_is_found(self):
         src = "def f(schedule_doc):\n    return getattr(schedule_doc, '_x')\n"
-        self.assertEqual(_keys(src), {"verenigingen/m.py::f::getattr(_x)"})
+        self.assertEqual(_gate_keys(src), {"verenigingen/m.py::f::getattr(_x)"})
 
     def test_test_files_and_test_directories_are_not_scanned(self):
         with tempfile.TemporaryDirectory() as tmp:
