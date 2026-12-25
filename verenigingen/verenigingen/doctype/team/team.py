@@ -36,9 +36,11 @@ class Team(Document):
         from verenigingen.services.team_service import TeamValidationService
 
         TeamValidationService().validate_dates(self)
+        # First: the checks below read is_active, which this may still change
+        TeamValidationService().validate_team_member_rows(self)
         TeamValidationService().validate_team_members(self)
         TeamValidationService().validate_role_profile_configuration(self)
-        TeamValidationService().validate_team_member_rows(self)
+        TeamValidationService().validate_responsibility_assignments(self)
         self._validate_unique_roles()
         self._update_team_lead()
 

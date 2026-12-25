@@ -25,6 +25,7 @@ from verenigingen.utils.bank_account_creation import create_party_bank_account, 
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
 from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
@@ -1066,6 +1067,7 @@ class DuesPaymentProcessor:
             # batch_process_customer_payments) can only retry what it sees raised (#2983, #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["status"] = "error"
             result["error"] = str(e)
             frappe.log_error(
