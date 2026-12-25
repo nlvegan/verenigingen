@@ -237,7 +237,7 @@ class TestStaffMakesANewOne4905(NewMandateBase4905):
         new.insert()
         # Mock justified: the message would be an e-mail.
         with patch.object(expiry_service, "notify_administrators") as notify:
-            self.assertTrue(expiry_service._expire(chain["mandate"].name))
+            self.assertTrue(expiry_service._expire(chain["mandate"].name, add_days(today(), -1)))
             notify.assert_not_called()
         self.assertEqual(self._status_of_old_4905(chain), "Expired")
         self.assertEqual(self._usable_4905(chain).name, new.name)

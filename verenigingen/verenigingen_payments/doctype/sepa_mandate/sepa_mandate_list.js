@@ -38,7 +38,10 @@ function confirm_ended_mandates(listview) {
 				() => {
 					frappe.call({
 						method: `${api}.confirm_mandates_to_expire`,
-						args: { names: result.mandates.map((mandate) => mandate.name) },
+						// With the dates that were shown: the server leaves out a mandate that has changed since.
+						args: {
+							mandates: result.mandates.map(({ name, expiry_date }) => ({ name, expiry_date }))
+						},
 						callback(answer) {
 							const done = unwrapOperationResult(answer.message);
 							if (!done) {
@@ -49,6 +52,9 @@ function confirm_ended_mandates(listview) {
 								message: __('{0} mandates are being set to Expired.', [done.confirmed]),
 								indicator: 'green'
 							});
+							if (done.left_out.length) {
+								show_left_out(done.left_out, result.mandates);
+							}
 							listview.refresh();
 						}
 					});
@@ -56,4 +62,13 @@ function confirm_ended_mandates(listview) {
 			);
 		}
 	});
+}
+
+function show_left_out(left_out, shown) {
+	const { escapeHtml } = verenigingen.utils;
+	const lines = left_out.map(({ name, reason }) => {
+		const { holder, mandate_id } = shown.find((mandate) => mandate.name === name);
+		return `<li>${escapeHtml(holder)}: ${escapeHtml(mandate_id)}, ${escapeHtml(reason)}</li>`;
+	});
+	frappe.msgprint(`<p>${__('These mandates were left out:')}</p><ul>${lines.join('')}</ul>`);
 }

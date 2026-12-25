@@ -129,6 +129,28 @@ def unusable_mandate_of_row(mandate_reference, on_date=None) -> str | None:
     return _stopped_mandate_reason(mandate_reference, mandate) + _other_mandate_hint(mandate, on_date)
 
 
+def invoice_to_leave_out(invoice, member, mandate_reference, on_date) -> dict | None:
+    """`{"invoice", "reason"}` when a new batch can be made without this invoice, or None (#4927).
+
+    That is when its mandate may not be collected on `on_date`. Only for a mandate of the member who owes the
+    invoice: for any other one the caller refuses, and must not say in which state it is.
+    """
+    if not member or not mandate_reference:
+        return None
+    if frappe.db.get_value("SEPA Mandate", {"mandate_id": mandate_reference}, "member") != member:
+        return None
+    reason = unusable_mandate_of_row(mandate_reference, on_date)
+    return {"invoice": invoice, "reason": reason} if reason else None
+
+
+def left_out_message(left_out) -> str:
+    """What staff read about the results of `invoice_to_leave_out`: in the answer and in the batch log."""
+    if not left_out:
+        return ""
+    lines = "; ".join(f"{row['invoice']}: {row['reason']}" for row in left_out)
+    return _("Not in the batch because of the SEPA mandate: {0}").format(lines)
+
+
 def _stopped_mandate_reason(mandate_id, mandate) -> str:
     if mandate.status == "Cancelled" and mandate.cancelled_date:
         return _("SEPA mandate {0} was cancelled on {1}").format(

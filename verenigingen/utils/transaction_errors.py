@@ -76,10 +76,38 @@ SAVEPOINT_DOES_NOT_EXIST = 1305
 STATEMENT_TIMEOUT = 1969
 
 
+# CR_SERVER_GONE_ERROR / CR_SERVER_LOST -- MySQL client-side codes for a lost connection (#731).
+# Neither driver wraps them into QueryDeadlockError/QueryTimeoutError: they surface as a plain
+# OperationalError, so like 1969 below this is a code check and not a member of
+# NON_RESUMABLE_DB_ERRORS (widening that tuple needs a sweep of every site that catches it).
+CONNECTION_LOST_ERROR_CODES = (2006, 2013)
+
+
 def mysql_error_code(exc):
     """First positional arg of a MySQLdb-style error, or None."""
     args = getattr(exc, "args", None)
     return args[0] if args else None
+
+
+def is_connection_lost(exc) -> bool:
+    """True for a lost MySQL connection (2006/2013) on either driver backend.
+
+    The isinstance check matters: matching on args[0] alone would also fire on
+    e.g. a KeyError(2006) from an id-keyed dict -- an unrelated bug that happens
+    to share a first arg with the driver code, not a connection loss.
+    frappe.db.OperationalError resolves to the configured backend's real class
+    (MySQLdb.OperationalError or pymysql.OperationalError), so this stays
+    driver-agnostic.
+    """
+    return (
+        isinstance(exc, frappe.db.OperationalError) and mysql_error_code(exc) in CONNECTION_LOST_ERROR_CODES
+    )
+
+
+def reraise_if_connection_lost(exc):
+    """Re-raise ``exc`` unchanged when the connection is gone. Call inside ``except``."""
+    if is_connection_lost(exc):
+        raise exc
 
 
 def is_statement_timeout(exc) -> bool:

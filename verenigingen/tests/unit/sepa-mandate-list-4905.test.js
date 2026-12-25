@@ -61,7 +61,7 @@ describe('SEPA Mandate list, #4905', () => {
 	it('shows the mandates first and confirms exactly those', () => {
 		const answers = {
 			get_mandates_to_expire: ok({ mandates: ROWS }),
-			confirm_mandates_to_expire: ok({ confirmed: 2 })
+			confirm_mandates_to_expire: ok({ confirmed: 2, left_out: [] })
 		};
 		const seen = openList({ answers });
 		seen.menu[LABEL]();
@@ -72,9 +72,30 @@ describe('SEPA Mandate list, #4905', () => {
 		expect(message).toContain('Bob: A-2, ended on user:2026-02-28 (there is another mandate)');
 		yes();
 		expect(seen.calls[1].method).toBe(`${API}.confirm_mandates_to_expire`);
-		expect(Array.from(seen.calls[1].args.names)).toEqual(['M1', 'M2']);
+		expect(JSON.parse(JSON.stringify(seen.calls[1].args))).toEqual({
+			mandates: [
+				{ name: 'M1', expiry_date: '2026-01-31' },
+				{ name: 'M2', expiry_date: '2026-02-28' }
+			]
+		});
+		expect(seen.messages).toEqual([]);
 		expect(seen.alerts[0].message).toBe('2 mandates are being set to Expired.');
 		expect(seen.refreshed).toBe(1);
+	});
+
+	it('names the mandates that were left out, with the reason (#4927)', () => {
+		const answers = {
+			get_mandates_to_expire: ok({ mandates: ROWS }),
+			confirm_mandates_to_expire: ok({ confirmed: 1, left_out: [{ name: 'M1', reason: 'its <i>date</i>' }] })
+		};
+		const seen = openList({ answers });
+		seen.menu[LABEL]();
+		seen.confirms[0].yes();
+		expect(seen.alerts[0].message).toBe('1 mandates are being set to Expired.');
+		expect(seen.messages).toHaveLength(1);
+		expect(seen.messages[0]).toContain('These mandates were left out:');
+		expect(seen.messages[0]).toContain('&lt;b&gt;Eve&lt;/b&gt;: A-1, its &lt;i&gt;date&lt;/i&gt;');
+		expect(seen.messages[0]).not.toContain('Bob');
 	});
 
 	it('says so when nothing is waiting', () => {

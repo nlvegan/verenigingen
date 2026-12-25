@@ -47,6 +47,8 @@ from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
 )
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     blank_ended_mandates,
+    invoice_to_leave_out,
+    left_out_message,
     log_ambiguous_mandate_refusal,
     unambiguous_active_mandate,
 )
@@ -685,6 +687,7 @@ def create_sepa_batch_validated_secure(**params):
         # Additional business validation
         invoice_validation_errors = []
         validated_invoices = []
+        left_out = []
 
         for invoice in cleaned_params["invoice_list"]:
             # Check if invoice exists and is unpaid
@@ -773,6 +776,13 @@ def create_sepa_batch_validated_secure(**params):
                 )
                 continue
 
+            stopped = invoice_to_leave_out(
+                invoice["invoice"], member_name, invoice["mandate_reference"], cleaned_params["batch_date"]
+            )
+            if stopped:
+                left_out.append(stopped)
+                continue
+
             bank_data, bank_error = resolve_batch_row_bank_data(
                 member_name, invoice, cleaned_params["batch_date"]
             )
@@ -798,14 +808,14 @@ def create_sepa_batch_validated_secure(**params):
             )
             return {
                 "success": False,
-                "errors": invoice_validation_errors,
+                "errors": invoice_validation_errors + ([left_out_message(left_out)] if left_out else []),
                 "message": f"Invoice validation failed for {len(invoice_validation_errors)} invoices",
             }
 
         if not validated_invoices:
             return {
                 "success": False,
-                "errors": ["No valid invoices to process"],
+                "errors": [left_out_message(left_out) or "No valid invoices to process"],
                 "message": "No invoices available for batch creation",
             }
 
@@ -838,6 +848,8 @@ def create_sepa_batch_validated_secure(**params):
             total_amount += float(invoice["amount"])
 
         batch_doc.total_amount = total_amount
+        if left_out:
+            batch_doc.add_to_batch_log(left_out_message(left_out))
         batch_doc.insert()
 
         # Log successful batch creation
@@ -848,6 +860,7 @@ def create_sepa_batch_validated_secure(**params):
                 "batch_date": cleaned_params["batch_date"],
                 "batch_type": cleaned_params["batch_type"],
                 "invoice_count": len(validated_invoices),
+                "left_out": left_out,
                 "total_amount": total_amount,
                 "operation": "batch_creation_success",
             },
@@ -859,8 +872,10 @@ def create_sepa_batch_validated_secure(**params):
             "batch_name": batch_doc.name,
             "total_amount": total_amount,
             "invoice_count": len(validated_invoices),
+            "left_out": left_out,
             "warnings": validation_result.get("warnings", []),
-            "message": f"SEPA batch created successfully with {len(validated_invoices)} invoices",
+            "message": f"SEPA batch created successfully with {len(validated_invoices)} invoices. "
+            f"{left_out_message(left_out)}".strip(),
         }
 
     except Exception as e:

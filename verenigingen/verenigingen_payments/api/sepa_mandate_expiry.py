@@ -5,6 +5,7 @@ Used by the button on the SEPA Mandate list. Only for staff who may change manda
 
 import frappe
 from frappe import _
+from frappe.utils import formatdate, getdate
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
@@ -42,20 +43,34 @@ def get_mandates_to_expire():
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def confirm_mandates_to_expire(names: str | list):
-    """Confirm the mandates that the user has seen, and start the job. Others keep waiting."""
+def confirm_mandates_to_expire(mandates: str | list):
+    """Confirm the mandates that the user has seen, and start the job. Others keep waiting.
+
+    `mandates` is a list of `{"name", "expiry_date"}` as shown to the user. A mandate that has changed since
+    is not confirmed: it is in `left_out` with the reason (#4927).
+    """
     _only_staff_who_may_change_mandates()
-    names = frappe.parse_json(names)
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        frappe.throw(_("Give a list of SEPA mandates"))
-    confirmed = 0
-    for mandate in service.ended_mandates(names):
-        if mandate.confirmed:
+    seen = _dates_seen(frappe.parse_json(mandates))
+    waiting = {mandate.name: mandate for mandate in service.ended_mandates(list(seen))}
+    confirmed, left_out = 0, []
+    for name, date_seen in seen.items():
+        mandate = waiting.get(name)
+        if not mandate:
+            left_out.append({"name": name, "reason": service.reason_not_waiting(name)})
             continue
-        doc = frappe.get_doc("SEPA Mandate", mandate.name)
-        doc.check_permission("write")
-        doc.add_comment("Info", service.CONFIRMED_NOTE.format(end_date=mandate.expiry_date))
-        confirmed += 1
+        frappe.has_permission("SEPA Mandate", "write", doc=name, throw=True)
+        if getdate(mandate.expiry_date) != date_seen:
+            reason = _("its end date was changed from {0} to {1}. Check that date and confirm again").format(
+                formatdate(date_seen), formatdate(mandate.expiry_date)
+            )
+            left_out.append({"name": name, "reason": reason})
+            if not mandate.held:
+                service.hold(mandate)  # else the job could expire it with this date, which nobody saw
+        elif mandate.confirmed:
+            left_out.append({"name": name, "reason": _("it was already confirmed")})
+        else:
+            service.confirm(mandate)
+            confirmed += 1
     if confirmed:
         frappe.enqueue(
             service.expire_ended_mandates,
@@ -64,4 +79,16 @@ def confirm_mandates_to_expire(names: str | list):
             deduplicate=True,
             enqueue_after_commit=True,
         )
-    return {"confirmed": confirmed}
+    return {"confirmed": confirmed, "left_out": left_out}
+
+
+def _dates_seen(mandates) -> dict:
+    """`{name: end date}` of the request, or a refusal."""
+    try:
+        # An empty date would become today in getdate().
+        seen = {row["name"]: row["expiry_date"] and getdate(row["expiry_date"]) for row in mandates}
+    except (TypeError, KeyError, ValueError, frappe.ValidationError):
+        seen = {None: None}
+    if not isinstance(mandates, list) or not all(isinstance(n, str) and date for n, date in seen.items()):
+        frappe.throw(_("Give a list of SEPA mandates, each with the end date that was shown"))
+    return seen

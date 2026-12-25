@@ -29,7 +29,11 @@
                 <strong>Action Required:</strong> Your SEPA Direct Debit mandate will expire in {{ days_until_expiry|e }} days.
             </div>
 
+            {% if renewal_link %}
             <p>Your SEPA mandate needs to be renewed to ensure uninterrupted payment processing for your membership.</p>
+            {% else %}
+            <p>With this mandate we collect your payments by direct debit. After the expiry date we can no longer do that.</p>
+            {% endif %}
 
             <div class="mandate-details">
                 <h4 style="margin-top: 0;">Expiring Mandate Details:</h4>
@@ -52,6 +56,7 @@
             <p><strong>Why is my mandate expiring?</strong><br>
             SEPA mandates expire after 36 months without use as per European banking regulations. This is a standard security measure.</p>
 
+            {% if renewal_link %}
             <p><strong>What happens if I don't renew?</strong><br>
             If your mandate expires, we won't be able to collect payments automatically. You'll need to make manual payments or set up a new mandate.</p>
 
@@ -62,6 +67,10 @@
             </center>
 
             <p>Renewing your mandate only takes a few minutes and ensures continued convenient payment processing.</p>
+            {% else %}
+            <p><strong>Would you like to continue?</strong><br>
+            A new mandate for this cannot be signed online. Please contact us{% if support_email %} at <a href="mailto:{{ support_email|e }}">{{ support_email|e }}</a>{% endif %}, and we will arrange it with you.</p>
+            {% endif %}
 
             <p>If you have any questions or need assistance, please don't hesitate to contact us.</p>
 

@@ -618,6 +618,7 @@ class TestPaymentNotificationIntegration(EnhancedTestCase):
                 self.iban = "NL91ABNA0417164300"
                 self.sign_date = getdate()
                 self.expiry_date = add_days(getdate(), 365)
+                self.used_for_memberships = 1
 
         mock_mandate = MockMandate()
         mock_member_data = {

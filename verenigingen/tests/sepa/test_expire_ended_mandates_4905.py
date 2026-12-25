@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, formatdate, today
+from frappe.utils import add_days, formatdate, getdate, today
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.hooks.scheduler import scheduler_events
@@ -100,7 +100,7 @@ class TestExpireEndedMandates4905(ExpiryJobBase4905):
             patch.object(service, "_expire", side_effect=service._expire) as saved,
         ):
             result = self._run_4905()
-        saved.assert_called_once_with(ended.name)  # the others are not even locked
+        saved.assert_called_once_with(ended.name, getdate(add_days(today(), -1)))  # the others are not even locked
         self.assertEqual(result, {"expired": [ended.name], "failed": [], "reported": [ended.name], "held": []})
         self.assertEqual(self._status_4905(ended), ("Expired", 0))
         self.assertEqual(self._status_4905(last_day), ("Active", 1))
@@ -245,7 +245,7 @@ class TestExpireEndedMandates4905(ExpiryJobBase4905):
     def test_a_mandate_that_changed_since_the_list_was_read_is_left_alone(self):
         ended = self._create_mandate_4905()
         frappe.db.set_value("SEPA Mandate", ended.name, "expiry_date", add_days(today(), 30))
-        self.assertFalse(service._expire(ended.name))
+        self.assertFalse(service._expire(ended.name, add_days(today(), 30)))
         self.assertEqual(self._status_4905(ended), ("Active", 1))
 
     def test_an_ended_mandate_that_is_still_active_is_no_other_mandate(self):
@@ -298,8 +298,15 @@ class TestTheBrake4905(ExpiryJobBase4905):
 
     def _confirm_4905(self, mandates, user=None):
         with self.set_user(user or "Administrator"):
-            result = expiry_api.confirm_mandates_to_expire([mandate.name for mandate in mandates])
+            result = expiry_api.confirm_mandates_to_expire(self._as_shown_4905(mandates))
         return result
+
+    @staticmethod
+    def _as_shown_4905(mandates):
+        return [
+            {"name": m.name, "expiry_date": frappe.db.get_value("SEPA Mandate", m.name, "expiry_date") or today()}
+            for m in mandates
+        ]
 
     def _staff_4905(self, role="Verenigingen Staff", profile="Verenigingen Staff"):
         user = self._create_staff_user_4905(role)
@@ -407,7 +414,7 @@ class TestTheBrake4905(ExpiryJobBase4905):
         self.assertEqual({row["name"] for row in listed}, self._names_4905(mandates))
         self.assertEqual(set(listed[0]), {"name", "mandate_id", "holder", "expiry_date", "has_other"})
         self.assertFalse(listed[0]["has_other"])
-        self.assertEqual(self._confirm_4905(mandates, staff), {"confirmed": 12})
+        self.assertEqual(self._confirm_4905(mandates, staff), {"confirmed": 12, "left_out": []})
         self.enqueue_4905.assert_called_once()
         self.assertIs(self.enqueue_4905.call_args.args[0], service.expire_ended_mandates)
         with self.set_user(staff):  # the worker runs it as the user who asked
@@ -425,8 +432,8 @@ class TestTheBrake4905(ExpiryJobBase4905):
         self._run_4905()
         new = self._create_mandate_4905(member=self.member_4905)
         valid = self._create_mandate_4905(days=None, member=self.member_4905)
-        self.assertEqual(self._confirm_4905([*mandates[:10], valid]), {"confirmed": 10})
-        self.assertEqual(self._confirm_4905(mandates[:10]), {"confirmed": 0})  # a second click
+        self.assertEqual(self._confirm_4905([*mandates[:10], valid])["confirmed"], 10)
+        self.assertEqual(self._confirm_4905(mandates[:10])["confirmed"], 0)  # a second click
         self.enqueue_4905.assert_called_once()
         result = self._run_4905()
         self.assertEqual(set(result["expired"]), self._names_4905(mandates[:10]))
@@ -445,11 +452,11 @@ class TestTheBrake4905(ExpiryJobBase4905):
         self._confirm_4905(mandates)
         real, calls = service._expire, []
 
-        def stops_at_the_second(name):
+        def stops_at_the_second(name, end_date):
             calls.append(name)
             if len(calls) == 2:
                 raise JobTimeoutException()
-            return real(name)
+            return real(name, end_date)
 
         with patch.object(service, "_expire", side_effect=stops_at_the_second):
             with self.assertRaises(JobTimeoutException):
@@ -468,7 +475,7 @@ class TestTheBrake4905(ExpiryJobBase4905):
         for user in (member, board, administrator_without_write, "Guest"):
             for call in (
                 expiry_api.get_mandates_to_expire,
-                lambda: expiry_api.confirm_mandates_to_expire([mandates[0].name]),
+                lambda: expiry_api.confirm_mandates_to_expire(self._as_shown_4905(mandates)),
             ):
                 with self.subTest(user=user), self.set_user(user):
                     with self.assertRaises(frappe.PermissionError):

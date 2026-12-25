@@ -10,12 +10,24 @@ Staff are told once per mandate, when the member has no other one for the same p
 
 THE BRAKE. Expired cannot be undone, and a wrong end date (an import, a typing error in many records) looks
 just like a right one. So when more than MAX_WITHOUT_CONFIRMATION mandates would expire in one run, nothing
-changes and staff are told once. It stays that way, also when some dates are corrected, until staff confirm
-(`api/sepa_mandate_expiry.py`, a button on the list) or no mandate that they were told about is left.
+changes and staff are told, and reminded once a week (#4927). It stays that way, also when some dates are
+corrected, until staff confirm (`api/sepa_mandate_expiry.py`, a button on the list) or no mandate that they
+were told about is left. A confirmation is for the end date that staff saw. When the date has changed since,
+the mandate waits again.
 """
 
 import frappe
-from frappe.utils import escape_html, formatdate, get_url_to_form, get_url_to_list, today
+from frappe import _
+from frappe.utils import (
+    add_days,
+    escape_html,
+    formatdate,
+    get_url_to_form,
+    get_url_to_list,
+    getdate,
+    now,
+    today,
+)
 
 from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -34,6 +46,7 @@ EXPIRED_AND_HANDLED_NOTE = "Set to Expired automatically: the end date has passe
 HELD_NOTE = "The end date {end_date} has passed. Not set to Expired yet: staff were asked to confirm."
 CONFIRMED_NOTE = "The end date {end_date} has passed. Staff confirmed that the mandate can be set to Expired."
 MAX_WITHOUT_CONFIRMATION = 10
+REMIND_AFTER_DAYS = 7
 CONFIRM_LABEL = "Expire Ended Mandates"  # the button in sepa_mandate_list.js
 REPORT_REFERENCE = "sepa_mandates_expired"
 HELD_REFERENCE = "sepa_mandates_held"
@@ -49,11 +62,13 @@ def expire_ended_mandates() -> dict:
     """
     ended = ended_mandates()
     waiting = [mandate for mandate in ended if not mandate.confirmed]
-    brake = len(waiting) > MAX_WITHOUT_CONFIRMATION or any(mandate.held for mandate in waiting)
+    brake = len(waiting) > MAX_WITHOUT_CONFIRMATION or any(
+        mandate.held or mandate.confirmed_for_another_date for mandate in waiting
+    )
     expired, failed = [], []
-    for name in [mandate.name for mandate in ended if mandate.confirmed or not brake]:
+    for name, end_date in [(m.name, m.expiry_date) for m in ended if m.confirmed or not brake]:
         try:
-            if _expire(name):
+            if _expire(name, end_date):
                 expired.append(name)
             frappe.db.commit()
         except NON_RESUMABLE_DB_ERRORS:
@@ -81,7 +96,11 @@ def expire_ended_mandates() -> dict:
 
 
 def ended_mandates(names=None) -> list:
-    """The Active mandates past their end date (or those in `names`), each with `held` and `confirmed`."""
+    """The Active mandates past their end date (or those in `names`), and what staff know about each.
+
+    `held` is the day they were last told about this end date, or None. `confirmed` is for this end date;
+    `confirmed_for_another_date` means that the date changed after the confirmation.
+    """
     # Frappe reads an empty date in "<" as 0001-01-01, so "is set" is needed too.
     filters = [["status", "=", "Active"], ["expiry_date", "is", "set"], ["expiry_date", "<", today()]]
     if names is not None:
@@ -92,23 +111,27 @@ def ended_mandates(names=None) -> list:
         fields=["name", "mandate_id", "member", "account_holder_name", "expiry_date", *PURPOSE_FLAGS],
         order_by="expiry_date asc, name asc",
     )
-    notes = set()
+    notes = {mandate.name: {} for mandate in mandates}
     if mandates:
-        notes = set(
-            frappe.get_all(
-                "Comment",
-                filters={
-                    "reference_doctype": "SEPA Mandate",
-                    "reference_name": ["in", [mandate.name for mandate in mandates]],
-                    "comment_type": "Info",
-                },
-                fields=["reference_name", "content"],
-                as_list=True,
-            )
-        )
+        for note in frappe.get_all(
+            "Comment",
+            filters={
+                "reference_doctype": "SEPA Mandate",
+                "reference_name": ["in", list(notes)],
+                "comment_type": "Info",
+            },
+            fields=["reference_name", "content", "modified"],
+            order_by="modified asc",
+        ):
+            notes[note.reference_name][note.content] = getdate(note.modified)
+    any_confirmation = CONFIRMED_NOTE.partition("{end_date}")[2]
     for mandate in mandates:
-        mandate.held = (mandate.name, _note(HELD_NOTE, mandate)) in notes
-        mandate.confirmed = (mandate.name, _note(CONFIRMED_NOTE, mandate)) in notes
+        of_mandate = notes[mandate.name]
+        mandate.held = of_mandate.get(_note(HELD_NOTE, mandate))
+        mandate.confirmed = _note(CONFIRMED_NOTE, mandate) in of_mandate
+        mandate.confirmed_for_another_date = not mandate.confirmed and any(
+            content.endswith(any_confirmation) for content in of_mandate
+        )
     return mandates
 
 
@@ -116,10 +139,17 @@ def _note(text, mandate) -> str:
     return text.format(end_date=mandate.expiry_date)
 
 
-def _expire(name) -> bool:
-    """Save one mandate, so that the lifecycle service sets it to Expired. False when that is not needed."""
+def _expire(name, end_date) -> bool:
+    """Save one mandate, so that the lifecycle service sets it to Expired. False when that is not needed.
+
+    `end_date` is the date in the list that decided. With another one, also a passed one, the next run decides.
+    """
     mandate = frappe.get_doc("SEPA Mandate", name, for_update=True)
-    if mandate.status != "Active" or not mandate_past_end_date(mandate.expiry_date):
+    if (
+        mandate.status != "Active"
+        or not mandate_past_end_date(mandate.expiry_date)
+        or getdate(mandate.expiry_date) != getdate(end_date)
+    ):
         return False  # changed since the list was read
     mandate.save()
     errors = mandate.flags.get("lifecycle_errors")
@@ -163,17 +193,58 @@ def _tell_staff() -> list:
 
 
 def _ask_staff_to_confirm(waiting) -> list:
-    """One message about the mandates that wait for a confirmation and that staff have not heard of yet."""
+    """At most one message a run: about the mandates that staff have not heard of yet, or a reminder.
+
+    The reminder names every waiting mandate. It is due when staff last heard of one of them a week ago.
+    """
     new = [mandate for mandate in waiting if not mandate.held]
-    if not new or not _send(
-        f"{len(waiting)} SEPA mandates are past their end date: please check and confirm",
-        _question(new, len(waiting)),
-        HELD_REFERENCE,
-    ):
+    held = [mandate for mandate in waiting if mandate.held]
+    reminder = any(mandate.held <= getdate(add_days(today(), -REMIND_AFTER_DAYS)) for mandate in held)
+    listed = waiting if reminder else new
+    subject = f"{len(waiting)} SEPA mandates are past their end date: please check and confirm"
+    if reminder:
+        subject = f"Reminder: {subject}"
+    if not listed or not _send(subject, _question(listed, len(waiting), reminder), HELD_REFERENCE):
         return []
     for mandate in new:
-        frappe.get_doc("SEPA Mandate", mandate.name).add_comment("Info", _note(HELD_NOTE, mandate))
-    return [mandate.name for mandate in new]
+        hold(mandate)
+    if reminder:
+        for mandate in held:
+            frappe.db.set_value(
+                "Comment",
+                {
+                    "reference_doctype": "SEPA Mandate",
+                    "reference_name": mandate.name,
+                    "comment_type": "Info",
+                    "content": _note(HELD_NOTE, mandate),
+                },
+                "modified",
+                now(),
+                update_modified=False,
+            )
+    return [mandate.name for mandate in listed]
+
+
+def hold(mandate) -> None:
+    """Note on the mandate that staff were told about this end date and that it waits for their answer."""
+    frappe.get_doc("SEPA Mandate", mandate.name).add_comment("Info", _note(HELD_NOTE, mandate))
+
+
+def confirm(mandate) -> None:
+    """Note on the mandate that staff confirmed this end date."""
+    frappe.get_doc("SEPA Mandate", mandate.name).add_comment("Info", _note(CONFIRMED_NOTE, mandate))
+
+
+def reason_not_waiting(name) -> str:
+    """Why a mandate that staff saw on the list is not on it any more."""
+    mandate = frappe.db.get_value("SEPA Mandate", name, ["status", "expiry_date"], as_dict=True)
+    if not mandate:
+        return _("it does not exist any more")
+    if mandate.status != "Active":
+        return _("its status is {0}").format(_(mandate.status))
+    if not mandate.expiry_date:
+        return _("it has no end date any more")
+    return _("it now ends on {0}").format(formatdate(mandate.expiry_date))
 
 
 def _send(subject, message, reference) -> bool:
@@ -272,24 +343,30 @@ def _report(mandates) -> str:
     )
 
 
-def _question(new, total) -> str:
-    """The message about the brake: `new` are listed, `total` are waiting. No IBAN in it."""
-    set_holder_names(new)
-    set_missing_purposes(new)
+def _question(listed, total, reminder=False) -> str:
+    """The message about the brake: `listed` of the `total` waiting mandates are in it. No IBAN in it."""
+    set_holder_names(listed)
+    set_missing_purposes(listed)
     lines = []
-    for mandate in new[:LISTED_IN_REPORT]:
+    for mandate in listed[:LISTED_IN_REPORT]:
         link = get_url_to_form("SEPA Mandate", mandate.name)
         other = "no other mandate" if mandate.missing else "there is another mandate"
         lines.append(
             f'<li>{escape_html(mandate.holder)}: mandate <a href="{escape_html(link)}">'
             f"{escape_html(mandate.mandate_id)}</a> ended on {formatdate(mandate.expiry_date)} ({other})</li>"
         )
-    if len(new) > LISTED_IN_REPORT:
-        lines.append(f"<li>and {len(new) - LISTED_IN_REPORT} more: the button below shows them all</li>")
-    earlier = f" You had a message about the other {total - len(new)} before." if total > len(new) else ""
+    if len(listed) > LISTED_IN_REPORT:
+        lines.append(f"<li>and {len(listed) - LISTED_IN_REPORT} more: the button below shows them all</li>")
+    if reminder:
+        heading = "Still waiting for an answer. This message comes once a week until none is left:"
+    elif total > len(listed):
+        heading = f"New on the list: You had a message about the other {total - len(listed)} before."
+    else:
+        heading = "New on the list:"
     return (
         f"<p>{total} SEPA mandates have status Active, but their end date has passed. That is more than usual, "
-        "or some of them were already waiting, so nothing was changed: an expired mandate cannot be made "
+        "or some of them were already waiting, or an end date changed after it was confirmed. So nothing was "
+        "changed: an expired mandate cannot be made "
         "active again. Nothing is collected on these mandates meanwhile. The members were not told.</p>"
         "<p><b>Is an end date wrong?</b> Open the mandate, correct Expiry Date or make it empty, and save. "
         "Saving a mandate without correcting a passed date makes it Expired. After the correction it is "
@@ -297,5 +374,5 @@ def _question(new, total) -> str:
         "<p><b>Are the other dates right?</b> Ask these members for a new mandate if they have none. Then open "
         f'the <a href="{escape_html(get_url_to_list("SEPA Mandate"))}">list of SEPA Mandates</a> and choose '
         f"<b>{CONFIRM_LABEL}</b> in the menu. Until then, no mandate is set to Expired automatically.</p>"
-        f"<p>New on the list:{earlier}</p><ul>{''.join(lines)}</ul>"
+        f"<p>{heading}</p><ul>{''.join(lines)}</ul>"
     )

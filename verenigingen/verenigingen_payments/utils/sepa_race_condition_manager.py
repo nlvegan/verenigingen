@@ -25,6 +25,10 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+    invoice_to_leave_out,
+    left_out_message,
+)
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTABLE_INVOICE_STATUSES,
     batch_is_submitted,
@@ -502,7 +506,10 @@ class SEPABatchRaceConditionManager:
             # must be in place BEFORE insert(): Direct Debit Batch validation
             # rejects a batch with none ("No invoices added to batch"), so the old
             # insert-then-link order could never succeed.
-            batch_doc = self._create_batch_document(batch_data, validation_result["validated_invoices"])
+            left_out = validation_result["left_out"]
+            batch_doc = self._create_batch_document(
+                batch_data, validation_result["validated_invoices"], left_out
+            )
 
             # Commit transaction
             frappe.db.commit()
@@ -517,7 +524,9 @@ class SEPABatchRaceConditionManager:
                 "batch_id": batch_doc.name,
                 "total_amount": batch_doc.total_amount,
                 "invoice_count": len(validation_result["validated_invoices"]),
-                "message": f"Batch created successfully with {len(validation_result['validated_invoices'])} invoices",
+                "left_out": left_out,
+                "message": f"Batch created successfully with {len(validation_result['validated_invoices'])} "
+                f"invoices. {left_out_message(left_out)}".strip(),
             }
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -639,7 +648,7 @@ class SEPABatchRaceConditionManager:
         Returns:
             Validation result
         """
-        result = {"valid": True, "errors": [], "validated_invoices": []}
+        result = {"valid": True, "errors": [], "validated_invoices": [], "left_out": []}
 
         invoice_lookup = {inv["name"]: inv for inv in locked_invoices}
         requested_invoices = {inv["invoice"]: inv for inv in batch_data.get("invoice_list", [])}
@@ -685,6 +694,16 @@ class SEPABatchRaceConditionManager:
                 )
                 continue
 
+            stopped = invoice_to_leave_out(
+                invoice_name,
+                db_invoice.get("member"),
+                invoice_data.get("mandate_reference"),
+                batch_data.get("batch_date"),
+            )
+            if stopped:
+                result["left_out"].append(stopped)
+                continue
+
             # Invoice is valid. Carry the AUTHORITATIVE, just-validated currency
             # forward rather than trusting invoice_data's own (caller-supplied,
             # possibly absent) "currency" key -- this is what lets
@@ -694,6 +713,8 @@ class SEPABatchRaceConditionManager:
             validated_invoice["db_record"] = db_invoice
             result["validated_invoices"].append(validated_invoice)
 
+        if result["left_out"] and (result["errors"] or not result["validated_invoices"]):
+            result["errors"].append(left_out_message(result["left_out"]))
         result["valid"] = len(result["errors"]) == 0
         return result
 
@@ -774,7 +795,10 @@ class SEPABatchRaceConditionManager:
         return result
 
     def _create_batch_document(
-        self, batch_data: Dict[str, Any], validated_invoices: List[Dict[str, Any]]
+        self,
+        batch_data: Dict[str, Any],
+        validated_invoices: List[Dict[str, Any]],
+        left_out: Optional[List[Dict[str, str]]] = None,
     ) -> Any:
         """
         Create the Direct Debit Batch document
@@ -782,6 +806,7 @@ class SEPABatchRaceConditionManager:
         Args:
             batch_data: Batch creation data
             validated_invoices: List of validated invoices
+            left_out: Invoices left out because of their mandate, for the batch log
 
         Returns:
             Created batch document
@@ -816,6 +841,8 @@ class SEPABatchRaceConditionManager:
         # Invoice rows go on BEFORE insert(): Direct Debit Batch validation
         # rejects a batch with no rows.
         self._append_invoice_rows(batch_doc, validated_invoices)
+        if left_out:
+            batch_doc.add_to_batch_log(left_out_message(left_out))
 
         batch_doc.insert()
 
