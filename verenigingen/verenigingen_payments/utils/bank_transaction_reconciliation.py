@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate
 
+from verenigingen.utils.db_advisory_lock import get_lock, release_lock
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.security.authorization import (
     SEPAOperation,
@@ -20,6 +21,11 @@ from verenigingen.utils.transaction_errors import (
     insert_and_submit_atomically,
 )
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
+    job_deadline,
+    raise_if_past,
+    reraise_if_run_must_stop,
+)
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 from verenigingen.verenigingen_payments.utils import bank_transaction_reference_key, bank_transaction_status
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
@@ -168,6 +174,8 @@ class PaymentReconciliationManager:
     # counted on the next run. Comments are the only per-transaction attempt record;
     # Bank Transaction has no retry-count field.
     RETRY_COMMENT_MARKER = "Reconciliation failed (will retry)"
+    # Follows the settlement id in the comment of a partly allocated deposit (#4776).
+    PARTLY_ALLOCATED_MARKER = "only partly allocated"
 
     # Prefix of the Comment `_record_near_miss` writes for a sub-threshold best match (#560).
     NEAR_MISS_COMMENT_MARKER = "Near-miss reconciliation candidate"
@@ -202,7 +210,12 @@ class PaymentReconciliationManager:
     SETTLEMENT_FEE_VOUCHER_TYPE = "Journal Entry"
     SETTLEMENT_PAYOUT_VOUCHER_TYPE = "Bank Entry"
 
-    def __init__(self):
+    def __init__(self, commit_each_deposit=False):
+        """``commit_each_deposit`` is for the job, which owns the database transaction: every deposit
+        is then booked in a transaction of its own, under locks (see ``_book_match``, #4816). A caller
+        inside a transaction of its own gets no commit, and no protection against a second run."""
+        self.commit_each_deposit = commit_each_deposit
+        self._deadline = job_deadline()
         self.settings = frappe.get_single("Verenigingen Settings")
         self.config = get_mollie_config()  # Use cached configuration service
         self.match_threshold = 0.85  # 85% similarity required for auto-match
@@ -211,6 +224,8 @@ class PaymentReconciliationManager:
         self._processed_mollie_payments = set()  # Track processed payment IDs
         # (window) -> settlements, for the length of this run. See _settlements_in_window.
         self._settlement_window_cache = {}
+        # Settlements whose latest attempt stopped at the payment list, so before booking (#4776).
+        self._unread_payment_lists = set()
         # settlement id -> Mollie payment ids it was processed with (#4552 staff notice).
         self._settlement_payment_ids = {}
 
@@ -276,6 +291,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             frappe.log_error(f"Error validating Bank Transaction fields: {str(e)}")
             frappe.throw(_("Unable to validate Bank Transaction fields. Please check system configuration."))
 
@@ -322,6 +338,7 @@ class PaymentReconciliationManager:
         for transaction in transactions:
             if self.match_transaction(transaction):
                 matched_count += 1
+            self._finish_deposit()
 
         return {
             "total_transactions": len(transactions),
@@ -369,10 +386,72 @@ class PaymentReconciliationManager:
         if matches:
             best_match = max(matches, key=lambda x: x["confidence"])
             if best_match["confidence"] >= self.match_threshold:
-                return self.create_reconciliation(transaction, best_match)
+                return self._book_match(transaction, best_match)
             self._record_near_miss(transaction, best_match)
 
         return False
+
+    def _finish_deposit(self):
+        """Commit what this deposit wrote, unless the job's time limit has passed.
+
+        The check is for a timeout that code below this class caught and dropped (an e-mail helper, a
+        framework callback): it is raised only once, so without the check the run would go on (#4816).
+        """
+        raise_if_past(self._deadline)
+        if self.commit_each_deposit:
+            frappe.db.commit()
+
+    def _book_match(self, transaction, match):
+        """``create_reconciliation``, by one run at a time (#4816).
+
+        The guards against booking twice read what is on the ledger, so a second run must not decide
+        before the first has committed. The locks are on the deposit and on what it is matched to (two
+        deposits can name one settlement), and are held from before the decision until after the
+        commit. The lock around the whole job does not do that: it is released before the scheduler
+        commits.
+
+        A lock that is taken means another run is busy with the same money. This run then leaves the
+        deposit as it is, without counting a try: it is still in the pool for the next run. Not waiting
+        also means these locks cannot deadlock with the row locks taken while booking.
+        """
+        if not self.commit_each_deposit:
+            return self.create_reconciliation(transaction, match)
+
+        held = []
+        try:
+            for lock_name in self._booking_lock_names(transaction, match):
+                if not get_lock(lock_name, timeout=0):
+                    frappe.logger().info(
+                        f"Bank Transaction {transaction['name']} left for the next run: another run is "
+                        f"booking it or {match['type']} {match.get('reference')}"
+                    )
+                    return False
+                held.append(lock_name)
+
+            # A plain read answers from the snapshot this transaction already has, which can be older
+            # than the other run's commit. Ending the transaction makes every read below a new one.
+            self._finish_deposit()
+            if not frappe.db.exists(
+                "Bank Transaction", {"name": transaction["name"], **bank_transaction_status.pool_filters()}
+            ):
+                return False
+            booked = self.create_reconciliation(transaction, match)
+            self._finish_deposit()
+            return booked
+        except Exception:
+            # Before the locks go: the next run must not find rows that are about to disappear.
+            frappe.db.rollback()
+            raise
+        finally:
+            for lock_name in reversed(held):
+                release_lock(lock_name)
+
+    @staticmethod
+    def _booking_lock_names(transaction, match):
+        booked = [("Bank Transaction", transaction["name"])]
+        if match.get("reference"):
+            booked.append((match["type"], match["reference"]))
+        return [_site_lock_name("btr_book", kind, name) for kind, name in booked]
 
     def _named_invoices(self, description):
         """[(name, docstatus)] of the DISTINCT Sales Invoices the description names after an
@@ -542,6 +621,7 @@ class PaymentReconciliationManager:
                 return
             bank_trans = frappe.get_doc("Bank Transaction", name)
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Bank Transaction Comment",
                 f"Could not read comment history for {name}: {str(e)}. Content was: {content}",
@@ -586,6 +666,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Bank Transaction Comment",
                 f"Could not read near-miss history for {name}: {str(e)}. Content was: {content}",
@@ -1122,6 +1203,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Mollie Settlement Matching", f"Error matching Mollie settlement: {str(e)}"
             )
@@ -1171,10 +1253,10 @@ class PaymentReconciliationManager:
         this dict lives exactly as long as the run does -- the same lifetime as
         ``_processed_mollie_payments``.
 
-        A failed fetch is cached too. ``get_settlements_by_date_range`` wraps its
-        own errors with ``suppress_errors=True`` and returns ``[]``, and the API is
-        up or down for the length of a run; retrying it once per transaction only
-        multiplied the log entries.
+        A failed fetch is cached too, as no settlements: nothing is matched to Mollie,
+        the transactions stay in the pool for the next run, and the client has already
+        logged the error (#4776). The API is up or down for the length of a run; retrying
+        it once per transaction only multiplied the log entries.
 
         This does NOT collapse a run to a single fetch: transactions on D distinct
         dates still ask for D windows. Doing better needs either a union window
@@ -1193,9 +1275,15 @@ class PaymentReconciliationManager:
         """
         key = (str(date_from), str(date_to))
         if key not in self._settlement_window_cache:
-            self._settlement_window_cache[key] = SettlementsClient().get_settlements_by_date_range(
-                date_from, date_to
-            )
+            client = SettlementsClient()
+            try:
+                settlements = client.get_settlements_by_date_range(date_from, date_to)
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception as e:  # swallow-ok: logged by the client, see the docstring
+                reraise_if_run_must_stop(e)
+                settlements = []
+            self._settlement_window_cache[key] = settlements
         return self._settlement_window_cache[key]
 
     def fuzzy_match_member_name(self, description, amount):
@@ -1390,6 +1478,7 @@ class PaymentReconciliationManager:
                     return False
 
                 except frappe.ValidationError as ve:
+                    reraise_if_run_must_stop(ve)
                     _log_error_with_traceback(
                         "SEPA Batch Reconciliation",
                         f"SEPA batch reconciliation validation error: {str(ve)}",
@@ -1401,6 +1490,7 @@ class PaymentReconciliationManager:
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as pe:
+                    reraise_if_run_must_stop(pe)
                     _log_error_with_traceback(
                         "SEPA Batch Reconciliation", f"SEPA batch reconciliation error: {str(pe)}"
                     )
@@ -1447,6 +1537,7 @@ class PaymentReconciliationManager:
                     return True
 
                 except frappe.ValidationError as ve:
+                    reraise_if_run_must_stop(ve)
                     _log_error_with_traceback(
                         "Payment Entry Validation", f"Payment entry validation error: {str(ve)}"
                     )
@@ -1457,6 +1548,7 @@ class PaymentReconciliationManager:
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as pe:
+                    reraise_if_run_must_stop(pe)
                     _log_error_with_traceback(
                         "Payment Entry Error", f"Payment entry processing error: {str(pe)}"
                     )
@@ -1520,11 +1612,11 @@ class PaymentReconciliationManager:
                         # The Select already carries this state, and
                         # api/sepa_reconciliation.py uses it for the same semantic. Set it
                         # so an operator can filter for these rather than reading Comments.
-                        self._set_processing_status(bank_trans, "Partial - Manual Review Required")
+                        self._set_processing_status(bank_trans, bank_transaction_status.PARTIAL)
                         self._comment_transaction_failure(
                             transaction,
-                            f"Mollie settlement {settlement_result['settlement_id']} only "
-                            f"partly allocated: {settlement_result['processed_count']} of "
+                            f"Mollie settlement {settlement_result['settlement_id']} "
+                            f"{self.PARTLY_ALLOCATED_MARKER}: {settlement_result['processed_count']} of "
                             f"{settlement_result['total_payments']} payments booked, "
                             f"{settlement_result['unaccounted_count']} unresolved "
                             f"({unresolved}). No fee entry booked and the deposit is not "
@@ -1545,6 +1637,7 @@ class PaymentReconciliationManager:
                     return True
 
                 except frappe.ValidationError as ve:
+                    reraise_if_run_must_stop(ve)
                     self._record_settlement_failure(
                         transaction,
                         match,
@@ -1554,6 +1647,7 @@ class PaymentReconciliationManager:
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as pe:
+                    reraise_if_run_must_stop(pe)
                     self._record_settlement_failure(
                         transaction, match, f"Mollie settlement reconciliation failed: {str(pe)}"
                     )
@@ -1572,6 +1666,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback("Payment Reconciliation", f"Reconciliation error: {str(e)}")
             self._mark_transaction_unreconciled(transaction, f"Reconciliation failed: {str(e)}")
             return False
@@ -1612,11 +1707,73 @@ class PaymentReconciliationManager:
 
         settlement_id = (match.get("settlement_data") or {}).get("id") or match.get("reference")
 
-        if self._settlement_has_posted_accounting(settlement_id):
+        booked_earlier = self._booked_before_an_unread_payment_list(transaction, settlement_id)
+        if booked_earlier:
+            account = (
+                f"{reason}. The payments of Mollie settlement {settlement_id} could not be read and this "
+                f"run booked nothing. An earlier run booked {', '.join(booked_earlier)} and left at least "
+                "one payment of the settlement open"
+            )
+            self._comment_transaction_failure(transaction, account)
+            self._tell_staff_partly_booked_settlement_given_up(transaction, account)
+        elif self._settlement_has_posted_accounting(settlement_id):
             self._mark_transaction_unreconciled(transaction, reason)
             self._tell_staff_posted_vouchers_unlinked(transaction, settlement_id, reason)
         else:
             self._comment_transaction_failure(transaction, reason)
+
+    def _tell_staff_partly_booked_settlement_given_up(self, transaction, account):
+        """Alert staff when the retries of a partly booked deposit have ended (#4776). Once: only a
+        row that is now terminal, and a terminal row is out of the pool."""
+        if frappe.db.get_value("Bank Transaction", transaction["name"], bank_transaction_status.FIELD) != (
+            bank_transaction_status.FAILED
+        ):
+            return
+        from verenigingen.verenigingen_payments.utils.payment_alert_service import PaymentAlertService
+
+        PaymentAlertService().send_reconciliation_alert(
+            source="Mollie settlement reconciliation",
+            transaction_id=transaction["name"],
+            issue_type="Settlement only partly booked, no more automatic retries",
+            details=f"{account}. The settlement must be completed by hand.",
+        )
+
+    def _booked_before_an_unread_payment_list(self, transaction, settlement_id):
+        """The Payment Entries an earlier run booked for a deposit that stays retryable because this
+        run stopped at the payment list, so before it booked anything; else [] (#4776).
+
+        They are the expected state between two runs of a partly allocated deposit, and the
+        per-payment dedup skips them once Mollie answers. Any other posted voucher is one this
+        Bank Transaction does not know about, which is #4552's terminal case; so is a payout or fee
+        entry, because those are only booked once every payment is accounted for.
+        """
+        if not settlement_id or settlement_id not in self._unread_payment_lists:
+            return []
+        if not self._left_partly_allocated(transaction["name"], settlement_id):
+            return []
+        vouchers = self._posted_settlement_vouchers(settlement_id)
+        if any(doctype != "Payment Entry" for doctype, _name in vouchers):
+            return []
+        return [name for _doctype, name in vouchers]
+
+    def _left_partly_allocated(self, bank_transaction_name, settlement_id):
+        """Whether an earlier run recorded on this Bank Transaction that it allocated part of
+        *settlement_id*. The label alone does not say which settlement, and SEPA uses it too."""
+        return frappe.db.get_value(
+            "Bank Transaction", bank_transaction_name, bank_transaction_status.FIELD
+        ) == bank_transaction_status.PARTIAL and bool(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Bank Transaction",
+                    "reference_name": bank_transaction_name,
+                    "content": [
+                        "like",
+                        f"%Mollie settlement {settlement_id} {self.PARTLY_ALLOCATED_MARKER}%",
+                    ],
+                },
+            )
+        )
 
     def _tell_staff_posted_vouchers_unlinked(self, transaction, settlement_id, reason):
         """Comment the posted vouchers on the Bank Transaction and alert staff once (#4552).
@@ -1688,6 +1845,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:  # swallow-ok: best-effort; the notice then says the list is unavailable
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Mollie Settlement Reconciliation",
                 f"Cannot list the vouchers of settlement {settlement_id}: {str(e)}",
@@ -1726,6 +1884,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Mollie Settlement Reconciliation",
                 f"Cannot determine whether settlement {settlement_id} posted any accounting "
@@ -1917,6 +2076,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Transaction Status Update",
                 f"Error commenting on transaction {transaction['name']}: {str(e)}",
@@ -1948,6 +2108,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Bank Transaction Processing Status",
                 f"Could not set processing status {status!r} on {bank_trans.name}: {str(e)}",
@@ -1966,6 +2127,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Bank Transaction Comment",
                 f"Could not comment on {bank_trans.name}: {str(e)}. Content was: {content}",
@@ -2018,6 +2180,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback(
                 "Transaction Status Update",
                 f"Error marking transaction {transaction['name']} as unreconciled: {str(e)}",
@@ -2048,6 +2211,7 @@ class PaymentReconciliationManager:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_run_must_stop(e)
             _log_error_with_traceback("Invoice Batch Fetch", f"Error batch fetching invoice data: {str(e)}")
             return {}
 
@@ -2252,6 +2416,7 @@ class PaymentReconciliationManager:
         - Processing fees as expenses
         """
 
+        self._unread_payment_lists.discard(settlement_id)
         try:
             # Leftover drafts are checked FIRST, before the idempotency short-circuit
             # below, because the two states co-occur. The pre-fix code counted a DRAFT
@@ -2287,7 +2452,11 @@ class PaymentReconciliationManager:
 
             # Get payments for this settlement from Mollie API
             settlements_client = SettlementsClient()
-            payments = settlements_client.get_payments_for_settlement(settlement_id)
+            try:
+                payments = settlements_client.get_payments_for_settlement(settlement_id)
+            except Exception:
+                self._unread_payment_lists.add(settlement_id)
+                raise
             # Kept for the staff notice of a failed save (#4552): a payment booked earlier by the
             # webhook has no settlement stamp, so only its payment id finds its Payment Entry.
             self._settlement_payment_ids[settlement_id] = [p["id"] for p in payments if p.get("id")]
@@ -2452,6 +2621,7 @@ class PaymentReconciliationManager:
                         )
 
                 except frappe.ValidationError as ve:
+                    reraise_if_run_must_stop(ve)
                     processed_payments.append(
                         {
                             "mollie_payment_id": mollie_payment_id,
@@ -2471,6 +2641,7 @@ class PaymentReconciliationManager:
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as e:
+                    reraise_if_run_must_stop(e)
                     processed_payments.append(
                         {"mollie_payment_id": mollie_payment_id, "status": "error", "error": str(e)}
                     )
@@ -2694,11 +2865,9 @@ class PaymentReconciliationManager:
           the settlement's. ``list_settlement_reconciliation`` and
           ``settlement_bank_transaction_processor`` both read ``settlementAmount`` for
           exactly that reason.
-        * those two siblings do compute ``payments - refunds - chargebacks``, but their
-          client calls return ``[]`` on failure as well as on "none"
-          (``suppress_errors=True``), so a failed refunds fetch silently overstates the
-          fee. There is no such failure mode in reading a number the payload already
-          carries.
+        * those two siblings do compute ``payments - refunds - chargebacks``, which takes
+          three more fetches, each of which can fail. There is no such failure mode in
+          reading a number the payload already carries.
 
         Returns ``None`` -- distinct from ``Decimal("0")``, which is a real answer -- when
         the payload carries no costs at all, so the caller can decline to book rather than
@@ -3210,6 +3379,7 @@ class PaymentReconciliationManager:
                 return False, "outside_tolerance", difference
 
         except Exception as e:
+            reraise_if_run_must_stop(e)
             frappe.log_error(f"Error validating transaction amounts: {str(e)}")
             return False, "validation_error", Decimal("0")
 
@@ -3527,16 +3697,21 @@ def get_reconciliation_summary(from_date=None, to_date=None):
     return summary
 
 
+def _site_lock_name(prefix, *parts):
+    """GET_LOCK names are shared by every site on the server and at most 64 characters long."""
+    key = "|".join((frappe.local.site, *parts))
+    return f"{prefix}:{hashlib.sha256(key.encode()).hexdigest()[:40]}"
+
+
 def reconcile_bank_transactions(bank_account=None, from_date=None, to_date=None):
     """Module-level function for scheduled job to reconcile bank transactions"""
-    from verenigingen.utils.db_advisory_lock import get_lock, release_lock
-
-    if not get_lock("sched_reconcile_bank_transactions", timeout=0):
+    lock_name = _site_lock_name("btr_job")
+    if not get_lock(lock_name, timeout=0):
         frappe.logger().info("reconcile_bank_transactions already running, skipping")
         return None
 
     try:
-        manager = PaymentReconciliationManager()
+        manager = PaymentReconciliationManager(commit_each_deposit=True)
         return manager.reconcile_bank_transactions(bank_account, from_date, to_date)
     finally:
-        release_lock("sched_reconcile_bank_transactions")
+        release_lock(lock_name)
