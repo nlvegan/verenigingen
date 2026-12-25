@@ -27,22 +27,22 @@ def _ordinary_fault():
 
 
 class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
-    def _alert_type(self, user):
+    def _withdrawal_alert_type(self, user):
         return f"role_profile_withdrawal_failed:{user}"
 
-    def _alerts(self, user):
+    def _withdrawal_alerts_for(self, user):
         return frappe.get_all(
             "System Alert",
-            filters={"alert_type": self._alert_type(user)},
+            filters={"alert_type": self._withdrawal_alert_type(user)},
             fields=["name", "status", "occurrence_count"],
         )
 
-    def _drop_alerts_of(self, user):
+    def _cleanup_withdrawal_alerts_of(self, user):
         # The alert is committed after the rollback, so no rollback cleans it up.
-        alert_type = self._alert_type(user)
+        alert_type = self._withdrawal_alert_type(user)
         self.addCleanup(lambda: frappe.db.delete("System Alert", {"alert_type": alert_type}))
 
-    def _seat(self, lead=False):
+    def _team_with_one_seat(self, lead=False):
         """A saved Team holding one active seat for a user-bearing volunteer: (team, user, volunteer)."""
         member = self.create_test_member(
             first_name="Seat",
@@ -88,24 +88,24 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
             },
         )
         team.save()
-        self._drop_alerts_of(user.name)
+        self._cleanup_withdrawal_alerts_of(user.name)
         return frappe.get_doc("Team", team.name), user.name, volunteer.name
 
-    def _remove_seat(self, team):
+    def _empty_the_team(self, team):
         team.set("team_members", [])
         team.save()
 
     # ------------------------------------------------------------ leaving a team
 
     def test_removal_is_refused_when_the_recalculation_fails(self):
-        team, _user, _volunteer = self._seat()
+        team, _user, _volunteer = self._team_with_one_seat()
         with _ordinary_fault() as fired:
             with self.assertRaises(frappe.ValidationError):
-                self._remove_seat(team)
+                self._empty_the_team(team)
         self.assertTrue(fired, "the driver fault never fired inside the recalculation")
 
     def test_an_inactive_seat_is_refused_the_same_way(self):
-        team, _user, _volunteer = self._seat()
+        team, _user, _volunteer = self._team_with_one_seat()
         team.team_members[0].is_active = 0
         team.team_members[0].status = "Inactive"
         with _ordinary_fault() as fired:
@@ -114,40 +114,40 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
         self.assertTrue(fired)
 
     def test_a_refused_removal_alerts_staff_after_the_rollback(self):
-        team, user, _volunteer = self._seat()
+        team, user, _volunteer = self._team_with_one_seat()
         with _ordinary_fault() as fired:
             with self.assertRaises(frappe.ValidationError):
-                self._remove_seat(team)
+                self._empty_the_team(team)
         self.assertTrue(fired)
-        self.assertEqual(self._alerts(user), [], "no alert before the rollback: it would be rolled back too")
+        self.assertEqual(self._withdrawal_alerts_for(user), [], "no alert before the rollback: it would be rolled back too")
         frappe.db.rollback()  # what the request does with the refused save
-        alerts = self._alerts(user)
+        alerts = self._withdrawal_alerts_for(user)
         self.assertEqual(len(alerts), 1, alerts)
         self.assertEqual(alerts[0].status, "Active")
 
     def test_repeated_failures_for_one_user_alert_once_and_other_users_separately(self):
         first, second = f"a.{frappe.generate_hash(length=6)}@test.invalid", f"b.{frappe.generate_hash(length=6)}@test.invalid"
         for user in (first, second):
-            self._drop_alerts_of(user)
+            self._cleanup_withdrawal_alerts_of(user)
         for _attempt in range(3):
             _alert_staff_after_rollback(first, "boom")
             frappe.db.rollback()
         _alert_staff_after_rollback(second, "boom")
         frappe.db.rollback()
-        self.assertEqual([(a.status, a.occurrence_count) for a in self._alerts(first)], [("Active", 3)])
-        self.assertEqual(len(self._alerts(second)), 1)
+        self.assertEqual([(a.status, a.occurrence_count) for a in self._withdrawal_alerts_for(first)], [("Active", 3)])
+        self.assertEqual(len(self._withdrawal_alerts_for(second)), 1)
 
     def test_removal_succeeds_without_a_fault_and_raises_no_alert(self):
-        team, user, _volunteer = self._seat()
-        self._remove_seat(team)
+        team, user, _volunteer = self._team_with_one_seat()
+        self._empty_the_team(team)
         self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 0)
-        self.assertEqual(self._alerts(user), [])
+        self.assertEqual(self._withdrawal_alerts_for(user), [])
 
     # ---------------------------------------------------------- granting stays as it was
 
     def test_adding_a_seat_still_logs_and_continues_when_the_recalculation_fails(self):
-        team, user, _volunteer = self._seat()
-        self._remove_seat(team)
+        team, user, _volunteer = self._team_with_one_seat()
+        self._empty_the_team(team)
         member = self.create_test_member(
             first_name="Grant",
             last_name="Seat",
@@ -175,14 +175,14 @@ class TestTeamRemovalRoleWithdrawal(VereningingenTestCase):
             team.save()
         self.assertTrue(fired)
         self.assertEqual(frappe.db.count("Team Member", {"parent": team.name}), 1)
-        self.assertEqual(self._alerts(grantee.name), [])
+        self.assertEqual(self._withdrawal_alerts_for(grantee.name), [])
 
     # ----------------------------------------------------------- other revocation steps
 
     def test_losing_the_team_lead_seat_is_refused_when_the_recalculation_fails(self):
-        team, user, _volunteer = self._seat(lead=True)
+        team, user, _volunteer = self._team_with_one_seat(lead=True)
         self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user)
         with _ordinary_fault() as fired:
             with self.assertRaises(frappe.ValidationError):
-                self._remove_seat(team)
+                self._empty_the_team(team)
         self.assertTrue(fired)
