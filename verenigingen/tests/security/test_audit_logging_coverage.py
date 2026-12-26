@@ -16,7 +16,7 @@ Run on test_site_2:
 import json
 
 import frappe
-from frappe.utils import add_days, add_to_date, now, now_datetime, today
+from frappe.utils import add_to_date, now, now_datetime
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.security.audit_logging import (
@@ -413,6 +413,29 @@ class TestAlertConditions(VereningingenTestCase):
 class TestCleanup(VereningingenTestCase):
     """Retention cleanup deletes only rows older than the policy cutoff."""
 
+    def setUp(self):
+        super().setUp()
+        self.log_names = []
+        self.summaries_before = set(self._cleanup_summaries())
+
+    def tearDown(self):
+        # The job commits a summary row per severity, so it outlives the rollback (#4691).
+        for name in set(self._cleanup_summaries()) - self.summaries_before:
+            self.track_doc("API Audit Log", name)
+        super().tearDown()
+        # After the drain, which itself leaves a Deleted Document of every row it deletes.
+        for name in frappe.get_all(
+            "Deleted Document", filters={"deleted_name": ["in", self.log_names]}, pluck="name"
+        ):
+            self._cleanup_document_with_retry({"doctype": "Deleted Document", "name": name})
+
+    def _cleanup_summaries(self):
+        return frappe.get_all(
+            "API Audit Log",
+            filters={"event_type": "configuration_change", "details": ["like", "%audit_log_cleanup%"]},
+            pluck="name",
+        )
+
     def _make_api_log(self, severity, timestamp):
         eid = f"cov-cleanup-{frappe.generate_hash(length=10)}"
         doc = frappe.new_doc("API Audit Log")
@@ -428,10 +451,10 @@ class TestCleanup(VereningingenTestCase):
             }
         )
         doc.insert(ignore_permissions=True)
+        self.log_names.append(eid)
         return eid
 
     def test_cleanup_api_logs_deletes_expired_keeps_recent(self):
-        logger = get_audit_logger()
         # INFO retention is 30 days. One old (deleted), one recent (kept).
         old_ts = add_to_date(now_datetime(), days=-400)
         recent_ts = now()
@@ -440,9 +463,7 @@ class TestCleanup(VereningingenTestCase):
         self.track_doc("API Audit Log", recent_id)
         frappe.db.commit()
 
-        cutoff = add_days(today(), -30)
-        deleted = logger._cleanup_api_logs("info", cutoff)
-        self.assertGreaterEqual(deleted, 1)
+        cleanup_old_audit_logs()
         self.assertFalse(frappe.db.exists("API Audit Log", {"event_id": old_id}))
         self.assertTrue(frappe.db.exists("API Audit Log", {"event_id": recent_id}))
 
