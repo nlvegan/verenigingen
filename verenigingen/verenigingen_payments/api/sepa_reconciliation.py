@@ -62,7 +62,7 @@ License: MIT
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import frappe
 from frappe import _
@@ -96,12 +96,15 @@ from verenigingen.utils.transaction_errors import (
     insert_and_submit_atomically,
 )
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
+    InvoiceChoice,
     log_ambiguous_refusal,
     unambiguous_invoice,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTED_ROW_STATUSES,
     batch_is_submitted,
     row_left_out_of_file,
+    row_returned_by_bank,
 )
 
 # ========================
@@ -1121,45 +1124,62 @@ def process_individual_return(return_item):
         # never admit. The rows that matter here are `docstatus = 0 AND status =
         # 'Paid'`, of which veg11 holds **4**. (veg11 is a TEST instance; that count
         # shows the state occurs, and says nothing about any production population.)
+        #
+        # Since #4741 that filter is only the fallback: the bank returns what a batch row
+        # asked, and for a partly paid invoice that is not the grand_total.
         choice = None
+        debit = None
         if member:
-            choice = unambiguous_invoice(
-                filters={
-                    "customer": member[1],
-                    "docstatus": 1,
-                    "grand_total": return_item["amount"],
-                    "status": ["in", ["Paid", "Partly Paid"]],
-                },
-                amount=return_item["amount"],
-                amount_field="grand_total",
-                fields=["name", "outstanding_amount"],
-            )
+            debit = find_returned_debit(member[1], return_item["amount"])
+            choice = debit.choice
+            if choice.candidates == 0 and not debit.already_returned:
+                choice = unambiguous_invoice(
+                    filters={
+                        "customer": member[1],
+                        "docstatus": 1,
+                        "grand_total": return_item["amount"],
+                        "status": ["in", ["Paid", "Partly Paid"]],
+                        "name": ["not in", debit.debited_invoices],
+                    },
+                    amount=return_item["amount"],
+                    amount_field="grand_total",
+                    fields=["name", "outstanding_amount"],
+                )
             invoice = choice.invoice
 
         if choice is not None and choice.is_ambiguous:
             # Reversing nothing leaves the return for a human to place, which is
             # recoverable. Reversing the wrong invoice takes money back off a member
             # who paid, and tells them their payment failed.
+            judge = (
+                f" Judge Payment Entry {', '.join(debit.possible_entries)}." if debit.possible_entries else ""
+            )
             log_ambiguous_refusal(
                 title="SEPA Return Ambiguous",
                 refused=choice,
                 detail=(
                     f"SEPA return of {return_item['amount']} for member {member[0]} "
-                    f"matches {choice.candidates} settled invoices; refusing to choose "
-                    "which one to reverse. Reverse it manually."
+                    f"matches {choice.candidates} debited invoice(s) without telling which "
+                    f"payment came back; refusing to choose. Reverse it manually.{judge}"
                 ),
             )
             return {
                 "member_reference": return_item.get("member_reference"),
                 "status": "ambiguous",
-                "action": f"{choice.candidates} settled invoices of this amount; manual reversal required",
+                "action": f"{choice.candidates} invoice(s) of this amount; manual reversal required.{judge}",
             }
 
         if invoice:
             invoice_name = invoice["name"]
 
             # Reverse the payment entry
-            reversed_payment_entry = reverse_failed_sepa_payment(invoice_name, return_item)
+            if debit.choice.invoice:
+                # Only the entry that booked the returned row, not another debit of the invoice.
+                reversed_payment_entry = debit.payment_entry and reverse_failed_sepa_payment(
+                    invoice_name, return_item, debit.payment_entry
+                )
+            else:
+                reversed_payment_entry = reverse_failed_sepa_payment(invoice_name, return_item)
 
             if not reversed_payment_entry:
                 # The candidate filter above asks only {customer, docstatus, grand_total,
@@ -1235,6 +1255,37 @@ def process_individual_return(return_item):
                 result["action"] += "; dunning FAILED, see Error Log 'SEPA Return Dunning Failed'"
             return result
         else:
+            # Since #4741 this does write an Error Log row, unlike what the note at the file-level
+            # "success" above still says (left alone there: #4768 rewrites that note).
+            # An XML status report names no member, and it also lists the accepted transactions.
+            if not return_item.get("is_accepted"):
+                if "end_to_end_id" in return_item:
+                    reference = f"EndToEndId {return_item['end_to_end_id']}"
+                    code = return_item.get("reason_code")
+                else:
+                    reference = f"member reference {return_item.get('member_reference')}"
+                    code = return_item.get("return_code")
+                amount = "not given" if return_item.get("amount") is None else return_item["amount"]
+                status = return_item.get("status")
+                pending = status == "PDNG"
+                frappe.log_error(
+                    title="SEPA Return Not Matched",
+                    message=(
+                        f"SEPA {'transaction' if pending else 'return'} for {reference} (amount {amount}, "
+                        f"{f'status {status}, ' if status else ''}return code {code}) "
+                        "matches no collected direct debit"
+                        + (
+                            "; a debit of this amount was already marked returned"
+                            if debit and debit.already_returned
+                            else ""
+                        )
+                        + (
+                            ". The bank has not decided yet; nothing to reverse."
+                            if pending
+                            else ". Nothing was reversed; place this return by hand."
+                        )
+                    ),
+                )
             return {
                 "member_reference": return_item.get("member_reference"),
                 "status": "not_found",
@@ -1286,7 +1337,71 @@ def process_individual_return(return_item):
         return {"member_reference": return_item.get("member_reference"), "status": "error", "error": str(e)}
 
 
-def reverse_failed_sepa_payment(invoice_name, return_item):
+class ReturnedDebit(NamedTuple):
+    """What the batch rows say about a returned amount."""
+
+    choice: InvoiceChoice  # the invoice, none (0 candidates), or a refusal
+    payment_entry: str | None  # the entry that booked the returned row; None: nothing booked yet
+    debited_invoices: list  # every invoice of this customer that a SEPA file asked for
+    already_returned: bool  # a debit of this amount is already marked returned
+    possible_entries: tuple = ()  # on a refusal: the entries among which staff must judge
+
+
+def find_returned_debit(customer, amount) -> ReturnedDebit:
+    """Find the debit the bank returned among the rows it was asked to collect (#4741).
+
+    A row that is not booked yet also counts: the bank can answer before staff mark the batch as paid,
+    and the only BOOKED debit of the same amount would then be the wrong invoice. The same goes for a
+    batch that was cancelled or rolled back after its file was made.
+    """
+    from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
+
+    rows = frappe.db.sql(
+        """
+        SELECT ddi.invoice, ddi.parent, ddi.amount, ddi.status, ddi.result_code
+        FROM `tabDirect Debit Batch Invoice` ddi
+        JOIN `tabDirect Debit Batch` ddb ON ddb.name = ddi.parent
+        JOIN `tabSales Invoice` si ON si.name = ddi.invoice
+        WHERE si.customer = %(customer)s
+          AND (ddb.sepa_file_generated = 1 OR ddi.status IN %(collected)s)
+        """,
+        {"customer": customer, "collected": COLLECTED_ROW_STATUSES},
+        as_dict=True,
+    )
+    rows = [r for r in rows if not row_left_out_of_file(r.status, r.result_code)]
+    debited_invoices = sorted({r.invoice for r in rows})
+    rows = [r for r in rows if flt(r.amount, 2) == flt(amount, 2)]
+    open_rows = [r for r in rows if not row_returned_by_bank(r.status, r.result_code)]
+    already_returned = len(open_rows) < len(rows)
+
+    candidates = [{"name": name} for name in sorted({r.invoice for r in open_rows})]
+    if len(candidates) != 1:
+        return ReturnedDebit(
+            InvoiceChoice(None, len(candidates), candidates), None, debited_invoices, already_returned
+        )
+
+    entries, certain = set(), True
+    for row in open_rows:
+        names, row_certain = batch_processing_service.payment_entries_that_collected(row)
+        entries.update(names)
+        certain = certain and row_certain
+    if not certain or len(entries) > 1:
+        return ReturnedDebit(
+            InvoiceChoice(None, 1, candidates),
+            None,
+            debited_invoices,
+            already_returned,
+            tuple(sorted(entries)),
+        )
+    return ReturnedDebit(
+        InvoiceChoice(candidates[0], 1, candidates),
+        entries.pop() if entries else None,
+        debited_invoices,
+        already_returned,
+    )
+
+
+def reverse_failed_sepa_payment(invoice_name, return_item, payment_entry_name=None):
     """Reverse the Payment Entry for a returned/failed SEPA direct debit.
 
     A returned direct debit means the bank clawed the money back, so the
@@ -1304,6 +1419,8 @@ def reverse_failed_sepa_payment(invoice_name, return_item):
     accounting model here: it leaves no unallocated credit dangling on the
     customer and keeps a clean audit trail (the cancelled PE stays visible with
     docstatus 2, and a comment records the return reason).
+
+    `payment_entry_name` limits the reversal to that one entry.
     """
 
     # Find the payment entry to reverse
@@ -1314,6 +1431,8 @@ def reverse_failed_sepa_payment(invoice_name, return_item):
     )
 
     for pe_ref in payment_entries:
+        if payment_entry_name and pe_ref.parent != payment_entry_name:
+            continue
         payment_entry = frappe.get_doc("Payment Entry", pe_ref.parent)
 
         # Only reverse a submitted SEPA collection.
