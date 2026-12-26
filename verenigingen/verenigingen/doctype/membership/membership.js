@@ -58,12 +58,6 @@
  * - **Renewal Tracking**: Automated membership period management
  * - **Status Synchronization**: Real-time dues and membership status alignment
  *
- * ## Usage Examples
- * ```javascript
- * // Configure SEPA Direct Debit
- * frm.set_value('payment_method', 'SEPA Direct Debit');
- * ```
- *
  * @version 1.3.0
  * @author Verenigingen Development Team
  * @since 2024-Q1
@@ -124,10 +118,5 @@ frappe.ui.form.on('Membership', {
 
 	start_date(frm) {
 		frm.trigger('calculate_renewal_date');
-	},
-
-	payment_method(frm) {
-		const is_direct_debit = frm.doc.payment_method === 'SEPA Direct Debit';
-		frm.toggle_reqd(['sepa_mandate'], is_direct_debit);
 	}
 });
