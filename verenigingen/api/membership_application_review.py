@@ -7,7 +7,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, now_datetime, today
+from frappe.utils import formatdate, getdate, now_datetime, today
 
 from verenigingen.services.member.account.member_user_account_service import (
     create_secure_user_account_for_member,
@@ -670,6 +670,11 @@ def _build_approval_response(
         message = _(
             "Application approved. No invoice was created, so the approval email has no payment link."
         )
+    elif invoice.get("membership") not in (None, member.current_membership_plan):
+        message = _(
+            "Application approved. No new invoice was made: {0} from before the member left already covers "
+            "the period until {1}."
+        ).format(invoice.name, formatdate(invoice.custom_coverage_end_date))
     else:
         message = _("Application approved. Invoice sent to applicant.")
     user_account_status = "pending"
