@@ -644,6 +644,16 @@ def _request_mandate_signature_safe(member):
         return False
 
 
+def _earlier_invoice_note(earlier):
+    """``earlier``: what MembershipCreationService noted on the membership, if that one is not used (#4966)."""
+    if not earlier:
+        return ""
+    return _(
+        " Note: invoice {0} from before the member left also covers the period until {1}. It has other terms, "
+        "or was credited or written off. Check whether both invoices are right."
+    ).format(earlier.name, formatdate(earlier.custom_coverage_end_date))
+
+
 def _build_approval_response(
     member,
     invoice,
@@ -651,6 +661,7 @@ def _build_approval_response(
     user_creation_result,
     invoice_requested=False,
     volunteer_activation_failed=False,
+    earlier_invoice=None,
 ):
     """Build approval response dict with 5-way user account status branching.
 
@@ -670,13 +681,15 @@ def _build_approval_response(
         message = _(
             "Application approved. No invoice was created, so the approval email has no payment link."
         )
-    elif invoice.get("membership") not in (None, member.current_membership_plan):
+    elif earlier_invoice and earlier_invoice.name == invoice.name:
         message = _(
             "Application approved. No new invoice was made: {0} from before the member left already covers "
             "the period until {1}."
         ).format(invoice.name, formatdate(invoice.custom_coverage_end_date))
     else:
-        message = _("Application approved. Invoice sent to applicant.")
+        message = _("Application approved. Invoice sent to applicant.") + _earlier_invoice_note(
+            earlier_invoice
+        )
     user_account_status = "pending"
     user_account_error_code = None
     account_meta = _account_meta(user_creation_result)
@@ -912,6 +925,7 @@ def _approve_membership_application_locked(
         user_creation_result,
         invoice_requested=create_invoice,
         volunteer_activation_failed=bool(member.flags.get("volunteer_activation_failed")),
+        earlier_invoice=membership.flags.earlier_invoice,
     )
 
 

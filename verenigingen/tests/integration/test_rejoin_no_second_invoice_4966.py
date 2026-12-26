@@ -45,6 +45,60 @@ class Rejoin4966(Rejoin4908):
             order_by="custom_coverage_start_date, creation",
         )
 
+    def _pay_4966(self, invoice, amount=15, written_off=0):
+        """A Payment Entry; ``written_off`` is a part of ``amount`` that did not come in."""
+        payment = get_payment_entry("Sales Invoice", invoice, party_amount=amount)
+        payment.update({"reference_no": "4966", "reference_date": today()})
+        if written_off:
+            payment.paid_amount = payment.received_amount = amount - written_off
+            payment.append(
+                "deductions",
+                {
+                    "account": self._expense_account_4966(payment.company),
+                    "cost_center": frappe.db.get_value("Company", payment.company, "cost_center"),
+                    "amount": written_off,
+                },
+            )
+        payment.insert()
+        payment.submit()
+        return payment
+
+    def _expense_account_4966(self, company):
+        return frappe.db.get_value(
+            "Account", {"company": company, "root_type": "Expense", "is_group": 0, "account_type": ["is", "not set"]}
+        )
+
+    def _journal_entry_4966(self, invoice, amount=15):
+        """A write-off as a treasurer books it."""
+        doc = frappe.get_doc("Sales Invoice", invoice)
+        cost_center = frappe.db.get_value("Company", doc.company, "cost_center")
+        entry = frappe.get_doc(
+            {
+                "doctype": "Journal Entry",
+                "company": doc.company,
+                "posting_date": today(),
+                "voucher_type": "Write Off Entry",
+                "accounts": [
+                    {
+                        "account": doc.debit_to,
+                        "party_type": "Customer",
+                        "party": doc.customer,
+                        "credit_in_account_currency": amount,
+                        "reference_type": "Sales Invoice",
+                        "reference_name": invoice,
+                        "cost_center": cost_center,
+                    },
+                    {
+                        "account": self._expense_account_4966(doc.company),
+                        "debit_in_account_currency": amount,
+                        "cost_center": cost_center,
+                    },
+                ],
+            }
+        ).insert()
+        entry.submit()
+        return entry
+
     def _daily_job_4966(self, member):
         """The job for this member's schedules only."""
         names = frappe.get_all(SCHEDULE, {"member": member, "is_template": 0, "status": "Active"}, pluck="name")
@@ -150,10 +204,7 @@ class TestEachPeriodOnce4966(Rejoin4966):
 
     def test_a_paid_period_is_not_invoiced_again(self):
         member, invoice = self._left_4966()
-        payment = get_payment_entry("Sales Invoice", invoice)
-        payment.update({"reference_no": "4966", "reference_date": today()})
-        payment.insert()
-        payment.submit()
+        self._pay_4966(invoice)
         self.application(member)
         self.assertEqual([row.name for row in self._invoices_4966(member)], [invoice])
         self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount"), 0)
@@ -171,6 +222,25 @@ class TestEachPeriodOnce4966(Rejoin4966):
     def test_a_first_application_says_that_the_invoice_was_sent(self):
         result = self._approve_as(self._apply_4908(self.monthly), create_invoice=True)
         self.assertIn("Invoice sent to applicant", result["message"])
+        self.assertNotIn("Note: invoice", result["message"])
+
+    def test_an_invoice_that_is_open_for_a_part(self):
+        def partly_paid(name):
+            self._pay_4966(name, 5)
+
+        def payment_returned(name):
+            self._pay_4966(name).cancel()
+
+        def write_off_undone(name):
+            self._journal_entry_4966(name).cancel()
+
+        for change, still_open in ((partly_paid, 10), (payment_returned, 15), (write_off_undone, 15)):
+            with self.subTest(change=change.__name__):
+                member, invoice = self._left_4966()
+                change(invoice)
+                self.application(member)
+                self.assertEqual([row.name for row in self._invoices_4966(member)], [invoice])
+                self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount"), still_open)
 
 
 class TestNothingIsMissed4966(Rejoin4966):
@@ -193,11 +263,45 @@ class TestNothingIsMissed4966(Rejoin4966):
         def credit_note_in_draft(name):
             make_sales_return(name).insert()
 
-        for undo in (cancelled, credited, credit_note_in_draft):
+        for undo, told in ((cancelled, False), (credited, True), (credit_note_in_draft, True)):
             with self.subTest(undo=undo.__name__):
                 member, old = self._left_4966()
                 undo(old)
-                self.assertEqual(self._new_invoice_4966(member, old), 15)
+                result = self.application(member)
+                self.assertNotEqual(result["invoice"], old)
+                self.assertEqual(f"Note: invoice {old} from before" in result["message"], told, result["message"])
+                self.assertEqual("Note: invoice" in result["message"], told, result["message"])
+                new = frappe.get_doc("Sales Invoice", result["invoice"])
+                self.assertEqual((new.grand_total, getdate(new.custom_coverage_start_date)), (15, getdate(today())))
+
+    def test_an_invoice_that_was_written_off_does_not_count_as_paid(self):
+        def written_off(name):
+            self._journal_entry_4966(name)
+
+        def partly_paid_partly_written_off(name):
+            self._pay_4966(name, 10)
+            self._journal_entry_4966(name, 5)
+
+        def written_off_for_a_part(name):
+            self._journal_entry_4966(name, 5)
+
+        def written_off_in_the_payment(name):
+            self._pay_4966(name, 15, written_off=5)
+
+        for change, still_open in (
+            (written_off, 0),
+            (partly_paid_partly_written_off, 0),
+            (written_off_for_a_part, 10),
+            (written_off_in_the_payment, 0),
+        ):
+            with self.subTest(change=change.__name__):
+                member, old = self._left_4966()
+                change(old)
+                self.assertEqual(frappe.db.get_value("Sales Invoice", old, "outstanding_amount"), still_open)
+                result = self.application(member)
+                self.assertNotEqual(result["invoice"], old)
+                self.assertIn(f"Invoice sent to applicant. Note: invoice {old} from before", result["message"])
+                self.assertEqual(len(self._invoices_4966(member)), 2)
 
     def test_an_invoice_for_a_later_period_does_not_cover_today(self):
         """Shortcut: written directly, as for a period that was invoiced in advance."""

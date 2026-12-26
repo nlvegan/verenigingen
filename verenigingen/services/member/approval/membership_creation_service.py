@@ -804,13 +804,14 @@ class MembershipCreationService(StatelessService):
             )
 
     def _invoice_that_covers(self, member_doc, membership_type, amount, day):
-        """The member's invoice from before they left that already bills ``day`` on the same terms (#4966).
+        """(invoice, usable): the member's invoice from before they left that already bills ``day`` (#4966).
 
-        Open or paid. The scheduler invoices from the day after its period. With another type, amount or
-        frequency, or a credit note, staff have to decide what is due: None, so the approval invoices.
+        Usable: same type, amount and frequency, and open or paid. The scheduler goes on after its period.
+        Otherwise staff have to decide what is due: the approval invoices, and they read about the earlier one.
         """
         from verenigingen.services.member.approval.application_payments import _first_coverage_period
 
+        other = None
         for row in frappe.get_all(
             "Sales Invoice",
             filters={
@@ -819,6 +820,7 @@ class MembershipCreationService(StatelessService):
                 "docstatus": 1,
                 "custom_coverage_start_date": ["<=", day],
                 "custom_coverage_end_date": [">=", day],
+                "is_return": 0,
             },
             fields=["name", "membership", "total", "custom_coverage_start_date", "custom_coverage_end_date"],
         ):
@@ -827,10 +829,36 @@ class MembershipCreationService(StatelessService):
                 frappe.db.get_value("Membership", row.membership, "membership_type") == membership_type.name
                 and flt(row.total, 2) == flt(amount, 2)
                 and getdate(_first_coverage_period(member_doc, membership_type, start)[1]) == end
-                and not frappe.db.exists("Sales Invoice", {"return_against": row.name, "docstatus": ["<", 2]})
+                and not self._closed_without_payment(row.name)
             ):
-                return row.name
-        return None
+                return row, True
+            other = other or row
+        return other, False
+
+    @staticmethod
+    def _closed_without_payment(invoice):
+        """Whether a part of the invoice was credited or written off, and not paid.
+
+        The app books every payment of an invoice as a Payment Entry. A journal entry can be a payment or a
+        write-off, which its lines do not tell for certain, so it does not count as paid.
+        """
+        if frappe.db.exists("Sales Invoice", {"return_against": invoice, "docstatus": ["<", 2]}):
+            return True
+        lowered_by = frappe.get_all(
+            "Payment Ledger Entry",
+            filters={
+                "against_voucher_type": "Sales Invoice",
+                "against_voucher_no": invoice,
+                "amount": ["<", 0],
+                "delinked": 0,
+            },
+            fields=["voucher_type", "voucher_no"],
+        )
+        return any(
+            entry.voucher_type != "Payment Entry"
+            or frappe.db.exists("Payment Entry Deduction", {"parent": entry.voucher_no})
+            for entry in lowered_by
+        )
 
     def _create_membership_invoice(self, member_doc, membership, membership_type, period_start=None):
         """
@@ -863,12 +891,15 @@ class MembershipCreationService(StatelessService):
             )
             if amount is None:
                 amount = get_member_fee_calculation_service().get_current_membership_fee(member_doc)["amount"]
-            earlier = self._invoice_that_covers(member_doc, membership_type, amount, period_start or today())
-            if earlier:
+            earlier, usable = self._invoice_that_covers(
+                member_doc, membership_type, amount, period_start or today()
+            )
+            membership.flags.earlier_invoice = earlier  # for the answer to staff
+            if usable:
                 self.logger.info(
-                    f"MembershipCreationService: {earlier} already covers the first period of {member_doc.name}"
+                    f"MembershipCreationService: {earlier.name} already covers the first period of {member_doc.name}"
                 )
-                return frappe.get_doc("Sales Invoice", earlier)
+                return frappe.get_doc("Sales Invoice", earlier.name)
             invoice = create_membership_invoice(
                 member_doc, membership, membership_type, amount, period_start=period_start
             )
