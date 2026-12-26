@@ -187,13 +187,16 @@ class APIValidator:
                 raise ValidationError("IBAN is required")
             return None
 
-        from verenigingen.utils.validation.iban_validator import validate_iban as canonical_validate_iban
+        from verenigingen.utils.validation.iban_validator import (
+            normalize_iban,
+            validate_iban as canonical_validate_iban,
+        )
 
         result = canonical_validate_iban(iban)
         if not result.get("valid"):
             raise ValidationError(result.get("message", "Invalid IBAN format"))
 
-        return iban.upper().replace(" ", "")
+        return normalize_iban(iban)
 
     @classmethod
     def validate_amount(
