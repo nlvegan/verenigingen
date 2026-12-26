@@ -983,6 +983,14 @@ def process_sepa_return_file(file_content, file_type="csv"):
                     "marked returned; see Error Log 'SEPA Return Batch Row Update Failed'"
                 ).format(row_update_failed)
             )
+        refused = [r["action"] for r in processed_returns if r.get("status") == "invalid_amount"]
+        if refused:
+            partial_messages.append(
+                _(
+                    "{0} returns were not processed because the amount could not be read: {1}. "
+                    "Correct and upload only the refused lines, not the whole file again."
+                ).format(len(refused), "; ".join(refused))
+            )
         partial = {"message": " ".join(partial_messages)} if partial_messages else {}
 
         return {
@@ -992,11 +1000,12 @@ def process_sepa_return_file(file_content, file_type="csv"):
             # stayed invisible. Any row that is not "processed" is money the bank has
             # clawed back with nothing reversed, and needs a human: "error" threw,
             # "not_reversed" matched an invoice no direct debit settled, "ambiguous"
-            # refused to choose between two, and "not_found" could not identify the
-            # member at all. Only "ambiguous" writes an Error Log row of its own
-            # (log_ambiguous_refusal); "not_found" records nothing anywhere, which is
-            # exactly why it may not be counted as a success. status_counts is what tells
-            # the operator which of the four they are looking at.
+            # refused to choose between two, "invalid_amount" could not read the amount
+            # (#4720), and "not_found" could not identify the member at all.
+            # Only "ambiguous" writes an Error Log row of its own (log_ambiguous_refusal);
+            # "not_found" records nothing anywhere, which is exactly why it may not be
+            # counted as a success. status_counts is what tells the operator
+            # which of the five they are looking at.
             # A processed row whose dunning failed also needs a human (dunning_failed).
             "success": set(status_counts) <= {"processed"} and not dunning_failed and not row_update_failed,
             "dunning_failed": dunning_failed,
@@ -1022,23 +1031,108 @@ def process_sepa_return_file(file_content, file_type="csv"):
         return {"success": False, "error": str(e)}
 
 
+def _read_return_amount(raw):
+    """Read a return row's amount. Returns (amount, None), or (None, reason) when it is refused.
+
+    A lone separator before three digits ('1,250', '1.250') is 1250 or 1.25, and a wrong guess
+    can reverse the wrong payment, so SEPAInputValidator's two-decimals rule refuses it. With
+    both separators present the last one is the decimal mark, so only the other is dropped.
+    """
+    import re
+
+    from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
+
+    text = (raw or "").strip()
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+,\d{1,2}", text):
+        text = text.replace(".", "")
+    elif re.fullmatch(r"\d{1,3}(,\d{3})+\.\d{1,2}", text):
+        text = text.replace(",", "")
+
+    if "_" in text:  # Decimal() reads '25_00' as 2500
+        return None, _("'{0}' is not an amount").format(text)
+
+    result = SEPAInputValidator.validate_amount(text)
+    if not result["valid"]:
+        return None, f"'{text}': " + "; ".join(result["errors"])
+    return flt(result["cleaned_amount"]), None
+
+
+def _split_amount_reason(header, fields):
+    """Why the value under Amount may be only part of an amount, or belong to another column; or None.
+
+    An unquoted '42,50' is split into two fields and would be read as 42. Usually that leaves the
+    row longer than the header, but not when a last column is omitted or is empty.
+
+    A row of another length is only accepted when the surplus cells are empty and nothing after
+    Amount starts like a number: after any split, decimals or the real amount stand there.
+
+    Known gap: a decimal comma split in an EARLIER column puts another value under Amount.
+    'M,2,50,1250.00,x' (Fee '2,50') is refused, because a decimal number follows a whole one. Not
+    recognised: 'M,2,50,1250,x' and 'M,2,50,30.00,1250.00' (as long as the header), and
+    'M,2,42,,x,' (longer, but nothing after the 42 starts like a number).
+    """
+    import re
+
+    length_differs = _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
+    if any(value.strip() for value in fields[len(header) :]):
+        return length_differs
+    if any(value.strip() for name, value in zip(header, fields) if not name.strip()):
+        return _("the row has a value in a column without a name")
+
+    position = header.index("Amount")
+    amount = "".join(fields[position : position + 1]).strip()
+    date = r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})"
+    later = [value.strip() for value in fields[position + 1 :]]
+    later = ["" if re.fullmatch(date, value) else value for value in later]
+
+    if len(fields) != len(header):
+        if any(re.match(r"\W*(EUR\W*)?\d", value, re.IGNORECASE) for value in later):
+            return length_differs
+        # A line cut off inside its amount ('1250.00' -> '12') also ends here.
+        if len(fields) < len(header) and not later and not re.search(r"[.,]\d{2}$", amount):
+            return length_differs
+
+    decimals = r"\W*(\d{1,3}(\D|$)|\d{4,6}$|\d+[.,]\d)"
+    if re.fullmatch(r"[+-]?\d+", amount) and re.match(decimals, "".join(later[:1])):
+        return _("the amount may be split by a comma: '{0},{1}'").format(amount, later[0])
+    return None
+
+
 def parse_sepa_return_csv(csv_content):
-    """Parse CSV return file"""
+    """Parse CSV return file
+
+    A row whose amount cannot be read with certainty gets `amount` None plus `amount_error`
+    and `line`; process_individual_return refuses it (#4720).
+    """
     import csv
     import io
 
     returns = []
-    csv_reader = csv.DictReader(io.StringIO(csv_content))
+    csv_reader = csv.reader(io.StringIO(csv_content))
+    header = next(csv_reader, [])
+    if "Amount" not in header:
+        raise ValueError(
+            _("The 'Amount' column was not found. The file must be comma-separated, with a header line.")
+        )
+    if header.count("Amount") > 1:
+        raise ValueError(_("The 'Amount' column occurs more than once, so the amount is not certain."))
 
-    for row in csv_reader:
+    for fields in csv_reader:
+        if not fields:
+            continue
+        row = dict(zip(header, fields))
+        amount, amount_error = None, _split_amount_reason(header, fields)
+        if not amount_error:
+            amount, amount_error = _read_return_amount(row.get("Amount"))
         returns.append(
             {
                 "member_reference": row.get("Member_ID", row.get("Reference", "")),
-                "amount": flt(row.get("Amount", 0)),
+                "amount": amount,
                 "return_reason": row.get("Return_Reason", row.get("Reason", "")),
                 "return_code": row.get("Return_Code", ""),
                 "transaction_date": row.get("Transaction_Date", ""),
                 "mandate_reference": row.get("Mandate_Reference", ""),
+                **({"amount_error": amount_error, "line": csv_reader.line_num} if amount_error else {}),
             }
         )
 
@@ -1091,6 +1185,13 @@ def parse_sepa_return_xml(xml_content: str) -> List[Dict]:
 
 def process_individual_return(return_item):
     """Process a single returned payment"""
+    if return_item.get("amount_error"):
+        return {
+            "member_reference": return_item.get("member_reference"),
+            "status": "invalid_amount",
+            "action": _("line {0}: {1}").format(return_item["line"], return_item["amount_error"]),
+        }
+
     try:
         # Find the member and related invoice
         member = None
