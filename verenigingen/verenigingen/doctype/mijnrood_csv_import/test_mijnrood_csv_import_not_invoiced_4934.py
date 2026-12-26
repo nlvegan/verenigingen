@@ -175,6 +175,29 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         self.assert_attention_4934(doc, "12.00 (Monthly)", "10.00 (Monthly)", "already has dues schedule")
         self.assertEqual(self._active_memberships_4934(), 0)
 
+    def test_an_old_schedule_with_another_frequency_follows_the_file(self):
+        """The file is a choice of staff, and the member is billed what it says."""
+        mtype = self._type_4934("A")
+        self._expired_member_4934(mtype)
+        annual = self.ensure_dues_schedule_template(
+            f"Annual {mtype}",
+            {
+                "billing_frequency": "Annual",
+                "dues_rate": 10,
+                "suggested_amount": 10,
+                "minimum_amount": 5,
+                "membership_type": mtype,
+                "contribution_mode": "Fixed",
+            },
+        )
+        frappe.db.set_single_value("Verenigingen Settings", "csv_annual_dues_schedule", annual.name)
+        self.assert_success_4934(
+            self._import_4934(
+                {"Lidmaatschapstype": mtype, "Contributiebedrag": "10", "Betaalperiode": "Jaarlijks"}
+            )
+        )
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (10.0, 12))
+
     def test_a_member_whose_schedule_was_cancelled(self):
         """The pipeline makes no new schedule next to a cancelled one that it may not reuse."""
         mtype = self._type_4934("A")
@@ -252,6 +275,23 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         self.assert_attention_4934(self._import_4934(row), "Row 2", "status Paused")
         self.assertEqual(self._active_memberships_4934(), 1)
 
+    def test_a_second_row_with_another_amount_or_frequency_needs_attention(self):
+        row = {
+            "Lidmaatschapstype": self._type_4934("A"),
+            "Contributiebedrag": "10",
+            "Betaalperiode": "Maandelijks",
+        }
+        doc = self._import_4934(row, {**row, "Contributiebedrag": "12"})
+        self.assert_attention_4934(doc, "Row 3", "12.00 (Monthly)", "10.00 (Monthly)")
+        self.assertNotIn("no invoices", doc.error_log + doc.import_summary)
+        self.assertIn("nothing was changed in the dues", doc.error_log)
+        self.assertNotIn("Row 2", doc.error_log)
+        self.assertEqual(self._active_memberships_4934(), 1)
+        doc = self._import_4934({**row, "Betaalperiode": "Jaarlijks"})
+        self.assert_attention_4934(doc, "10.00 (Annual)", "10.00 (Monthly)")
+        self.assert_success_4934(self._import_4934({**row, "Contributiebedrag": ""}))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (10.0, 1))
+
     def test_a_row_with_a_type_and_no_amount_column_needs_attention(self):
         doc = self._import_4934({"Lidmaatschapstype": self._type_4934("A")})
         self.assert_attention_4934(doc, "no active membership", "Contributiebedrag")
@@ -305,3 +345,6 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
                 {**row, "Contributiebedrag": "1"}, {**row, **other, "Contributiebedrag": "10"}
             )
         self.assert_attention_4934(doc, "minimum", "another error")
+        self.assertLess(
+            doc.error_log.index("minimum"), doc.error_log.index("another error"), "the log is cut"
+        )

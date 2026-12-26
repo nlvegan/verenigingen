@@ -72,6 +72,25 @@ def why_not_invoiced(member_name: str) -> Optional[str]:
     )
 
 
+def billed_otherwise(member_name, row_data) -> Optional[str]:
+    """How the member's dues schedule differs from the amount and frequency of the row; None if it does not."""
+    schedules = live_schedules(member_name)
+    if not schedules:  # none yet, or a Lifetime membership
+        return None
+    schedule = schedules[0]
+    no_amount = row_data.get("dues_rate") in (None, "")  # then only the frequency can differ
+    amount = flt(schedule.dues_rate if no_amount else row_data["dues_rate"])
+    frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
+    if flt(amount, 2) == flt(schedule.dues_rate, 2) and frequency in (None, schedule.billing_frequency):
+        return None
+    return _("the import says {0} ({1}), but the member would be billed {2} ({3})").format(
+        _("no amount") if no_amount else fmt_money(amount),
+        _(frequency) if frequency else _("frequency not known"),
+        fmt_money(schedule.dues_rate),
+        _(schedule.billing_frequency),
+    )
+
+
 class MembershipImportService(StatelessService):
     """Service for creating Membership records during CSV import.
 
@@ -284,7 +303,7 @@ class MembershipImportService(StatelessService):
         schedule, whatever its type, status and amount are.
         """
         not_invoiced = why_not_invoiced(member_name)
-        problem = not_invoiced or self._billed_otherwise(member_name, row_data)
+        problem = not_invoiced or billed_otherwise(member_name, row_data)
         if not problem:
             return
         if had_schedule:
@@ -300,23 +319,6 @@ class MembershipImportService(StatelessService):
         else:
             advice = _("Correct this and import again, or make the membership and its dues schedule by hand")
         frappe.throw(_("{0}. No membership was made. {1}.").format(problem, advice))
-
-    @staticmethod
-    def _billed_otherwise(member_name, row_data):
-        amount = row_data.get("dues_rate")
-        schedules = live_schedules(member_name)
-        if amount in (None, "") or not schedules:  # no schedule: a Lifetime membership
-            return None
-        schedule = schedules[0]
-        frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
-        if flt(amount, 2) == flt(schedule.dues_rate, 2) and frequency in (None, schedule.billing_frequency):
-            return None
-        return _("the import says {0} ({1}), but the member would be billed {2} ({3})").format(
-            fmt_money(flt(amount)),
-            _(frequency) if frequency else _("frequency not known"),
-            fmt_money(schedule.dues_rate),
-            _(schedule.billing_frequency),
-        )
 
     def determine_membership_type(self, row_data: Dict[str, Any]) -> str:
         """Determine membership type from CSV row data.
