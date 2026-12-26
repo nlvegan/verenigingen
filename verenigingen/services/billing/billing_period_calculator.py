@@ -724,8 +724,10 @@ def membership_type_has_no_dues_schedule(membership_type) -> bool:
 
 
 def no_dues_schedule_message(membership_type) -> str:
-    """The one sentence every path uses to say why a Lifetime membership has no schedule."""
-    return (
-        f"Membership type '{membership_type}' has billing period {NO_DUES_SCHEDULE_BILLING_PERIOD}: "
-        "a Lifetime membership is not billed through a dues schedule"
-    )
+    """The one sentence every path uses to say why a Lifetime membership has no schedule, and what to do."""
+    from frappe import _  # local: two loops in this module use `_` as their variable
+
+    return _(
+        "Membership type '{0}' has billing period {1}: a Lifetime membership is not billed through a "
+        "dues schedule. Nothing needs to be done: the member pays no dues."
+    ).format(membership_type, NO_DUES_SCHEDULE_BILLING_PERIOD)

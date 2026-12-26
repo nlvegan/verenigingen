@@ -407,18 +407,18 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             if membership_type_has_no_dues_schedule(self.request.requested_membership_type):
                 # Annual -> Lifetime: the running schedule ends, its invoices stay as they are (#4450).
-                if existing_schedule_info:
-                    cancel_result = repo.cancel_schedule(
-                        existing_schedule_info.name,
-                        f"Amendment {self.request.name}: membership type changed to Lifetime type "
-                        f"{self.request.requested_membership_type}",
-                    )
-                    if not cancel_result.success:
-                        frappe.throw(
-                            _("Failed to cancel dues schedule {0}: {1}").format(
-                                existing_schedule_info.name, "; ".join(cancel_result.errors)
-                            )
+                cancel_result = repo.end_live_schedule_for_lifetime_membership(
+                    self.request.member,
+                    membership.name,
+                    f"Amendment {self.request.name}: membership type changed to Lifetime type "
+                    f"{self.request.requested_membership_type}",
+                )
+                if cancel_result and not cancel_result.success:
+                    frappe.throw(
+                        _("Failed to cancel dues schedule {0}: {1}").format(
+                            cancel_result.schedule_name, "; ".join(cancel_result.errors)
                         )
+                    )
                 self.request.new_dues_schedule = ""
             elif existing_schedule_info:
                 update_result = repo.update_schedule_for_type_change(

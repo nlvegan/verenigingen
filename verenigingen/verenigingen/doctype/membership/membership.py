@@ -261,31 +261,14 @@ class Membership(Document):
         frappe.logger().info(
             f"[DUES SCHEDULE] {no_dues_schedule_message(self.membership_type)}; none created for {self.member}"
         )
-        billable_other = [
-            m
-            for m in frappe.get_all(
-                "Membership",
-                filters={
-                    "member": self.member,
-                    "status": "Active",
-                    "docstatus": 1,
-                    "name": ["!=", self.name],
-                },
-                pluck="membership_type",
+        result = DuesScheduleRepository().end_live_schedule_for_lifetime_membership(
+            self.member, self.name, f"Membership {self.name} is of Lifetime type {self.membership_type}"
+        )
+        if result and not result.success:
+            frappe.log_error(
+                title=f"Could not end dues schedule {result.schedule_name} of Lifetime membership",
+                message="; ".join(result.errors or [result.message]),
             )
-            if not membership_type_has_no_dues_schedule(m)
-        ]
-        repo = DuesScheduleRepository()
-        live = repo.get_live_schedule(self.member, fields=["name"])
-        if live and not billable_other:
-            result = repo.cancel_schedule(
-                live.name, f"Membership {self.name} is of Lifetime type {self.membership_type}"
-            )
-            if not result.success:
-                frappe.log_error(
-                    title=f"Could not end dues schedule {live.name} of Lifetime membership",
-                    message="; ".join(result.errors or [result.message]),
-                )
 
     def _reuse_cancelled_dues_schedule(self, custom_fee):
         """Reactivate the schedule a staff/EoP/voluntary ending cancelled instead of adding a second one (#2134).

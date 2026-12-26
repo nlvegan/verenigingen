@@ -11,7 +11,7 @@ Probe shortcuts, named where used: ``flags.skip_dues_schedule_creation`` stands 
 """
 
 import frappe
-from frappe.utils import today
+from frappe.utils import add_years, today
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
@@ -103,6 +103,7 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
         with self.assertRaises(frappe.ValidationError) as caught:
             MembershipDuesSchedule.create_from_template(member.name, membership_type=membership_type.name)
         self.assertIn("Lifetime", str(caught.exception))
+        self.assertIn("Nothing needs to be done", str(caught.exception), "the message names the next step")
         self.assertEqual(self._live_4450(member), [])
 
     def test_the_same_direct_attempt_for_an_annual_type_creates_one(self):
@@ -257,6 +258,109 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
 
         self.assertEqual(self._live_4450(member), [])
         self.assertEqual(frappe.db.get_value("Membership Dues Schedule", running, "status"), "Cancelled")
+
+    def _earlier_term_ended_4450(self, member, billing_period="Annual"):
+        """The member's first membership is Expired (probe shortcut: status written directly) so only the
+        Lifetime membership submitted next is Active. Returns (membership type, schedule name)."""
+        membership_type = self._type_4450(billing_period)
+        first = self._submitted_4450(member, membership_type)
+        frappe.db.set_value("Membership", first.name, "status", "Expired")
+        return membership_type, self._live_4450(member)[0].name
+
+    def test_a_legacy_lifetime_schedule_is_not_ended_by_a_new_lifetime_membership(self):
+        # The member pays on schedule S under type T (Annual then). T later becomes Lifetime (probe
+        # shortcut: billing_period written directly) and the member renews with T: S is a legacy Lifetime
+        # schedule and stays.
+        member = self._member_4450()
+        membership_type, schedule = self._earlier_term_ended_4450(member)
+        frappe.db.set_value("Membership Type", membership_type.name, "billing_period", "Lifetime")
+
+        self._submitted_4450(member, membership_type)
+
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Active")
+
+    def test_every_live_status_of_the_earlier_schedule_is_ended(self):
+        # Probe shortcut: the status is written directly (Grace Period and Suspended are reached by SEPA
+        # dunning, which is not what is under test).
+        for status in ("Paused", "Grace Period", "Suspended"):
+            member = self._member_4450()
+            _type, schedule = self._earlier_term_ended_4450(member)
+            frappe.db.set_value("Membership Dues Schedule", schedule, "status", status)
+
+            self._submitted_4450(member, self._type_4450("Lifetime"))
+
+            self.assertEqual(
+                frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Cancelled", status
+            )
+
+    def test_a_payment_plan_active_schedule_is_ended_and_the_plan_keeps_its_instalments(self):
+        # Chosen like the termination of a membership, which cancels every status but Cancelled: the
+        # schedule ends; the Payment Plan is not touched, keeps its instalments, and cancelling it later
+        # does not bring the schedule back (it only revives a schedule still "Payment Plan Active").
+        member = self._member_4450()
+        first = self._submitted_4450(member, self._type_4450("Annual"))
+        schedule = self._live_4450(member)[0].name
+        plan = frappe.new_doc("Payment Plan")
+        plan.member = member.name
+        plan.membership_dues_schedule = schedule
+        plan.plan_type = "Equal Installments"
+        plan.total_amount = 90.0
+        plan.number_of_installments = 3
+        plan.frequency = "Monthly"
+        plan.start_date = today()
+        plan.status = "Draft"
+        plan.reason = "4450"
+        plan.payment_method = "Bank Transfer"
+        plan.insert()
+        self.track_doc("Payment Plan", plan.name)
+        self.assertTrue(plan.activate_plan())
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Payment Plan Active")
+        instalments = len(plan.installments)
+        self.assertEqual(instalments, 3, "precondition: the plan has its instalments")
+        frappe.db.set_value("Membership", first.name, "status", "Expired")  # probe shortcut: the term ends
+
+        self._submitted_4450(member, self._type_4450("Lifetime"))
+
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Cancelled")
+        plan.reload()
+        self.assertEqual(plan.status, "Active")
+        self.assertEqual(len(plan.installments), instalments)
+        plan.cancel_plan("test")
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Cancelled")
+
+    def test_amending_to_lifetime_ends_a_schedule_in_any_live_status(self):
+        member = self._member_4450()
+        membership = self._submitted_4450(member, self._type_4450("Annual"))
+        schedule = self._live_4450(member)[0].name
+        frappe.db.set_value("Membership Dues Schedule", schedule, "status", "Grace Period")  # probe shortcut
+
+        self._amend_type_4450(member, membership, self._type_4450("Lifetime"))
+
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Cancelled")
+
+    # ------------------------------------------------------------ the coverage report
+    def test_the_coverage_report_proposes_nothing_for_a_lifetime_member_after_the_first_year(self):
+        from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
+            membership_dues_coverage_analysis as coverage,
+        )
+
+        long_ago = add_years(today(), -3)
+        lifetime_member = self._member_4450()
+        annual_member = self._member_4450()
+        for member, billing_period in ((lifetime_member, "Lifetime"), (annual_member, "Annual")):
+            membership = self.create_test_membership(
+                member=member.name,
+                membership_type=self._type_4450(billing_period).name,
+                start_date=long_ago,
+            )
+            membership.submit()
+
+        self.assertEqual(coverage.get_membership_periods(lifetime_member.name), [])
+        self.assertEqual(coverage.calculate_coverage_timeline(lifetime_member.name)["gaps"], [])
+        self.assertTrue(
+            coverage.get_membership_periods(annual_member.name),
+            "control: an Annual membership still has its period analysed",
+        )
 
     def test_a_lifetime_membership_does_not_end_the_schedule_of_another_active_billable_membership(self):
         member = self._member_4450()

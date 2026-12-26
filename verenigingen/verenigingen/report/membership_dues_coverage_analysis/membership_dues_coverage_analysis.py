@@ -8,6 +8,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, date_diff, flt, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import NO_DUES_SCHEDULE_TYPES_SQL
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -417,7 +418,12 @@ def calculate_coverage_timeline(member_name, from_date=None, to_date=None):
 def get_membership_periods(member_name, from_date=None, to_date=None):
     """Get all membership periods for a member within date range"""
 
-    conditions = ["mb.member = %s", "mb.docstatus = 1"]
+    # A Lifetime membership is paid once, so it has no billing periods to be missing (#4450).
+    conditions = [
+        "mb.member = %s",
+        "mb.docstatus = 1",
+        f"mb.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}",
+    ]
     params = [member_name]
 
     if from_date:
