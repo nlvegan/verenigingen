@@ -98,23 +98,13 @@ frappe.ui.form.on('SEPA Mandate Usage', {
 	reference_name(frm) {
 		// Auto-populate mandate details when SEPA Mandate is selected
 		if (frm.doc.reference_doctype === 'SEPA Mandate' && frm.doc.reference_name) {
-			frappe.db.get_value(
-				'SEPA Mandate',
-				frm.doc.reference_name,
-				['mandate_id', 'member', 'status', 'first_use_date'],
-				(r) => {
-					if (r) {
-						// Store mandate reference details in notes or other appropriate field
-						const details = `Mandate ID: ${r.mandate_id}, Member: ${r.member}, Status: ${r.status}`;
-						frm.set_value('notes', details);
-
-						// Determine if this is first use
-						if (!r.first_use_date) {
-							frm.set_value('is_first_use', 1);
-						}
-					}
+			frappe.db.get_value('SEPA Mandate', frm.doc.reference_name, ['mandate_id', 'member', 'status'], (r) => {
+				if (r) {
+					// Store mandate reference details in notes or other appropriate field
+					const details = `Mandate ID: ${r.mandate_id}, Member: ${r.member}, Status: ${r.status}`;
+					frm.set_value('notes', details);
 				}
-			);
+			});
 		}
 	}
 });
