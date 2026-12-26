@@ -243,11 +243,11 @@
       "label": "End Board/Committee Positions"
     },
     {
-      "default": "0",
+      "default": "1",
       "fieldname": "cancel_outstanding_invoices",
       "fieldtype": "Check",
       "label": "Cancel Outstanding Invoices",
-      "description": "Warning: This will cancel all outstanding invoices - cannot be undone"
+      "description": "Cancels the member's open dues invoices - cannot be undone. Paid, partly paid, in-batch and non-dues invoices are left alone."
     },
     {
       "fieldname": "column_break_4",
