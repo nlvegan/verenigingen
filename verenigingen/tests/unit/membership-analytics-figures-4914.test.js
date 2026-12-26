@@ -114,6 +114,7 @@ function dashboard(overrides = {}) {
 			lost_members: 0,
 			deceased_members: 0,
 			left_without_date: 0,
+			without_start_date: 0,
 			net_growth: 1,
 			growth_rate: 5,
 			projected_revenue: 9
@@ -145,6 +146,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 	let charts;
 	let calls;
 	let destroyed;
+	let translate;
 	let $;
 
 	const refreshes = () => calls.filter((call) => call.method.endsWith('get_dashboard_data'));
@@ -159,6 +161,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		$ = (what) => new Elements(what);
 		calls = [];
 		destroyed = [];
+		translate = (text) => text;
 		charts = {};
 		frappe = {
 			pages: { 'membership-analytics': {} },
@@ -198,7 +201,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		)(
 			frappe,
 			$,
-			(text, values = []) => text.replace(/{(\d)}/g, (_match, index) => values[index]),
+			(text, values = []) => translate(text).replace(/{(\d)}/g, (_match, index) => values[index]),
 			(amount) => `€ ${amount}`
 		);
 		page = new PageClass({});
@@ -595,14 +598,81 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(note().style.display).toBe('none');
 	});
 
-	test('in a past year the chart of volunteers says that it leaves out who left (#4938)', () => {
+	test('a part whose members do not add up to the card says why, on its own card (#4969)', () => {
+		const parts = {
+			by_chapter: '#chapter-segmentation-chart',
+			chapter_growth_over_time: '#region-segmentation-chart',
+			volunteer_participation_by_chapter: '#volunteer-participation-chart',
+			membership_breakdown: '#membership-breakdown'
+		};
+		const { segmentation } = dashboard();
+		const shown = () =>
+			$('.part-note')
+				.toArray()
+				.filter((element) => element.style.display !== 'none');
+		Object.entries(parts).forEach(([part, chart]) => {
+			const notes = { [part]: '2 more <b>than</b> the card' };
+			page.render_dashboard(dashboard({ segmentation: { ...segmentation, notes } }));
+			expect(shown().map((element) => element.textContent)).toEqual([notes[part]]);
+			expect($(shown()[0]).closest('.card').find(chart)).toHaveLength(1);
+		});
+		page.render_dashboard(dashboard({ segmentation: { ...segmentation, notes: {} } }));
+		expect(shown()).toHaveLength(0);
+	});
+
+	test('chapters that do not fit in the chart are one bar together (#4969)', () => {
+		const { segmentation } = dashboard();
+		const labels = () => charts['#chapter-segmentation-chart'].data.labels;
+		const values = () => charts['#chapter-segmentation-chart'].data.datasets[0].values;
+		const chapters = (number) =>
+			Array.from({ length: number }, (_, index) => ({ name: `C${index}`, total_members: 20 - index }));
+		page.render_dashboard(dashboard({ segmentation: { ...segmentation, by_chapter: chapters(10) } }));
+		expect(labels()).toHaveLength(10);
+		expect(labels()).not.toContain('Other chapters');
+		page.render_dashboard(dashboard({ segmentation: { ...segmentation, by_chapter: chapters(12) } }));
+		expect(labels().slice(9)).toEqual(['C9', 'Other chapters']);
+		expect(values().slice(9)).toEqual([11, 10 + 9]);
+	});
+
+	test('members without a type have no amount, and an amount of 0 is still shown (#4969)', () => {
+		const breakdown = (revenue) => {
+			const membership_breakdown = [{ membership_type: 'No Membership Type', count: 2, revenue }];
+			page.render_dashboard(dashboard({ membership_breakdown }));
+			return $('#membership-breakdown').text();
+		};
+		expect(breakdown(null)).toContain('2 members');
+		expect(breakdown(null)).not.toContain('€');
+		expect(breakdown(0)).toContain('€ 0');
+	});
+
+	test('the page translates its own groups, not the name of a chapter (#4969)', () => {
+		translate = (text) => `nl:${text}`;
+		const { segmentation } = dashboard();
+		const by_chapter = [
+			{ name: 'No Chapter', total_members: 2 },
+			{ name: 'Utrecht', total_members: 1 }
+		];
+		const by_age = [{ name: 'Unknown', total_members: 3 }];
+		page.render_dashboard(dashboard({ segmentation: { ...segmentation, by_chapter, by_age } }));
+		expect(charts['#chapter-segmentation-chart'].data.labels).toEqual(['nl:No Chapter', 'Utrecht']);
+		expect(charts['#age-segmentation-chart'].data.labels).toEqual(['nl:Unknown']);
+	});
+
+	test('the page says how many members have no start date, and only then (#4969)', () => {
+		const note = () => $('#without-start-date').toArray()[0];
+		page.render_dashboard(dashboard({ summary: { ...dashboard().summary, without_start_date: 2 } }));
+		expect(note().style.display).not.toBe('none');
+		expect(note().textContent).toContain('(Member Since): 2.');
+		page.render_dashboard(dashboard({ summary: { ...dashboard().summary, without_start_date: 0 } }));
+		expect(note().style.display).toBe('none');
+	});
+
+	test('with an age group the page says that an unknown age is in none (#4969)', () => {
 		page.render_dashboard(dashboard());
-		expect(visible('past-year')).toEqual([false]);
-		page.filters.year = String(new Date().getFullYear() - 1);
+		expect(visible('age')).toEqual([false]);
+		page.filters.age_group = '65+';
 		page.render_dashboard(dashboard());
-		expect(visible('past-year')).toEqual([true]);
-		const card = $('.filter-note[data-note="past-year"]').closest('.card');
-		expect(card.find('#volunteer-participation-chart')).toHaveLength(1);
+		expect(visible('age')).toEqual([true]);
 	});
 
 	test('a chapter that became empty has a line down to 0 (#4938)', () => {

@@ -286,10 +286,11 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
             self.assertIn("membership_type", item)
             self.assertIn("count", item)
             self.assertIn("revenue", item)
-            total_count += item["count"]
+            # Who has no membership is a group of its own (#4969).
+            if item["membership_type"] != "No Membership Type":
+                total_count += item["count"]
         
-        # The breakdown counts DISTINCT members per type, joined to Member with
-        # a date window (member_since <= year_end AND not ended before year start).
+        # The breakdown counts DISTINCT members per type, of who is a member today.
         # That is a filtered subset of all Active Membership rows, so it must be
         # positive and cannot exceed the raw global Active count (which, on a
         # shared test DB, also includes memberships created by other tests). An
@@ -451,7 +452,7 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         # Test summary sheet preparation
         summary_sheet = prepare_summary_sheet(data)
         self.assertEqual(summary_sheet[0], ["Metric", "Value"])
-        self.assertEqual(len(summary_sheet), 12)  # Header + 11 metrics (#4901, #4938)
+        self.assertEqual(len(summary_sheet), 13)  # Header + 12 metrics (#4901, #4938, #4969)
         
         # Test growth sheet preparation
         growth_sheet = prepare_growth_sheet(data)

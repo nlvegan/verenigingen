@@ -107,6 +107,8 @@
             </div>
 
             <p class="text-muted" id="left-without-date" style="display: none;"></p>
+            <p class="text-muted" id="without-start-date" style="display: none;"></p>
+            <p class="text-muted filter-note" data-note="age" style="display: none;">{{ __("Members whose age is not known are in none of the age groups that you can choose.") }}</p>
 
             <!-- Summary Cards -->
             <div class="row summary-cards">
@@ -205,7 +207,8 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Membership Type Breakdown") }}</h5>
-                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
+                            <small class="text-muted part-note" data-part="membership_breakdown" style="display: none;"></small>
+                            <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("Today, or the end of a past year.") }}</small>
                         </div>
                         <div class="card-body">
                             <div id="membership-breakdown"></div>
@@ -233,7 +236,7 @@
             <div class="row mt-4">
                 <div class="col-md-12">
                     <h4>{{ __("Member Segmentation") }}</h4>
-                    <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("For the whole year.") }}</small>
+                    <small class="text-muted filter-note" data-note="period" style="display: none;">{{ __("Members: today, or the end of a past year. New members: the whole year.") }}</small>
                 </div>
             </div>
             <div class="row mt-2">
@@ -241,6 +244,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("By Chapter") }}</h5>
+                            <small class="text-muted part-note" data-part="by_chapter" style="display: none;"></small>
                         </div>
                         <div class="card-body">
                             <div id="chapter-segmentation-chart" style="height: 250px;"></div>
@@ -251,6 +255,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Chapter Growth Over Time") }}</h5>
+                            <small class="text-muted part-note" data-part="chapter_growth_over_time" style="display: none;"></small>
                         </div>
                         <div class="card-body">
                             <div id="region-segmentation-chart" style="height: 250px;"></div>
@@ -273,7 +278,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Volunteer Participation by Chapter") }}</h5>
-                            <small class="text-muted filter-note" data-note="past-year" style="display: none;">{{ __("Without members who have left since.") }}</small>
+                            <small class="text-muted part-note" data-part="volunteer_participation_by_chapter" style="display: none;"></small>
                         </div>
                         <div class="card-body">
                             <div id="volunteer-participation-chart" style="height: 250px;"></div>

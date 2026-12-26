@@ -691,7 +691,7 @@ class TestEdgesOfTheFigures4914(AnalyticsFigures4914):
             "previous_period", analytics.get_dashboard_data(getdate().year, filters={"chapter": chapter})
         )
 
-    def test_who_leaves_on_the_first_day_of_the_year_still_belongs_to_that_year(self):
+    def test_who_leaves_on_the_first_day_of_the_year_left_in_that_year(self):
         chapter = self._chapter_4914()
         year = getdate().year
         filters = {"chapter": chapter}
@@ -699,20 +699,21 @@ class TestEdgesOfTheFigures4914(AnalyticsFigures4914):
         self._leave_4914(self._member_4914([chapter], **before), on=f"{year}-01-01")
         suspended = self._member_4914([chapter], **before)
         self.create_test_membership(suspended, skip_dues_schedule_creation=True, sync_member_since=False)
-        for end, total in ((f"{year}-01-01", 1), (f"{year - 1}-12-31", 0)):
+        # The parts have the members of the card, so without who has left since (#4969).
+        for end, lost_too in ((f"{year}-01-01", 1), (f"{year - 1}-12-31", 0)):
             frappe.db.set_value("Member", suspended, {"status": "Suspended", "member_end_date": end, **before})
             with self.subTest(end=end):
                 segments = analytics.get_segmentation_data(year, filters=filters)
-                self.assertEqual(sum(r["total_members"] for r in segments["by_chapter"]), total)
-                self.assertEqual(sum(r["total_members"] for r in segments["by_age"]), total)
-                self.assertEqual(sum(r["total_members"] for r in segments["by_join_year"]), total)
+                self.assertEqual(sum(r["total_members"] for r in segments["by_chapter"]), 0)
+                self.assertEqual(sum(r["total_members"] for r in segments["by_age"]), 0)
+                self.assertEqual(sum(r["total_members"] for r in segments["by_join_year"]), 0)
                 volunteers = segments["volunteer_participation_by_chapter"]
-                self.assertEqual(sum(r["total_members"] for r in volunteers), total)
+                self.assertEqual(sum(r["total_members"] for r in volunteers), 0)
                 breakdown = analytics.get_membership_breakdown(year, filters)
-                self.assertEqual(sum(r["count"] for r in breakdown), total)
+                self.assertEqual(sum(r["count"] for r in breakdown), 0)
                 lost = analytics.get_summary_metrics(year, filters=filters)["lost_members"]
                 trend = analytics.get_growth_trend(year, filters=filters)
-                self.assertEqual((lost, trend[0]["lost_members"]), (1 + total, 1 + total))
+                self.assertEqual((lost, trend[0]["lost_members"]), (1 + lost_too, 1 + lost_too))
 
 
 class TestRightsAndGoals4914(MemberOwnershipProbeMixin, AnalyticsFigures4914):

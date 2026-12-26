@@ -455,10 +455,25 @@ class MembershipAnalytics {
 	}
 
 	/** Say with each part which choice does not apply to it. */
+	/** The groups that the server names, not a name that someone typed in. */
+	group_name(name) {
+		return ['Unknown', 'No Chapter', 'No Membership Type'].includes(name) ? __(name) : name;
+	}
+
+	/** Say at each part why its members added up are not the number on the card. */
+	update_part_notes(notes = {}) {
+		$('.part-note')
+			.toArray()
+			.forEach((element) => {
+				const text = notes[element.getAttribute('data-part')] || '';
+				$(element).text(text).toggle(!!text);
+			});
+	}
+
 	update_filter_notes() {
+		$('.filter-note[data-note="age"]').toggle(!!this.filters.age_group);
 		$('.filter-note[data-note="members"]').toggle(this.has_member_filter());
 		$('.filter-note[data-note="period"]').toggle(this.filters.period !== 'year');
-		$('.filter-note[data-note="past-year"]').toggle(Number(this.filters.year) < new Date().getFullYear());
 	}
 
 	/** A name for a chart, that looks the same on the axis and in the tooltip. */
@@ -500,6 +515,7 @@ class MembershipAnalytics {
 		if (data.segmentation) {
 			console.log('Segmentation data:', data.segmentation);
 			this.render_segmentation(data.segmentation);
+			this.update_part_notes(data.segmentation.notes);
 		}
 
 		// Render cohort analysis
@@ -547,6 +563,13 @@ class MembershipAnalytics {
 				)
 			)
 			.toggle(summary.left_without_date > 0);
+		$('#without-start-date')
+			.text(
+				__('Members without a start date (Member Since): {0}. They are not counted on this page.', [
+					summary.without_start_date
+				])
+			)
+			.toggle(summary.without_start_date > 0);
 
 		// Growth Rate
 		$('#growth-rate').text(`${summary.growth_rate.toFixed(1)}%`);
@@ -760,13 +783,13 @@ class MembershipAnalytics {
 			const breakdown_html = `
                 <div class="breakdown-item mb-3">
                     <div class="d-flex justify-content-between">
-                        <strong>${frappe.utils.escape_html(item.membership_type)}</strong>
+                        <strong>${frappe.utils.escape_html(this.group_name(item.membership_type))}</strong>
                         <span>${item.count} members</span>
                     </div>
                     <div class="progress" style="height: 10px;">
                         <div class="progress-bar" style="width: ${percentage}%"></div>
                     </div>
-                    <small class="text-muted">${this.format_currency(item.revenue)}</small>
+                    <small class="text-muted">${item.revenue === null ? '' : this.format_currency(item.revenue)}</small>
                 </div>
             `;
 			container.append(breakdown_html);
@@ -1130,14 +1153,19 @@ class MembershipAnalytics {
 		// Sort by total members descending and take top 10, unless sortBySize is false
 		let sortedData = data;
 		if (sortBySize) {
-			sortedData = data.sort((a, b) => b.total_members - a.total_members).slice(0, 10);
+			data.sort((a, b) => b.total_members - a.total_members);
+			sortedData = data.slice(0, 10);
+			if (data.length > 10) {
+				const others = data.slice(10).reduce((sum, d) => sum + d.total_members, 0);
+				sortedData.push({ name: __('Other chapters'), total_members: others });
+			}
 		} else {
 			// Use the order from backend (e.g., age order)
 			sortedData = data.slice(0, 15); // Show up to 15 age groups
 		}
 
 		const chartData = {
-			labels: sortedData.map((d) => this.chart_text(d.name)),
+			labels: sortedData.map((d) => this.chart_text(this.group_name(d.name))),
 			datasets: [
 				{
 					name: __('Total Members'),
@@ -1177,7 +1205,7 @@ class MembershipAnalytics {
 		const sortedData = data.sort((a, b) => a.chapter.localeCompare(b.chapter));
 
 		const chartData = {
-			labels: sortedData.map((d) => this.chart_text(d.chapter)),
+			labels: sortedData.map((d) => this.chart_text(this.group_name(d.chapter))),
 			datasets: [
 				{
 					name: __('Volunteers'),
@@ -1280,7 +1308,7 @@ class MembershipAnalytics {
 			const values = sortedDates.map((date) => dataMap[date] ?? null);
 
 			datasets.push({
-				name: this.chart_text(chapter),
+				name: this.chart_text(this.group_name(chapter)),
 				values,
 				chartType: 'line'
 			});

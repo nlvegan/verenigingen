@@ -124,6 +124,7 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                         ["Lost Members", summary["lost_members"]],
                         ["Of Whom Deceased", summary["deceased_members"]],
                         ["Left Without a Date", summary["left_without_date"]],
+                        ["Without a Start Date", summary["without_start_date"]],
                         ["Net Growth", summary["net_growth"]],
                         ["Growth Rate", summary["growth_rate"] / 100],
                         ["Current Year Revenue", flt(revenue["actual_revenue"], 2)],

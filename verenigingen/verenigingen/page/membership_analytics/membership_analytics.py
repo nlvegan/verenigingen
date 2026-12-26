@@ -11,7 +11,7 @@ from frappe import _
 from frappe.utils import add_months, cint, flt, fmt_money, get_last_day, getdate, now_datetime, today
 from xlsxwriter.worksheet import Worksheet
 
-from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.member.utils.member_age_service import calculate_plausible_age
 from verenigingen.services.member.utils.membership_counts import (
     LEFT_SQL,
     LEFT_WITHOUT_DATE_SQL,
@@ -114,7 +114,44 @@ def get_dashboard_data(
     if compare_previous:
         data["previous_period"] = get_summary_metrics(year - 1, period, filters)
 
+    data["segmentation"]["notes"] = _counting_notes(year, filters, data)
+
     return data
+
+
+def _counting_notes(year, filters, data):
+    """Per part of the page: why its members added up are not the number on the card"""
+    members = data["summary"]["total_members"]
+    segmentation = data["segmentation"]
+    left_since = _count_members(*left_later_sql(_card_day(year)), filters)
+    lines = segmentation["chapter_growth_over_time"]["time_series"].values()
+    chapters = _(
+        "A member of more than one chapter counts in each. Added up, this is {0} more than the number of members."
+    )
+    types = _(
+        "A member with more than one type counts in each. Added up, this is {0} more than the number of members."
+    )
+
+    notes = {}
+    for part, text, total in (
+        ("by_chapter", chapters, sum(row.total_members for row in segmentation["by_chapter"])),
+        ("chapter_growth_over_time", chapters, sum(line[-1]["member_count"] for line in lines)),
+        (
+            "volunteer_participation_by_chapter",
+            chapters,
+            sum(row.total_members for row in segmentation["volunteer_participation_by_chapter"]) + left_since,
+        ),
+        ("membership_breakdown", types, sum(row["count"] for row in data["membership_breakdown"])),
+    ):
+        if total > members:
+            notes[part] = text.format(total - members)
+    if left_since:
+        missing = _(
+            "Not in this part: {0} who left since. Nothing records whether they were volunteers."
+        ).format(left_since)
+        part = "volunteer_participation_by_chapter"
+        notes[part] = " ".join(filter(None, (missing, notes.get(part))))
+    return notes
 
 
 def _period_range(year, period):
@@ -145,20 +182,17 @@ def _count_members(condition, params, filters):
     return count_members(condition, params, *build_filter_conditions(filters or {}))
 
 
-def _present_sql(year, snapshot=None):
-    """Condition and parameters: a member in that year, or on the day of a snapshot (see SnapshotPeriod).
+def _card_day(year):
+    """The day on which the card of a year counts its members: today, or the last day of another year"""
+    return today() if int(year) == getdate().year else f"{int(year)}-12-31"
 
-    Who has left by now counts in a past year if they left after it.
+
+def _counted_sql(year, snapshot=None):
+    """Condition and parameters: a member on the day of the card, or on that of a snapshot (see SnapshotPeriod)
+
+    Every part of the page counts the same people as the card (#4969).
     """
-    if snapshot:
-        return member_on_sql(snapshot.day)
-    year_start, year_end = get_year_date_range(int(year))
-    left_later, params = left_later_sql(year_end)
-    return (
-        "((m.member_since <= %s AND (m.member_end_date IS NULL OR m.member_end_date >= %s)"
-        f" AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased')) OR {left_later})",
-        [year_end, year_start, *params],
-    )
+    return member_on_sql(snapshot.day if snapshot else _card_day(year))
 
 
 def _dates_of_change(start_date, end_date, filters):
@@ -188,18 +222,7 @@ def get_summary_metrics(year, period="year", filters: dict | None = None):
 
     start_date, end_date = _period_range(year, period)
 
-    # Total members active as of the cutoff date
-    # For current year: use today's date
-    # For past/future years: use December 31st of that year
-    current_year = getdate().year
-    if year == current_year:
-        # For current year, count members active as of today
-        cutoff_date = today()
-    else:
-        # For past/future years, count members active as of year-end
-        cutoff_date = f"{year}-12-31"
-
-    total_members = _count_members(*member_on_sql(cutoff_date), filters)
+    total_members = _count_members(*_counted_sql(year), filters)
 
     growth = growth_figures(start_date, end_date, *build_filter_conditions(filters))
 
@@ -211,6 +234,7 @@ def get_summary_metrics(year, period="year", filters: dict | None = None):
         **growth,
         "deceased_members": _count_members(DECEASED_MEMBER_SQL, [start_date, end_date], filters),
         "left_without_date": _count_members(LEFT_WITHOUT_DATE_SQL, [], filters),
+        "without_start_date": _count_members(WITHOUT_START_DATE_SQL, [], filters),
         "projected_revenue": projected_revenue,
         "period": f"{start_date} to {end_date}",
     }
@@ -707,31 +731,39 @@ def get_revenue_projection(year, filters: dict | None = None):
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
 def get_membership_breakdown(year, filters: dict | None = None):
-    """Get membership breakdown by type for a specific year
+    """Members and yearly income by membership type, of the members on the card of that year.
 
-    Returns membership type distribution based on:
-    - Members who were active at some point during the specified year
-    - Members who joined before or during the year
-    - Members who hadn't yet terminated before the year started
-    - In a past year also the last type of members who left after it
+    Who has no membership is a group of its own, without an amount.
     """
-    filter_conditions, filter_params = build_filter_conditions(filters or {})
-    year_start, year_end = get_year_date_range(int(year))
-    left_later, left_params = left_later_sql(year_end)
-    return _membership_types(
-        f"""((ms.status = 'Active'
-                AND m.member_since <= %s
-                AND (m.member_end_date IS NULL OR m.member_end_date >= %s))
-            OR ({left_later} AND {MEMBERSHIP_ROW_SQL}))
-            {filter_conditions}""",
-        [year_end, year_start, *left_params, *filter_params],
-    )
+    return _everybody_by_type(_counted_sql(year), *build_filter_conditions(filters or {}))
 
 
 def get_membership_types_on(day):
     """Members and yearly income by membership type, of who was a member at the end of that day"""
     member_on, params = member_on_sql(day)
     return _membership_types(f"{member_on} AND {MEMBERSHIP_ROW_SQL}", params)
+
+
+def get_everybody_by_type_on(day):
+    """The same, with who has no membership as a group of its own"""
+    return _everybody_by_type(member_on_sql(day))
+
+
+def _everybody_by_type(counted, filter_conditions="", filter_params=()):
+    condition, params = counted
+    rows = _membership_types(
+        f"{condition} AND {MEMBERSHIP_ROW_SQL}{filter_conditions}", [*params, *filter_params]
+    )
+    without = count_members(
+        f"{condition} AND NOT EXISTS (SELECT 1 FROM `tabMembership` ms"
+        f" WHERE ms.member = m.name AND {MEMBERSHIP_ROW_SQL})",
+        params,
+        filter_conditions,
+        filter_params,
+    )
+    if without:
+        rows.append(frappe._dict(membership_type="No Membership Type", count=without, revenue=None))
+    return rows
 
 
 def _membership_types(condition, params):
@@ -951,6 +983,9 @@ def build_filter_conditions(filters):
     return (filter_conditions, params)
 
 
+# Not on the card, and in no other figure: nobody can say since when they are a member.
+WITHOUT_START_DATE_SQL = "m.status IN ('Active', 'Suspended') AND m.member_since IS NULL"
+
 # Inclusive (min, max) age per filter band; None is open-ended. Every age is in one band (#4938).
 # The AGE is the owner's.
 AGE_FILTER_BANDS = {
@@ -974,7 +1009,7 @@ def get_age_group_member_names(age_group):
     lowest, highest = AGE_FILTER_BANDS[age_group]
     names = []
     for row in frappe.get_all("Member", filters={"birth_date": ["is", "set"]}, fields=["name", "birth_date"]):
-        age = calculate_member_age(row.birth_date)
+        age = calculate_plausible_age(row.birth_date)
         if age is not None and (lowest is None or age >= lowest) and (highest is None or age <= highest):
             names.append(row.name)
     return names
@@ -995,7 +1030,7 @@ def get_region_member_names(region):
 def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapter=None, snapshot=None):
     """Get member distribution by chapter for a specific year; with a chapter, only that one"""
     first_day, last_day = snapshot[:2] if snapshot else get_year_date_range(int(year))
-    present, present_params = _present_sql(year, snapshot)
+    counted, counted_params = _counted_sql(year, snapshot)
 
     # DISTINCT: a member counts once in a chapter, also with two rows there.
     return frappe.db.sql(
@@ -1009,7 +1044,7 @@ def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapte
             SELECT DISTINCT
                 m.name as member,
                 COALESCE(cm.parent, 'No Chapter') as chapter,
-                {present} as present,
+                {counted} as present,
                 {NEW_MEMBER_SQL} as joined,
                 {FEE_SQL} as fee
             FROM `tabMember` m
@@ -1020,7 +1055,7 @@ def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapte
         HAVING total_members > 0 OR new_members > 0
         ORDER BY total_members DESC, name
     """,
-        [*present_params, first_day, last_day, last_day, *(filter_params or [])]
+        [*counted_params, first_day, last_day, last_day, *(filter_params or [])]
         + ([chapter] if chapter else []),
         as_dict=True,
     )
@@ -1057,32 +1092,40 @@ def get_age_segment_label(age):
 def get_age_segmentation(year, filter_conditions, filter_params=None):
     """Get member distribution by age group for a specific year
 
-    Age is calculated as of the end of the specified year, by the age owner
+    Age is calculated as of the end of the specified year, by the age owner; "Unknown"
+    are those without a birth date or with one that cannot be right (#4969)
     (member_age_service, #4434, one formula everywhere #672). Members are aged in
     Python, so every member passing the SQL filters is loaded, one row each.
     Uses 5-year age bands from <15 to >70.
     """
     _year_start, year_end = get_year_date_range(int(year))
-    present, present_params = _present_sql(year)
+    counted, counted_params = _counted_sql(year)
 
     rows = frappe.db.sql(
         f"""
         SELECT m.birth_date, {FEE_SQL} as fee
         FROM `tabMember` m
-        WHERE {present}
-            AND birth_date IS NOT NULL {filter_conditions}
+        WHERE {counted} {filter_conditions}
     """,
-        [*present_params, *(filter_params or [])],
+        [*counted_params, *(filter_params or [])],
         as_dict=True,
     )
 
+    counted_on = getdate(_card_day(year))
     fees_by_label = {}
     for row in rows:
-        age = calculate_member_age(row.birth_date, reference_date=year_end)
+        # Who is not born yet on the day of the card has no age, also with a birthday before the end of the year.
+        born = row.birth_date if row.birth_date and row.birth_date <= counted_on else None
+        age = calculate_plausible_age(born, reference_date=year_end)
         fees_by_label.setdefault(get_age_segment_label(age), []).append(row.fee)
 
     results = [
-        {"name": label, "total_members": len(fees), "avg_fee": sum(fees) / len(fees)}
+        {
+            "name": label,
+            "total_members": len(fees),
+            # The average of one member is the fee of that person: not shown in a group that was not there before.
+            "avg_fee": None if label == "Unknown" and len(fees) == 1 else sum(fees) / len(fees),
+        }
         for label, fees in fees_by_label.items()
     ]
     results.sort(key=lambda x: AGE_SEGMENT_ORDER.index(x["name"]))
@@ -1095,9 +1138,7 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
 
     Who has left is in no year: nothing records whether they were a volunteer then.
     """
-    year = int(year)
-    year_start = f"{year}-01-01"
-    year_end = f"{year}-12-31"
+    counted, counted_params = _counted_sql(year)
 
     query = f"""
         SELECT
@@ -1109,15 +1150,13 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
             AND cm.status != 'Pending'
         LEFT JOIN `tabVolunteer` v ON v.member = m.name AND v.status = 'Active'
-        WHERE m.member_since <= %s
-            AND (m.member_end_date IS NULL OR m.member_end_date >= %s)
-            AND m.status NOT IN ('Rejected', 'Quit', 'Banned', 'Deceased') {filter_conditions}
+        WHERE {counted} AND NOT {LEFT_SQL} {filter_conditions}
             {"AND cm.parent = %s" if chapter else ""}
         GROUP BY COALESCE(cm.parent, 'No Chapter')
         ORDER BY total_members DESC
     """
 
-    query_params = [year_end, year_start] + list(filter_params or []) + ([chapter] if chapter else [])
+    query_params = counted_params + list(filter_params or []) + ([chapter] if chapter else [])
     results = frappe.db.sql(query, tuple(query_params), as_dict=True)
     return results
 
@@ -1125,12 +1164,12 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
 def get_join_year_segmentation(year, filter_conditions, filter_params=None, snapshot=None):
     """Get member distribution by join year for a specific year
 
-    Shows historical join years for members who were active during the specified year.
+    The last ten join years, and the older ones together as "Earlier".
     """
-    present, present_params = _present_sql(year, snapshot)
+    counted, counted_params = _counted_sql(year, snapshot)
 
     # #946: tenure runs to the SITE's today, not MariaDB's CURDATE() (#908 policy).
-    return frappe.db.sql(
+    rows = frappe.db.sql(
         f"""
         SELECT
             YEAR(m.member_since) as name,
@@ -1138,14 +1177,24 @@ def get_join_year_segmentation(year, filter_conditions, filter_params=None, snap
             AVG(DATEDIFF(%s, m.member_since)) as avg_tenure_days,
             AVG({FEE_SQL}) as avg_fee
         FROM `tabMember` m
-        WHERE {present} {filter_conditions}
+        WHERE {counted} {filter_conditions}
         GROUP BY YEAR(m.member_since)
         ORDER BY YEAR(m.member_since) DESC
-        LIMIT 10
     """,
-        [today(), *present_params, *(filter_params or [])],
+        [today(), *counted_params, *(filter_params or [])],
         as_dict=True,
     )
+    recent, older = rows[:10], rows[10:]
+    if older:
+        members = sum(row.total_members for row in older)
+        earlier = frappe._dict(name="Earlier", total_members=members)
+        for average in ("avg_tenure_days", "avg_fee"):
+            # The average of one member is a fact about that person.
+            earlier[average] = (
+                sum(row[average] * row.total_members for row in older) / members if members > 1 else None
+            )
+        recent.append(earlier)
+    return recent
 
 
 def get_chapter_growth_over_time(year, filter_conditions="", filter_params=None, chapter=None):
@@ -1178,8 +1227,8 @@ def get_chapter_growth_over_time(year, filter_conditions="", filter_params=None,
         LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND {CHAPTER_ROW_SQL}
         WHERE m.member_since <= %s
             AND (m.member_end_date IS NULL OR m.member_end_date > m.member_since)
-            AND m.status != 'Rejected' AND NOT ({LEFT_WITHOUT_DATE_SQL}) {filter_conditions}
-            {"AND cm.parent = %s" if chapter else ""}
+            AND m.status NOT IN ('Pending', 'Rejected', 'Expired') AND NOT ({LEFT_WITHOUT_DATE_SQL})
+            {filter_conditions} {"AND cm.parent = %s" if chapter else ""}
         ORDER BY chapter
     """,
         [getdate(), last_day, *(filter_params or [])] + ([chapter] if chapter else []),
@@ -1413,6 +1462,7 @@ def prepare_summary_sheet(data):
         ["Lost Members", summary.get("lost_members", 0)],
         ["Of Whom Deceased", summary.get("deceased_members", 0)],
         ["Left Without a Date", summary.get("left_without_date", 0)],
+        ["Without a Start Date", summary.get("without_start_date", 0)],
         ["Net Growth", summary.get("net_growth", 0)],
         ["Growth Rate", _Percent(summary.get("growth_rate", 0) / 100)],
         ["Current Year Revenue", revenue_figure("actual_revenue")],
@@ -1450,7 +1500,8 @@ def prepare_segmentation_sheet(data):
 
     rows += [[], _Heading(["By Age Group"]), _Heading(["Age", "Total Members", "Avg Fee"])]
     for item in seg.get("by_age", []):
-        rows.append([item["name"], item["total_members"], flt(item["avg_fee"], 2)])
+        average = item["avg_fee"]
+        rows.append([item["name"], item["total_members"], None if average is None else flt(average, 2)])
 
     rows += [
         [],
@@ -1461,6 +1512,15 @@ def prepare_segmentation_sheet(data):
         rows.append(
             [item["chapter"], cint(item["volunteers"]), cint(item["non_volunteers"]), item["total_members"]]
         )
+
+    # Only of the tables on this sheet
+    tables = {
+        "by_chapter": "By Chapter",
+        "volunteer_participation_by_chapter": "Volunteer Participation by Chapter",
+    }
+    notes = [[f"{tables[part]}: {text}"] for part, text in seg.get("notes", {}).items() if part in tables]
+    if notes:
+        rows += [[], _Heading(["Notes"]), *notes]
 
     return rows
 

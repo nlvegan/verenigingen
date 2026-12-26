@@ -10,7 +10,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, add_months, flt, getdate, today
 
-from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.member.utils.member_age_service import calculate_plausible_age
 from verenigingen.services.member.utils.membership_counts import (
     churn_rate,
     count_members,
@@ -25,6 +25,7 @@ from verenigingen.verenigingen.page.membership_analytics.membership_analytics im
     calculate_projected_revenue,
     get_chapter_segmentation,
     get_cohort_analysis,
+    get_everybody_by_type_on,
     get_join_year_segmentation,
     get_membership_types_on,
 )
@@ -173,7 +174,7 @@ def calculate_segmentation_data(snapshot, period):
     snapshot.by_membership_type = json.dumps(
         [
             {"membership_type": row.membership_type, "member_count": row["count"], "revenue": row.revenue}
-            for row in get_membership_types_on(day)
+            for row in get_everybody_by_type_on(day)
         ]
     )
     snapshot.by_join_year = json.dumps(
@@ -206,7 +207,7 @@ def calculate_segmentation_data(snapshot, period):
     # The age comes from the age owner (site clock), not MariaDB's CURDATE() (#3832)
     snapshot.by_age_group = count_by(
         "age_group",
-        (_snapshot_age_band(calculate_member_age(row.birth_date, day)) for row in members),
+        (_snapshot_age_band(calculate_plausible_age(row.birth_date, day)) for row in members),
     )
 
 
