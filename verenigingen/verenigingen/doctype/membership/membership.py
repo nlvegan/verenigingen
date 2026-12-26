@@ -27,6 +27,17 @@ from verenigingen.utils.validation_utilities import DateRangeValidator
 
 
 class Membership(Document):
+    def before_insert(self) -> None:
+        """Serialise inserts per member, so two sessions cannot both pass validate_existing_memberships (#4630).
+
+        Here and not next to the check, because naming runs in between and locks the `tabSeries` counter
+        until commit: application approval locks the Member first and inserts afterwards, so Member before
+        series is the only order that cannot deadlock with it. on_submit writes the Member row anyway; this
+        only takes the lock earlier. Lock errors (1205/1213) are deliberately not caught.
+        """
+        if self.member:
+            frappe.db.get_value("Member", self.member, "name", for_update=True)
+
     def validate(self) -> None:
         self._membership_type_doc = None  # Reset per-validate cache
         self.validate_dates()
@@ -354,16 +365,18 @@ class Membership(Document):
     def validate_existing_memberships(self):
         """Check if there are any existing active memberships for this member"""
         if self.is_new() and self.member:
-            existing_memberships = frappe.get_all(
+            # A locking read: under REPEATABLE READ a plain one answers from the snapshot taken before
+            # before_insert waited for the Member lock, and misses what the other session committed
+            # (#4630). `member` is indexed; without that index this would lock the whole table.
+            submitted = frappe.db.get_values(
                 "Membership",
-                filters={
-                    "member": self.member,
-                    "status": ["not in", ["Cancelled", "Expired"]],
-                    "docstatus": 1,
-                    "name": ["!=", self.name],
-                },
-                fields=["name", "membership_type", "start_date", "renewal_date", "status"],
+                {"member": self.member, "docstatus": 1, "name": ["!=", self.name or ""]},
+                ["name", "membership_type", "start_date", "renewal_date", "status"],
+                as_dict=True,
+                order_by="modified desc",
+                for_update=True,
             )
+            existing_memberships = [m for m in submitted if m.status not in ("Cancelled", "Expired")]
 
             # Check for overlapping memberships
             if existing_memberships and self.start_date:

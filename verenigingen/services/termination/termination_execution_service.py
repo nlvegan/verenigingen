@@ -132,6 +132,11 @@ class TerminationExecutionService(StatelessService):
         savepoint_name = "".join(random.sample(string.ascii_lowercase, 10))
         frappe.db.savepoint(savepoint_name)
         try:
+            # Member before request row, as in initiate_disciplinary_termination: that one locks the
+            # Member and then reads the member's requests, so the reverse order deadlocks (#4630).
+            # A member that is gone locks nothing here; _validate_preconditions reports it.
+            frappe.db.get_value("Member", termination_request.member, "name", for_update=True)
+
             # STEP 1: Idempotency check with database-level locking
             # FOR UPDATE lock prevents race conditions in concurrent execution
             if self._check_idempotency_with_lock(termination_request):
