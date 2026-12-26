@@ -62,6 +62,12 @@ def calculate_member_age(birth_date, reference_date=None):
         return None
 
 
+def calculate_plausible_age(birth_date, reference_date=None):
+    """The age for a count, or None if it is unknown: no birth date, one after the day, or older than 120"""
+    age = calculate_member_age(birth_date, reference_date)
+    return age if age is not None and 0 <= age <= AgeValidator.CONTEXTS["membership"]["max_age"] else None
+
+
 def update_member_age_field(member_doc):
     """Update the age field on a member document.
 

@@ -12,7 +12,7 @@ analytics dashboard always read 0%, silently.
 """
 
 import frappe
-from frappe.utils import today
+from frappe.utils import add_months, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.termination_request import (
@@ -31,11 +31,8 @@ class TestPredictiveAnalyticsChurnRate(EnhancedTestCase):
         precisely because an earlier fix trusted a status string) rather than
         an absolute value: churn_rate is a GLOBAL count over the last 12
         months, so an absolute expected value would be fragile against
-        whatever else exists on the site. One real Executed termination dated
-        today both increases the numerator (terminated_last_year) and
-        decreases the denominator (active_members, since the terminated
-        member's status is no longer "Active"), so the rate strictly
-        increases.
+        whatever else exists on the site. The rate is about who was a member twelve
+        months ago (#4956), so the members of this test joined before that.
 
         Control: a Membership Termination Request left at status="Draft"
         (never executed) must NOT count -- this is what distinguishes the
@@ -60,11 +57,13 @@ class TestPredictiveAnalyticsChurnRate(EnhancedTestCase):
 
     # ------------------------------------------------------------- internals
     def _make_churn_member(self):
-        return self.create_test_member(
+        member = self.create_test_member(
             first_name="PredChurn",
             last_name="Member",
             email=f"pred.churn.{frappe.generate_hash(length=8)}@example.com",
         )
+        frappe.db.set_value("Member", member.name, "member_since", add_months(today(), -30))
+        return member
 
 
 class TestPredictiveAnalyticsEmptyHistory(EnhancedTestCase):
@@ -81,11 +80,12 @@ class TestPredictiveAnalyticsEmptyHistory(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         # A real row that would be counted if the window were not emptied below.
-        self.create_test_member(
+        member = self.create_test_member(
             first_name="SeasonalEmpty",
             last_name="Member",
             email=f"seasonal.empty.{frappe.generate_hash(length=8)}@example.com",
         )
+        frappe.db.set_value("Member", member.name, "member_since", today(), update_modified=False)
         # Uncommitted; EnhancedTestCase.tearDown rolls it back. Only rows inside
         # detect_seasonal_patterns()'s 3-year window need moving.
         frappe.db.sql(
@@ -118,9 +118,10 @@ class TestPredictiveAnalyticsEmptyHistory(EnhancedTestCase):
             result = get_predictive_analytics()
 
         self.assertIn("error", result["seasonal_patterns"])
-        self.assertIn("error", result["member_growth_forecast"])
+        # Members of ten years ago and nobody since: a forecast, but no percentage of growth (#4960)
+        self.assertIn("metrics", result["member_growth_forecast"])
+        self.assertIn("error", result["growth_scenarios"])
         # the other sections still render
-        self.assertIn("scenarios", result["growth_scenarios"])
         self.assertIsInstance(result["recommendations"], list)
 
 
@@ -138,8 +139,8 @@ class TestSeasonalPatternsPositiveControl(EnhancedTestCase):
             last_name="Member",
             email=f"seasonal.control.{frappe.generate_hash(length=8)}@example.com",
         )
-        frappe.db.set_value("Member", member.name, "member_since", today(), update_modified=False)
+        frappe.db.set_value("Member", member.name, "member_since", add_months(today(), -12))
 
         result = detect_seasonal_patterns()
         self.assertNotIn("error", result)
-        self.assertGreaterEqual(len(result["seasonal_indices"]), 1)
+        self.assertEqual(len(result["seasonal_indices"]), 12)
