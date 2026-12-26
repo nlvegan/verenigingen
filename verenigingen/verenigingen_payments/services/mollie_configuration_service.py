@@ -23,6 +23,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.settings_utils import resolve_company
 
 
 class MollieConfigurationService:
@@ -595,7 +596,14 @@ class MollieConfigurationService:
         pipelines disagree about the same config and produced exactly that log row.
         It also missed the real defect, since one account is trivially in one company.
         """
-        booking_company = cls._booking_company()
+        try:
+            booking_company = cls._booking_company()
+        except frappe.ValidationError as exc:
+            # resolve_company(required=False) still refuses a configured company that
+            # does not exist. This runs under raise_on_error=False callers (the
+            # PaymentReconciliationManager constructor), whose contract is to REPORT a
+            # configuration problem in the result, never to raise it.
+            return [str(exc)]
         if not booking_company:
             # Nothing to compare against: without a configured company there is no
             # statement of intent, and inventing one would be a worse guess than
@@ -637,9 +645,7 @@ class MollieConfigurationService:
         Resolved exactly as `SettlementBankTransactionProcessor._validate_configuration`
         resolves it, so this guard cannot disagree with the code that does the posting.
         """
-        return frappe.db.get_single_value(
-            "Verenigingen Settings", "company"
-        ) or frappe.defaults.get_global_default("company")
+        return resolve_company(required=False)
 
     @classmethod
     def validate_all_mollie_accounts(
@@ -863,43 +869,7 @@ class MollieConfigurationService:
             company = get_mollie_config().get_default_company()
             print(f"Using company: {company}")
         """
-        company = None
-
-        # Priority 1: company from Verenigingen Settings (primary company)
-        try:
-            verenigingen_settings = frappe.get_single("Verenigingen Settings")
-            if hasattr(verenigingen_settings, "company") and verenigingen_settings.company:
-                company = verenigingen_settings.company
-                frappe.logger().info(f"Using company from Verenigingen Settings: {company}")
-        except Exception as e:
-            frappe.logger().warning(f"Could not get company from Verenigingen Settings: {e}")
-
-        # Priority 2: Global Defaults company (system-wide default)
-        if not company:
-            company = frappe.defaults.get_global_default("company")
-            if company:
-                frappe.logger().info(f"Using global default company: {company}")
-
-        # Priority 3: User default Company (user-specific override)
-        if not company:
-            company = frappe.defaults.get_user_default("Company")
-            if company:
-                frappe.logger().info(f"Using user default Company: {company}")
-
-        # If still no company found, raise error - don't use arbitrary fallbacks
-        if not company:
-            frappe.throw(
-                _(
-                    "No company configured. "
-                    "Please set company in Verenigingen Settings or configure a default company in Global Defaults."
-                ),
-                frappe.ValidationError,
-            )
-
-        # Validate the company we found
-        cls.validate_company(company)
-
-        return company
+        return resolve_company()
 
     @classmethod
     def get_default_company_validated(cls) -> Dict[str, Any]:
