@@ -75,38 +75,12 @@ frappe.ui.form.on('SEPA Payment Retry', {
 				},
 				__('Actions')
 			);
-
-			frm.add_custom_button(
-				__('Cancel Retry'),
-				() => {
-					cancel_retry(frm);
-				},
-				__('Actions')
-			);
-		}
-
-		if (frm.doc.status === 'Failed' || frm.doc.status === 'Error') {
-			frm.add_custom_button(
-				__('Schedule New Retry'),
-				() => {
-					schedule_new_retry(frm);
-				},
-				__('Actions')
-			).addClass('btn-primary');
-		}
-
-		if (frm.doc.status === 'Escalated') {
-			frm.add_custom_button(
-				__('Mark as Resolved'),
-				() => {
-					mark_as_resolved(frm);
-				},
-				__('Actions')
-			);
 		}
 
 		// Add helpful information
-		add_retry_info_section(frm);
+		if (!frm.is_new()) {
+			add_retry_info_section(frm);
+		}
 	},
 
 	onload(frm) {
@@ -122,9 +96,9 @@ frappe.ui.form.on('SEPA Payment Retry', {
 });
 
 function add_retry_timeline(frm) {
+	const { escape_html } = frappe.utils;
 	let timeline_html = `
         <div class="retry-timeline">
-            <h5>${__('Retry History')}</h5>
             <div class="timeline">
     `;
 
@@ -138,16 +112,16 @@ function add_retry_timeline(frm) {
                     <i class="fa fa-${icon}"></i>
                 </div>
                 <div class="timeline-content">
-                    <div class="timeline-date">${frappe.datetime.str_to_user(attempt.attempt_date)}</div>
+                    <div class="timeline-date">${escape_html(frappe.datetime.str_to_user(attempt.attempt_date))}</div>
                     <div class="timeline-title">${__('Attempt')} #${idx + 1}</div>
                     <div class="timeline-description">
-                        ${__('Reason')}: ${attempt.reason_code || 'Unknown'}<br>
-                        ${attempt.reason_message || ''}
+                        ${__('Reason')}: ${escape_html(attempt.reason_code || 'Unknown')}<br>
+                        ${escape_html(attempt.reason_message || '')}
                     </div>
                     ${
 						attempt.scheduled_retry
 							? `<div class="timeline-next">
-                            ${__('Next retry scheduled for')}: ${frappe.datetime.str_to_user(attempt.scheduled_retry)}
+                            ${__('Next retry scheduled for')}: ${escape_html(frappe.datetime.str_to_user(attempt.scheduled_retry))}
                         </div>`
 							: ''
 					}
@@ -161,22 +135,13 @@ function add_retry_timeline(frm) {
         </div>
     `;
 
-	// Add timeline to form
-	if (!frm.fields_dict.retry_timeline_html) {
-		frm.add_field(
-			{
-				fieldname: 'retry_timeline_html',
-				fieldtype: 'HTML',
-				options: timeline_html
-			},
-			'retry_log'
-		);
-	} else {
-		$(frm.fields_dict.retry_timeline_html.wrapper).html(timeline_html);
-	}
+	// frappe clears these sections before every refresh
+	frm.dashboard.add_section(timeline_html, __('Retry History'));
+	frm.dashboard.show();
 }
 
 function add_retry_info_section(frm) {
+	const { escape_html, get_form_link } = frappe.utils;
 	let info_html = '<div class="retry-info-section">';
 
 	// Add retry statistics
@@ -194,7 +159,7 @@ function add_retry_info_section(frm) {
             <div class="col-md-3">
                 <div class="info-card">
                     <div class="info-label">${__('Retry Attempts')}</div>
-                    <div class="info-value">${frm.doc.retry_count} / ${max_retries}</div>
+                    <div class="info-value">${escape_html(frm.doc.retry_count)} / ${max_retries}</div>
                     <div class="info-subtitle">${attempts_left} ${__('attempts remaining')}</div>
                 </div>
             </div>
@@ -204,7 +169,7 @@ function add_retry_info_section(frm) {
                     <div class="info-value">
                         ${
 							frm.doc.next_retry_date
-								? frappe.datetime.str_to_user(frm.doc.next_retry_date)
+								? escape_html(frappe.datetime.str_to_user(frm.doc.next_retry_date))
 								: __('Not scheduled')
 						}
                     </div>
@@ -213,7 +178,7 @@ function add_retry_info_section(frm) {
             <div class="col-md-3">
                 <div class="info-card ${frm.doc.status === 'Escalated' ? 'warning' : ''}">
                     <div class="info-label">${__('Current Status')}</div>
-                    <div class="info-value">${__(frm.doc.status)}</div>
+                    <div class="info-value">${escape_html(__(frm.doc.status))}</div>
                 </div>
             </div>
         </div>
@@ -227,11 +192,11 @@ function add_retry_info_section(frm) {
                 <div class="row">
                     <div class="col-md-6">
                         <strong>${__('Member')}:</strong>
-                        <a href="/app/member/${frm.doc.member}">${frm.doc.member}</a>
+                        ${get_form_link('Member', frm.doc.member, true)}
                     </div>
                     <div class="col-md-6">
                         <strong>${__('Invoice')}:</strong>
-                        <a href="/app/sales-invoice/${frm.doc.invoice}">${frm.doc.invoice}</a>
+                        ${get_form_link('Sales Invoice', frm.doc.invoice, true)}
                     </div>
                 </div>
             </div>
@@ -240,132 +205,83 @@ function add_retry_info_section(frm) {
 
 	info_html += '</div>';
 
-	// Add to form
-	if (!frm.fields_dict.retry_info_html) {
-		frm.add_field(
-			{
-				fieldname: 'retry_info_html',
-				fieldtype: 'HTML',
-				options: info_html
-			},
-			'section_break_1'
-		);
-	} else {
-		$(frm.fields_dict.retry_info_html.wrapper).html(info_html);
-	}
+	frm.dashboard.add_section(info_html, null);
+	frm.dashboard.show();
 }
 
 function retry_payment_now(frm) {
 	frappe.confirm(__('Are you sure you want to retry this payment immediately?'), () => {
+		let result;
 		frappe.call({
 			method: 'verenigingen.utils.payment_retry.execute_payment_retry',
 			args: {
 				retry_record: frm.doc.name
 			},
 			callback(r) {
-				if (!r.exc) {
-					frappe.show_alert({
-						message: __('Payment retry initiated'),
-						indicator: 'green'
-					});
-					frm.reload_doc();
-				}
+				result = r.message;
+			},
+			// Not `error`: frappe skips it for a deadlock, a timed-out query and some 403s.
+			// `always` runs for every outcome, and after `callback` (#4659).
+			always(body) {
+				show_retry_outcome(result, body);
+				frm.reload_doc();
 			}
 		});
 	});
 }
 
-function cancel_retry(frm) {
-	frappe.confirm(__('Are you sure you want to cancel the scheduled retry?'), () => {
-		frm.set_value('status', 'Cancelled');
-		frm.set_value('next_retry_date', null);
-		frm.save();
-	});
-}
+// Colour per `error.code` of execute_payment_retry; every other code is red.
+const RETRY_OUTCOME_COLOURS = {
+	RETRY_NOT_DUE: 'blue',
+	RETRY_ALREADY_PROCESSED_TODAY: 'blue',
+	RETRY_NOT_SCHEDULED: 'blue',
+	RETRY_DEFERRED: 'orange',
+	RETRY_INVOICE_IN_OPEN_BATCH: 'orange'
+};
 
-function schedule_new_retry(frm) {
-	const dialog = new frappe.ui.Dialog({
-		title: __('Schedule New Retry'),
-		fields: [
-			{
-				fieldname: 'retry_date',
-				label: __('Retry Date'),
-				fieldtype: 'Date',
-				default: frappe.datetime.add_days(frappe.datetime.get_today(), 3),
-				reqd: 1,
-				description: __('Select a date for the retry attempt')
-			},
-			{
-				fieldname: 'reason',
-				label: __('Reason for Manual Retry'),
-				fieldtype: 'Small Text',
-				reqd: 1
-			}
-		],
-		primary_action_label: __('Schedule'),
-		primary_action(_values) {
-			frappe.call({
-				method: 'verenigingen.api.payment_dashboard.retry_failed_payment',
-				args: {
-					invoice_id: frm.doc.invoice
-				},
-				callback(r) {
-					// retry_failed_payment returns the nested OperationResult envelope: the text is
-					// meta.message on success and error.message on failure, never top level (#3381)
-					if (r.message && r.message.success) {
-						frappe.show_alert({
-							message: getSuccessMessage(r.message, __('Payment retry scheduled')),
-							indicator: 'green'
-						});
-						frm.reload_doc();
-						dialog.hide();
-					} else {
-						frappe.show_alert({
-							message: getErrorMessage(r.message, __('Payment retry failed')),
-							indicator: 'red'
-						});
-					}
-				}
+function show_retry_outcome(result, body) {
+	if (result?.success) {
+		const text = frappe.utils.escape_html(getSuccessMessage(result, __('Payment retried')));
+		if (result.data?.sepa_file_generated) {
+			frappe.show_alert({ message: text, indicator: 'green' });
+		} else {
+			// Nothing else tells anyone that this batch still needs its file (#4742).
+			frappe.msgprint({
+				title: __('Payment retried, but not collected yet'),
+				message: text,
+				indicator: 'orange'
 			});
 		}
-	});
+		return;
+	}
 
-	dialog.show();
-}
-
-function mark_as_resolved(frm) {
-	const dialog = new frappe.ui.Dialog({
-		title: __('Mark as Resolved'),
-		fields: [
-			{
-				fieldname: 'resolution_method',
-				label: __('Resolution Method'),
-				fieldtype: 'Select',
-				options: [
-					__('Manual Payment Received'),
-					__('Alternative Payment Method'),
-					__('Write-off'),
-					__('Other')
-				],
-				reqd: 1
-			},
-			{
-				fieldname: 'resolution_notes',
-				label: __('Resolution Notes'),
-				fieldtype: 'Small Text',
-				reqd: 1
-			}
-		],
-		primary_action_label: __('Mark Resolved'),
-		primary_action(values) {
-			frm.set_value('status', 'Resolved');
-			frm.add_comment('Comment', `${__('Resolved')}: ${values.resolution_method}\n${values.resolution_notes}`);
-			frm.save();
-			dialog.hide();
-		}
-	});
-
-	dialog.show();
+	let title = __('Payment not retried');
+	let message;
+	let indicator;
+	if (result) {
+		message = getErrorMessage(result, __('Unknown error'));
+		indicator = RETRY_OUTCOME_COLOURS[result.error?.code] || 'red';
+	} else if (body?.exc_type) {
+		// frappe sets exc_type on every error answer. The server may already have saved a draft
+		// batch, so this does not say that nothing happened.
+		title = __('Payment retry failed');
+		const reason = verenigingen.utils.getHttpErrorMessage(
+			// `_error_message` is frappe's own text for a permission error
+			body._error_message ? { message: body._error_message } : body,
+			__('Unknown error')
+		);
+		message = __('Reason: {0}. Check this record and its Direct Debit Batch before trying again.', [
+			reason.replace(/\.$/, '')
+		]);
+		indicator = 'red';
+	} else {
+		title = __('Payment retry not confirmed');
+		message = __(
+			'The server did not confirm what it did. The retry may have been carried out: check this record and its Direct Debit Batch before trying again.'
+		);
+		indicator = 'orange';
+	}
+	frappe.msgprint({ title, message: frappe.utils.escape_html(message), indicator });
 }
 
 function add_retry_custom_styles() {

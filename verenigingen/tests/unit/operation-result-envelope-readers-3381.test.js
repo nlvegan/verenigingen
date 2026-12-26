@@ -347,40 +347,6 @@ describe('mt940_import.html import_mt940_improved reader', () => {
 	});
 });
 
-/* ------------------------------------------------------------------ sepa_payment_retry.js */
-
-describe('sepa_payment_retry.js schedule_new_retry (retry_failed_payment)', () => {
-	const FILE = 'verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js';
-
-	function schedule(message) {
-		const ctx = loadDeskFile(FILE, ['schedule_new_retry']);
-		let cfg;
-		ctx.sandbox.frappe.ui.Dialog = function Dialog(c) {
-			cfg = c;
-			return { show() {}, hide() {} };
-		};
-		ctx.sandbox.frappe.call = (opts) => opts.callback({ message });
-		const frm = { doc: { invoice: 'SINV-1' }, reload_doc() {} };
-		ctx.fns.schedule_new_retry(frm);
-		cfg.primary_action({});
-		return ctx;
-	}
-
-	test('success alert carries the server text from meta.message (was undefined)', () => {
-		const message = env('retry_failed_payment.ok');
-		message.meta.message = 'Retry scheduled for 2026-12-06 (attempt 2 of 3)'; // differs from the code default
-		const ctx = schedule(message);
-		expect(ctx.alerts[0].message).toBe('Retry scheduled for 2026-12-06 (attempt 2 of 3)');
-		expect(ctx.alerts[0].indicator).toBe('green');
-	});
-
-	test('failure shows error.message in a red alert instead of staying silent', () => {
-		const ctx = schedule(env('retry_failed_payment.fail'));
-		expect(ctx.alerts).toHaveLength(1);
-		expect(ctx.alerts[0]).toEqual({ message: 'Invoice not found', indicator: 'red' });
-	});
-});
-
 /* ------------------------------------------------------------------ e_boekhouden_migration.js */
 
 describe('e_boekhouden_migration.js account type review (review_account_types, fix_account_type_issues)', () => {
