@@ -32,6 +32,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class CacheInvalidationManager:
@@ -112,6 +113,7 @@ class CacheInvalidationManager:
             # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Cache invalidation failed for {doc.doctype}:{doc.name}: {str(e)}")
 
     @classmethod
@@ -131,6 +133,7 @@ class CacheInvalidationManager:
                 # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.log_error(f"Failed to invalidate {cache_type} cache for {doc.name}: {str(e)}")
 
     @classmethod
@@ -148,6 +151,7 @@ class CacheInvalidationManager:
                 # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.log_error(f"Failed to invalidate related {cache_type} caches for {doc.name}: {str(e)}")
 
     @classmethod
@@ -169,6 +173,7 @@ class CacheInvalidationManager:
             # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Failed to invalidate financial caches for {doc.doctype}:{doc.name}: {str(e)}")
 
     @classmethod
@@ -196,6 +201,7 @@ class CacheInvalidationManager:
             # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Failed to invalidate SEPA cache for {mandate_name}: {str(e)}")
 
     @classmethod
@@ -257,6 +263,7 @@ class CacheInvalidationManager:
             # 1213/1205: the transaction is dead or half-applied; propagate to submit's caller (#4122)
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Failed to get affected members for {doc.doctype}:{doc.name}: {str(e)}")
 
         return affected_members

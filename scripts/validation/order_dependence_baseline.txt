@@ -64,7 +64,7 @@ COMMIT tests/backend/integration/test_erpnext_integration_complete.py::1  # orde
 COMMIT tests/backend/integration/test_member_contact_request_integration.py::1  # order-dependence
 COMMIT tests/backend/integration/test_notification_configuration_integration.py::1  # order-dependence
 COMMIT tests/backend/integration/test_payment_report_integration.py::1  # order-dependence
-COMMIT tests/backend/integration/test_sepa_duplicate_prevention_core.py::3  # order-dependence
+COMMIT tests/backend/integration/test_sepa_duplicate_prevention_core.py::2  # order-dependence
 COMMIT tests/backend/integration/test_suspension_integration.py::3  # order-dependence
 COMMIT tests/backend/integration/test_volunteer_portal_integration.py::4  # order-dependence
 COMMIT tests/backend/performance/test_performance_edge_cases.py::5  # order-dependence
@@ -342,7 +342,7 @@ COMMIT_EXEMPT tests/backend/features/test_anbi_clarity_lifecycle.py::1  # order-
 COMMIT_EXEMPT tests/backend/features/test_application_submission_validation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_chapter_cost_center_seeding.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_concurrency_safety.py::5  # order-dep-exempt
-COMMIT_EXEMPT tests/backend/integration/test_sepa_duplicate_prevention_core.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/backend/integration/test_sepa_duplicate_prevention_core.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_sepa_idempotency_rollback.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_sepa_security_feedback.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_volunteer_portal_integration.py::3  # order-dep-exempt
@@ -408,6 +408,7 @@ COMMIT_EXEMPT tests/payment/test_ponto_paused_executed_payment_2125_unit.py::2  
 COMMIT_EXEMPT tests/payment/test_ponto_payment_request_paid_after_pe.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_submitted_documents.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_recurring_donation_charge.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_retry_now_outcome_4659.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_direct_edit_3699.py::1  # order-dep-exempt
@@ -429,6 +430,7 @@ COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_cross_batch_invoice_1222.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_pipeline_coverage.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/sepa/test_deposit_not_booked_4922.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_bank_reconciliation_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_batch_processor_returns_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_mandate_retry_report_coverage.py::1  # order-dep-exempt

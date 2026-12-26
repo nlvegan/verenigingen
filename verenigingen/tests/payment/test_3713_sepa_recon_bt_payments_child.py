@@ -78,17 +78,20 @@ class TestSepaWritersPopulateBankTransactionPayments3713(NoWorkerDispatch, Recon
         self.assertEqual(flt(state.unallocated_amount), 0)
         self.assertEqual(state.custom_processing_status, "Fully Reconciled")
 
-    def test_control_an_over_booked_batch_gets_no_child_rows(self):
-        # rows total 55 but the credit (and batch total) is 40: allocating would drive
-        # unallocated_amount negative, so #521's rule is NO rows at all.
+    def test_a_batch_with_rows_above_the_deposit_books_nothing(self):
+        # rows total 55 but the credit (and batch total) is 40. Both entries used to be booked without
+        # a link to the deposit; since #4922 the last check before the commit undoes them.
         items, batch, bt = self._batch_and_bt("O3713", [25.0, 30.0], batch_total=40.0)
         self.assertEqual(flt(bt.deposit), 40.0)
         result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
 
-        self.assertTrue(result["success"], msg=result)
-        self.assertEqual(len(result["processing_result"]["details"]), 2, "premise: both PEs were booked")
+        self.assertIs(result["success"], False, msg=result)
+        self.assertIn("55.0", result["error"])
+        invoices = [it["invoice"].name for it in items]
+        self.assertFalse(
+            frappe.db.exists("Payment Entry Reference", {"reference_name": ["in", invoices], "docstatus": 1})
+        )
         self.assertEqual(self._child_rows(bt), [])
-        self.assertEqual(flt(self._bt_state(bt).allocated_amount), 0)
 
     # -- manual writer --------------------------------------------------------------------
 
