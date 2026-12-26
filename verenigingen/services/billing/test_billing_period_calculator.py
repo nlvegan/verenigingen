@@ -10,6 +10,7 @@ gap-reset logic in derive_coverage_from_invoice_data).
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.services.billing.billing_period_calculator import (
+    UnknownBillingFrequency,
     assert_coverage_start_anchored,
     calculate_billing_period,
     calculate_next_invoice_date,
@@ -62,8 +63,10 @@ class TestCalculateNextInvoiceDate(EnhancedTestCase):
     def test_annual(self):
         self.assertEqual(calculate_next_invoice_date("Annual", self.REF), getdate("2026-01-15"))
 
-    def test_unknown_defaults_monthly(self):
-        self.assertEqual(calculate_next_invoice_date("Bogus", self.REF), getdate("2025-02-15"))
+    def test_unknown_or_blank_is_refused_not_guessed_monthly(self):
+        for bad in ("Bogus", "", None):
+            with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
+                calculate_next_invoice_date(bad, self.REF)
 
     def test_default_from_date_is_today(self):
         self.assertEqual(calculate_next_invoice_date("Daily"), add_days(getdate(today()), 1))
@@ -156,10 +159,10 @@ class TestCalculateBillingPeriod(EnhancedTestCase):
         self.assertEqual(start, getdate("2025-01-01"))
         self.assertEqual(end, getdate("2025-12-31"))
 
-    def test_unknown_defaults_to_monthly(self):
-        start, end = calculate_billing_period("Bogus", "2025-12-05")
-        self.assertEqual(start, getdate("2025-12-01"))
-        self.assertEqual(end, getdate("2025-12-31"))
+    def test_unknown_or_blank_is_refused_not_guessed_monthly(self):
+        for bad in ("Bogus", "", None):
+            with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
+                calculate_billing_period(bad, "2025-12-05")
 
     # ----- Custom -----
     def test_custom_days(self):

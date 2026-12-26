@@ -10,6 +10,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import frequency_for_new_schedule
 from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -196,6 +197,26 @@ class DuesScheduleHealthManager:
             self.results["errors"].append(f"Error reconstructing membership for {member_name}: {str(e)}")
             return None
 
+    def _period_of_rate_without_frequency(self, dues_data):
+        """(frequency, custom number, custom unit) for a rate whose source names no frequency.
+
+        The type's minimum amount is the type's own price for the type's billing period, so it
+        gets that period. Member.dues_rate and application_custom_fee carry no period at all;
+        they keep Monthly rather than turning 10 a month into 10 a year.
+        """
+        if dues_data.get("source") == "membership_type_minimum":
+            type_terms = frappe.db.get_value(
+                "Membership Type",
+                dues_data.get("membership_type"),
+                ["billing_period", "billing_period_in_months"],
+                as_dict=True,
+            )
+            if type_terms:
+                return frequency_for_new_schedule(
+                    None, type_terms.billing_period, type_terms.billing_period_in_months
+                )
+        return "Monthly", None, None
+
     def reconstruct_dues_schedule(self, member_name):
         """
         Reconstruct missing dues schedule from available data
@@ -232,8 +253,8 @@ class DuesScheduleHealthManager:
 
         try:
             # Create dues schedule
-            from verenigingen.services.billing.dues_schedule_auto_creator import (
-                _calculate_next_invoice_date,
+            from verenigingen.services.billing.billing_period_calculator import (
+                calculate_next_invoice_date,
             )
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
 
@@ -247,8 +268,12 @@ class DuesScheduleHealthManager:
             dues_schedule.membership_type = membership_type
             dues_schedule.status = "Active"
 
-            # Set billing frequency
-            billing_frequency = dues_data.get("billing_frequency", "Monthly")
+            # Set billing frequency: the amount and its period must come from the same source.
+            billing_frequency = dues_data.get("billing_frequency")
+            if not billing_frequency:
+                billing_frequency, number, unit = self._period_of_rate_without_frequency(dues_data)
+                dues_schedule.custom_frequency_number = number
+                dues_schedule.custom_frequency_unit = unit
             dues_schedule.billing_frequency = billing_frequency
 
             # Set dues rate
@@ -260,7 +285,12 @@ class DuesScheduleHealthManager:
             # was a second copy of the same table and it had already drifted --
             # it was missing Semi-Annual, so a Semi-Annual schedule reconstructed
             # by the health check was billed one MONTH out instead of six.
-            dues_schedule.next_invoice_date = _calculate_next_invoice_date(billing_frequency)
+            dues_schedule.next_invoice_date = calculate_next_invoice_date(
+                billing_frequency,
+                None,
+                dues_schedule.custom_frequency_number,
+                dues_schedule.custom_frequency_unit,
+            )
 
             dues_schedule.notes = (
                 f"Reconstructed via health check on {today()} from source: {dues_data['source']}"

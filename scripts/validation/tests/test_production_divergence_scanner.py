@@ -348,7 +348,10 @@ class Real495AcceptanceTest(unittest.TestCase):
         that is good news (the copies converged) -- but today it must fail,
         or the module docstring's central claim is untested."""
         near, files, best, worst, name, dirs, _near_pairs = self.families["calculate_next_invoice_date"]
-        self.assertGreaterEqual(files, 5, "the six/five known current copies")
+        # The copies are being consolidated onto billing_period_calculator, so this floor
+        # follows the live copy count: the auto-creator's private ladder and the CSV
+        # transformer's copy are gone and the scan measured 4 files afterwards.
+        self.assertGreaterEqual(files, 4, "the four known current copies")
         self.assertLess(
             worst,
             pds.CLONE_RATIO,

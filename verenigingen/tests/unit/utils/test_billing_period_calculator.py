@@ -10,6 +10,7 @@ import unittest
 from datetime import date
 
 from verenigingen.services.billing.billing_period_calculator import (
+    UnknownBillingFrequency,
     calculate_billing_period,
     calculate_next_invoice_date,
 )
@@ -98,10 +99,11 @@ class TestCalculateNextInvoiceDate(unittest.TestCase):
         )
         self.assertEqual(result, date(2025, 2, 15))
 
-    def test_unknown_frequency_defaults_to_monthly(self):
-        """Unknown frequency should default to monthly"""
-        result = calculate_next_invoice_date("UnknownFrequency", date(2025, 1, 15))
-        self.assertEqual(result, date(2025, 2, 15))
+    def test_unknown_or_blank_frequency_is_refused_not_guessed(self):
+        """a blank or unknown frequency raises; it is not billed as Monthly."""
+        for bad in ("UnknownFrequency", "", None):
+            with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
+                calculate_next_invoice_date(bad, date(2025, 1, 15))
 
     def test_defaults_to_today_if_no_date(self):
         """Should use today if no from_date provided"""
@@ -229,8 +231,8 @@ class TestCalculateBillingPeriod(unittest.TestCase):
         self.assertEqual(start, date(2025, 1, 1))
         self.assertEqual(end, date(2025, 1, 31))
 
-    def test_unknown_frequency_defaults_to_monthly(self):
-        """Unknown frequency should default to monthly period"""
-        start, end = calculate_billing_period("UnknownFrequency", date(2025, 1, 15))
-        self.assertEqual(start, date(2025, 1, 1))
-        self.assertEqual(end, date(2025, 1, 31))
+    def test_unknown_or_blank_frequency_is_refused_not_guessed(self):
+        """a blank or unknown frequency raises; it is not a Monthly period."""
+        for bad in ("UnknownFrequency", "", None):
+            with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
+                calculate_billing_period(bad, date(2025, 1, 15))

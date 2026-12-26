@@ -8,6 +8,11 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, date_diff, flt, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import (
+    UnknownBillingFrequency,
+    require_known_billing_frequency,
+)
+from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -183,6 +188,12 @@ def get_columns():
             "fieldtype": "Check",
             "width": 100,
         },
+        {
+            "fieldname": "catchup_attention",
+            "label": _("Catch-up Needs Attention"),
+            "fieldtype": "Check",
+            "width": 100,
+        },
         {"fieldname": "catchup_amount", "label": _("Catch-up Amount"), "fieldtype": "Currency", "width": 120},
         {
             "fieldname": "catchup_periods",
@@ -299,7 +310,8 @@ def should_include_row(row, filters):
 
     # Show only members requiring catch-up
     if filters.get("show_only_catchup_required"):
-        if not row["catchup_required"]:
+        # A refused member or a held-back period is not "nothing to do": keep it visible
+        if not row["catchup_required"] and not row["catchup_attention"]:
             return False
 
     return True
@@ -854,27 +866,101 @@ def calculate_catchup_requirements(member_name, gaps):
     if not dues_schedule:
         return {"periods": [], "total_amount": 0, "required": False, "summary": "No active dues schedule"}
 
+    try:
+        # a blank or unknown frequency is refused for THIS member, in the row,
+        # not guessed as Monthly and not allowed to abort the report for everyone else.
+        require_known_billing_frequency(dues_schedule["billing_frequency"])
+    except UnknownBillingFrequency as refusal:
+        return {
+            "periods": [],
+            "conflicts": [],
+            "total_amount": 0,
+            "required": False,
+            "error": str(refusal),
+            "summary": f"Catch-up refused: {refusal}",
+        }
+
+    customer = frappe.db.get_value("Member", member_name, "customer")
+    end_bound = get_billing_end_bound(member_name)
     catchup_periods = []
+    conflicts = []
     total_catchup_amount = 0
 
     for gap in gaps:
         # Calculate periods needed to fill this gap
         periods = calculate_billing_periods_for_gap(
-            gap["gap_start"], gap["gap_end"], dues_schedule["billing_frequency"], dues_schedule["dues_rate"]
+            gap["gap_start"],
+            gap["gap_end"],
+            dues_schedule["billing_frequency"],
+            dues_schedule["dues_rate"],
+            next_coverage_start=_next_coverage_start_after(customer, gap["gap_end"]),
         )
 
         for period in periods:
+            if end_bound and getdate(period["start"]) > end_bound:
+                continue  # not owed: it starts after the member left
+            if period.get("overlaps_coverage_from"):
+                conflicts.append(period)
+                continue
             catchup_periods.append(period)
             total_catchup_amount += flt(period["amount"])
 
     summary = f"{len(catchup_periods)} period(s) needed - {dues_schedule['billing_frequency']} billing"
+    if conflicts:
+        summary += f"; {len(conflicts)} period(s) not billed because they would overlap later coverage"
 
     return {
         "periods": catchup_periods,
+        "conflicts": conflicts,
         "total_amount": total_catchup_amount,
         "required": len(catchup_periods) > 0,
         "summary": summary,
     }
+
+
+def get_billing_end_bound(member_name):
+    """The last day a period may START on, for a member who is leaving; None when there is no bound.
+
+    A member is billed for the period that was paid for, to its end, but no period that starts after
+    the end date is owed. The report and the generator share this bound (the generator takes its periods
+    from the report's analysis). It does not apply to:
+      * a Suspended member, who is still billed (as the eligibility checker decides), or
+      * an end date that is not after the start of the member's current membership: the member
+        re-joined (a same-day re-join included) and the date is stale. Member validation clears
+        the date on the same test (<=), so the two agree.
+    """
+    member = frappe.db.get_value("Member", member_name, ["member_end_date", "status"], as_dict=True)
+    if not member or not member.member_end_date or member.status == "Suspended":
+        return None
+    latest_start = frappe.db.get_value(
+        "Membership",
+        {"member": member_name, "docstatus": 1},
+        "start_date",
+        order_by="start_date desc",
+    )
+    if latest_start and getdate(member.member_end_date) <= getdate(latest_start):
+        return None
+    return getdate(member.member_end_date)
+
+
+def _next_coverage_start_after(customer, after_date):
+    """Earliest coverage start of any non-cancelled invoice of the customer after `after_date`.
+
+    Read straight from the invoices, not from the report's date-filtered coverage map: a full
+    last catch-up period must not run into coverage the filters happen not to show.
+    """
+    if not customer:
+        return None
+    return frappe.db.get_value(
+        "Sales Invoice",
+        {
+            "customer": customer,
+            "docstatus": ["!=", 2],
+            "custom_coverage_start_date": [">", getdate(after_date)],
+        },
+        "custom_coverage_start_date",
+        order_by="custom_coverage_start_date asc",
+    )
 
 
 def get_book_year_boundaries():
@@ -1078,244 +1164,97 @@ def split_gap_by_book_year(gap_start, gap_end):
     return segments
 
 
-def calculate_billing_periods_for_gap(gap_start, gap_end, billing_frequency, dues_rate):
+def calculate_billing_periods_for_gap(
+    gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start=None
+):
     """Calculate billing periods needed to fill a specific gap.
 
-    Annual periods are rolled forward a full 12 months from gap_start (matching how the
-    dues schedule itself generates coverage - coverage_calculator.
-    calculate_next_coverage_period, fix/coverage-period-boundary / #212) instead of being
-    split at the book-year boundary first. The old book-year-first split double-charged a
-    single missed Annual period that straddled 1 January (#207): each book-year half was
-    billed at the full dues_rate, e.g. a member missing one year of dues from 2024-07-01
-    to 2025-06-30 was catch-up-billed TWICE. Rolling the natural 12-month period forward
-    instead produces exactly one period per actually-missed year, whether or not it
-    happens to cross 1 January.
+    Annual, Semi-Annual, Quarterly, Monthly and Weekly periods are rolled forward from
+    gap_start via calculate_coverage_end(): this association bills on RUNNING periods
+    anchored to the member's own cycle (see CLAUDE.md's "running periods" section), not
+    calendar boundaries, and one invoice is one FULL period (#207, #884, #1196). Rolling a
+    natural period forward gives exactly one period per period actually missed, whether or
+    not it crosses 1 January.
 
-    Monthly, Quarterly (#884), Weekly and Semi-Annual (#1196) are all rolled forward
-    from gap_start the same way, via calculate_coverage_end(): this association
-    bills on RUNNING periods anchored to the member's own cycle (see CLAUDE.md's
-    "running periods" section), not calendar boundaries, so re-anchoring to a
-    calendar month/quarter (or collapsing the whole gap into one lump, which is what
-    Weekly/Semi-Annual fell into before #1196 - they were missing from this
-    dispatch entirely) produced the same double- or under-charge shape #207 fixed
-    for Annual.
+    The last period runs its FULL length even when that is past gap_end: the invoice
+    charges the full dues_rate, so a clipped last period was a part period at full price. The
+    regular generator carries on from the latest coverage end, so a full last period that
+    ends after today does not get billed twice. If `next_coverage_start` (the start of
+    coverage that already exists after the gap) falls inside a full period, that period is
+    returned with ``overlaps_coverage_from`` set and must not be billed: the caller reports
+    it instead of double billing the overlap.
 
-    Custom/Daily still split by book year first (see ``split_gap_by_book_year``) and
-    chunk within each segment as one lump per book year. Custom has no natural
-    period length available here (the caller does not pass
-    custom_frequency_number/unit). Daily does have one (calculate_coverage_end
-    returns a 1-day period), but rolling it the same way would turn a long gap into
-    one invoice per day - a large behavior change #870 item 2 flags as needing its
-    own design decision, not a mechanical fix, so it is deliberately left on the
-    book-year-lump approximation here (#1196).
+    Daily and Custom still split by book year first (see ``split_gap_by_book_year``) and
+    chunk within each segment as one lump per book year. Custom has no natural period length
+    available here (the caller does not pass custom_frequency_number/unit), and rolling Daily
+    the same way would turn a long gap into one invoice per day, a large behaviour change
+    #870 item 2 flags as needing its own design decision (#1196).
+
+    Raises:
+        UnknownBillingFrequency: billing_frequency is blank or not one of the options.
     """
     gap_start = getdate(gap_start)
     gap_end = getdate(gap_end)
 
-    if billing_frequency == "Annual":
-        return _calculate_annual_periods(gap_start, gap_end, dues_rate)
+    require_known_billing_frequency(billing_frequency)
 
-    if billing_frequency in ("Monthly", "Quarterly", "Weekly", "Semi-Annual"):
-        return _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate)
-
-    periods = []
-    book_year_segments = split_gap_by_book_year(gap_start, gap_end)
-
-    for segment_start, segment_end, book_year in book_year_segments:
-        segment_periods = _calculate_periods_within_segment(
-            segment_start, segment_end, billing_frequency, dues_rate, book_year
+    if billing_frequency in ("Annual", "Semi-Annual", "Quarterly", "Monthly", "Weekly"):
+        return _calculate_running_periods(
+            gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start
         )
-        periods.extend(segment_periods)
-
-    return periods
-
-
-def _calculate_annual_periods(gap_start, gap_end, dues_rate):
-    """Roll full 12-month periods forward from gap_start until gap_end is covered.
-
-    The last period is clipped to gap_end if it would otherwise run past it. Each
-    period is labelled with the book year its OWN start date falls in, purely for the
-    informational ``book_year`` display key (not used to compute period boundaries).
-    """
-    from frappe.utils import add_months
-
-    start_month, start_day, _end_month, _end_day = get_book_year_boundaries()
 
     periods = []
-    current_start = gap_start
-
-    while current_start <= gap_end:
-        natural_end = add_days(add_months(current_start, 12), -1)
-        period_end = min(natural_end, gap_end)
-
+    for segment_start, segment_end, book_year in split_gap_by_book_year(gap_start, gap_end):
         periods.append(
             {
-                "start": current_start,
-                "end": period_end,
+                "start": segment_start,
+                "end": segment_end,
                 "amount": dues_rate,
-                "billing_frequency": "Annual",
-                "book_year": get_book_year_for_date(current_start, start_month, start_day),
+                "billing_frequency": billing_frequency,
+                "book_year": book_year,
             }
         )
 
-        current_start = add_days(period_end, 1)
-
     return periods
 
 
-def _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate):
-    """Roll full Monthly/Quarterly/Weekly/Semi-Annual periods forward from gap_start
-    until gap_end is covered.
+def _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start=None):
+    """Roll full running periods forward from gap_start until gap_end is covered.
 
-    Mirrors _calculate_annual_periods (#207) for Monthly/Quarterly (#884) and for
-    Weekly/Semi-Annual (#1196, which were previously missing from the dispatch
-    entirely and fell into the Custom/Daily one-lump-per-segment branch): each
-    period runs a full billing_frequency period forward from where the previous one
-    ended, via calculate_coverage_end() - the same running-period calculation the
-    dues schedule itself uses (billing_period_calculator.py) - instead of snapping
-    to a calendar boundary or collapsing into a single lump. By construction,
-    period N's start is always period N-1's end + 1 (or gap_start for the first
-    period), so a period can never land on a span other than one full
-    billing_frequency period; that chaining IS the "period start" invariant this
-    issue's suggested generation-time check describes, made true by how the loop is
-    built rather than asserted separately.
+    Each period runs a full billing_frequency period forward from where the previous one
+    ended, via calculate_coverage_end() - the same running-period calculation the dues
+    schedule itself uses (billing_period_calculator.py) - instead of snapping to a calendar
+    boundary or collapsing into a single lump. By construction, period N's start is always
+    period N-1's end + 1 (or gap_start for the first period), so a period can never land on
+    a span other than one full billing_frequency period.
 
-    The last period is clipped to gap_end if it would otherwise run past it. Each
-    period is labelled with the book year its OWN start date falls in, purely for the
-    informational ``book_year`` display key (not used to compute period boundaries),
-    matching _calculate_annual_periods.
+    The last period is NOT clipped to gap_end. Each period is labelled with the book
+    year its OWN start date falls in, purely for the informational ``book_year`` display key
+    (not used to compute period boundaries).
     """
     from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
 
     start_month, start_day, _end_month, _end_day = get_book_year_boundaries()
+    next_coverage_start = getdate(next_coverage_start) if next_coverage_start else None
 
     periods = []
     current_start = gap_start
 
     while current_start <= gap_end:
-        natural_end = calculate_coverage_end(billing_frequency, current_start)
-        period_end = min(natural_end, gap_end)
+        period_end = calculate_coverage_end(billing_frequency, current_start)
 
-        periods.append(
-            {
-                "start": current_start,
-                "end": period_end,
-                "amount": dues_rate,
-                "billing_frequency": billing_frequency,
-                "book_year": get_book_year_for_date(current_start, start_month, start_day),
-            }
-        )
+        period = {
+            "start": current_start,
+            "end": period_end,
+            "amount": dues_rate,
+            "billing_frequency": billing_frequency,
+            "book_year": get_book_year_for_date(current_start, start_month, start_day),
+        }
+        if next_coverage_start and period_end >= next_coverage_start:
+            period["overlaps_coverage_from"] = next_coverage_start
+        periods.append(period)
 
         current_start = add_days(period_end, 1)
-
-    return periods
-
-
-def _calculate_periods_within_segment(segment_start, segment_end, billing_frequency, dues_rate, book_year):
-    """Calculate billing periods within a single book year segment"""
-
-    periods = []
-    current_date = segment_start
-
-    while current_date <= segment_end:
-        if billing_frequency == "Monthly":
-            # DEAD as of #884: calculate_billing_periods_for_gap() now intercepts
-            # billing_frequency == "Monthly" before ever reaching here and routes to
-            # _calculate_running_periods() instead, which rolls a period forward from
-            # the member's own cycle rather than snapping to the calendar month (the
-            # same double-charge shape #207 fixed for Annual). Kept only in case some
-            # future caller reaches this helper directly with "Monthly" - if you're
-            # adding one, use _calculate_running_periods() instead of this branch.
-            period_start = current_date.replace(day=1)
-            if period_start.month == 12:
-                period_end = period_start.replace(year=period_start.year + 1, month=1, day=1) - timedelta(
-                    days=1
-                )
-            else:
-                period_end = period_start.replace(month=period_start.month + 1, day=1) - timedelta(days=1)
-
-            # Clip to segment boundaries
-            period_start = max(period_start, segment_start)
-            period_end = min(period_end, segment_end)
-
-            periods.append(
-                {
-                    "start": period_start,
-                    "end": period_end,
-                    "amount": dues_rate,
-                    "billing_frequency": billing_frequency,
-                    "book_year": book_year,
-                }
-            )
-
-            current_date = period_end + timedelta(days=1)
-
-        elif billing_frequency == "Quarterly":
-            # DEAD as of #884: calculate_billing_periods_for_gap() now intercepts
-            # billing_frequency == "Quarterly" before ever reaching here and routes to
-            # _calculate_running_periods() instead, which rolls a period forward from
-            # the member's own cycle rather than snapping to Q1-Q4 (the same
-            # double-charge shape #207 fixed for Annual). Kept only in case some
-            # future caller reaches this helper directly with "Quarterly" - if you're
-            # adding one, use _calculate_running_periods() instead of this branch.
-            quarter = ((current_date.month - 1) // 3) + 1
-            quarter_start_month = (quarter - 1) * 3 + 1
-
-            period_start = current_date.replace(month=quarter_start_month, day=1)
-            if quarter == 4:
-                period_end = period_start.replace(year=period_start.year + 1, month=1, day=1) - timedelta(
-                    days=1
-                )
-            else:
-                period_end = period_start.replace(month=quarter_start_month + 3, day=1) - timedelta(days=1)
-
-            # Clip to segment boundaries
-            period_start = max(period_start, segment_start)
-            period_end = min(period_end, segment_end)
-
-            periods.append(
-                {
-                    "start": period_start,
-                    "end": period_end,
-                    "amount": dues_rate,
-                    "billing_frequency": billing_frequency,
-                    "book_year": book_year,
-                }
-            )
-
-            current_date = period_end + timedelta(days=1)
-
-        elif billing_frequency == "Annual":
-            # DEAD as of #207: calculate_billing_periods_for_gap() now intercepts
-            # billing_frequency == "Annual" before ever reaching here and routes to
-            # _calculate_annual_periods() instead, which rolls a natural 12-month
-            # period forward rather than emitting one full-rate charge per segment
-            # (the exact double-charge bug #207 fixed). Kept only in case some future
-            # caller reaches this helper directly with "Annual" - if you're adding
-            # one, use _calculate_annual_periods() instead of this branch.
-            periods.append(
-                {
-                    "start": segment_start,
-                    "end": segment_end,
-                    "amount": dues_rate,
-                    "billing_frequency": billing_frequency,
-                    "book_year": book_year,
-                }
-            )
-            break  # Only one period per segment for annual billing
-
-        else:
-            # Custom or daily billing - treat segment as single period
-            periods.append(
-                {
-                    "start": segment_start,
-                    "end": segment_end,
-                    "amount": dues_rate,
-                    "billing_frequency": billing_frequency,
-                    "book_year": book_year,
-                }
-            )
-            break
 
     return periods
 
@@ -1331,7 +1270,7 @@ def build_member_row(member_data, coverage_analysis):
     current_gaps_text = format_gaps_for_display(gaps)
 
     # Format catch-up periods for display
-    catchup_periods_text = format_catchup_periods_for_display(catchup["periods"])
+    catchup_periods_text = format_catchup_text(catchup)
 
     return {
         "member": member_data["member"],
@@ -1350,6 +1289,7 @@ def build_member_row(member_data, coverage_analysis):
         "last_invoice_date": member_data.get("last_invoice_date"),
         "next_invoice_due": member_data.get("next_invoice_due"),
         "catchup_required": 1 if catchup["required"] else 0,
+        "catchup_attention": 1 if catchup.get("error") or catchup.get("conflicts") else 0,
         "catchup_amount": catchup["total_amount"],
         "catchup_periods": catchup_periods_text,
     }
@@ -1371,6 +1311,36 @@ def format_gaps_for_display(gaps):
         gap_strings.append(gap_str)
 
     return "; ".join(gap_strings)
+
+
+def format_catchup_text(catchup):
+    """The row's catch-up text: the refusal, or the periods to bill plus any period held back."""
+    if catchup.get("error"):
+        return _("Catch-up refused: {0}").format(catchup["error"])
+    conflicts = catchup.get("conflicts")
+    if not conflicts:
+        return format_catchup_periods_for_display(catchup["periods"])
+    held_back = "; ".join(_conflict_text(c) for c in conflicts)
+    if not catchup["periods"]:
+        return held_back
+    return format_catchup_periods_for_display(catchup["periods"]) + " | " + held_back
+
+
+def _uncovered_dates(conflict):
+    """The days left uncovered: from the period's start to the day before the later coverage."""
+    return conflict["start"], add_days(conflict["overlaps_coverage_from"], -1)
+
+
+def _conflict_text(conflict):
+    first, last = _uncovered_dates(conflict)
+    return _(
+        "Not billed: {0} to {1} is uncovered, but a full period ({2} to {3}) would overlap the coverage "
+        "that starts {4}"
+    ).format(first, last, conflict["start"], conflict["end"], conflict["overlaps_coverage_from"])
+
+
+def _conflict_message(member_name, conflict):
+    return f"{member_name}: {_conflict_text(conflict)}"
 
 
 def format_catchup_periods_for_display(periods):
@@ -1450,7 +1420,17 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
             # Get detailed coverage analysis - RESPECT DATE FILTERS
             coverage_analysis = calculate_coverage_timeline(member_name, from_date, to_date)
 
+            if coverage_analysis["catchup"].get("error"):
+                # refused for this member only (blank or unknown billing frequency)
+                errors.append(f"{member_name}: {coverage_analysis['catchup']['error']}")
+                continue
+
             if not coverage_analysis["catchup"]["required"]:
+                # Nothing to bill, but periods held back for overlapping coverage are still reported
+                errors.extend(
+                    _conflict_message(member_name, c)
+                    for c in coverage_analysis["catchup"].get("conflicts", [])
+                )
                 continue
 
             # Get member document
@@ -1471,6 +1451,9 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
             # Get the schedule document
             schedule_doc = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
 
+            for conflict in coverage_analysis["catchup"].get("conflicts", []):
+                errors.append(_conflict_message(member_name, conflict))
+
             # Generate invoices for each catch-up period using InvoiceGenerator
             for period in coverage_analysis["catchup"]["periods"]:
                 # Validate period data
@@ -1484,29 +1467,19 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 period_start = period["start"]
                 period_end = period["end"]
 
-                # If this is the current/most recent period (ends close to today),
-                # calculate proper period end based on billing frequency
-                # BUT only if the member hasn't indicated they're quitting (member_end_date)
-                member_end_date = getattr(member_doc, "member_end_date", None)
-                is_current_period = abs((getdate(period_end) - getdate(today())).days) <= 7
-
-                if is_current_period and not member_end_date:
-                    # This period ends around today and member hasn't indicated end date.
-                    # Extend to a full RUNNING period from period_start (the member's own
-                    # anchor) - NOT the calendar period surrounding it. calculate_coverage_end
-                    # is how the coverage sequence is actually built (see its docstring and
-                    # CLAUDE.md's "running periods" section); calculate_billing_period returns
-                    # the calendar period and over/under-bills anyone not anchored to a
-                    # calendar boundary (#890).
+                # The current/most recent period (ends close to today, or later) is extended to a
+                # full RUNNING period from period_start (the member's own anchor) - NOT the calendar
+                # period surrounding it. calculate_coverage_end is how the coverage sequence is
+                # actually built (see its docstring and CLAUDE.md's "running periods" section);
+                # calculate_billing_period returns the calendar period and over/under-bills anyone
+                # not anchored to a calendar boundary (#890).
+                if (getdate(period_end) - getdate(today())).days >= -7:
                     period_end = calculate_coverage_end(
                         schedule_doc.billing_frequency,
                         period_start,
                         getattr(schedule_doc, "custom_frequency_number", None),
                         getattr(schedule_doc, "custom_frequency_unit", None),
                     )
-                elif is_current_period and member_end_date and getdate(member_end_date) < getdate(period_end):
-                    # Member is quitting - use their end date as the period end
-                    period_end = getdate(member_end_date)
 
                 # Check if invoice already exists for this period
                 existing_invoice = frappe.db.exists(
@@ -1521,6 +1494,15 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
 
                 if existing_invoice:
                     continue  # Skip if invoice already exists
+
+                # A full period must not bill days an existing invoice already covers (double billing)
+                overlapping = find_overlapping_invoices(member_doc.customer, period_start, period_end)
+                if overlapping:
+                    errors.append(
+                        f"Not billed for {member_name}: {period_start} to {period_end} overlaps the "
+                        f"coverage of invoice {overlapping[0]['name']}"
+                    )
+                    continue
 
                 # Use InvoiceGenerator to create the catch-up invoice
                 try:
@@ -1573,7 +1555,8 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
 
     message = f"Generated {success_count} catch-up invoices"
     if error_count > 0:
-        message += f" ({error_count} errors - check error log)"
+        message += f" ({error_count} not billed or failed - listed below and in the Error Log)"
+        frappe.log_error(title="Catchup: invoices not generated", message="\n".join(errors))
 
     return {"message": message, "generated_invoices": generated_invoices, "errors": errors}
 

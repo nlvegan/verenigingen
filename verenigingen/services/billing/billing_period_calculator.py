@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from typing import Optional, Tuple
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, date_diff, getdate, today
+from frappe.utils import add_days, add_months, add_years, cint, date_diff, getdate, today
 
 # Nominal length in days of one billing period, per frequency. Approximate on
 # purpose - used only to scale gap-detection thresholds to a schedule's own
@@ -42,6 +42,39 @@ BILLING_PERIOD_TO_FREQUENCY = {
 }
 
 
+def frequency_from_membership_type(billing_period, billing_period_in_months=None):
+    """The (frequency, custom number, custom unit) a Membership Type's billing_period names.
+
+    Returns None when the type names none: blank, Lifetime (no schedule), or a Custom period
+    without its number of months. Callers decide what to do then.
+    """
+    frequency = BILLING_PERIOD_TO_FREQUENCY.get(billing_period or "")
+    if frequency != "Custom":
+        return (frequency, None, None) if frequency else None
+    months = cint(billing_period_in_months)
+    return ("Custom", months, "Months") if months >= 1 else None
+
+
+def frequency_for_new_schedule(template_terms=None, billing_period=None, billing_period_in_months=None):
+    """The (frequency, custom number, custom unit) a schedule is CREATED with.
+
+    The template's frequency wins, then the Membership Type's billing_period, then Monthly.
+    A Custom interval always comes from the same source as its frequency.
+    """
+    template_frequency = ((template_terms or {}).get("billing_frequency") or "").strip()
+    if template_frequency:
+        return (
+            template_frequency,
+            template_terms.get("custom_frequency_number"),
+            template_terms.get("custom_frequency_unit"),
+        )
+    return frequency_from_membership_type(billing_period, billing_period_in_months) or (
+        "Monthly",
+        None,
+        None,
+    )
+
+
 def get_nominal_period_days(billing_frequency: str) -> int:
     """
     Approximate length, in days, of one billing period for the given frequency.
@@ -70,6 +103,28 @@ FIXED_PERIOD_LENGTH = {
     "Semi-Annual": (6, "Months"),
     "Annual": (1, "Years"),
 }
+
+
+class UnknownBillingFrequency(frappe.ValidationError):
+    """A billing frequency that is blank or not one of the schedule's options."""
+
+
+def require_known_billing_frequency(billing_frequency) -> str:
+    """The frequency itself, or UnknownBillingFrequency when it is blank or not an option.
+
+    Every date calculator below refuses instead of guessing a period: a guessed Monthly
+    bills a member a wrong period without anyone seeing it. A caller that loops over
+    schedules catches this per schedule, so one bad schedule is refused visibly while
+    the others carry on.
+    """
+    if billing_frequency == "Custom" or billing_frequency in FIXED_PERIOD_LENGTH:
+        return billing_frequency
+    raise UnknownBillingFrequency(
+        frappe._("Billing frequency is blank or unknown ({0}); set a valid billing frequency first.").format(
+            billing_frequency or frappe._("blank")
+        )
+    )
+
 
 # Periods of a given unit per year. Money convention (365 days, 52 weeks, 12 months);
 # nominal, not a calendar, which is also how the running-period model bills: a period
@@ -168,7 +223,12 @@ def calculate_next_invoice_date(
 
     Returns:
         Next invoice date as a date object
+
+    Raises:
+        UnknownBillingFrequency: billing_frequency is blank or not one of the options.
     """
+    require_known_billing_frequency(billing_frequency)
+
     if not from_date:
         from_date = today()
 
@@ -205,9 +265,6 @@ def calculate_next_invoice_date(
         else:
             # Fallback to monthly if unit is invalid
             return add_months(from_date, 1)
-    else:
-        # Unknown frequency - default to monthly
-        return add_months(from_date, 1)
 
 
 def count_missed_running_periods(
@@ -283,7 +340,11 @@ def calculate_billing_period(
 
     Returns:
         Tuple of (period_start, period_end) as date objects
+
+    Raises:
+        UnknownBillingFrequency: billing_frequency is blank or not one of the options.
     """
+    require_known_billing_frequency(billing_frequency)
     invoice_date = getdate(invoice_date)
 
     if billing_frequency == "Daily":
@@ -370,16 +431,6 @@ def calculate_billing_period(
 
         return period_start, period_end
 
-    else:
-        # Unknown frequency - default to monthly
-        period_start = invoice_date.replace(day=1)
-        if invoice_date.month == 12:
-            next_month = invoice_date.replace(year=invoice_date.year + 1, month=1, day=1)
-        else:
-            next_month = invoice_date.replace(month=invoice_date.month + 1, day=1)
-        period_end = add_days(next_month, -1)
-        return period_start, period_end
-
 
 def calculate_coverage_end(
     billing_frequency: str,
@@ -403,7 +454,11 @@ def calculate_coverage_end(
 
     Returns:
         date: Last day of the period (inclusive)
+
+    Raises:
+        UnknownBillingFrequency: billing_frequency is blank or not one of the options.
     """
+    require_known_billing_frequency(billing_frequency)
     coverage_start = getdate(coverage_start)
 
     if billing_frequency == "Daily":
@@ -432,9 +487,6 @@ def calculate_coverage_end(
             return add_days(add_months(coverage_start, custom_frequency_number * 12), -1)
         else:
             return add_days(add_months(coverage_start, 1), -1)  # Default to monthly
-    else:
-        # Unknown frequency - fallback to monthly
-        return add_days(add_months(coverage_start, 1), -1)
 
 
 # A period that legitimately runs from a member's join date, rolled forward once per

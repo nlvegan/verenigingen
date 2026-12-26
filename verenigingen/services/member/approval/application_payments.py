@@ -252,15 +252,15 @@ def coverage_end_for_billing_period(billing_period, period_start, billing_period
     """
     from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
 
-    # Lifetime, blank and anything unrecognised keep this path's long-standing
-    # "default to annual" first period - NOT the Monthly that
-    # calculate_coverage_end falls back to for an unknown frequency.
+    # Lifetime, blank and anything unrecognised keep this path's long-standing "default to
+    # annual" first period. (calculate_coverage_end would refuse such a value, so the default
+    # is chosen here, before the call.)
     billing_frequency = _BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Annual")
 
     if billing_frequency == "Custom":
         # billing_period_in_months is an unvalidated Int, so 0 and negatives both
-        # reach here. calculate_coverage_end turns anything < 1 into a MONTHLY
-        # period, which is not what "Custom" asked for - clamp to the 12-month
+        # reach here. calculate_coverage_end turns a Custom interval below 1 into a
+        # MONTHLY period, which is not what "Custom" asked for - clamp to the 12-month
         # default this path has always used instead.
         months = cint(billing_period_in_months)
         if months < 1:
