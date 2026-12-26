@@ -92,6 +92,8 @@ class TestSnapshots4956(OneCalculation4956):
 
     def test_the_parts_of_a_snapshot_have_the_members_of_its_total(self):
         self._people_4956()
+        no_birth_date = self._member_4914([self.chapter], member_since=self.long_ago)
+        frappe.db.set_value("Member", no_birth_date, "birth_date", None)
         for snapshot_type, day in (
             ("Yearly", today()),
             ("Yearly", f"{self.year - 1}-12-31"),
@@ -102,6 +104,7 @@ class TestSnapshots4956(OneCalculation4956):
                 # A member of two chapters counts in both; the members of this test have one.
                 parts = self._members_in_parts_4956(snapshot)
                 self.assertEqual(set(parts.values()), {snapshot.total_members})
+                self.assertIn("Unknown", {row["age_group"] for row in json.loads(snapshot.by_age_group)})
 
     def test_a_snapshot_of_a_day_in_the_past_counts_the_members_of_that_day(self):
         days = [f"{self.year - 1}-{day}" for day in ("05-31", "06-01")]
