@@ -22,7 +22,7 @@ WEBHOOK_PROFILE = "Verenigingen Webhook User"
 #
 # #3385: setup/__init__.py::create_background_service_user also creates an account holding ONLY this
 # role, background.service@verenigingen.local (Verenigingen Settings.creation_user usually names it;
-# secure_user_context_with_validation / background_service_context only set_user() it in-process).
+# secure_user_context_with_validation only set_user()s it in-process).
 # Its fixed literal is matched whole, so a look-alike address is never locked out.
 _WEBHOOK_ADDRESS = re.compile(
     r"^(webhook-user(-\d+)?@|background\.service@verenigingen\.local$)", re.IGNORECASE

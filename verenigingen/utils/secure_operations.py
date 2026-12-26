@@ -51,6 +51,7 @@ from verenigingen.utils.error_handling import (
     ConfigurationError,
     sanitize_audit_details,
 )
+from verenigingen.utils.service_user import restoring_session_user
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
@@ -853,13 +854,6 @@ def secure_user_context_with_validation(target_user: str, operation_description:
             _("Nested impersonation is not allowed. Complete the current operation first.")
         )
 
-    # Capture full session state for restoration
-    original_session_data = {
-        "user": frappe.session.user,
-        "sid": getattr(frappe.session, "sid", None),
-        "data": dict(frappe.session.data) if hasattr(frappe.session, "data") else {},
-    }
-
     frappe.logger().info(
         f"SECURE_CONTEXT_START: {original_user} -> {target_user} "
         f"for {operation_description} [{operation_id}]"
@@ -875,24 +869,26 @@ def secure_user_context_with_validation(target_user: str, operation_description:
     _get_impersonation_stack().append(impersonation_entry)
 
     try:
-        # Validate target user
-        if not frappe.db.exists("User", target_user):
-            raise frappe.ValidationError(f"Target user {target_user} does not exist")
+        # Gives back the whole session: user, sid, data (with the CSRF token) and language (#4942)
+        with restoring_session_user():
+            # Validate target user
+            if not frappe.db.exists("User", target_user):
+                raise frappe.ValidationError(f"Target user {target_user} does not exist")
 
-        target_user_doc = frappe.get_doc("User", target_user)
-        if not target_user_doc.enabled:
-            raise frappe.ValidationError(f"Target user {target_user} is disabled")
+            target_user_doc = frappe.get_doc("User", target_user)
+            if not target_user_doc.enabled:
+                raise frappe.ValidationError(f"Target user {target_user} is disabled")
 
-        # Switch context
-        frappe.set_user(target_user)
+            # Switch context
+            frappe.set_user(target_user)
 
-        # Emit impersonation metric
-        increment_metric("impersonations")
+            # Emit impersonation metric
+            increment_metric("impersonations")
 
-        # Create result object for tracking
-        result = SecureOperationResult(True, operation_id)
+            # Create result object for tracking
+            result = SecureOperationResult(True, operation_id)
 
-        yield result
+            yield result
 
     except Exception as e:
         frappe.logger().error(f"SECURE_CONTEXT_ERROR: {str(e)} [{operation_id}]")
@@ -904,29 +900,11 @@ def secure_user_context_with_validation(target_user: str, operation_description:
         if stack and stack[-1]["operation_id"] == operation_id:
             stack.pop()
 
-        try:
-            # Restore original user context
-            frappe.set_user(original_session_data["user"])
-
-            # Restore additional session data if it was present
-            if original_session_data["sid"]:
-                frappe.session.sid = original_session_data["sid"]
-
-            duration = time.time() - start_time
-
-            frappe.logger().info(
-                f"SECURE_CONTEXT_END: Restored to {original_user} "
-                f"after {duration * 1000:.1f}ms [{operation_id}]"
-            )
-
-        except Exception as restore_error:
-            frappe.logger().critical(
-                f"CRITICAL: Failed to restore user context: {restore_error} [{operation_id}]"
-            )
-            # Force session restoration
-            frappe.session.user = original_session_data["user"]
-            if original_session_data["sid"]:
-                frappe.session.sid = original_session_data["sid"]
+        duration = time.time() - start_time
+        frappe.logger().info(
+            f"SECURE_CONTEXT_END: Restored to {original_user} "
+            f"after {duration * 1000:.1f}ms [{operation_id}]"
+        )
 
 
 _FOLLOW_ON_FLAG = "authorised_follow_on_steps"
