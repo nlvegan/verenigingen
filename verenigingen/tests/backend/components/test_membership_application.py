@@ -1095,7 +1095,7 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
 
         self.assertFalse(result.get("success"), f"A negative custom amount was accepted: {result}")
         self.assertIn("invalid_custom_amount", result["error"]["errors"])
-        self.assertIn("greater than 0", result["error"]["message"])
+        self.assertIn("too low", result["error"]["message"])
         self.assertFalse(frappe.db.exists(SUBMISSION, {"email": negative_data["email"]}))
         self.assertFalse(frappe.db.exists("Member", {"email": negative_data["email"]}))
 

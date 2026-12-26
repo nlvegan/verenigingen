@@ -233,6 +233,9 @@ class MembershipApplicationService(StatelessService):
                     schedule_data.get("contribution_mode") or "Fixed",
                     schedule_data,
                 )
+                contribution_settings["lowest_amount"] = self._lowest_amount(
+                    membership_type_name, schedule_data
+                )
 
                 formatted_schedules.append(
                     {
@@ -507,6 +510,13 @@ class MembershipApplicationService(StatelessService):
 
         return contribution_settings
 
+    def _lowest_amount(self, membership_type_name: str, schedule_data: dict) -> float:
+        """The minimum the page shows and the submit enforces for this plan (#4961)."""
+        from verenigingen.services.member.application.plan_amount import lowest_amount
+
+        rate = schedule_data.get("dues_rate") or schedule_data.get("suggested_amount")
+        return lowest_amount(membership_type_name, rate)
+
     def _get_billing_display(self, billing_frequency: str) -> str:
         """Convert billing frequency to a display-friendly string.
 
@@ -560,6 +570,7 @@ class MembershipApplicationService(StatelessService):
 
             mode = schedule_data["contribution_mode"] or "Fixed"
             contribution_settings = self._build_contribution_settings(mode, schedule_data)
+            contribution_settings["lowest_amount"] = self._lowest_amount(membership_type_name, schedule_data)
 
             return [
                 {
