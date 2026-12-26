@@ -114,6 +114,8 @@ class TestTerminationApprovalService(EnhancedTestCase):
 
                 service.set_approval_requirements()
                 self.assertEqual(request.requires_secondary_approval, 1)
+                # A member may have only one open disciplinary request (#4775).
+                request.db_set("status", "Rejected")
 
     def test_nonpayment_termination_no_secondary_approval(self):
         """Non-payment terminations should not require secondary approval"""

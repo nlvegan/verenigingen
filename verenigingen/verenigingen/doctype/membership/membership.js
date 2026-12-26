@@ -79,6 +79,19 @@
 
 // Membership form controller with dues schedule integration
 frappe.ui.form.on('Membership', {
+	onload(frm) {
+		// Amend copies every field. The server drops the old cancellation as well (#4855); this is
+		// what staff see before they save.
+		if (frm.is_new() && frm.doc.amended_from) {
+			frm.set_value({
+				status: 'Draft',
+				cancellation_date: null,
+				cancellation_type: null,
+				cancellation_reason: null
+			});
+		}
+	},
+
 	refresh(frm) {
 		// Set up dues schedule buttons
 		if (frm.doc.docstatus === 1) {
@@ -123,7 +136,14 @@ frappe.ui.form.on('Membership', {
 	},
 
 	start_date(frm) {
-		frm.trigger('calculate_renewal_date');
+		// These dates belong to the old start date; the server calculates them on save (#4854).
+		if (frm.doc.docstatus === 0) {
+			frm.set_value('renewal_date', null);
+			// In an amendment the server sees whether the commitment was agreed apart.
+			if (frm.is_new() && !frm.doc.amended_from) {
+				frm.set_value('commitment_end_date', null);
+			}
+		}
 	},
 
 	payment_method(frm) {

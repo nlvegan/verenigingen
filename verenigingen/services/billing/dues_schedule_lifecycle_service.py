@@ -20,6 +20,7 @@ Architecture:
 from typing import TYPE_CHECKING, Optional
 
 import frappe
+from frappe import _
 from frappe.utils import today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -38,6 +39,20 @@ LIVE_SCHEDULE_STATUSES = ("Active", "Paused", "Grace Period", "Suspended", "Paym
 def live_schedule_statuses_sql() -> str:
     """The live statuses as a SQL ``IN (...)`` list body, for raw queries (constants, not user input)."""
     return ", ".join(f"'{status}'" for status in LIVE_SCHEDULE_STATUSES)
+
+
+def require_schedule_still_live(schedule_name: str) -> None:
+    """Refuse to take over a schedule that another session cancelled since our snapshot (#4864).
+
+    A locking read. Without it the new membership would be Active and have no live schedule.
+    """
+    status = frappe.db.get_value("Membership Dues Schedule", schedule_name, "status", for_update=True)
+    if status not in LIVE_SCHEDULE_STATUSES:
+        frappe.throw(
+            _("Dues schedule {0} was changed by somebody else at the same moment. Please try again.").format(
+                schedule_name
+            )
+        )
 
 
 class DuesScheduleLifecycleService(StatelessService):

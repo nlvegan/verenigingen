@@ -93,7 +93,6 @@ verenigingen/verenigingen/doctype/contribution_amendment_request/contribution_am
 verenigingen/verenigingen/doctype/member/scheduler.py::refresh_all_member_financial_histories::1
 verenigingen/verenigingen/doctype/member_contact_request/contact_request_automation.py::send_follow_up_reminders::1
 verenigingen/verenigingen/doctype/member_import/member_import.py::MemberImport._create_addresses::1
-verenigingen/verenigingen/doctype/membership/membership.py::Membership.create_or_update_dues_schedule::1
 verenigingen/verenigingen/doctype/membership/scheduler.py::_process_expired_memberships_impl::1
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::process_import_background::1
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::create_dd_batch_document::1

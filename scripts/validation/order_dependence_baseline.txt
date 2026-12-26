@@ -384,6 +384,8 @@ COMMIT_EXEMPT tests/integration/test_team_background_jobs.py::2  # order-dep-exe
 COMMIT_EXEMPT tests/member/test_account_creation_request_cancel.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/member/test_bulk_account_creation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/member/test_member_merge.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/membership/test_member_check_then_insert_4630.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/membership/test_old_membership_keeps_schedule_4864.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/patches/test_remove_cor_alert_on_execution_1652.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dep-exempt
