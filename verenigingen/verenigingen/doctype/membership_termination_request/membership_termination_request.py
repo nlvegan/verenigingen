@@ -18,6 +18,10 @@ from verenigingen.utils.status_transition_guard import (
     TERMINATION_REQUEST_PROTECTED,
     refuse_unowned_status_change,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+DISCIPLINARY_TYPES = ("Policy Violation", "Disciplinary Action", "Expulsion")
+OPEN_STATUSES = ("Draft", "Pending", "Approved")
 
 
 class MembershipTerminationRequest(Document):
@@ -28,6 +32,7 @@ class MembershipTerminationRequest(Document):
         self.set_approval_requirements()
         self.validate_permissions()
         self.validate_dates()
+        self.validate_one_open_disciplinary_request()
         self.validate_termination_request()  # Moved from hooks.py
 
     def validate_status_flow(self):
@@ -74,9 +79,17 @@ class MembershipTerminationRequest(Document):
 
         TerminationAuditService().log_document_update(self)
 
-    def after_insert(self):
-        """UPDATED: Now uses TerminationAuditService.log_request_created()"""
+    def before_insert(self):
+        """UPDATED: Now uses TerminationAuditService.log_request_created()
+
+        Not after_insert: the child rows are already written then, so the entry was never stored (#4781)."""
         from verenigingen.services.termination import TerminationAuditService
+
+        # Serialises validate_one_open_disciplinary_request per member (#4630). Here and not next to the
+        # check, because naming runs in between and locks the `tabSeries` counter until commit: the lock
+        # order is Member, naming counter, request rows.
+        if self._is_open_disciplinary():
+            frappe.db.get_value("Member", self.member, "name", for_update=True)
 
         TerminationAuditService().log_request_created(self)
 
@@ -254,10 +267,74 @@ class MembershipTerminationRequest(Document):
             if getdate(self.termination_date) < getdate(self.member_request_date):
                 frappe.throw(_("Termination date cannot be before member request date"))
 
+    def _is_open_disciplinary(self) -> bool:
+        # before_insert() can see no status: Frappe fills in the default "Draft" before it, but not during a
+        # data import, where only our own set_defaults() in validate() does.
+        return self.termination_type in DISCIPLINARY_TYPES and (self.status or "Draft") in OPEN_STATUSES
+
+    def _becomes_open_disciplinary(self) -> bool:
+        """Whether this save makes it an open disciplinary request of this member.
+
+        Not on every save: a member can have two from before this check existed, and staff must be able to
+        edit, reject or cancel either of them."""
+        if not self._is_open_disciplinary():
+            return False
+        before = self.get_doc_before_save()
+        if not before or before.member != self.member:
+            return True
+        return not before._is_open_disciplinary()
+
+    def validate_one_open_disciplinary_request(self):
+        """A member has at most one open disciplinary request, whatever route creates it (#4775).
+
+        One writer needs to skip it, with `skip_termination_validation`, which a client cannot send: the
+        MijnRood sync, because a member who was expelled there has left whatever is open here.
+        Every lock here is taken without waiting, or is already held:
+        - Member: before_insert() has it. A save of an existing request holds its own row (Frappe locks it
+          first), while an execution of that request has the Member and waits for the row.
+        - The other request rows: a form button (Approve, Execute) holds its row while it waits for the
+          Member or the naming counter, which this transaction can hold (#4630).
+        Waiting would deadlock. Instead this raises QueryTimeoutError at once: the user is asked to try
+        again. Not `skip_locked`: that would miss the very request that is being approved.
+        """
+        if self.flags.skip_termination_validation or not self._becomes_open_disciplinary():
+            return
+
+        frappe.db.get_value("Member", self.member, "name", for_update=True, wait=False)
+        # A locking read: under REPEATABLE READ a plain one misses what another session committed while
+        # this one waited for the Member lock. `member` is indexed; without that index this would lock the
+        # whole table. Runs after naming: it locks an index gap that other members' requests are inserted
+        # into, and holding that while waiting for the naming counter deadlocks with such an insert.
+        existing_request = frappe.db.get_value(
+            "Membership Termination Request",
+            {
+                "member": self.member,
+                "termination_type": ["in", DISCIPLINARY_TYPES],
+                "status": ["in", OPEN_STATUSES],
+                "name": ["!=", self.name],
+            },
+            "name",
+            order_by=None,
+            for_update=True,
+            wait=False,
+        )
+        if existing_request:
+            frappe.throw(
+                _("There is already a pending disciplinary termination request for this member: {0}").format(
+                    existing_request
+                )
+            )
+
     def validate_termination_request(self):
         """Additional validation logic for termination requests (moved from hooks.py)"""
         # Skip validation if we're executing - member status was just changed by this process
         if self.status == "Executed":
+            return
+
+        # Closing a request terminates nobody: it must stay possible after the member has left (#4775).
+        # Not for a new request, nor for a save that also moves it to another member.
+        before = self.get_doc_before_save()
+        if self.status in ("Rejected", "Cancelled") and before and before.member == self.member:
             return
 
         # Skip validation during error recovery
@@ -279,8 +356,7 @@ class MembershipTerminationRequest(Document):
             self.validate_commitment_period()
 
         # Validate disciplinary terminations
-        disciplinary_types = ["Policy Violation", "Disciplinary Action", "Expulsion"]
-        if self.termination_type in disciplinary_types:
+        if self.termination_type in DISCIPLINARY_TYPES:
             # Require documentation
             if not self.disciplinary_documentation:
                 frappe.throw(_("Documentation is required for disciplinary terminations"))
@@ -656,7 +732,6 @@ def initiate_disciplinary_termination(
     Action) and may pre-assign a secondary approver. Submitting for approval is a
     separate governance step driven from the request form.
     """
-    DISCIPLINARY_TYPES = ["Policy Violation", "Disciplinary Action", "Expulsion"]
     try:
         # Validate input
         if not member:
@@ -669,26 +744,11 @@ def initiate_disciplinary_termination(
         if termination_type not in DISCIPLINARY_TYPES:
             frappe.throw(_("Termination type {0} is not a disciplinary type").format(termination_type))
 
-        # Check if member exists and is active
-        member_doc = frappe.get_doc("Member", member)
+        # Check if member exists and is active. FOR UPDATE: this answer has to hold until the insert, and the
+        # Member is the first lock of the insert anyway (see before_insert, #4630).
+        member_doc = frappe.get_doc("Member", member, for_update=True)
         if member_doc.membership_status in ["Quit", "Suspended"]:
             frappe.throw(_("Member is already terminated or suspended"))
-
-        # Check if there's already a pending disciplinary request
-        # Block a new disciplinary request if any not-yet-finished one exists.
-        # Valid Select values are Draft/Pending/Approved/Rejected/Executed/Cancelled;
-        # an Approved-but-not-yet-Executed request is still in progress and counts.
-        existing_request = frappe.db.exists(
-            "Membership Termination Request",
-            {
-                "member": member,
-                "termination_type": ["in", ["Policy Violation", "Disciplinary Action", "Expulsion"]],
-                "status": ["in", ["Draft", "Pending", "Approved"]],
-            },
-        )
-
-        if existing_request:
-            frappe.throw(_("There is already a pending disciplinary termination request for this member"))
 
         # Create disciplinary termination request
         termination_request = frappe.new_doc("Membership Termination Request")
@@ -713,11 +773,12 @@ def initiate_disciplinary_termination(
         # Save the request as Draft. Submission for approval is a separate step on the
         # request form: it requires a secondary approver (governance rule) and runs the
         # approval-notification workflow, which is out of scope for "initiate".
-        termination_request.insert()
+        # The audit entry comes before the insert: one added after it is never stored (#4781).
         termination_request.add_audit_entry(
             "Disciplinary Procedure Initiated",
             f"Disciplinary termination initiated by {frappe.session.user}. Reason: {reason}",
         )
+        termination_request.insert()
 
         # Notify the member if required by policy
         # TODO: Add notify_member_of_disciplinary_action field to Verenigingen Settings doctype
@@ -733,6 +794,9 @@ def initiate_disciplinary_termination(
             ),
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # Returning a dict would commit on a rolled-back or half-applied transaction.
+        raise
     except Exception as e:
         # Pass the detail as `message` with a short, fixed `title`. The first
         # positional arg of frappe.log_error is the title (capped at 140 chars);

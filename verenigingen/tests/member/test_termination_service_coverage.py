@@ -132,13 +132,13 @@ class TestTerminationExecutionService(EnhancedTestCase):
         self.assertFalse(result)
 
     def test_idempotency_check_returns_true_when_already_executed(self):
-        """_check_idempotency_with_lock returns True when execution_date is set."""
+        """_check_idempotency_with_lock returns True for an Executed request."""
         svc = self._get_service()
         req = _create_termination_request(self.member.name)
-        # Set execution_date directly in DB
+        # Set directly in DB
         frappe.db.set_value(
             "Membership Termination Request", req.name,
-            {"execution_date": now(), "executed_by": frappe.session.user},
+            {"status": "Executed", "execution_date": now(), "executed_by": frappe.session.user},
         )
         result = svc._check_idempotency_with_lock(req)
         self.assertTrue(result)

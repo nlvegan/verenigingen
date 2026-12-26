@@ -92,39 +92,25 @@ class TestTerminationExecutionServiceReportsTheClass(VereningingenTestCase):
             with self.assertRaises(frappe.ValidationError):
                 service.execute(self.request)
 
-    def test_the_status_is_still_reverted_for_retry_after_a_deadlock(self):
+    def test_a_failure_after_the_save_is_audited_and_the_status_is_left_alone(self):
         """The recovery ``_handle_error`` exists to do must not be lost by re-raising earlier.
 
-        Reverting to Approved is what enables the operator's retry; a guard that returned
-        before the recovery would trade one defect for another.
-
-        **This test was vacuous on its first version and the mutation that caught it is worth
-        recording.** It let ``_rollback_savepoint`` run for real, and that call *itself* undoes
-        the ``status = "Executed"`` save -- so the assertion was already satisfied before
-        ``_record_failure_for_retry`` was reached, and deleting that call left the test green.
-        It asserted an outcome the code under test did not produce.
-
-        So the savepoint rollback is stubbed out here, which is not a convenience: it is the
-        post-1213 reality this recovery exists for. ``transaction_errors`` records that a 1213
-        discards the savepoints too, so ``rollback(save_point=...)`` raises 1305 and undoes
-        nothing -- leaving the status written and the revert the only thing that can clear it.
+        The savepoint rollback is stubbed out: it undoes nothing once something has committed. The
+        status that is still in the database then comes with the work, so it stays (#4796; until then
+        this test expected "Approved"). Real commits: test_termination_failed_run_keeps_executed_4796.
         """
         from verenigingen.services.termination.termination_execution_service import (
             TerminationExecutionService,
         )
-        from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (  # noqa: E501
-            MembershipTerminationRequest,
-        )
 
-        real_add_audit_entry = MembershipTerminationRequest.add_audit_entry
+        status_at_failure = []
 
-        def explode_on_the_success_entry(doc, action, *args, **kwargs):
-            # Only the success entry: _record_failure_for_retry writes its own "Execution
-            # Failed" entry through this same method, and exploding on that too would break
-            # the recovery rather than test it.
-            if action == "Termination Executed":
-                raise _deadlock()
-            return real_add_audit_entry(doc, action, *args, **kwargs)
+        def explode_after_the_save(service, name):
+            # The step right after the save. Exploding before it would leave the status unwritten.
+            status_at_failure.append(
+                frappe.db.get_value("Membership Termination Request", self.request.name, "status")
+            )
+            raise _deadlock()
 
         service = TerminationExecutionService()
         with patch.object(
@@ -134,27 +120,25 @@ class TestTerminationExecutionServiceReportsTheClass(VereningingenTestCase):
         ), patch.object(
             TerminationExecutionService, "_rollback_savepoint", lambda self, name: None
         ), patch.object(
-            MembershipTerminationRequest, "add_audit_entry", explode_on_the_success_entry
+            TerminationExecutionService, "_release_savepoint_safe", explode_after_the_save
         ):
             with self.assertRaises(frappe.QueryDeadlockError):
                 service.execute(self.request)
 
+        self.assertEqual(status_at_failure, ["Executed"], "precondition: the status was written")
+
         self.assertEqual(
             frappe.db.get_value("Membership Termination Request", self.request.name, "status"),
-            "Approved",
-            "the status revert that enables retry was lost when the guard re-raised",
+            "Executed",
+            "the recovery changed the status of work that is in the database",
         )
-        # The audit row rides the SAME save() as the revert -- add_entry only appends -- so
-        # this is the other half of the one recovery, not a second one. An operator who sees a
-        # request bounced back to Approved with no entry has no way to learn why.
         self.assertTrue(
             frappe.db.exists(
                 "Termination Audit Entry",
                 {"parent": self.request.name, "action": "Execution Failed"},
             ),
-            "the failure was never audited, so the reverted request carries no reason",
+            "the failure was never audited",
         )
-
 
 
 class TestMijnRoodSyncReportsTheClass(VereningingenTestCase):

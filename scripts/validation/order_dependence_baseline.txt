@@ -384,6 +384,7 @@ COMMIT_EXEMPT tests/integration/test_team_background_jobs.py::2  # order-dep-exe
 COMMIT_EXEMPT tests/member/test_account_creation_request_cancel.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/member/test_bulk_account_creation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/member/test_member_merge.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/membership/test_member_check_then_insert_4630.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/patches/test_remove_cor_alert_on_execution_1652.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dep-exempt
@@ -452,6 +453,8 @@ COMMIT_EXEMPT tests/services/test_customer_handling_service_integration.py::1  #
 COMMIT_EXEMPT tests/services/test_field_sync_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_member_cleanup_service.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_member_lookup_service.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/services/test_termination_failed_run_keeps_executed_4796.py::4  # order-dep-exempt
+COMMIT_EXEMPT tests/services/test_termination_failure_kept_4795.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/setup/__init__.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/support/eboekhouden_test_accounts.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/support/linked_donor_fixture.py::2  # order-dep-exempt
