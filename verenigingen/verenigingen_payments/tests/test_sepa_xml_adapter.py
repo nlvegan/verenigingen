@@ -538,6 +538,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
         row is skipped into the validation summary and the batch still generates.
         """
         mock_batch = MagicMock()
+        mock_batch.sepa_file_generated = 0
         mock_batch.name = "BATCH-IBAN-001"
         mock_batch.batch_date = date.today()
         mock_batch.batch_type = "CORE"

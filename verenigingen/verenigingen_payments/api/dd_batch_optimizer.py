@@ -234,7 +234,7 @@ def get_eligible_invoices_for_batching():
         SELECT
             si.name as invoice,
             si.customer,
-            si.grand_total as amount,
+            si.outstanding_amount as amount,
             si.currency,
             si.posting_date,
             mds.membership as membership,
@@ -305,7 +305,7 @@ def get_eligible_invoices_for_batching():
             AND sm.used_for_memberships = 1
         WHERE
             si.docstatus = 1
-            AND si.status IN ('Unpaid', 'Overdue')
+            AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
             AND si.outstanding_amount > 0
             -- SEPA Core Direct Debit is EUR-only (#1218, #1286). This query
             -- selects `si.currency` into the result set but never filtered on
@@ -510,7 +510,7 @@ def validate_all_pending_invoices():
             LEFT JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
             WHERE
                 si.docstatus = 1
-                AND si.status IN ('Unpaid', 'Overdue')
+                AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                 AND si.outstanding_amount > 0
         """,
             as_dict=True,

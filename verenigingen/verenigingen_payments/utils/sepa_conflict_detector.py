@@ -20,7 +20,9 @@ from verenigingen.utils.error_handling import SEPAError, ValidationError, handle
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
     batch_is_submitted,
+    keep_batch_advice,
     non_locking_batch_sql_condition,
 )
 
@@ -160,6 +162,8 @@ class SEPAConflictDetector:
                     ddb.name as batch_name,
                     ddb.status as batch_status,
                     ddb.submitted_on,
+                    ddb.sepa_file_generated,
+                    ddb.sepa_message_id,
                     ddb.batch_date,
                     ddb.batch_type,
                     ddb.creation,
@@ -219,7 +223,12 @@ class SEPAConflictDetector:
                     "Failed",
                 ]:
                     severity = ConflictSeverity.CRITICAL
-                    action = f"Remove invoice from batch {recent_assignment.batch_name} or cancel that batch"
+                    # #4741: a batch with a file may be at the bank before anyone marks it as submitted.
+                    if recent_assignment.sepa_file_generated or recent_assignment.sepa_message_id:
+                        action = keep_batch_advice([recent_assignment.batch_name])
+                    else:
+                        holder = recent_assignment.batch_name
+                        action = f"Remove invoice from batch {holder} or cancel that batch"
                 elif recent_assignment.batch_status in ["Submitted", "Processing"]:
                     severity = ConflictSeverity.CRITICAL
                     action = "Cannot include invoice - already being processed"
@@ -701,7 +710,7 @@ class SEPAConflictDetector:
                     )
 
                 # Check invoice status
-                if db_invoice.status not in ["Unpaid", "Overdue"]:
+                if db_invoice.status not in COLLECTABLE_INVOICE_STATUSES:
                     conflicts.append(
                         ConflictResult(
                             severity=ConflictSeverity.CRITICAL,
@@ -842,7 +851,7 @@ def _generate_recommendations(conflicts: List[ConflictResult]) -> List[str]:
             recommendations.append("Remove duplicate invoices from the batch")
 
         if "cross_batch_conflict" in conflict_types:
-            recommendations.append("Check other batches and remove conflicting invoices")
+            recommendations.append("Leave invoices that another batch already asks for out of this batch")
 
         if "amount_mismatch" in conflict_types:
             recommendations.append("Refresh invoice data to get current amounts")

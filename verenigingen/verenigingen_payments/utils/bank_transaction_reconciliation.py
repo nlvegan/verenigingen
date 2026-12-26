@@ -30,8 +30,19 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     is_mollie_style_reference,
     refuse_staff_cancelled_forward_payment,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
+    batch_submitted_sql_condition,
+)
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
+    DOUBTFUL,
+    NOT_CHECKED,
+    NOT_IN_FILE,
+    check_rows_against_file,
+    not_checked_message,
+    why_not_booked,
+)
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -891,7 +902,7 @@ class PaymentReconciliationManager:
         choice = unambiguous_invoice(
             filters={
                 "member": member,
-                "status": ["in", ["Unpaid", "Overdue"]],
+                "status": ["in", COLLECTABLE_INVOICE_STATUSES],
                 "docstatus": 1,
             },
             amount=deposit,
@@ -1214,7 +1225,7 @@ class PaymentReconciliationManager:
                 JOIN `tabSales Invoice` si ON si.member = m.name
                 WHERE
                     si.outstanding_amount = %(amount)s
-                    AND si.status IN ('Unpaid', 'Overdue')
+                    AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                     AND si.docstatus = 1
                 ORDER BY si.due_date DESC
                 LIMIT 50
@@ -1258,7 +1269,7 @@ class PaymentReconciliationManager:
                 WHERE
                     si.member = %(member_id)s
                     AND si.outstanding_amount = %(amount)s
-                    AND si.status IN ('Unpaid', 'Overdue')
+                    AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                     AND si.docstatus = 1
                 ORDER BY si.due_date DESC
                 LIMIT 5
@@ -2193,6 +2204,8 @@ class PaymentReconciliationManager:
             frappe.throw(_("Direct Debit Batch {0} has no invoices to reconcile").format(batch_name))
 
         payment_entries = []
+        not_checked = []
+        verdicts = check_rows_against_file(batch, batch.invoices)
         for row in batch.invoices:
             # F2: only book rows that were actually collected at the bank.
             if (row.status or "Pending") not in self.COLLECTED_BATCH_ROW_STATUSES:
@@ -2201,6 +2214,14 @@ class PaymentReconciliationManager:
             # F3: idempotency guard — skip if a submitted Payment Entry already
             # references this invoice, so re-running does not duplicate the PE.
             if self._invoice_has_submitted_payment_entry(row.invoice):
+                continue
+
+            # #4900: a wrong booking that staff cancelled leaves the row Successful.
+            verdict = verdicts[row.name]
+            if verdict in (NOT_IN_FILE, DOUBTFUL):
+                self._add_comment_without_failing(
+                    bank_trans, why_not_booked(batch_name, row.invoice, verdict)
+                )
                 continue
 
             payment_entry = payment_entry_service.create_payment_entry_from_invoice(
@@ -2215,7 +2236,11 @@ class PaymentReconciliationManager:
                 allow_draft_on_permission_failure=True,  # Graceful degradation
             )
             payment_entries.append(payment_entry)
+            if verdict == NOT_CHECKED:
+                not_checked.append(row.invoice)
 
+        if not_checked:
+            self._add_comment_without_failing(bank_trans, not_checked_message(batch_name, not_checked))
         return payment_entries
 
     def _invoice_has_submitted_payment_entry(self, invoice_name):
@@ -3481,7 +3506,7 @@ def mark_payment_successful(end_to_end_id):
 
     # Update invoice status
     invoice = frappe.get_doc("Sales Invoice", invoice_name)
-    if invoice.status in ["Unpaid", "Overdue"]:
+    if invoice.status in COLLECTABLE_INVOICE_STATUSES:
         # Payment will be created when bank transaction is imported
         invoice.add_comment("Comment", "SEPA payment accepted by bank")
 
