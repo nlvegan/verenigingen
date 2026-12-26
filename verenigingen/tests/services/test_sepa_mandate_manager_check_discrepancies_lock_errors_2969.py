@@ -305,8 +305,9 @@ class TestSEPADiscrepancyLockErrors2969(EnhancedTestCase):
             result = member.refresh_financial_data()
             fixed = fix_member_mandate_issues(self.member.name)
         self.assertFalse(result["results"]["sepa_mandates"])
-        # sync_member_mandates flattens an ordinary error to a failure result; the refresh
-        # wrapper reports it as details, the endpoint itself still answers success
+        # sync_member_mandates flattens an ordinary error to a failure result; the endpoint reports
+        # it as a failure (#4858) and keeps the refresh result as details
+        self.assertFalse(fixed["success"])
         self.assertFalse(fixed["details"]["success"])
         self.assertIn("injected", fixed["details"]["error"])
 

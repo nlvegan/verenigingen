@@ -163,7 +163,13 @@ describe('sepa_mandate_diagnostics.js', () => {
 		mandate_id: PAYLOAD,
 		current_status: PAYLOAD,
 		child_table_status: PAYLOAD,
+		differences: PAYLOAD,
 		current_count: PAYLOAD,
+		member_iban: PAYLOAD,
+		mandate_iban: PAYLOAD,
+		member_account_holder: PAYLOAD,
+		mandate_account_holder: PAYLOAD,
+		mismatch_type: PAYLOAD,
 		...over
 	});
 	const ISSUE_KEYS = [
@@ -171,8 +177,11 @@ describe('sepa_mandate_diagnostics.js', () => {
 		'missing_child_table_entries',
 		'orphaned_child_table_entries',
 		'outdated_child_table_data',
-		'multiple_current_mandates'
+		'multiple_current_mandates',
+		'mandate_member_data_mismatch'
 	];
+	// A mandate needs the member's consent, and Fix cannot choose between two bank accounts (#4858).
+	const BY_HAND = ['sepa_selected_no_mandate', 'mandate_member_data_mismatch'];
 	const data = (over = {}) => ({
 		summary: { total_issues: 1, unique_members: 1, last_checked: '2026-01-01' },
 		issues: Object.fromEntries(
@@ -198,6 +207,13 @@ describe('sepa_mandate_diagnostics.js', () => {
 		expect(body.textContent).toContain(PAYLOAD);
 	});
 
+	test('an outdated row says what is wrong, in a table with a header for every cell (#4813)', () => {
+		const body = render(data({ differences: 'Is Current: No, should be Yes' }));
+		const table = body.querySelector('#outdated_child_table_data table');
+		expect(table.querySelector('tbody').textContent).toContain('Is Current: No, should be Yes');
+		expect(table.querySelectorAll('tbody td')).toHaveLength(table.querySelectorAll('thead th').length);
+	});
+
 	test('a tag-bearing member id is URL-encoded in the member link', () => {
 		const body = render(data({ member_id: PAYLOAD }));
 		const hrefs = [...body.querySelectorAll('a[href^="/app/member/"]')].map((a) => a.getAttribute('href'));
@@ -205,10 +221,66 @@ describe('sepa_mandate_diagnostics.js', () => {
 		for (const href of hrefs) expect(href).toBe(`/app/member/${encodeURIComponent(PAYLOAD)}`);
 	});
 
-	test('Create Mandate / Fix buttons: a member id with a quote cannot run script and arrives verbatim', () => {
+	test.each(ISSUE_KEYS)('%s: every cell has a header', (key) => {
+		const table = render(data()).querySelector(`#${key} table`);
+		expect(table.querySelectorAll('tbody td')).toHaveLength(table.querySelectorAll('thead th').length);
+	});
+
+	test.each(['has_banking_data', 'missing_iban', 'missing_account_name'])(
+		'a member without a mandate (%s) gets a link to the member, no button (#4858)',
+		(banking_status) => {
+			const table = render(data({ banking_status })).querySelector('#sepa_selected_no_mandate table');
+			expect(table.querySelectorAll('button')).toHaveLength(0);
+			expect(table.textContent).not.toContain('Create Mandate');
+			expect(table.querySelector('td a.btn').getAttribute('href')).toBe('/app/member/MEM-1');
+		}
+	);
+
+	test('a data mismatch shows the member, the mandate and both sides, and a link instead of Fix (#4858)', () => {
+		const table = render(
+			data({
+				full_name: 'Jan Jansen',
+				mandate_id: 'M-77',
+				mismatch_type: 'iban_mismatch',
+				member_iban: 'NL91ABNA0417164300',
+				mandate_iban: 'NL39RABO0300065264',
+				member_account_holder: 'J. Jansen',
+				mandate_account_holder: 'P. Jansen'
+			})
+		).querySelector('#mandate_member_data_mismatch table');
+		const cells = [...table.querySelectorAll('tbody td')].map((td) => td.textContent.trim());
+		expect(cells).toEqual([
+			'Jan Jansen',
+			'M-77',
+			'IBAN Mismatch',
+			'NL91ABNA0417164300',
+			'NL39RABO0300065264',
+			'J. Jansen',
+			'P. Jansen',
+			'Edit Member'
+		]);
+		expect(table.querySelector('td a.btn').getAttribute('href')).toBe('/app/member/MEM-1');
+	});
+
+	test('the script can be loaded twice, as the desk does after a cache reset (#4858)', () => {
+		const scripts = [read(REL), read(REL)].map((code) => new (require('vm').Script)(code));
+		const page = require('vm').createContext({ frappe: { pages: { sepa_mandate_diagnostics: {} } } });
+		expect(() => scripts.forEach((script) => script.runInContext(page))).not.toThrow();
+	});
+
+	test('Fix and Fix All are only offered where Fix can repair something (#4858)', () => {
+		const body = render(data());
+		for (const key of ISSUE_KEYS) {
+			const fixable = BY_HAND.includes(key) ? 0 : 1;
+			expect(body.querySelectorAll(`#${key} td button`)).toHaveLength(fixable);
+			expect(body.querySelectorAll(`button[data-issue-key="${key}"]`)).toHaveLength(fixable);
+		}
+	});
+
+	test('Fix buttons: a member id with a quote cannot run script and arrives verbatim', () => {
 		const body = render(data({ member_id: BREAKOUT }));
 		const buttons = [...body.querySelectorAll('td button')];
-		expect(buttons.length).toBeGreaterThanOrEqual(ISSUE_KEYS.length);
+		expect(buttons).toHaveLength(ISSUE_KEYS.length - BY_HAND.length);
 		window.frappe.call = jest.fn();
 		buttons.forEach((b) => b.click());
 		expect(window.__pwned).toBeUndefined();
