@@ -867,6 +867,8 @@ class TestImport4908(Rejoin4908):
             "member_since": today(),
             "dues_rate": amount,
         }
+        # Both imports make the member Active before the membership; a member who left is not invoiced.
+        frappe.db.set_value("Member", member, "status", "Active")
         return get_membership_import_service().create_membership_from_csv(frappe.get_doc("Member", member), row)
 
     def test_the_amount_of_the_row_counts_if_its_frequency_fits(self):

@@ -186,6 +186,19 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         self.assertEqual(self._active_memberships_4934(), 1)
         self.assert_success_4934(self._import_4934(row))
 
+    def test_a_member_who_left_and_comes_back_with_the_import_is_invoiced(self):
+        mtype = self._type_4934("A")
+        self._expired_member_4934(mtype)
+        frappe.db.set_value("Membership", {"member": self._member_4934()}, "status", "Active")
+        membership = frappe.get_doc("Membership", {"member": self._member_4934()})
+        membership.cancel()
+        frappe.db.set_value("Member", self._member_4934(), "status", "Quit")
+        doc = self._import_4934(
+            {"Lidmaatschapstype": mtype, "Contributiebedrag": "12,50", "Betaalperiode": "Maandelijks"}
+        )
+        self.assert_success_4934(doc)
+        self.assertEqual(self._next_invoice_4934(), (12.5, 1))
+
     def test_an_amount_of_zero_is_not_replaced_by_the_standard_amount(self):
         doc = self._import_4934(
             {"Lidmaatschapstype": self._type_4934("A"), "Contributiebedrag": "0", "Betaalperiode": "Maandelijks"}
