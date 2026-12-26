@@ -480,7 +480,6 @@ verenigingen/verenigingen/doctype/team_role/team_role.py::TeamRole.cleanup_orpha
 verenigingen/verenigingen/doctype/vip_import/vip_import.py::_process_account_creation::2
 verenigingen/verenigingen/doctype/volunteer/volunteer.py::create_volunteer_from_member::1
 verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::calculate_projected_revenue::1
-verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::get_chapter_growth_over_time::2
 verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::get_current_year_revenue::2
 verenigingen/verenigingen/report/database_table_size_analysis/database_table_size_analysis.py::analyze_all_tables::1
 verenigingen/verenigingen/report/database_table_size_analysis/database_table_size_analysis.py::optimize_all_tables::1

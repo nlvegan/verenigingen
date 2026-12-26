@@ -3,23 +3,41 @@
 
 import calendar
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import frappe
 import numpy as np
 import pandas as pd
-from frappe.utils import add_days, add_months, getdate, now_datetime
+from frappe import _
+from frappe.utils import add_months, add_years, flt, get_last_day, getdate, now_datetime
 from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import PolynomialFeatures
 
+from verenigingen.services.member.utils.membership_counts import (
+    NEW_MEMBER_SQL,
+    churn_rate,
+    count_members,
+    member_on_sql,
+)
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
+from verenigingen.verenigingen.page.membership_analytics.membership_analytics import get_membership_types_on
+
+MAX_MONTHS_AHEAD = 36
 
 
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
-def get_predictive_analytics(months_ahead=12):
+def get_predictive_analytics(months_ahead: int | str = 12):
     """Get predictive analytics for membership trends"""
+    # The browser sends the number as text.
+    try:
+        months_ahead = int(str(months_ahead))
+    except ValueError:
+        months_ahead = 0
+    if not 1 <= months_ahead <= MAX_MONTHS_AHEAD:
+        frappe.throw(_("The number of months must be from 1 to {0}.").format(MAX_MONTHS_AHEAD))
+
     predictions = {
         "member_growth_forecast": forecast_member_growth(months_ahead),
         "revenue_forecast": forecast_revenue(months_ahead),
@@ -34,25 +52,9 @@ def get_predictive_analytics(months_ahead=12):
 
 def forecast_member_growth(months_ahead=12):
     """Forecast member growth using historical data"""
-    # Get historical member counts by month
-    # NOTE: this query takes NO parameters, so frappe.db.sql does not run
-    # printf-style substitution. The DATE_FORMAT specifier must therefore use a
-    # single '%' ('%Y-%m'); with the doubled '%%Y-%%m' MariaDB received a literal
-    # format string, collapsing every row into one bucket named "%Y-%m" and
-    # making the forecast always report "Insufficient historical data".
-    historical_data = frappe.db.sql(
-        """
-        SELECT
-            DATE_FORMAT(member_since, '%Y-%m') as month,
-            COUNT(*) as new_members
-        FROM `tabMember`
-        WHERE member_since >= DATE_SUB(CURDATE(), INTERVAL 36 MONTH)
-        AND status != 'Rejected'
-        GROUP BY month
-        ORDER BY month
-    """,
-        as_dict=True,
-    )
+    today = getdate()
+    # The months in which someone joined
+    historical_data = _new_members_by("DATE_FORMAT(m.member_since, '%%Y-%%m')", add_months(today, -36))
 
     if len(historical_data) < 12:
         return {"error": "Insufficient historical data for forecasting"}
@@ -60,12 +62,11 @@ def forecast_member_growth(months_ahead=12):
     # Prepare data for regression
     months = []
     member_counts = []
-    cumulative_count = get_initial_member_count()
 
     for i, data in enumerate(historical_data):
         months.append(i)
-        cumulative_count += data.new_members
-        member_counts.append(cumulative_count)
+        month_end = getdate(get_last_day(f"{data.period}-01"))
+        member_counts.append(count_members(*member_on_sql(min(month_end, today))))
 
     # Convert to numpy arrays
     X = np.array(months).reshape(-1, 1)
@@ -100,13 +101,13 @@ def forecast_member_growth(months_ahead=12):
         )
 
     # Calculate growth metrics
-    current_members = member_counts[-1] if member_counts else 0
+    current_members = count_members(*member_on_sql(today))
     forecast_end = forecast_values[-1] if forecast_values else current_members
     growth_rate = ((forecast_end - current_members) / current_members * 100) if current_members > 0 else 0
 
     return {
         "historical_trend": {
-            "months": [datetime.strptime(d.month, "%Y-%m").strftime("%b %Y") for d in historical_data[-12:]],
+            "months": [datetime.strptime(d.period, "%Y-%m").strftime("%b %Y") for d in historical_data[-12:]],
             "values": member_counts[-12:],
         },
         "forecast": {
@@ -130,27 +131,7 @@ def forecast_revenue(months_ahead=12):
     if "error" in member_forecast:
         return {"error": "Cannot forecast revenue without member projections"}
 
-    # Get average revenue per member by type
-    revenue_by_type = frappe.db.sql(
-        """
-        SELECT
-            ms.membership_type,
-            COUNT(DISTINCT ms.member) as member_count,
-            AVG(COALESCE(m.dues_rate, mt.minimum_amount)) as avg_fee
-        FROM `tabMembership` ms
-        JOIN `tabMember` m ON ms.member = m.name
-        JOIN `tabMembership Type` mt ON ms.membership_type = mt.name
-        WHERE ms.status = 'Active'
-        GROUP BY ms.membership_type
-    """,
-        as_dict=True,
-    )
-
-    # Calculate weighted average revenue per member
-    total_members = sum(r.member_count for r in revenue_by_type)
-    avg_revenue_per_member = (
-        sum(r.avg_fee * r.member_count for r in revenue_by_type) / total_members if total_members > 0 else 0
-    )
+    avg_revenue_per_member = calculate_average_revenue_per_member()
 
     # Apply seasonal adjustments
     seasonal_factors = get_seasonal_revenue_factors()
@@ -332,28 +313,16 @@ def analyze_churn_risk():
 def detect_seasonal_patterns():
     """Detect seasonal patterns in membership and revenue"""
     # Get monthly patterns over past 3 years
-    monthly_patterns = frappe.db.sql(
-        """
-        SELECT
-            MONTH(member_since) as month,
-            MONTHNAME(member_since) as month_name,
-            COUNT(*) as new_members,
-            AVG(COUNT(*)) OVER (PARTITION BY MONTH(member_since)) as avg_for_month
-        FROM `tabMember`
-        WHERE member_since >= DATE_SUB(CURDATE(), INTERVAL 3 YEAR)
-        AND status != 'Rejected'
-        GROUP BY YEAR(member_since), MONTH(member_since)
-        ORDER BY month
-    """,
-        as_dict=True,
-    )
+    monthly_patterns = _new_members_by("DATE_FORMAT(m.member_since, '%%Y-%%m')", add_years(getdate(), -3))
+    # From January to December
+    monthly_patterns.sort(key=lambda pattern: pattern.period[-2:])
 
     # Calculate seasonal indices
     seasonal_indices = {}
     months_data = {}
 
     for pattern in monthly_patterns:
-        month = pattern.month
+        month = int(pattern.period[-2:])
         if month not in months_data:
             months_data[month] = []
         months_data[month].append(pattern.new_members)
@@ -388,7 +357,7 @@ def detect_seasonal_patterns():
 
 def calculate_growth_scenarios():
     """Calculate different growth scenarios"""
-    current_members = frappe.db.count("Member", {"status": "Active"})
+    current_members = count_members(*member_on_sql(getdate()))
     current_revenue = calculate_current_annual_revenue()
 
     # Base growth rate from historical data
@@ -461,7 +430,7 @@ def generate_recommendations():
 
     # Analyze current state
     growth_rate = calculate_historical_growth_rate()
-    churn_rate = calculate_current_churn_rate()
+    current_churn = calculate_current_churn_rate()
     revenue_per_member = calculate_average_revenue_per_member()
 
     # Growth recommendations
@@ -481,13 +450,13 @@ def generate_recommendations():
         )
 
     # Retention recommendations
-    if churn_rate > 10:
+    if current_churn > 10:
         recommendations.append(
             {
                 "category": "Retention",
                 "priority": "Critical",
                 "recommendation": "Focus on member retention programs",
-                "impact": f"Reducing churn by 2% could save {int(churn_rate * 0.02 * frappe.db.count('Member', {'status': 'Active'}))} members annually",
+                "impact": f"Reducing churn by 2% could save {int(current_churn * 0.02 * count_members(*member_on_sql(getdate())))} members annually",
                 "actions": [
                     "Implement member engagement scoring",
                     "Create re-engagement campaigns for at-risk members",
@@ -553,17 +522,19 @@ def generate_recommendations():
 
 
 # Helper functions
-def get_initial_member_count():
-    """Get member count from 3 years ago"""
-    count = frappe.db.sql(
-        """
-        SELECT COUNT(*) as count
-        FROM `tabMember`
-        WHERE member_since < DATE_SUB(CURDATE(), INTERVAL 36 MONTH)
-        AND status = 'Active'
-    """
-    )[0][0]
-    return count or 0
+def _new_members_by(period_sql, first_day):
+    """Number of new members per period, from first_day to today"""
+    return frappe.db.sql(
+        f"""
+        SELECT {period_sql} as period, COUNT(*) as new_members
+        FROM `tabMember` m
+        WHERE {NEW_MEMBER_SQL}
+        GROUP BY period
+        ORDER BY period
+    """,
+        [first_day, getdate()],
+        as_dict=True,
+    )
 
 
 def get_seasonal_revenue_factors():
@@ -588,19 +559,7 @@ def get_seasonal_revenue_factors():
 
 def calculate_historical_growth_rate():
     """Calculate average growth rate from historical data"""
-    growth_data = frappe.db.sql(
-        """
-        SELECT
-            YEAR(member_since) as year,
-            COUNT(*) as members
-        FROM `tabMember`
-        WHERE member_since >= DATE_SUB(CURDATE(), INTERVAL 3 YEAR)
-        AND status != 'Rejected'
-        GROUP BY year
-        ORDER BY year
-    """,
-        as_dict=True,
-    )
+    growth_data = _new_members_by("YEAR(m.member_since)", add_years(getdate(), -3))
 
     if len(growth_data) < 2:
         return 5.0  # Default 5% if insufficient data
@@ -608,8 +567,8 @@ def calculate_historical_growth_rate():
     # Calculate year-over-year growth rates
     growth_rates = []
     for i in range(1, len(growth_data)):
-        prev_year = growth_data[i - 1].members
-        curr_year = growth_data[i].members
+        prev_year = growth_data[i - 1].new_members
+        curr_year = growth_data[i].new_members
         if prev_year > 0:
             rate = ((curr_year - prev_year) / prev_year) * 100
             growth_rates.append(rate)
@@ -618,44 +577,19 @@ def calculate_historical_growth_rate():
 
 
 def calculate_current_churn_rate():
-    """Calculate current annual churn rate"""
-    active_members = frappe.db.count("Member", {"status": "Active"})
-    terminated_last_year = frappe.db.count(
-        "Membership Termination Request",
-        {"status": "Executed", "termination_date": [">=", add_months(getdate(), -12)]},
-    )
-
-    return (terminated_last_year / active_members * 100) if active_members > 0 else 0
+    """Percentage of the members of twelve months ago who left since"""
+    return churn_rate(add_months(getdate(), -12), getdate())
 
 
 def calculate_average_revenue_per_member():
     """Calculate average annual revenue per member"""
-    result = frappe.db.sql(
-        """
-        SELECT AVG(COALESCE(m.dues_rate, mt.minimum_amount)) as avg_revenue
-        FROM `tabMembership` ms
-        JOIN `tabMember` m ON ms.member = m.name
-        JOIN `tabMembership Type` mt ON ms.membership_type = mt.name
-        WHERE ms.status = 'Active'
-    """
-    )[0][0]
-
-    return result or 0
+    memberships = sum(row["count"] for row in get_membership_types_on(getdate()))
+    return calculate_current_annual_revenue() / memberships if memberships else 0
 
 
 def calculate_current_annual_revenue():
-    """Calculate current annual revenue from all active members"""
-    result = frappe.db.sql(
-        """
-        SELECT SUM(COALESCE(m.dues_rate, mt.minimum_amount)) as total
-        FROM `tabMembership` ms
-        JOIN `tabMember` m ON ms.member = m.name
-        JOIN `tabMembership Type` mt ON ms.membership_type = mt.name
-        WHERE ms.status = 'Active'
-    """
-    )[0][0]
-
-    return result or 0
+    """Calculate current annual revenue from all members"""
+    return sum(flt(row.revenue) for row in get_membership_types_on(getdate()))
 
 
 def calculate_payment_failure_rate():
