@@ -9,12 +9,15 @@ Real files through process_import_background, up to the first invoice.
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, flt, getdate, today
+from frappe.utils import today
 
 from verenigingen.services.billing.eligibility_checker import EligibilityChecker, EligibilityResult
 from verenigingen.services.csv_import.member_import_service import MemberImportService
+from verenigingen.tests.support.next_period_invoice import invoice_next_period, only_dues_schedule
 from verenigingen.utils.error_handling import sanitize_error_for_audit
-from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import process_import_background
+from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
+    process_import_background,
+)
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.test_mijnrood_csv_import_pipeline import (
     _BaseMijnroodPipelineTest,
 )
@@ -62,7 +65,9 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             "E-mailadres": f"csv{self.number}@example.org",
             "Inschrijfdataum": today(),
         }
-        doc = self._make_import_doc([{**base, **row} for row in rows], create_volunteer_records=0, create_user_accounts=0)
+        doc = self._make_import_doc(
+            [{**base, **row} for row in rows], create_volunteer_records=0, create_user_accounts=0
+        )
         process_import_background(doc.name)
         for name in frappe.get_all("Membership", {"member": ["in", self._members_4934()]}, pluck="name"):
             # Before the membership type: cancelling one saves the schedule, which needs the type.
@@ -79,28 +84,14 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
     def _member_4934(self):
         return frappe.db.get_value("Member", {"member_id": self.number})
 
-    def _schedule_4934(self):
-        (name,) = frappe.get_all(
-            SCHEDULE, {"member": self._member_4934(), "is_template": 0, "status": ["!=", "Cancelled"]}, pluck="name"
-        )
-        return frappe.get_doc(SCHEDULE, name)
-
-    def _next_invoice_4934(self):
-        """(amount, months) of the next invoice, or None."""
-        invoice = self._schedule_4934().generate_invoice()
-        if not invoice:
-            return None
-        self.track_doc("Sales Invoice", invoice.name)
-        start = getdate(invoice.custom_coverage_start_date)
-        after = getdate(add_days(invoice.custom_coverage_end_date, 1))
-        return flt(invoice.grand_total), (after.year - start.year) * 12 + after.month - start.month
-
     def _expired_member_4934(self, mtype, amount="10"):
         """A member of an earlier import. The membership expired; that does not end the schedule."""
-        doc = self._import_4934({"Lidmaatschapstype": mtype, "Contributiebedrag": amount, "Betaalperiode": "Maandelijks"})
+        doc = self._import_4934(
+            {"Lidmaatschapstype": mtype, "Contributiebedrag": amount, "Betaalperiode": "Maandelijks"}
+        )
         self.assert_success_4934(doc)
         frappe.db.set_value("Membership", {"member": self._member_4934()}, "status", "Expired")
-        return self._schedule_4934().name
+        return only_dues_schedule(self._member_4934()).name
 
     def assert_success_4934(self, doc):
         self.assertIn("Import completed successfully", doc.import_summary)
@@ -113,14 +104,20 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             self.assertIn(word, doc.error_log)
 
     def _active_memberships_4934(self):
-        return frappe.db.count("Membership", {"member": self._member_4934(), "status": "Active", "docstatus": 1})
+        return frappe.db.count(
+            "Membership", {"member": self._member_4934(), "status": "Active", "docstatus": 1}
+        )
 
     def test_an_ordinary_row_is_a_success_and_is_invoiced(self):
         doc = self._import_4934(
-            {"Lidmaatschapstype": self._type_4934("A"), "Contributiebedrag": "12,50", "Betaalperiode": "Maandelijks"}
+            {
+                "Lidmaatschapstype": self._type_4934("A"),
+                "Contributiebedrag": "12,50",
+                "Betaalperiode": "Maandelijks",
+            }
         )
         self.assert_success_4934(doc)
-        self.assertEqual(self._next_invoice_4934(), (12.5, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (12.5, 1))
 
     def test_an_expired_member_who_gets_another_type_needs_attention(self):
         schedule = self._expired_member_4934(self._type_4934("A"))
@@ -150,10 +147,10 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         ).insert()
         membership.submit()
         self.factory.track_document("Membership", membership.name, priority=5)
-        stored = self._schedule_4934()
+        stored = only_dues_schedule(self._member_4934())
         stored.membership_type = new_type
         stored.save()
-        self.assertEqual(self._next_invoice_4934(), (10.0, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (10.0, 1))
 
     def test_a_schedule_that_is_not_active_needs_attention(self):
         mtype = self._type_4934("A")
@@ -172,7 +169,9 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
     def test_an_old_schedule_with_another_amount_needs_attention(self):
         mtype = self._type_4934("A")
         self._expired_member_4934(mtype)
-        doc = self._import_4934({"Lidmaatschapstype": mtype, "Contributiebedrag": "12", "Betaalperiode": "Maandelijks"})
+        doc = self._import_4934(
+            {"Lidmaatschapstype": mtype, "Contributiebedrag": "12", "Betaalperiode": "Maandelijks"}
+        )
         self.assert_attention_4934(doc, "12.00 (Monthly)", "10.00 (Monthly)", "already has dues schedule")
         self.assertEqual(self._active_memberships_4934(), 0)
 
@@ -182,7 +181,9 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         schedule = self._expired_member_4934(mtype)
         frappe.db.set_value(SCHEDULE, schedule, "status", "Cancelled")
         row = {"Lidmaatschapstype": mtype, "Contributiebedrag": "10", "Betaalperiode": "Maandelijks"}
-        self.assert_attention_4934(self._import_4934(row), "never be invoiced", "and its dues schedule by hand")
+        self.assert_attention_4934(
+            self._import_4934(row), "never be invoiced", "and its dues schedule by hand"
+        )
         self.assertEqual(self._active_memberships_4934(), 0)
 
         # A Lifetime membership has no schedule: nothing is due, in the first import and in a later one.
@@ -203,11 +204,15 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             {"Lidmaatschapstype": mtype, "Contributiebedrag": "12,50", "Betaalperiode": "Maandelijks"}
         )
         self.assert_success_4934(doc)
-        self.assertEqual(self._next_invoice_4934(), (12.5, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (12.5, 1))
 
     def test_an_amount_of_zero_is_not_replaced_by_the_standard_amount(self):
         doc = self._import_4934(
-            {"Lidmaatschapstype": self._type_4934("A"), "Contributiebedrag": "0", "Betaalperiode": "Maandelijks"}
+            {
+                "Lidmaatschapstype": self._type_4934("A"),
+                "Contributiebedrag": "0",
+                "Betaalperiode": "Maandelijks",
+            }
         )
         self.assert_attention_4934(doc, "0.00 (Monthly)", "10.00 (Monthly)", "Correct this and import again")
         self.assertEqual(self._active_memberships_4934(), 0)
@@ -219,7 +224,7 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             "Betaalperiode": "Maandelijks",
         }
         self._import_4934(row)
-        self.assertEqual(self._next_invoice_4934(), (12.5, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (12.5, 1))
         self.assert_success_4934(self._import_4934(row))
 
         # Mock justified: the answer of the check while the period is already invoiced, which is no obstacle
@@ -237,13 +242,13 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         row = {"Lidmaatschapstype": mtype, "Contributiebedrag": "10", "Betaalperiode": "Maandelijks"}
         self.assert_attention_4934(self._import_4934(row), "31.00 (Monthly)", "member record")
         self.assert_success_4934(self._import_4934({**row, "Contributiebedrag": "31"}))
-        self.assertEqual(self._next_invoice_4934(), (31.0, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (31.0, 1))
 
     def test_an_active_member_whose_schedule_is_paused_needs_attention(self):
         mtype = self._type_4934("A")
         row = {"Lidmaatschapstype": mtype, "Contributiebedrag": "10", "Betaalperiode": "Maandelijks"}
         self.assert_success_4934(self._import_4934(row))
-        frappe.db.set_value(SCHEDULE, self._schedule_4934().name, "status", "Paused")
+        frappe.db.set_value(SCHEDULE, only_dues_schedule(self._member_4934()).name, "status", "Paused")
         self.assert_attention_4934(self._import_4934(row), "Row 2", "status Paused")
         self.assertEqual(self._active_memberships_4934(), 1)
 
@@ -264,7 +269,7 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             }
         )
         self.assert_success_4934(doc)
-        self.assertEqual(self._next_invoice_4934(), (10.0, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (10.0, 1))
 
     def test_a_failed_membership_leaves_no_customer(self):
         doc = self._import_4934(
@@ -296,5 +301,7 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
 
         # Mock justified: the kind of refusal of the other row does not matter
         with patch.object(MemberImportService, "create_or_update_member", refuse_other):
-            doc = self._import_4934({**row, "Contributiebedrag": "1"}, {**row, **other, "Contributiebedrag": "10"})
+            doc = self._import_4934(
+                {**row, "Contributiebedrag": "1"}, {**row, **other, "Contributiebedrag": "10"}
+            )
         self.assert_attention_4934(doc, "minimum", "another error")

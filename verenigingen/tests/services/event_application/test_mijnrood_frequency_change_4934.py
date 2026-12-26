@@ -10,10 +10,11 @@ contribution_period 0 is monthly, 1 quarterly, 2 yearly. An amount is never conv
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, flt, getdate
+from frappe.utils import flt
 
 from verenigingen.mijnrood_sync.services.polling_service import get_polling_service
 from verenigingen.tests.services.event_application.test_application_sync_service import MijnRoodApplicationCase
+from verenigingen.tests.support.next_period_invoice import invoice_next_period, only_dues_schedule
 
 SCHEDULE = "Membership Dues Schedule"
 
@@ -52,24 +53,9 @@ class TestMijnRoodFrequencyChange4934(MijnRoodApplicationCase):
         self.assertEqual(self._billed_4934(), (30.0, "Monthly"))
         self.notify.reset_mock()
 
-    def _schedule_4934(self):
-        (name,) = frappe.get_all(
-            SCHEDULE, {"member": self.member, "is_template": 0, "status": ["!=", "Cancelled"]}, pluck="name"
-        )
-        return frappe.get_doc(SCHEDULE, name)
-
     def _billed_4934(self):
-        schedule = self._schedule_4934()
+        schedule = only_dues_schedule(self.member)
         return flt(schedule.dues_rate), schedule.billing_frequency
-
-    def _next_invoice_4934(self):
-        """(amount, months) of the next invoice that the member's schedule makes."""
-        invoice = self._schedule_4934().generate_invoice()
-        self.assertIsNotNone(invoice)
-        self.track_doc("Sales Invoice", invoice.name)
-        start = getdate(invoice.custom_coverage_start_date)
-        after = getdate(add_days(invoice.custom_coverage_end_date, 1))
-        return flt(invoice.grand_total), (after.year - start.year) * 12 + after.month - start.month
 
     def _change_4934(self, **fields):
         """MijnRood changes these fields. Returns (event, the messages staff got)."""
@@ -86,24 +72,24 @@ class TestMijnRoodFrequencyChange4934(MijnRoodApplicationCase):
 
     def _set_schedule_4934(self, amount, frequency):
         """What the message asks staff to do."""
-        schedule = self._schedule_4934()
+        schedule = only_dues_schedule(self.member)
         schedule.update({"dues_rate": amount, "billing_frequency": frequency})
         schedule.save()
 
     def assert_told_4934(self, messages, *words):
         self.assertEqual(len(messages), 1, messages)
-        for word in (*words, self._schedule_4934().name, "not changed", "by hand"):
+        for word in (*words, only_dues_schedule(self.member).name, "not changed", "by hand"):
             self.assertIn(word, messages[0])
 
     def test_only_the_frequency_changes(self):
         _event, messages = self._change_4934(contribution_period=2)
         self.assert_told_4934(messages, "frequency from Monthly to Annual", "30.00 (Annual)", "30.00 (Monthly)")
         self.assertEqual(self._billed_4934(), (30.0, "Monthly"))
-        self.assertEqual(self._next_invoice_4934(), (30.0, 1))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self.member)), (30.0, 1))
 
         self._set_schedule_4934(30, "Annual")
         self.assertEqual(self._change_4934(city="Zeist")[1], [])
-        self.assertEqual(self._next_invoice_4934(), (30.0, 12))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self.member)), (30.0, 12))
 
     def test_a_later_event_about_something_else_does_not_repeat_the_message(self):
         self._change_4934(contribution_period=2)
@@ -115,7 +101,6 @@ class TestMijnRoodFrequencyChange4934(MijnRoodApplicationCase):
         event, messages = self._change_4934(contribution_period=2)
         self.assertEqual(len(messages), 1)
         frappe.db.set_value("MijnRood Sync Event", event, "status", "Approved")
-        frappe.db.commit()
         self.assertEqual(self._apply_4934(event), [])
 
     def test_the_amount_and_the_frequency_change_together(self):
@@ -160,14 +145,14 @@ class TestMijnRoodFrequencyChange4934(MijnRoodApplicationCase):
 
     def test_a_member_who_left_or_has_no_schedule_gives_no_message_about_dues(self):
         """There is no schedule to correct, or it ends with the member."""
-        frappe.db.set_value(SCHEDULE, self._schedule_4934().name, "status", "Suspended")
+        frappe.db.set_value(SCHEDULE, only_dues_schedule(self.member).name, "status", "Suspended")
         self.assertEqual(self._change_4934(contribution_per_period_in_cents=0)[1], [])
 
     def test_only_the_status_changes(self):
         """The status decides the type. Same number, same frequency: nothing to correct in the amount."""
         status = self.row["current_membership_status_id"]
         changed = [{"field": "current_membership_status_id", "old": 0, "new": status, "label": "Status"}]
-        schedule = self._schedule_4934().name
+        schedule = only_dues_schedule(self.member).name
         other_type = self.create_test_membership_type("Other 4934").name
         frappe.db.set_value(SCHEDULE, schedule, "membership_type", other_type)
         event = self._sync_event("Changed", "admin_member", self.row, old_data=self.row, changed_fields=changed)

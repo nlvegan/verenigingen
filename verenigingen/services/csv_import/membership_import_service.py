@@ -236,7 +236,9 @@ class MembershipImportService(StatelessService):
         if membership_doc:
             if not member_doc.customer:
                 # A member without an e-mail address has none, and an invoice needs one (#4934).
-                customer = CustomerHandlingService().create_customer_for_member(member_doc, suppress_messages=True)
+                customer = CustomerHandlingService().create_customer_for_member(
+                    member_doc, suppress_messages=True
+                )
                 member_doc.db_set("customer", customer, update_modified=False)
             self._refuse_membership_that_is_billed_otherwise(
                 member_doc.name, membership_type, row_data, had_schedule, amount_on_member
