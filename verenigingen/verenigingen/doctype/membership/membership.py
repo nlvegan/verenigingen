@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
@@ -178,7 +179,11 @@ class Membership(Document):
         else:
             # Create new dues schedule from template with enhanced error handling
             try:
-                if self._reuse_cancelled_dues_schedule(custom_fee):
+                try:
+                    if self._reuse_cancelled_dues_schedule(custom_fee):
+                        return
+                except AgreedDuesUnclear as e:
+                    self._ask_staff_about_dues(e)
                     return
 
                 from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
@@ -243,6 +248,25 @@ class Membership(Document):
                 else:
                     # Permanent failure - show error
                     self._handle_dues_schedule_error(e, "create")
+
+    def _ask_staff_about_dues(self, unclear):
+        """The membership stays, without a schedule that bills; staff decide which amount is right (#4908)."""
+        from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
+
+        frappe.msgprint(
+            _("No dues are invoiced for this membership yet: {0}.").format(
+                frappe.utils.escape_html(str(unclear))
+            ),
+            title=_("Dues Schedule Issue"),
+            indicator="orange",
+        )
+        DuesScheduleCreationService()._create_failure_alert(
+            member_name=self.member,
+            membership_name=self.name,
+            error=str(unclear),
+            error_category="validation",
+            retry_count=0,
+        )
 
     def _reuse_cancelled_dues_schedule(self, custom_fee):
         """Reactivate the schedule a staff/EoP/voluntary ending cancelled instead of adding a second one (#2134).

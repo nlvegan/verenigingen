@@ -1191,7 +1191,7 @@ class TestUpdateExistingDuesSchedule(EnhancedTestCase):
         self.addCleanup(_cleanup_dues_schedule, schedule.name)
         return schedule
 
-    def test_returns_none_when_no_active_schedule(self):
+    def test_reports_a_member_without_a_live_schedule(self):
         member = self.factory.create_member(
             first_name="NoSchedule", last_name="Test",
             email="no-schedule@example.org",
@@ -1201,7 +1201,13 @@ class TestUpdateExistingDuesSchedule(EnhancedTestCase):
         result = get_related_records_orchestrator()._update_existing_dues_schedule(
             member.name, 25.0
         )
-        self.assertIsNone(result)
+        self.assertIn("Make or correct the dues schedule by hand", result)
+
+    @staticmethod
+    def _amount_event(old, new):
+        """MijnRood changes the amount: only then it is copied (#4934)."""
+        change = {"field": "contribution_per_period_in_cents", "old": old * 100, "new": new * 100}
+        return frappe._dict(name="test", event_type="Changed", changed_fields=frappe.as_json([change]))
 
     def _create_active_membership(self, member_name, membership_type_name):
         """Factory helper: create a submitted, Active Membership.
@@ -1245,7 +1251,7 @@ class TestUpdateExistingDuesSchedule(EnhancedTestCase):
         )
 
         result = get_related_records_orchestrator()._update_existing_dues_schedule(
-            member.name, 75.00
+            member.name, 75.00, event=self._amount_event(50, 75)
         )
         self.assertIsNotNone(result)
         self.assertIn(schedule.name, result)
@@ -1283,7 +1289,7 @@ class TestUpdateExistingDuesSchedule(EnhancedTestCase):
         # rate update is rejected with "Permission denied".
         with self.as_role("Verenigingen Volunteer"):
             result = get_related_records_orchestrator()._update_existing_dues_schedule(
-                member.name, 75.00
+                member.name, 75.00, event=self._amount_event(50, 75)
             )
 
         self.assertIsNotNone(result)

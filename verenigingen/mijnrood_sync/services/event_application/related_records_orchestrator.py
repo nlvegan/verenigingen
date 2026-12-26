@@ -24,7 +24,7 @@ from typing import Callable, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import today
+from frappe.utils import flt, fmt_money, today
 
 from verenigingen.mijnrood_sync.services.event_application import (
     config_fault_alerts,
@@ -33,7 +33,17 @@ from verenigingen.mijnrood_sync.services.event_application import (
 from verenigingen.mijnrood_sync.services.event_application.mapping_service import (
     get_mapping_service,
 )
-from verenigingen.mijnrood_sync.utils import safe_int
+from verenigingen.mijnrood_sync.utils import safe_int, safe_json_load
+from verenigingen.services.billing.agreed_dues import period_label, template_terms
+from verenigingen.services.csv_import.membership_import_service import (
+    billed_otherwise,
+    live_schedules,
+    why_not_invoiced,
+)
+from verenigingen.utils.csv.data_transformers import (
+    determine_membership_type_for_csv_import,
+    map_payment_period_to_billing_frequency,
+)
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -602,14 +612,12 @@ class MijnRoodRelatedRecordsOrchestrator:
             Human-readable status message, or None if skipped.
         """
         # Require both dues_rate and payment_period from MijnRood data.
-        # No defaults — if the data is missing, skip and let the operator investigate.
-        if "dues_rate" not in row_data:
-            return None
-        if "payment_period" not in row_data:
+        # No defaults — if the data is missing, skip and tell staff if it was there before.
+        if "dues_rate" not in row_data or "payment_period" not in row_data:
             self.logger.warning(
-                "Skipping membership creation for %s: no payment_period in sync data", member_name
+                "Skipping membership and dues of %s: no amount or no payment_period in sync data", member_name
             )
-            return None
+            return self._report_dues_gone(member_name, row_data, event)
 
         member_doc = frappe.get_doc("Member", member_name)
 
@@ -632,10 +640,21 @@ class MijnRoodRelatedRecordsOrchestrator:
                 # Check if dues rate changed — update existing schedule if so
                 new_rate = row_data.get("dues_rate")
                 if new_rate is not None:
-                    return self._update_existing_dues_schedule(member_name, new_rate)
+                    return self._update_existing_dues_schedule(member_name, new_rate, row_data, event)
                 return None
             # Membership exists without a dues schedule — backfill it
             return self._backfill_dues_schedule(member_doc, existing_membership, row_data, event)
+
+        # Making the membership would put a live schedule on MijnRood's amount and frequency. An import file is
+        # a choice of staff; this event can be about an address (#4934).
+        difference = billed_otherwise(member_name, row_data)
+        if difference:
+            refusal = _(
+                "{0}. No membership was made. Check what was agreed, make the membership by hand and then "
+                "correct dues schedule {1} if needed"
+            ).format(difference, live_schedules(member_name)[0].name)
+            self.alert_step_failed("membership", member_name, refusal)
+            return refusal
 
         from verenigingen.services.csv_import.membership_import_service import (
             get_membership_import_service,
@@ -658,8 +677,8 @@ class MijnRoodRelatedRecordsOrchestrator:
                 title=f"MijnRood Sync - Membership Creation Failed: {member_name}",
                 message=frappe.get_traceback(),
             )
-            self.alert_step_failed("membership", member_name, str(e)[:200])
-            return _("Membership creation failed: {0}").format(str(e)[:200])
+            self.alert_step_failed("membership", member_name, str(e)[:600])  # what to do is at the end
+            return _("Membership creation failed: {0}").format(str(e)[:600])
 
         return None
 
@@ -731,8 +750,112 @@ class MijnRoodRelatedRecordsOrchestrator:
             self.alert_step_failed("dues_backfill", member_doc.name, str(e)[:200])
             return _("Dues schedule backfill failed: {0}").format(str(e)[:200])
 
-    def _update_existing_dues_schedule(self, member_name: str, new_rate: float) -> Optional[str]:
-        """Update an existing dues schedule's rate if it differs from the incoming MijnRood rate.
+    @staticmethod
+    def _mijnrood_dues(field, value) -> str:
+        """The value of one of MijnRood's two dues fields, as staff know it."""
+        row = get_mapping_service().map_member_fields({field: value})
+        if field == "contribution_per_period_in_cents":
+            return fmt_money(row["dues_rate"]) if "dues_rate" in row else _("not known")
+        return _(map_payment_period_to_billing_frequency(row.get("payment_period"), unknown="not known"))
+
+    def _dues_changes(self, event) -> Optional[str]:
+        """What this event changes in amount, frequency or status, for staff; "" if nothing.
+
+        None if there is no list of changes, as for a new member.
+        """
+        if getattr(event, "event_type", None) != "Changed":
+            return None
+        texts = {
+            "contribution_period": _("frequency from {0} to {1}"),
+            "contribution_per_period_in_cents": _("amount from {0} to {1}"),
+        }
+        changes = []
+        for change in safe_json_load(event.changed_fields, default=[]):
+            field = change.get("field")
+            if field in texts:
+                old, new = (self._mijnrood_dues(field, change.get(key)) for key in ("old", "new"))
+                changes.append(texts[field].format(old, new))
+            elif field == "current_membership_status_id":  # it decides the membership type
+                changes.append(_("status"))
+        return ", ".join(changes)
+
+    @staticmethod
+    def _amount_before(event) -> Optional[float]:
+        """MijnRood's old amount if this event changes the amount; None if it does not, or if it was not known."""
+        if getattr(event, "event_type", None) == "Changed":
+            for change in safe_json_load(event.changed_fields, default=[]):
+                if change.get("field") == "contribution_per_period_in_cents":
+                    row = get_mapping_service().map_member_fields({change["field"]: change.get("old")})
+                    return row.get("dues_rate")
+        return None
+
+    def _report_dues_not_changed(self, member_name: str, refusal: str, event) -> str:
+        """Tell staff once, for the event that brought the change (#4934).
+
+        Every later event of the member has the same difference until staff solve it. The name of the event
+        makes a second change of one day a new message.
+        """
+        changes = self._dues_changes(event)
+        if changes is None:
+            self.alert_step_failed("dues_update", member_name, refusal)
+        elif changes:
+            reason = _("Changed in MijnRood: {0} (event {1}). {2}").format(changes, event.name, refusal)
+            self.alert_step_failed("dues_update", member_name, reason)
+        return refusal
+
+    @staticmethod
+    def _not_changed_text(mijnrood: str, schedule_name: str) -> str:
+        period, rate = template_terms(schedule_name)
+        return _(
+            "MijnRood now: {0}. Dues schedule {1}: {2} ({3}), {4}; it is not changed. Check in MijnRood what "
+            "was agreed, and correct the amount, frequency and type of the dues schedule by hand if needed"
+        ).format(
+            mijnrood,
+            schedule_name,
+            fmt_money(rate),
+            period_label(period),
+            frappe.db.get_value("Membership Dues Schedule", schedule_name, "membership_type"),
+        )
+
+    def _report_dues_gone(self, member_name: str, row_data: dict, event) -> Optional[str]:
+        """The amount or the frequency is empty or unknown in MijnRood: the schedule stays as it is (#4934)."""
+        from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+
+        schedule = DuesScheduleRepository().get_active_or_paused_schedule(member_name)
+        if not schedule or frappe.db.get_value("Member", member_name, "status") != "Active":
+            return None
+        rate = fmt_money(row_data["dues_rate"]) if "dues_rate" in row_data else _("amount not known")
+        frequency = map_payment_period_to_billing_frequency(
+            row_data.get("payment_period"), unknown="frequency not known"
+        )
+        refusal = self._not_changed_text(f"{rate} ({_(frequency)})", schedule.name)
+        return self._report_dues_not_changed(member_name, refusal, event)
+
+    def _rate_of_another_agreement(self, schedule_name, new_rate, row_data) -> Optional[str]:
+        """Why MijnRood's amount may not go on this schedule: it is for another type or frequency (#4908).
+
+        The same number at another frequency is another agreement too (#4934).
+        """
+        period, rate = template_terms(schedule_name)
+        schedule_type = frappe.db.get_value("Membership Dues Schedule", schedule_name, "membership_type")
+        frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
+        try:
+            row_type = determine_membership_type_for_csv_import(row_data) if row_data else schedule_type
+        except frappe.ValidationError:
+            row_type = schedule_type  # MijnRood names no type and the site has no default
+        same_amount = flt(new_rate, 2) == flt(rate, 2)
+        if frequency in (None, period[0]) and (same_amount or row_type == schedule_type):
+            return None
+        label = _(frequency) if frequency else _("frequency not known")
+        return self._not_changed_text(f"{fmt_money(new_rate)} ({label}), {row_type}", schedule_name)
+
+    def _update_existing_dues_schedule(
+        self, member_name: str, new_rate: float, row_data: dict | None = None, event=None
+    ) -> Optional[str]:
+        """Copy MijnRood's amount to the dues schedule if this event changes it and the schedule had the old one.
+
+        Every event carries the amount. If the schedule bills another one than MijnRood had, staff corrected it
+        or agreed it here: copying would undo that, so they are told instead (#4934).
 
         Delegates to DuesScheduleRepository.update_schedule_rate() for the
         actual update logic (idempotent — no-ops when rates match).
@@ -745,7 +868,27 @@ class MijnRoodRelatedRecordsOrchestrator:
         repo = DuesScheduleRepository()
         schedule = repo.get_active_or_paused_schedule(member_name)
         if not schedule:
+            reason = why_not_invoiced(member_name)
+            if not reason:
+                return None
+            refusal = _("{0}. Make or correct the dues schedule by hand").format(reason)
+            return self._report_dues_not_changed(member_name, refusal, event)
+
+        refusal = self._rate_of_another_agreement(schedule.name, new_rate, row_data or {})
+        if refusal:
+            return self._report_dues_not_changed(member_name, refusal, event)
+
+        _period, rate = template_terms(schedule.name)
+        if flt(new_rate, 2) == flt(rate, 2):
             return None
+        before = self._amount_before(event)
+        if before is None or flt(before, 2) != flt(rate, 2):
+            frequency = map_payment_period_to_billing_frequency(
+                (row_data or {}).get("payment_period"), unknown="frequency not known"
+            )
+            mijnrood = f"{fmt_money(new_rate)} ({_(frequency)})"
+            refusal = self._not_changed_text(mijnrood, schedule.name)
+            return self._report_dues_not_changed(member_name, refusal, event)
 
         result = repo.update_schedule_rate(
             schedule_name=schedule.name,

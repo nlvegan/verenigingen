@@ -15,6 +15,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, cstr, flt, getdate, today
 
 from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
+from verenigingen.services.csv_import.membership_import_service import billed_otherwise, why_not_invoiced
 from verenigingen.services.member.member_lookup_service import get_member_lookup_service
 from verenigingen.utils.account_creation_manager import queue_bulk_account_creation_for_members
 from verenigingen.utils.csv.csv_data_validator import CSVDataValidator
@@ -515,7 +516,14 @@ class MijnroodCSVImport(Document):
             self.error_log += "\n".join(validation_warnings[:50])  # Limit to 50
 
         self.import_status = "Completed"
-        base_summary = f"Import completed successfully. Created: {created_count}, Updated: {updated_count}, Skipped: {skipped_count}"
+        need_attention = getattr(self, "_need_attention", [])
+        result = "Import completed successfully"
+        if need_attention:
+            result = f"Import completed, but {len(need_attention)} need attention, see Error Log"
+        base_summary = (
+            f"{result}. Created: {created_count}, Updated: {updated_count}, Skipped: {skipped_count}"
+        )
+        error_log = need_attention + error_log
 
         self.import_summary = f"{base_summary}{user_account_summary}{volunteer_summary}{mollie_validation_summary}{validation_warnings_summary}"
 
@@ -1337,12 +1345,36 @@ class MijnroodCSVImport(Document):
                 raise
             except Exception as e:
                 failed_operations.append("membership")
+                self._record_attention(row_data, member_name, _("no invoices will be made"), str(e))
                 frappe.log_error(
                     f"Membership creation failed for {member_name}: {e}",
                     "CSV Import - Membership Error",
                 )
 
+        elif member_doc.status == "Active" and {"dues_rate", "membership_type"} & row_data.keys():
+            reason = why_not_invoiced(member_name)
+            if reason and "dues_rate" not in row_data:
+                reason = _("{0}, and the file has no column Contributiebedrag").format(reason)
+            if reason:
+                self._record_attention(row_data, member_name, _("no invoices will be made"), reason)
+            elif difference := billed_otherwise(member_name, row_data):
+                advice = _("Check what was agreed, and correct the dues schedule by hand if needed")
+                self._record_attention(
+                    row_data, member_name, _("nothing was changed in the dues"), f"{difference}. {advice}"
+                )
+
         return failed_operations
+
+    def _record_attention(self, row_data: Dict, member_name: str, result: str, reason: str) -> None:
+        """The member was imported, but is not invoiced as the row says: it is not a success (#4934)."""
+        if not hasattr(self, "_need_attention"):
+            self._need_attention = []
+        label = row_data.get("member_id") or member_name
+        self._need_attention.append(
+            _("Row {0} ({1}) needs attention, {2}: {3}").format(
+                row_data.get("row_number", "?"), label, result, sanitize_error_for_audit(reason)
+            )
+        )
 
     def _has_address_data(self, row_data: Dict) -> bool:
         """Check if row_data has meaningful address data."""

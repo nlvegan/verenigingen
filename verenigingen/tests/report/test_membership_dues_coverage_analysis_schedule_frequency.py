@@ -83,12 +83,17 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         member.reload()
         return member
 
-    def _covfreq_submit_membership(self, member, frequency, start_offset_days):
+    def _covfreq_submit_membership(self, member, frequency, start_offset_days, schedule_by_hand=False):
         mtype = self.create_test_membership_type(billing_period=frequency)
         self._set_template_frequency(mtype, frequency)
         membership = self.create_test_membership(member=member.name, membership_type=mtype.name)
         membership.start_date = add_days(today(), start_offset_days)
         membership.submit()
+        if schedule_by_hand:
+            # The member comes back to another type: nobody agreed on an amount for it, so staff make the
+            # schedule by hand (#4908)
+            self.assertIsNone(self._live_schedule(member), "fixture: the submit makes no schedule")
+            self._insert_schedule(member, membership, frequency, "Active")
         return membership
 
     def _insert_schedule(self, member, membership, frequency, status):
@@ -129,7 +134,9 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         on the site, which a test must not do. Keeps rule (b) of _get_schedule_frequency
         pinned."""
         cancel_membership(old.name, add_days(today(), -150), "test", "Immediate")
-        new = self._covfreq_submit_membership(member, new_frequency, new_start_offset_days)
+        new = self._covfreq_submit_membership(
+            member, new_frequency, new_start_offset_days, schedule_by_hand=True
+        )
         own = self._live_schedule(member)
         self.assertEqual(own.membership, new.name, "fixture: the new Membership has its own schedule")
         self.assertTrue(DuesScheduleRepository().cancel_schedule(own.name, "test").success)
@@ -164,13 +171,13 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         self.assertEqual(self._frequency_over(member, -100, 0), "Monthly", "current period: live schedule")
 
     def test_new_membership_after_cancel_is_reported_by_its_own_schedule(self):
-        """#1938 fixed, real flow: cancel_membership cancels the old schedule and the new
-        Membership gets its own Annual one, so the current period is Annual and the old
+        """#1938 fixed: cancel_membership cancels the old schedule and staff make an Annual one
+        for the new Membership (#4908), so the current period is Annual and the old
         period (its schedule is Cancelled) falls back to its own Type."""
         member = self._covfreq_member()
         old = self._covfreq_submit_membership(member, "Monthly", -300)
         cancel_membership(old.name, add_days(today(), -150), "test", "Immediate")
-        new = self._covfreq_submit_membership(member, "Annual", -100)
+        new = self._covfreq_submit_membership(member, "Annual", -100, schedule_by_hand=True)
 
         schedule = self._live_schedule(member)
         self.assertEqual((schedule.membership, schedule.billing_frequency), (new.name, "Annual"))
@@ -178,14 +185,14 @@ class TestCoverageReportUsesScheduleFrequency(ScheduleFrequencyFixtureMixin, Ver
         self.assertEqual(self._frequency_over(member, -100, 0), "Annual", "current period: own schedule")
 
     def test_older_period_without_its_own_schedule_uses_its_type(self):
-        """(c): cancel_membership cancels the old Membership's schedule and the new
-        Membership gets its own Annual one (#1938). The OLD period is not current and the
+        """(c): cancel_membership cancels the old Membership's schedule and staff make an Annual
+        one for the new Membership (#1938, #4908). The OLD period is not current and the
         live schedule is linked to the new Membership, so the old period must use its own
         Type."""
         member = self._covfreq_member()
         old = self._covfreq_submit_membership(member, "Monthly", -300)
         cancel_membership(old.name, add_days(today(), -150), "test", "Immediate")
-        new = self._covfreq_submit_membership(member, "Annual", -100)
+        new = self._covfreq_submit_membership(member, "Annual", -100, schedule_by_hand=True)
 
         schedule = self._live_schedule(member)
         self.assertEqual((schedule.membership, schedule.billing_frequency), (new.name, "Annual"))

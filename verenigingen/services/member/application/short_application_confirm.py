@@ -174,7 +174,7 @@ def to_helper_payload(cleaned: dict, door) -> dict:
         data.update(
             selected_dues_schedule=cleaned.get("selected_dues_schedule"),
             custom_contribution_fee=cleaned["amount"],
-            uses_custom_amount=1,
+            uses_custom_amount=cleaned.get("amount_picked", 1),
             custom_amount_reason=f"Bedrag gekozen bij aanmelding ({door.title})",  # stored text, not UI
             payment_method="sepa_direct_debit" if iban else "bank_transfer",
             iban=iban,
