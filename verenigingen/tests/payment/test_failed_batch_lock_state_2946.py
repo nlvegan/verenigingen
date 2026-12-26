@@ -58,7 +58,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
 
     def _submitted_batch2946(self, days):
         batch = self._new_batch2946(days)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         return batch

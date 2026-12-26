@@ -176,10 +176,14 @@ class TestMixedSequenceBatchXML(_SEPASeqBase):
             if seq == "RCUR":
                 self._seed_collected_usage(mandate.name, 25.0 + (i * 5))
             membership = self._sepa.create_test_membership(member=member.name)
-            invoice = self._sepa.create_test_sales_invoice(
-                customer=customer.name, member=member.name, membership=membership.name, submit=True
-            )
             amount = 25.0 + (i * 5)
+            invoice = self._sepa.create_test_sales_invoice(
+                customer=customer.name,
+                member=member.name,
+                membership=membership.name,
+                grand_total=amount,
+                submit=True,
+            )
             batch.append(
                 "invoices",
                 {
@@ -314,7 +318,7 @@ class TestMandateUsageLifecycle(_SEPASeqBase):
     def _submitted_batch(self, invoice_count=1):
         batch = self._sepa.create_test_direct_debit_batch(invoice_count=invoice_count)
         self._track("Direct Debit Batch", batch.name)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         return batch

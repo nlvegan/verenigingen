@@ -183,7 +183,8 @@ class TestReconciliationMatchingPositive(EnhancedTestCase):
         # requires this field for an exact match). The factory default is 0
         # (a fresh Draft batch), which is the case test_never_generated_batch_
         # not_matched (test_bank_transaction_reconciliation.py) now covers.
-        batch = self.create_test_direct_debit_batch(invoice_count=1, sepa_file_generated=1)
+        batch = self.create_test_direct_debit_batch(invoice_count=1)
+        batch.db_set("sepa_file_generated", 1)
         # The batch autonames to BATCH-YY-MM-#### which the matcher's
         # r"BATCH-([A-Z0-9-]+)" regex captures, then resolves via a LIKE on name.
         self.assertTrue(batch.name.startswith("BATCH-"))

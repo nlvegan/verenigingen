@@ -526,7 +526,7 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
         self.assertEqual(frappe.db.get_value("SEPA Payment Retry", retry.name, "status"), "Error")
         self.assertIsInstance(result, dict, "the form is told nothing about what happened")
         self.assertIs(result["success"], False)
-        self.assertEqual(result["error"]["code"], "RETRY_ERROR")
+        self.assertEqual(result["error"]["code"], "RETRY_ERROR_NO_BATCH")
 
 
 class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):

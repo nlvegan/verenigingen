@@ -9,11 +9,14 @@ from typing import TYPE_CHECKING, Any, Dict
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import lock_batch
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTED_ROW_STATUSES,
     ROW_RETURNED_CODE,
     batch_is_submitted,
     row_left_out_of_file,
@@ -81,13 +84,14 @@ class BatchProcessingService:
         # generate_sepa_xml() requires (#1231's Staff-submit path). Marking such
         # a batch's invoices "paid" would record a collection that never
         # happened, so require the file explicitly rather than inferring it
-        # from docstatus/status.
-        if not batch_doc.sepa_file_generated:
+        # from docstatus/status. As stored now: somebody can say at this moment that the file was not sent.
+        if not (lock_batch(batch_doc.name) or batch_doc).sepa_file_generated:
             frappe.throw(_("SEPA file must be generated before marking invoices as paid"))
 
         success_count = 0
         already_collected = 0
         left_out = 0
+        differences = []
 
         for invoice_item in batch_doc.invoices:
             # #2839: the generated file does not contain this row, so the bank was never asked
@@ -104,6 +108,7 @@ class BatchProcessingService:
                 already_collected += 1
                 continue
 
+            invoice = None
             try:
                 # Get the invoice
                 invoice = frappe.get_doc("Sales Invoice", invoice_item.invoice)
@@ -122,9 +127,17 @@ class BatchProcessingService:
                 # db_set (the sanctioned pattern for tracking-field writes on a
                 # submitted document) instead of doc.save(), which would raise
                 # UpdateAfterSubmitError after the Payment Entry is already created.
-                self._set_invoice_status_after_submit(
-                    invoice_item, "Successful", "PDNG", f"Payment entry {payment_entry.name} created"
+                difference = self._describe_amount_difference(
+                    invoice_item, invoice.outstanding_amount, invoice.outstanding_amount
                 )
+                self._set_invoice_status_after_submit(
+                    invoice_item,
+                    "Successful",
+                    "PDNG",
+                    f"Payment entry {payment_entry.name} created" + (f". {difference}" if difference else ""),
+                )
+                if difference:
+                    differences.append(difference)
 
                 # Advance the mandate's sequence type FRST -> RCUR by marking this
                 # invoice's Pending SEPA Mandate Usage row as Collected. Only the
@@ -136,7 +149,17 @@ class BatchProcessingService:
                 success_count += 1
 
             except Exception as e:
-                self._set_invoice_status_after_submit(invoice_item, "Failed", "RJCT", f"Error: {str(e)}")
+                difference = invoice and self._describe_amount_difference(
+                    invoice_item, invoice.outstanding_amount, 0
+                )
+                self._set_invoice_status_after_submit(
+                    invoice_item,
+                    "Failed",
+                    "RJCT",
+                    f"Error: {str(e)}" + (f" {difference}" if difference else ""),
+                )
+                if difference:
+                    differences.append(difference)
                 frappe.log_error(
                     title="SEPA Direct Debit Payment Error",
                     message=f"Error processing payment for invoice {invoice_item.invoice}: {str(e)}",
@@ -152,9 +175,52 @@ class BatchProcessingService:
             + (f" ({already_collected} already collected, skipped)" if already_collected else "")
             + (f" ({left_out} not in the SEPA file, skipped)" if left_out else ""),
         )
+        self._report_amount_differences(batch_doc, differences)
         batch_doc.db_set("batch_log", batch_doc.batch_log, update_modified=False)
 
         return success_count
+
+    @staticmethod
+    def _describe_amount_difference(row, outstanding, booked) -> str | None:
+        """Say how the debited row amount differs from what the invoice still owed, or None (#4718).
+
+        The file carries the amount frozen on the row; the Payment Entry takes the live outstanding.
+        A payment, a cancelled payment or a credit note in between makes the two differ.
+        """
+        debited, outstanding, booked = flt(row.amount, 2), flt(outstanding, 2), flt(booked, 2)
+        if debited == outstanding:
+            return None
+        return _(
+            "Invoice {0}: the SEPA file collects {1}, but {2} was still owed and {3} was booked "
+            "(difference {4}). Settle the difference by hand."
+        ).format(
+            row.invoice,
+            f"{debited:.2f}",
+            f"{outstanding:.2f}",
+            f"{booked:.2f}",
+            f"{abs(debited - booked):.2f}",
+        )
+
+    @staticmethod
+    def _report_amount_differences(batch_doc, differences) -> None:
+        """Tell the user now, and keep it in the batch log and the Error Log (#4718).
+
+        The rows are booked, not refused: the bank has already debited, and an invoice left open
+        would be debited again.
+        """
+        if not differences:
+            return
+        for difference in differences:
+            BatchLoggingUtilities.add_to_document_batch_log(batch_doc, difference)
+        frappe.log_error(
+            title="SEPA Batch - Debited And Booked Amounts Differ",
+            message=f"Batch {batch_doc.name}:\n" + "\n".join(differences),
+        )
+        frappe.msgprint(
+            "<br>".join(frappe.utils.escape_html(difference) for difference in differences),
+            title=_("Debited and booked amounts differ"),
+            indicator="orange",
+        )
 
     def record_collected_by_bank_reconciliation(self, row, payment_entry_name: str) -> None:
         """Record that bank reconciliation booked this row's Payment Entry (#2798).
@@ -240,6 +306,109 @@ class BatchProcessingService:
                 ),
             )
             return RETURN_RECORD_FAILED
+
+    @staticmethod
+    def payment_entries_that_collected(row) -> tuple[list[str], bool]:
+        """The submitted Payment Entries that booked this batch row, and whether that is certain (#4741).
+
+        `row` has invoice, parent, amount and status. Mark-paid stamps the batch in `reference_no`, SEPA
+        reconciliation in `custom_sepa_batch`. The bank matcher stamps neither: it writes the bank's own
+        reference and "SEPA Direct Debit", and it writes the same for a member's own transfer. Such an entry
+        is this row's only when the row is collected, the amount is the row's, and nothing else fits. When
+        an entry that names this batch was cancelled, the row's own entry is known and it is not this one.
+        "Unreconcile Payment" takes the invoice off an entry; that entry still names the batch.
+        """
+        entries = frappe.db.sql(
+            """
+            SELECT pe.name, pe.docstatus, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment,
+                SUM(per.allocated_amount) AS allocated
+            FROM `tabPayment Entry` pe
+            JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
+            WHERE per.reference_doctype = 'Sales Invoice'
+              AND per.reference_name = %s
+              AND pe.docstatus IN (1, 2)
+              AND pe.payment_type = 'Receive'
+            GROUP BY pe.name, pe.docstatus, pe.reference_no, pe.custom_sepa_batch, pe.mode_of_payment
+            """,
+            (row.invoice,),
+            as_dict=True,
+        )
+        all_named = [e for e in entries if row.parent in (e.reference_no, e.custom_sepa_batch)]
+        named = [e.name for e in all_named if e.docstatus == 1]
+        if named:
+            return named, True
+        loose = BatchProcessingService._entries_taken_off_an_invoice(row)
+        loose_submitted = [e.name for e in loose if e.docstatus == 1]
+        if row.status not in COLLECTED_ROW_STATUSES:
+            return loose_submitted, not loose_submitted
+
+        unnamed = [
+            e
+            for e in entries
+            if e.docstatus == 1
+            and e.mode_of_payment == "SEPA Direct Debit"
+            and not e.custom_sepa_batch
+            and not (e.reference_no and frappe.db.exists("Direct Debit Batch", e.reference_no))
+        ]
+        if not unnamed:
+            return loose_submitted, not loose_submitted
+        fitting = [e.name for e in unnamed if flt(e.allocated, 2) == flt(row.amount, 2)]
+        in_another_batch = frappe.db.exists(
+            "Direct Debit Batch Invoice",
+            {
+                "invoice": row.invoice,
+                "parent": ["!=", row.parent],
+                "status": ["in", COLLECTED_ROW_STATUSES],
+            },
+        )
+        if len(fitting) == 1 and not in_another_batch and not all_named and not loose:
+            return fitting, True
+        return loose_submitted + [e.name for e in unnamed], False
+
+    @staticmethod
+    def row_is_booked_in_full(row) -> bool:
+        """True when this row's own Payment Entries put at least the row's amount on its invoice (#4741).
+
+        Mark-paid books what is owed at that moment. After a part payment that is less than the bank was
+        asked for, so the outstanding amount does not count the whole debit.
+        """
+        entries, certain = BatchProcessingService.payment_entries_that_collected(row)
+        if not (entries and certain):
+            return False
+        booked = frappe.db.sql(
+            """
+            SELECT SUM(allocated_amount)
+            FROM `tabPayment Entry Reference`
+            WHERE parent IN %s AND reference_doctype = 'Sales Invoice' AND reference_name = %s
+            """,
+            (tuple(entries), row.invoice),
+        )[0][0]
+        return flt(booked, 2) >= flt(row.amount, 2)
+
+    @staticmethod
+    def _entries_taken_off_an_invoice(row) -> list:
+        """This customer's Payment Entries that name the row's batch, but no invoice of that batch."""
+        return frappe.db.sql(
+            """
+            SELECT pe.name, pe.docstatus
+            FROM `tabPayment Entry` pe
+            WHERE pe.party_type = 'Customer'
+              AND pe.party = (SELECT customer FROM `tabSales Invoice` WHERE name = %(invoice)s)
+              AND %(batch)s IN (pe.reference_no, pe.custom_sepa_batch)
+              AND pe.docstatus IN (1, 2)
+              AND pe.payment_type = 'Receive'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM `tabPayment Entry Reference` per
+                JOIN `tabDirect Debit Batch Invoice` ddi ON ddi.invoice = per.reference_name
+                WHERE per.parent = pe.name
+                  AND per.reference_doctype = 'Sales Invoice'
+                  AND ddi.parent = %(batch)s
+              )
+            """,
+            {"invoice": row.invoice, "batch": row.parent},
+            as_dict=True,
+        )
 
     def _successful_row_for_returned_payment(self, invoice_name: str, payment_entry_name: str):
         """The Successful batch row the cancelled Payment Entry collected, else the newest one.
@@ -340,7 +509,7 @@ class BatchProcessingService:
             )
             self._calculate_totals_python_fallback(batch_doc)
 
-    def validate_batch_invoices_optimized(self, batch_doc) -> Dict[str, Any]:
+    def validate_batch_invoices_optimized(self, batch_doc, rows=None) -> Dict[str, Any]:
         """
         Validate all invoices in batch for direct debit eligibility using performance optimization.
 
@@ -363,7 +532,8 @@ class BatchProcessingService:
             )
 
             performance_optimizer = get_batch_performance_optimizer()
-            invoice_names = [invoice.invoice for invoice in batch_doc.invoices]
+            rows = batch_doc.invoices if rows is None else rows
+            invoice_names = [invoice.invoice for invoice in rows]
 
             # Get invoice details in bulk to avoid N+1 queries
             invoice_details = performance_optimizer.get_invoices_with_details_bulk(invoice_names)
@@ -379,7 +549,7 @@ class BatchProcessingService:
             error_invoice_names = []
             valid_count = 0
 
-            for invoice_item in batch_doc.invoices:
+            for invoice_item in rows:
                 invoice_name = invoice_item.invoice
                 invoice_data = invoice_details.get(invoice_name)
 
@@ -395,6 +565,17 @@ class BatchProcessingService:
                     for error in validation_result["errors"]:
                         validation_errors.append(f"Invoice {invoice_name}: {error}")
                         error_invoice_names.append(invoice_name)
+                elif self.row_exceeds_remainder(batch_doc, invoice_item, invoice_data):
+                    validation_errors.append(
+                        f"Invoice {invoice_name}: the row collects {flt(invoice_item.amount):.2f}, but only "
+                        f"{flt(invoice_data['outstanding_amount']):.2f} is still owed. "
+                        + (
+                            "Generate the file from the batch itself: it leaves this row out"
+                            if self.is_stored_as_submitted(batch_doc)
+                            else "Change the amount of the row"
+                        )
+                    )
+                    error_invoice_names.append(invoice_name)
                 else:
                     valid_count += 1
 
@@ -478,6 +659,32 @@ class BatchProcessingService:
                 },
             )
             raise
+
+    @staticmethod
+    def is_stored_as_submitted(batch_doc) -> bool:
+        """During a submit the document already says docstatus 1, while its rows can still be corrected."""
+        return bool(batch_doc.name) and bool(
+            frappe.db.exists("Direct Debit Batch", {"name": batch_doc.name, "docstatus": 1})
+        )
+
+    @staticmethod
+    def row_in_existing_file(batch_doc, row) -> bool:
+        """True for a row that the batch's own SEPA file already asks the bank for."""
+        return bool(getattr(batch_doc, "sepa_file_generated", 0)) and not row_left_out_of_file(
+            row.status, row.result_code
+        )
+
+    @staticmethod
+    def row_exceeds_remainder(batch_doc, row, invoice_data) -> bool:
+        """True for a row that would debit an invoice for more than is still owed (#4741).
+
+        The row keeps the amount of the day it was made, so a payment that came in while the batch was a
+        draft would be debited again. A row in an existing file is not judged: that file may already be at
+        the bank, and the difference is reported when the batch is marked as paid (#4718). A row that file
+        left out is judged like a new one, because the bank was never asked for it.
+        """
+        in_existing_file = BatchProcessingService.row_in_existing_file(batch_doc, row)
+        return not in_existing_file and flt(row.amount, 2) > flt(invoice_data["outstanding_amount"], 2)
 
     def _create_payment_entry_for_invoice(
         self, invoice, payment_type: str, mode_of_payment: str, reference_no: str, reference_date

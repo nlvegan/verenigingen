@@ -214,7 +214,7 @@ class SEPAMandateService:
             SELECT
                 si.name,
                 si.customer,
-                si.grand_total as amount,
+                si.outstanding_amount as amount,
                 si.currency,
                 si.posting_date,
                 si.due_date,
@@ -253,7 +253,7 @@ class SEPAMandateService:
                 AND sm.used_for_memberships = 1
             WHERE
                 si.docstatus = 1
-                AND si.status IN ('Unpaid', 'Overdue')
+                AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                 AND si.outstanding_amount > 0
                 AND si.posting_date >= %(lookback_date)s
                 -- Selected by the MEMBER's payment method plus the Active mandate

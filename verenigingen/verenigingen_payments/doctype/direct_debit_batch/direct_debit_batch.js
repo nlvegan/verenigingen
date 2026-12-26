@@ -114,8 +114,8 @@ frappe.ui.form.on('Direct Debit Batch', {
 		add_batch_summary(frm);
 
 		// Add action buttons based on status
-		if (frm.doc.docstatus === 0) {
-			// Draft state
+		if (frm.doc.docstatus === 0 && !frm.doc.sepa_file_generated) {
+			// Draft state. With a file, the rows cannot be changed (#4918).
 			//
 			// "Load Unpaid Invoices" calls `load_unpaid_invoices`, gated at the
 			// CRITICAL security level -- only reachable via an assigned Role
@@ -170,6 +170,16 @@ frappe.ui.form.on('Direct Debit Batch', {
 			});
 		}
 
+		if (frm.doc.docstatus < 2 && frm.doc.sepa_file_generated && !frm.doc.submitted_on) {
+			frm.add_custom_button(
+				__('The file was not sent to the bank'),
+				() => {
+					confirm_file_not_sent(frm);
+				},
+				__('Actions')
+			);
+		}
+
 		const sent_shortfall = frm.doc.status === 'Partially Collected' && frm.doc.submitted_on;
 		if (frm.doc.docstatus === 1 && (frm.doc.status === 'Submitted' || sent_shortfall)) {
 			frm.add_custom_button(
@@ -209,7 +219,7 @@ frappe.ui.form.on('Direct Debit Batch', {
 		frm.set_query('invoice', 'invoices', () => {
 			return {
 				filters: {
-					status: ['in', ['Unpaid', 'Overdue']],
+					status: ['in', ['Unpaid', 'Overdue', 'Partly Paid']],
 					docstatus: 1
 				}
 			};
@@ -425,15 +435,19 @@ function add_batch_summary(frm) {
 }
 
 function calculate_batch_summary(frm) {
+	// As the total on the server: without the rows that the file left out (#4918).
+	const rows = frm.doc.invoices.filter(
+		(inv) => !(frm.doc.sepa_file_generated && inv.status === 'Failed' && inv.result_code === 'NOT_IN_FILE')
+	);
 	const summary = {
-		total_count: frm.doc.invoices.length,
+		total_count: rows.length,
 		total_amount: 0,
 		ready_count: 0,
 		ready_amount: 0,
 		issue_count: 0
 	};
 
-	frm.doc.invoices.forEach((inv) => {
+	rows.forEach((inv) => {
 		summary.total_amount += inv.amount || 0;
 
 		if (inv.iban && inv.mandate_reference) {
@@ -816,6 +830,26 @@ function submit_to_bank_dialog(frm) {
 	});
 }
 
+// The way back for a batch with a file (#4918). The server checks who may do it, and whether it still can.
+function confirm_file_not_sent(frm) {
+	frappe.confirm(
+		__(
+			'Are you sure that the SEPA file of {0} was not sent to the bank? The file is taken from the batch, and a new file can be made. If the bank does have the old file, members can be debited twice. Did you choose this by mistake? Then make the file again, do not send the new file, and submit and book the batch.',
+			[frm.doc.name]
+		),
+		() => {
+			frappe.call({
+				method: 'verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch.sepa_file_was_not_sent',
+				args: { batch_name: frm.doc.name, confirmed: 1 },
+				freeze: true,
+				callback() {
+					frm.reload_doc();
+				}
+			});
+		}
+	);
+}
+
 function process_returns_dialog(frm) {
 	const dialog = new frappe.ui.Dialog({
 		title: __('Process Return File'),
@@ -1004,18 +1038,22 @@ function format_currency(amount) {
 function set_field_properties(frm) {
 	// Disable editing fields after generation or submission
 	const is_generated =
+		frm.doc.sepa_file_generated ||
 		frm.doc.status === 'Generated' ||
 		frm.doc.status === 'Submitted' ||
 		frm.doc.status === 'Processed' ||
 		(frm.doc.status === 'Partially Collected' && frm.doc.submitted_on);
 
 	// Fields to disable when batch is generated/submitted
-	const fields_to_disable = ['batch_date', 'batch_description', 'batch_type', 'sequence_type', 'currency'];
+	const fields_to_disable = ['batch_date', 'batch_type', 'sequence_type', 'currency'];
 
 	// Disable fields based on status
 	fields_to_disable.forEach((field) => {
 		frm.set_df_property(field, 'read_only', is_generated || frm.doc.docstatus === 1);
 	});
+
+	// The description is not in the file (#4918).
+	frm.set_df_property('batch_description', 'read_only', frm.doc.docstatus !== 0);
 
 	// Special handling for invoices table
 	frm.set_df_property('invoices', 'read_only', is_generated || frm.doc.docstatus === 1);

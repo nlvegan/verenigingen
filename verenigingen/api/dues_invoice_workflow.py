@@ -22,6 +22,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
 from verenigingen.utils.security.types import SecurityLevel
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
+from verenigingen.verenigingen_payments.utils.sepa_constants import COLLECTABLE_INVOICE_STATUSES
 
 
 # CRITICAL and POST-only, deliberately (#2280 ruling): this lists every member needing an invoice by
@@ -321,7 +322,7 @@ def validate_sepa_eligibility(invoice_list: List[str] = None) -> OperationResult
         if not invoice_list:
             unpaid_invoices = frappe.get_all(
                 "Sales Invoice",
-                filters={"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1},
+                filters={"status": ["in", COLLECTABLE_INVOICE_STATUSES], "docstatus": 1},
                 pluck="name",
             )
             invoice_list = unpaid_invoices
