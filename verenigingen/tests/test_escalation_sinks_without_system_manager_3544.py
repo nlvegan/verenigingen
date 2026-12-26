@@ -24,7 +24,7 @@ from verenigingen.setup.workflow_setup import (
     create_workflow_action_masters,
     create_workflow_state_masters,
 )
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
 from verenigingen.verenigingen_payments.core.compliance.regulatory_reporter import (
     RegulatoryReporter,
@@ -36,7 +36,14 @@ from verenigingen.verenigingen_payments.doctype.mollie_audit_log.mollie_audit_lo
 
 
 class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
+    """Several tests delete a shared master and let the code under test re-create it. That happens in the open
+    transaction, so tearDown's rollback puts the site's own row back. The re-creation must run under
+    suspend_insert_capture(): otherwise the captured-insert drain deletes that restored row by name and
+    commits (#4729)."""
+
     def setUp(self):
+        # Registered before super().setUp() so it runs last, after the harness drains (#4729).
+        self.addCleanup(self._assert_shared_masters_unchanged, self._shared_master_rows())
         super().setUp()
         tag = frappe.generate_hash(length=8).lower()
         self.treasurer = self.create_test_user_with_roles(
@@ -46,6 +53,25 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         creation_user = frappe.db.get_single_value("Verenigingen Settings", "creation_user")
         self.assertNotIn("System Manager", frappe.get_roles(creation_user))
         self.assertNotIn("System Manager", frappe.get_roles(self.treasurer.email))
+
+    def _shared_master_rows(self):
+        """The site's rows of every master this module deletes, including the grants of the member role."""
+        masters = {
+            "Workflow State": {"name": "Executed"},
+            "Workflow Action Master": {"name": "Execute"},
+            "Role": {"name": "Verenigingen Member"},
+            "Has Role": {"role": "Verenigingen Member"},
+            "Email Template": {"name": _load_shipped_email_templates()[0]["name"]},
+            "Custom Field": {"name": "Cost Center-eboekhouden_id"},
+        }
+        return {
+            doctype: frappe.get_all(doctype, filters, ["name", "creation", "modified"], order_by="name asc")
+            for doctype, filters in masters.items()
+        }
+
+    def _assert_shared_masters_unchanged(self, before):
+        frappe.db.rollback()  # only committed rows count: an uncommitted restore is lost with the class (#4729)
+        self.assertEqual(self._shared_master_rows(), before, "a shared master did not survive the test")
 
     def test_a_mollie_audit_log_is_written_for_a_treasurer(self):
         action = f"AUDIT_3544_{frappe.generate_hash(length=8)}"
@@ -64,69 +90,43 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         self.assertTrue(frappe.db.exists("Email Template", template), "precondition: stock template present")
         with self.as_user("Administrator"):
             frappe.delete_doc("Email Template", template, force=True)
-        self.addCleanup(self._restore_stock_templates)
         self.assertFalse(frappe.has_permission("Email Template", "create", user=self.treasurer.email))
 
-        with self.as_user(self.treasurer.email):
+        # Mock justified: Infrastructure - the seeder commits, which would make the delete above permanent.
+        with (
+            suspend_insert_capture(),
+            patch.object(frappe.db, "commit"),
+            self.as_user(self.treasurer.email),
+        ):
             result = create_comprehensive_email_templates()
 
         self.assertTrue(result["success"], result)
         self.assertTrue(frappe.db.exists("Email Template", template), "the missing stock template is created")
-
-    def _restore_stock_templates(self):
-        with self.as_user("Administrator"):
-            create_comprehensive_email_templates()
 
     def test_the_workflow_state_masters_are_created_for_a_treasurer(self):
         state = "Executed"  # the one custom state create_workflow_state_masters owns
         self.assertTrue(frappe.db.exists("Workflow State", state), "precondition: master present")
         with self.as_user("Administrator"):
             frappe.delete_doc("Workflow State", state, force=True)
-        self.addCleanup(self._restore_workflow_states)
         self.assertFalse(frappe.has_permission("Workflow State", "create", user=self.treasurer.email))
 
-        with self.as_user(self.treasurer.email):
+        with suspend_insert_capture(), self.as_user(self.treasurer.email):
             created = create_workflow_state_masters()
 
         self.assertEqual(created, 1)
         self.assertTrue(frappe.db.exists("Workflow State", state))
 
-    def _restore_workflow_states(self):
-        with self.as_user("Administrator"):
-            create_workflow_state_masters()
-
     def test_the_member_role_is_recreated_for_a_treasurer_when_it_is_missing(self):
-        """create_verenigingen_member_role runs when the shipped fixture role was deleted. The role is a
-        fixture other tests rely on, so its row is snapshotted, deleted, and put back by the cleanup."""
+        """create_verenigingen_member_role runs when the shipped fixture role was deleted."""
         role = "Verenigingen Member"
         self.assertTrue(frappe.db.exists("Role", role), "precondition: the shipped role is present")
-        snapshot = frappe.get_doc("Role", role).as_dict()
-        # Deleting the Role through the drain runs Role.on_trash, which removes EVERY Has Role row naming it,
-        # including the shipped Role Profiles' rows. Re-inserting the Role does not bring them back, and every
-        # later user built from a profile then lacks the role (merge-group red, #3982 shard 11/12). Only the
-        # profile rows are put back: a User's row would be orphaned when the drain deletes that user.
-        has_role_rows = frappe.get_all(
-            "Has Role", filters={"role": role, "parenttype": "Role Profile"}, fields=["*"]
-        )
-        self.assertTrue(has_role_rows, "precondition: the shipped Role Profiles reference the shipped role")
-        self.addCleanup(self._restore_role, snapshot, has_role_rows)
         frappe.db.delete("Role", {"name": role})
 
-        with self.as_user(self.treasurer.email):
+        with suspend_insert_capture(), self.as_user(self.treasurer.email):
             self.assertFalse(frappe.has_permission("Role", "create"))
             get_member_role_service().create_verenigingen_member_role()
 
         self.assertTrue(frappe.db.exists("Role", role), "the missing shipped role is created")
-
-    def _restore_role(self, snapshot, has_role_rows):
-        if frappe.db.exists("Role", snapshot.name):
-            frappe.db.delete("Role", {"name": snapshot.name})
-        frappe.get_doc(snapshot).insert(ignore_permissions=True, ignore_if_duplicate=True)
-        for row in has_role_rows:
-            if not frappe.db.exists("Has Role", row.name):
-                frappe.get_doc({"doctype": "Has Role", **row}).db_insert()
-        restored = frappe.db.count("Has Role", {"role": snapshot.name, "parenttype": "Role Profile"})
-        self.assertEqual(restored, len(has_role_rows), "the role's Has Role references are put back")
 
     def test_the_eboekhouden_cost_center_field_stays_system_manager_only(self):
         """A Custom Field is a schema change. The endpoint's ADMIN operation type is security level HIGH, which
@@ -163,18 +163,13 @@ class TestEscalationSinksWithoutSystemManager3544(EnhancedTestCase):
         self.assertTrue(frappe.db.exists("Workflow Action Master", action), "precondition: master present")
         with self.as_user("Administrator"):
             frappe.delete_doc("Workflow Action Master", action, force=True)
-        self.addCleanup(self._restore_workflow_actions)
 
-        with self.as_user(self.treasurer.email):
+        with suspend_insert_capture(), self.as_user(self.treasurer.email):
             self.assertFalse(frappe.has_permission("Workflow Action Master", "create"))
             created = create_workflow_action_masters()
 
         self.assertEqual(created, 1)
         self.assertTrue(frappe.db.exists("Workflow Action Master", action))
-
-    def _restore_workflow_actions(self):
-        with self.as_user("Administrator"):
-            create_workflow_action_masters()
 
     def test_the_mollie_security_manager_audit_log_is_written_for_a_treasurer(self):
         action = f"SECMGR_3544_{frappe.generate_hash(length=8)}"
