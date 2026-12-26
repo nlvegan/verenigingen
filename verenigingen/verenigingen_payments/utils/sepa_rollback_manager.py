@@ -25,6 +25,7 @@ from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.utils.sepa_constants import row_left_out_of_file
 from verenigingen.verenigingen_payments.utils.shared.db_helpers import insert_audit_row
 
 
@@ -166,6 +167,15 @@ class SEPARollbackManager:
                     "error": f"Batch not found: {batch_name}",
                     "operation_id": operation_id,
                 }
+
+            # A row the SEPA file does not contain was never collected by this batch (#4741). Its invoice
+            # may be collected in another batch, so no step of the rollback may touch it.
+            batch_info["invoices"] = [
+                inv for inv in batch_info["invoices"] if not row_left_out_of_file(inv.status, inv.result_code)
+            ]
+            if affected_invoices:
+                in_file = {inv.invoice for inv in batch_info["invoices"]}
+                affected_invoices = [name for name in affected_invoices if name in in_file]
 
             # Determine affected invoices and members
             if scope == RollbackScope.FULL_BATCH:
@@ -336,7 +346,7 @@ class SEPARollbackManager:
                 errors.extend(step_result.get("errors", []))
 
             # Step 3: Reverse payment entries (if any were created)
-            step_result = self._rollback_payment_entries(operation.affected_invoices)
+            step_result = self._rollback_payment_entries(operation.affected_invoices, operation.batch_name)
             rollback_steps.append({"step": "payment_entries_rollback", "result": step_result})
             if not step_result["success"]:
                 errors.extend(step_result.get("errors", []))
@@ -466,8 +476,12 @@ class SEPARollbackManager:
         except Exception as e:
             return {"success": False, "errors": [f"Invoice status rollback failed: {str(e)}"]}
 
-    def _rollback_payment_entries(self, invoice_names: List[str]) -> Dict[str, Any]:
-        """Rollback payment entries created for invoices"""
+    def _rollback_payment_entries(self, invoice_names: List[str], batch_name: str) -> Dict[str, Any]:
+        """Cancel the Payment Entries this batch collected for these invoices.
+
+        Any other payment stays: cancelling it too would reopen an amount the member already paid, and
+        the next batch would debit that (#4741).
+        """
         try:
             cancelled_payments = []
             errors = []
@@ -475,26 +489,15 @@ class SEPARollbackManager:
 
             for invoice_name in invoice_names:
                 try:
-                    # Find payment entries linked to this invoice
-                    payment_entries = frappe.db.sql(
-                        """
-                        SELECT pe.name
-                        FROM `tabPayment Entry` pe
-                        JOIN `tabPayment Entry Reference` per ON pe.name = per.parent
-                        WHERE per.reference_name = %s
-                        AND pe.docstatus = 1
-                        AND pe.payment_type = 'Receive'
-                    """,
-                        (invoice_name,),
-                        as_dict=True,
-                    )
+                    # The status step wrote "Unpaid" before it was known which payments stay.
+                    frappe.get_doc("Sales Invoice", invoice_name).set_status(update=True)
 
-                    for payment_entry in payment_entries:
+                    for payment_entry in self._payment_entries_of_batch(invoice_name, batch_name):
                         # Cancel the payment entry
-                        payment_doc = frappe.get_doc("Payment Entry", payment_entry.name)
+                        payment_doc = frappe.get_doc("Payment Entry", payment_entry)
                         payment_doc.add_comment("Info", f"Cancelled due to SEPA batch rollback at {now()}")
                         payment_doc.cancel()
-                        cancelled_payments.append(payment_entry.name)
+                        cancelled_payments.append(payment_entry)
 
                 except Exception as e:
                     failed_invoices.append(invoice_name)
@@ -509,6 +512,30 @@ class SEPARollbackManager:
 
         except Exception as e:
             return {"success": False, "errors": [f"Payment entry rollback failed: {str(e)}"]}
+
+    @staticmethod
+    def _payment_entries_of_batch(invoice_name: str, batch_name: str) -> List[str]:
+        """The Payment Entries with which this batch collected the invoice; refuses when that is unclear."""
+        from verenigingen.verenigingen_payments.services.batch_processing_service import (
+            batch_processing_service,
+        )
+
+        row = frappe.db.get_value(
+            "Direct Debit Batch Invoice",
+            {"parent": batch_name, "invoice": invoice_name},
+            ["invoice", "parent", "amount", "status"],
+            as_dict=True,
+        )
+        if not row:
+            return []
+        entries, certain = batch_processing_service.payment_entries_that_collected(row)
+        if not certain:
+            frappe.throw(
+                _("Payment Entry {0} can belong to this batch or not; judge and cancel it by hand").format(
+                    ", ".join(entries)
+                )
+            )
+        return entries
 
     def _rollback_membership_statuses(self, member_names: List[str]) -> Dict[str, Any]:
         """Rollback membership payment statuses"""
