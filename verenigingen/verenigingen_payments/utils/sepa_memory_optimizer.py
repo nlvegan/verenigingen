@@ -25,6 +25,7 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.error_handling import SEPAError, log_error
 from verenigingen.utils.performance_utils import performance_monitor
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 
 
 @dataclass
@@ -712,6 +713,7 @@ def get_memory_usage_stats() -> Dict[str, Any]:
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def optimize_sepa_batch_processing(filters: Dict[str, Any] = None, page_size: int = 1000) -> Dict[str, Any]:
     """
     Optimize SEPA batch processing with memory management

@@ -46,6 +46,9 @@ class TestTerminationMemberStatusFailure4681(EnhancedTestCase):
         self.schedule = self.create_test_dues_schedule(member=member.name)
         self.invoice = self.create_test_sales_invoice(member.customer)
         self.invoice.submit()
+        # The member's own dues: a termination leaves every other open invoice alone (#4648).
+        # Written directly because the factory returns a submitted invoice.
+        self.invoice.db_set("membership_dues_schedule_display", self.schedule.name)
         frappe.db.set_value("Member", member.name, "bank_account_name", holder)
         return member
 

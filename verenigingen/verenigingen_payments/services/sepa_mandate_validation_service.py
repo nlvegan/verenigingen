@@ -15,9 +15,12 @@ from verenigingen.utils.validation.iban_validator import (
     derive_bic_from_iban,
     format_iban,
     normalize_iban,
+    sepa_country_refusal,
     validate_iban,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+
+FINAL_MANDATE_STATUSES = ("Cancelled", "Expired")
 
 
 class SEPAMandateValidationService:
@@ -101,6 +104,17 @@ class SEPAMandateValidationService:
 
             # Validate IBAN format using existing validator
             iban_validation = validate_iban(mandate_doc.iban)
+
+            # The SEPA country rule is for a mandate that can debit: new or changed IBAN, and not a
+            # final status (a Cancelled/Expired mandate imported as history debits nothing, and a
+            # stored one whose IBAN predates the rule must still be able to record Cancelled/Expired).
+            # A final mandate cannot be reactivated: enforce_terminal_status and the transition map refuse it.
+            if (
+                iban_validation.get("valid", False)
+                and mandate_doc.status not in FINAL_MANDATE_STATUSES
+                and (mandate_doc.is_new() or mandate_doc.has_value_changed("iban"))
+            ):
+                iban_validation = sepa_country_refusal(mandate_doc.iban) or iban_validation
 
             if not iban_validation.get("valid", False):
                 validation_result["errors"].append(

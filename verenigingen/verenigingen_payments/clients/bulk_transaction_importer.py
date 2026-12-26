@@ -11,6 +11,7 @@ from frappe import _
 from frappe.utils import formatdate, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.validation.iban_validator import validate_iban
 
@@ -735,9 +736,7 @@ class BulkTransactionImporter(MollieBaseClient):
         its first one. ``bank_account`` is None when the company has none.
         """
         if not company:
-            company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value(
-                "Global Defaults", "default_company"
-            )
+            company = resolve_company(required=False)
         if not bank_account:
             bank_account = frappe.db.get_value("Bank Account", {"company": company, "is_default": 1}, "name")
             if not bank_account:

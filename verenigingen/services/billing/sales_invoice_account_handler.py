@@ -120,7 +120,9 @@ def _is_dues_invoice(doc, settings) -> bool:
     if doc.get("is_membership_invoice"):
         return True
 
-    keywords = [k.strip().lower() for k in (settings.dues_keywords or "contributie").split(",") if k.strip()]
+    from verenigingen.utils.settings_utils import parse_dues_keywords
+
+    keywords = parse_dues_keywords(settings.dues_keywords)
     texts = [(item.item_name or "").lower() for item in doc.items]
     texts += [(item.item_group or "").lower() for item in doc.items]
     texts.append((doc.remarks or "").lower())

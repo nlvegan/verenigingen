@@ -36,6 +36,7 @@ from frappe.query_builder import DocType
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Error codes for standardized API responses
@@ -1213,6 +1214,7 @@ def validate_system_configuration() -> Dict[str, Any]:
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def validate_all_role_profiles() -> Dict[str, Any]:
     """
     Validate all role profiles in the system for completeness and dependencies.
