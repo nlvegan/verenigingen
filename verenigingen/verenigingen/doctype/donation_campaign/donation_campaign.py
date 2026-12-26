@@ -218,10 +218,6 @@ class DonationCampaign(Document):
                 }
             )
 
-            # Add custom field if it exists
-            if hasattr(project, "custom_donation_campaign"):
-                project.custom_donation_campaign = self.name
-
             project.insert()
 
             # Link back to campaign

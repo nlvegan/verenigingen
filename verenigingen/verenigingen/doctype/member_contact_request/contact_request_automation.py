@@ -370,8 +370,6 @@ def create_opportunity_from_contact_request(contact_request_name: str):
             "opportunity_type": "Sales",
             "title": f"Follow-up: {contact_request.subject}",
             "with_items": 0,
-            "custom_member_contact_request": contact_request.name,
-            "custom_member_id": contact_request.member,
         }
 
         opportunity_doc = frappe.get_doc(opportunity_data)
