@@ -571,7 +571,7 @@ class PaymentReconciliationManager:
         """
         claim = rows_for_a_deposit(frappe.get_doc("Direct Debit Batch", batch_name))
         reason = claim.problem
-        if not reason and flt(transaction.get("deposit")) != claim.amount and claim.left_out:
+        if not reason and flt(transaction.get("deposit"), 2) != claim.amount:
             reason = left_out_message(batch_name, claim)
         if not reason:
             return False

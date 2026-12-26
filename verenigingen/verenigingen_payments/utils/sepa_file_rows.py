@@ -133,7 +133,12 @@ def rows_for_a_deposit(batch) -> DepositRows:
 
 
 def left_out_message(batch_name, claim) -> str:
-    """For staff, about a deposit with the amount of the whole batch, while the file asked for less."""
+    """For staff, about a deposit that is not the amount that the file asked for."""
+    if not claim.left_out:
+        return _(
+            "The SEPA file of batch {0} asks the bank for {1}, and the deposit is another amount. Find out what "
+            "the deposit paid, and book it by hand."
+        ).format(batch_name, claim.amount)
     return _("The SEPA file of batch {0} asks the bank for {1}, and not for these invoices: {2}.").format(
         batch_name, claim.amount, ", ".join(row.invoice for row in claim.left_out)
     )

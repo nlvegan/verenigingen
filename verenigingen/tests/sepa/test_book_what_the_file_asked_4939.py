@@ -211,6 +211,21 @@ class TestLeftOut4939(FileDecidesBase4939):
         self._assert_paid_4939(good)
         self._assert_open_4939(added)
 
+    def test_the_daily_job_when_only_the_total_of_the_batch_differs(self):
+        """No row was left out, but the deposit is still not what the file asked for."""
+        one, two, name = self._collected_4922("OtherTotalOne", "OtherTotalTwo")
+        frappe.db.set_value("Direct Debit Batch", name, "total_amount", 60)
+        line = self._line_as_bank_4939(name, 60)
+        for _ in range(2):
+            self.assertIs(self._run_daily_job_4939(line), False)
+            self._assert_open_4939(one, two)
+            (comment,) = self._comments_4900(line)
+            self.assertIn("asks the bank for 50.0", comment)
+            self.assertNotIn("these invoices", comment)
+            self.assertNotEqual(line.custom_processing_status, FAILED)
+        self.assertIs(self._run_daily_job_4939(self._line_as_bank_4939(name, 50)), True)
+        self._assert_paid_4939(one, two)
+
 
 class TestMatchedByAmount4939(FileDecidesBase4939):
     """#4919: the deposit has the amount of one row, and a reference."""
