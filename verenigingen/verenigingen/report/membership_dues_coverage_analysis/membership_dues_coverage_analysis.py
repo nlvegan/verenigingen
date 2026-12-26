@@ -17,8 +17,10 @@ from verenigingen.services.billing.billing_period_calculator import (
 from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
 from verenigingen.services.billing.never_invoiced_rule import (
     has_own_submitted_invoice,
+    own_submitted_spans,
     unattributed_coverage,
 )
+from verenigingen.utils.member_utils import member_solely_holds_customer
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -891,11 +893,12 @@ def get_held_back_span(member_name):
     The anchor means "never bill before this date", for every route (daily run, the generate button,
     gap fill). `first_billed_period` is the anchor; the button takes nothing earlier.
 
-    Periods of a member who was never invoiced (see `never_invoiced_rule`) that began before today
-    and before the anchor are "not billed (decided)" and go on the treasurer's list. For an anchor
-    still ahead that is the periods up to today: the wait from today to the anchor is not past.
-    An invoiced member's anchor still stops the button when it is ahead (periods 0, not listed); a
-    reached anchor of an invoiced member, or of a rejoiner, holds nothing back.
+    Periods that began before today and before the anchor, and that no invoice of the member's own
+    covers (see `never_invoiced_rule`), are "not billed (decided)" and go on the treasurer's list.
+    For a member who was never invoiced that is every such period; for a member who has invoices it
+    is the gaps between and after them, but only while the anchor is still ahead. For an anchor still
+    ahead the periods run up to today: the wait from today to the anchor is not past. A reached anchor
+    of an invoiced member, or of a rejoiner, holds nothing back.
 
     Invoices on a shared Customer that name no member are neither proven theirs nor somebody else's:
     only periods after the last day they cover are counted and the row says to check them
@@ -928,11 +931,16 @@ def get_held_back_span(member_name):
     member = frappe.db.get_value("Member", member_name, "customer")
     if not start:
         return None
-    if has_own_submitted_invoice(member_name, member, before=anchor):
-        return _clamp_only(start, anchor) if ahead else None
+    solely = member_solely_holds_customer(member_name, member)
+    invoiced = has_own_submitted_invoice(member_name, member, before=anchor, solely=solely)
+    if invoiced and not ahead:
+        return None
     cutoff = min(anchor, getdate(today()))
-    check = unattributed_coverage(member_name, member, before=anchor)
-    counted_from, periods = _count_periods_before(start, cutoff, schedule, after=check and check["end"])
+    check = unattributed_coverage(member_name, member, before=anchor, solely=solely)
+    covered = own_submitted_spans(member_name, member, before=anchor, solely=solely) if invoiced else []
+    counted_from, periods = _count_periods_before(
+        start, cutoff, schedule, after=check and check["end"], covered=covered
+    )
     fixed = _is_fixed_date_plan(member_name, schedule.template_reference)
     if not periods and not check:
         return _clamp_only(start, anchor) if ahead else None
@@ -960,14 +968,16 @@ def _clamp_only(start, anchor):
     }
 
 
-def _count_periods_before(start, cutoff, schedule, after=None):
+def _count_periods_before(start, cutoff, schedule, after=None, covered=()):
     """(start of the first period counted, number of running periods) from `start` that begin before
-    `cutoff` and, when `after` is given, on a later day than `after`."""
+    `cutoff`, on a later day than `after` when that is given, and outside every span in `covered`."""
     count, first, period_start = 0, None, getdate(start)
     steps = 0
     while period_start < cutoff and steps < MAX_ANCHOR_ROLL_STEPS:
         steps += 1
-        if after is None or period_start > getdate(after):
+        if (after is None or period_start > getdate(after)) and not any(
+            getdate(span_start) <= period_start <= getdate(span_end) for span_start, span_end in covered
+        ):
             first = first or period_start
             count += 1
         period_start = add_days(
@@ -1503,9 +1513,12 @@ def _not_billed_text(held_back):
         parts.append(
             _(
                 "Check: invoices without a member name on this customer cover {0} to {1}; they may "
-                "belong to this member or to the other member. Periods up to {1} are not counted above."
+                "belong to this member or to the other member. Set the member on those invoices; "
+                "this row is then recalculated."
             ).format(check["start"], check["end"])
         )
+        if held_back["periods"]:
+            parts[-1] += " " + _("Periods up to {0} are not counted above.").format(check["end"])
     return " | ".join(parts)
 
 

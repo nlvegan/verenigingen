@@ -474,7 +474,9 @@ class EligibilityChecker(StatelessService):
             return EligibilityResult(True, "No pending End of Period cancellation", "valid")
 
         try:
-            coverage_start = getdate(self._schedule_doc.calculate_next_coverage_period()[0])
+            coverage_start = getdate(
+                self._schedule_doc.calculate_next_coverage_period(include_drafts=True)[0]
+            )
         except Exception as e:
             _reraise_if_not_a_refusal(e)
             # Fail closed like check_for_duplicates: better to block than bill past a cancellation

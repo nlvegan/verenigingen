@@ -200,7 +200,7 @@ class InvoiceGenerationOrchestrator(StatelessService):
         from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 
         # Calculate coverage period
-        coverage_start, coverage_end = self.schedule.calculate_next_coverage_period()
+        coverage_start, coverage_end = self.schedule.calculate_next_coverage_period(include_drafts=True)
 
         # Get member document
         member_doc = frappe.get_doc("Member", self.schedule.member)

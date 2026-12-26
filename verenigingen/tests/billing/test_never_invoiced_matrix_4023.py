@@ -1,8 +1,9 @@
 """Every past period of a member is billed or on the treasurer's list, by every route (#4023).
 
-Seven member situations x three routes: the report row (the list), the daily generation and the
+Nine member situations x three routes: the report row (the list), the daily generation and the
 generate button. Each situation is built fresh per route; the checks are derived from the fixture's own
-dates. Each test prints one `MATRIX|` line (first and last period billed, number of invoices, listed or
+dates. The daily route is run as many times as it takes (the scheduler's due check, then the generation),
+moving `next_invoice_date`, and afterwards every past period is billed or on the list, like the button's. Each test prints one `MATRIX|` line (first and last period billed, number of invoices, listed or
 not) so the table can be read from the run.
 
 Probe shortcuts: an anchor, a coverage date or an invoice's `member` is written directly where the
@@ -14,6 +15,7 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.patches.v2_2 import anchor_uninvoiced_schedules_at_current_period_4023 as patch
 from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
+from verenigingen.services.billing.coverage_calculator import CoverageCalculator
 from verenigingen.tests.billing.test_never_invoiced_rule_4023 import (
     SIGN,
     WINDOW_BACK,
@@ -33,8 +35,13 @@ SCENARIOS_4023M = (
     "draft only",
     "shared, attributable",
     "shared, not attributable",
+    "approval draft",
+    "invoiced, with a gap, future anchor",
 )
-DAILY_RUNS_4023M = 30
+DAILY_RUNS_4023M = 40
+# Cells where a draft's period is taken (it is neither billed nor on the list): the approval invoice of a
+# member without an anchor. In "draft only" the patch anchored the member, so the draft's period is listed.
+DRAFT_TAKES_ITS_PERIOD_4023M = ("approval draft",)
 
 
 class _Matrix4023m(_Case4023r):
@@ -68,6 +75,17 @@ class _Matrix4023m(_Case4023r):
             member, _ms, schedule = self._import_member(SIGN, start, customer=other.customer)
             invoice = self._bill_4023r(schedule, member, start, calculate_coverage_end(SIGN, start))
             frappe.db.set_value("Sales Invoice", invoice.name, "member", member.name)
+        elif scenario == "approval draft":
+            start = add_days(self.today, -70)
+            member, _ms, schedule = self._approved_member(SIGN, start)
+            with pinned_setting("auto_submit_membership_invoices", 0):
+                self._bill_4023r(schedule, member, start, calculate_coverage_end(SIGN, start))
+        elif scenario == "invoiced, with a gap, future anchor":
+            member, _ms, schedule = self._import_member(SIGN, start)
+            self._bill_4023r(schedule, member, start, calculate_coverage_end(SIGN, start))
+            frappe.db.set_value(
+                "Membership Dues Schedule", schedule.name, "coverage_anchor_date", add_days(self.today, 40)
+            )
         else:  # shared, not attributable
             other, _ms, schedule_a = self._import_member(SIGN, start)
             member, _ms, schedule = self._import_member(SIGN, start, customer=other.customer)
@@ -92,14 +110,41 @@ class _Matrix4023m(_Case4023r):
         print(f"MATRIX|{scenario}|{route}|first={first}|last={last}|invoices={len(new)}|listed={listed}|periods_listed={listed_periods}")
         return new, after
 
-    def _accounted_4023n(self, start, after, listed_periods):
+    def _accounted_4023n(self, scenario, start, after, listed_periods):
         """Past periods (start before today) that are billed by some invoice or counted on the list."""
         past = _starts_before_4023r(start, self.today)
-        # a draft is not a bill: its period is on the list while it is a draft
+        # a draft is not a bill: its period is on the list while it is a draft, unless it holds the period
+        # of a member who has no anchor (then no list can carry it and the draft stands for it)
+        taken = (0, 1) if scenario in DRAFT_TAKES_ITS_PERIOD_4023M else (1,)
         billed = [
-            p for p in past if any(i.docstatus == 1 and getdate(i.start) <= p <= getdate(i.end) for i in after)
+            p
+            for p in past
+            if any(i.docstatus in taken and getdate(i.start) <= p <= getdate(i.end) for i in after)
         ]
         return len(past), len(billed), listed_periods
+
+    def _daily_runs_4023n(self, scenario, schedule):
+        """What the scheduler does, repeated until it has nothing more to bill; the number of runs.
+
+        The harness has no clock, so the day stays and the date the run keys on is moved: before each pass
+        the schedule is made due today, and the due check of the bulk run decides whether to generate.
+        """
+        keep_drafts = scenario in DRAFT_TAKES_ITS_PERIOD_4023M
+        with pinned_setting("auto_submit_membership_invoices", 0 if keep_drafts else 1):
+            for runs in range(DAILY_RUNS_4023M):
+                frappe.db.set_value("Membership Dues Schedule", schedule.name, "next_invoice_date", self.today)
+                schedule.reload()
+                cutoff = CoverageCalculator(schedule).calculate_cutoff_date_for_period()
+                if not schedule.should_generate_for_cutoff_period(cutoff):
+                    return runs
+                try:
+                    invoice = schedule.generate_invoice(force=False)
+                except frappe.ValidationError as refusal:
+                    print(f"MATRIX|{scenario}|daily|run {runs} refused: {refusal}")
+                    return runs
+                if invoice is None:
+                    return runs
+        self.fail(f"{scenario}: the daily run was still generating after {DAILY_RUNS_4023M} runs")
 
     def _list_4023n(self, member, start):
         rows = self._row(member, min(start, add_days(self.today, -WINDOW_BACK)), show_only_not_billed=1)
@@ -115,33 +160,33 @@ def _make_tests_4023n():
             before, customer = self._snapshot_4023n(member)
             periods, listed = self._list_4023n(member, start)
             self._report_4023n(scenario, "list row", member, before, customer, periods, listed)
-            if scenario in ("never invoiced", "future anchor", "draft only", "shared, not attributable"):
+            if scenario in (
+                "never invoiced",
+                "future anchor",
+                "draft only",
+                "shared, not attributable",
+                "invoiced, with a gap, future anchor",
+            ):
                 self.assertTrue(listed, scenario)
-            if scenario in ("invoiced, up to date", "invoiced, with a gap", "shared, attributable"):
+            if scenario in ("invoiced, up to date", "invoiced, with a gap", "shared, attributable", "approval draft"):
                 self.assertFalse(listed, scenario)
 
         def daily_test(self, scenario=scenario):
             member, schedule, start = self._build_4023n(scenario)
             before, customer = self._snapshot_4023n(member)
             anchor = frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
-            # Due today (probe shortcut): a fresh fixture's next invoice date lies a period ahead.
-            frappe.db.set_value("Membership Dues Schedule", schedule.name, "next_invoice_date", self.today)
-            for _ in range(DAILY_RUNS_4023M):
-                schedule.reload()
-                # the scheduler picks a schedule only while its next invoice date has come
-                if not schedule.next_invoice_date or getdate(schedule.next_invoice_date) > self.today:
-                    break
-                try:
-                    if schedule.generate_invoice(force=False) is None:
-                        break
-                except frappe.ValidationError:
-                    break
-            new, _after = self._report_4023n(scenario, "daily", member, before, customer, "-", "-")
+            self._daily_runs_4023n(scenario, schedule)
+            periods, listed = self._list_4023n(member, start)
+            new, after = self._report_4023n(scenario, "daily", member, before, customer, periods, listed)
             self._assert_no_overlap_4023r(customer)
             if anchor:
                 self.assertEqual(
                     [i for i in new if getdate(i.start) < getdate(anchor)], [], "billed before the anchor"
                 )
+            total, billed, listed_count = self._accounted_4023n(scenario, start, after, periods)
+            self.assertEqual(
+                total, billed + listed_count, f"{scenario}: a period is neither billed nor listed (daily)"
+            )
 
         def button_test(self, scenario=scenario):
             member, _schedule, start = self._build_4023n(scenario)
@@ -152,7 +197,7 @@ def _make_tests_4023n():
             )
             _new, after = self._report_4023n(scenario, "button", member, before, customer, periods, listed)
             self._assert_no_overlap_4023r(customer)
-            total, billed, listed_count = self._accounted_4023n(start, after, periods)
+            total, billed, listed_count = self._accounted_4023n(scenario, start, after, periods)
             self.assertEqual(
                 total, billed + listed_count, f"{scenario}: a period is neither billed nor listed"
             )

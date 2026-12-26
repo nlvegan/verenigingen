@@ -17,8 +17,10 @@ current period is billed.
 A schedule whose period cannot be worked out (a start too far back, an unknown frequency) is anchored
 at today instead, so it is not billed for the past either, and is written to the Error Log. A schedule
 whose anchor cannot be WRITTEN (a database error) is left unanchored, because a wrong anchor would
-move the member's own period dates for good; it is named in the same Error Log entry. A lock or
-deadlock error is raised. A schedule with an anchor is skipped; a second run changes nothing.
+move the member's own period dates for good. The patch goes through ALL schedules first and then
+raises one error that names every such schedule, so the migrate fails visibly (the daily run would
+otherwise bill that member for the past) and can be run again once the cause is gone. A lock or
+deadlock error is raised at once. A schedule with an anchor is skipped; a second run changes nothing.
 """
 
 import frappe
@@ -48,25 +50,31 @@ def execute():
     if not frappe.db.exists("DocType", "Membership Dues Schedule"):
         return
     on_date = getdate(today())
-    anchored, problems = 0, []
+    anchored, problems, failed = 0, [], []
     for row in frappe.db.sql(CANDIDATE_SCHEDULES, (on_date,), as_dict=True):
         if has_own_submitted_invoice(row.member, row.customer):
             continue
-        if _anchor_row(row, on_date, problems):
+        if _anchor_row(row, on_date, problems, failed):
             anchored += 1
-    print(f"anchor_uninvoiced_schedules_4023: {anchored} anchored, {len(problems)} with a problem")
+    print(f"anchor_uninvoiced_schedules_4023: {anchored} anchored, {len(problems) + len(failed)} with a problem")
     if problems:
-        # One bad row must not stop the migrate, and must not pass unseen: it is written to the Error Log.
+        # A row that could not be worked out is anchored at today, so it is safe; it is written to the Error Log.
         frappe.log_error(
             title="Dues schedules left unanchored by the 4023 patch",
-            message="These schedules could not be anchored normally. One that says 'anchored at today' "
-            "has periods that could not be worked out and is not billed for the past. One that says "
-            "'left unanchored' was NOT changed and would be billed from the membership start: check "
-            "it by hand:\n" + "\n".join(problems),
+            message="The periods of these schedules could not be worked out, so each was anchored at "
+            "today (as the line says) and is not billed for the past:\n" + "\n".join(problems),
+        )
+    if failed:
+        # One bad row must not stop the others, but the migrate must not pass: the daily run would bill
+        # these members for the past. Run the migrate again once the cause is gone (anchored rows are skipped).
+        raise frappe.ValidationError(
+            "The 4023 patch could not write the anchor of these dues schedules, so the migrate stops. "
+            "They would be billed from the membership start. Fix the cause and run the migrate again "
+            "(schedules that are already anchored are skipped):\n" + "\n".join(failed)
         )
 
 
-def _anchor_row(row, on_date, problems) -> bool:
+def _anchor_row(row, on_date, problems, failed) -> bool:
     try:
         anchor = running_period_start_containing(
             row.start_date,
@@ -77,15 +85,17 @@ def _anchor_row(row, on_date, problems) -> bool:
         )
     except Exception as e:
         # The period cannot be worked out: nothing before today is billed, and the row is logged.
-        return _write_anchor(row, on_date, problems, f"{row.name}: {type(e).__name__}: {e}", "anchored at today")
+        return _write_anchor(
+            row, on_date, problems, failed, f"{row.name}: {type(e).__name__}: {e}", "anchored at today"
+        )
     if anchor <= getdate(row.start_date):
         return False
-    return _write_anchor(row, anchor, problems)
+    return _write_anchor(row, anchor, problems, failed)
 
 
-def _write_anchor(row, anchor, problems, problem=None, outcome=None) -> bool:
+def _write_anchor(row, anchor, problems, failed, problem=None, outcome=None) -> bool:
     """Write the anchor. A write error leaves the row unanchored (a wrong anchor would move the member's
-    own periods for good), and the row is named in the log summary. A lock error is raised."""
+    own periods for good) and the row goes on the list the patch raises at its end. A lock error is raised."""
     savepoint = f"anchor_4023_{frappe.generate_hash(length=8)}"
     frappe.db.savepoint(savepoint)
     try:
@@ -96,7 +106,7 @@ def _write_anchor(row, anchor, problems, problem=None, outcome=None) -> bool:
         raise
     except Exception as e:
         rollback_to_savepoint(savepoint)
-        problems.append(
+        failed.append(
             f"{problem or row.name} (left unanchored, write failed: {type(e).__name__}: {e}; "
             f"member {row.member})"
         )

@@ -118,7 +118,9 @@ class TestFutureAnchor4023r(_Case4023r):
         self.assertEqual([i for i in self._live_invoices_4023r(customer) if getdate(i.start) < anchor], [])
         self.assertEqual(self._row(member, add_days(self.today, -1), show_only_not_billed=1), [])
 
-    def test_a_future_anchor_with_an_own_invoice_still_stops_the_button(self):
+    def test_a_future_anchor_with_an_own_invoice_still_stops_the_button_and_lists_the_gap(self):
+        """The member's own first period is billed; every other past period is held back by the anchor
+        ahead and so is on the list (it used to be neither billed nor listed: 0 periods, not listed)."""
         start, member, schedule, anchor = self._waiting_4023n()
         first_end = calculate_coverage_end(SIGN, start)
         self._bill_4023r(schedule, member, start, first_end)
@@ -128,7 +130,32 @@ class TestFutureAnchor4023r(_Case4023r):
         customer = frappe.db.get_value("Member", member.name, "customer")
         later = [i for i in self._live_invoices_4023r(customer) if getdate(i.start) > getdate(first_end)]
         self.assertEqual([i for i in later if getdate(i.start) < anchor], [])
-        self.assertEqual(self._row(member, start, show_only_not_billed=1), [], "an invoiced member is not listed")
+        expected = len(_starts_before_4023r(start, self.today)) - 1
+        self.assertGreater(expected, 10, "precondition: the gap is a year long")
+        rows = self._row(member, start, show_only_not_billed=1)
+        self.assertEqual(len(rows), 1, "the unbilled past of an invoiced member is listed too")
+        self.assertEqual(rows[0]["periods_not_billed"], expected)
+        self.assertEqual(rows[0]["not_billed_amount"], RATE * expected)
+        self.assertEqual(getdate(rows[0]["first_billed_period"]), anchor)
+
+    def test_an_own_invoice_and_an_anchor_that_is_reached_lists_nothing(self):
+        """Control: the same member once the anchor has come is an ordinary invoiced member."""
+        start, member, schedule, _anchor = self._waiting_4023n(days_ahead=0)
+        self._bill_4023r(schedule, member, start, calculate_coverage_end(SIGN, start))
+
+        self.assertIsNone(report.get_held_back_span(member.name))
+        self.assertEqual(self._row(member, start, show_only_not_billed=1), [])
+
+    def test_an_own_invoice_that_covers_the_whole_past_lists_nothing(self):
+        """Control: with every past period billed there is nothing to list although the anchor is ahead."""
+        start, member, schedule, _anchor = self._waiting_4023n(start_back=40)
+        first = start
+        while first < self.today:
+            end = calculate_coverage_end(SIGN, first)
+            self._bill_4023r(schedule, member, first, end)
+            first = add_days(end, 1)
+
+        self.assertEqual(self._row(member, start, show_only_not_billed=1), [])
 
     def test_the_daily_run_bills_nothing_before_a_future_anchor(self):
         _start_4023n, member, schedule, anchor = self._waiting_4023n()
@@ -263,39 +290,69 @@ class TestDraftFirstInvoice4023r(_Case4023r):
 class TestPatchWriteErrors4023r(_Case4023r):
     """A write error on one row leaves the row unanchored and logged; a lock error stops the run."""
 
-    LOG = "Dues schedules left unanchored by the 4023 patch"
-
     def _legacy_4023n(self):
         return self._approved_member(SIGN, add_days(self.today, -WINDOW_BACK))
 
     def _anchor_4023n(self, schedule):
         return frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
 
-    def test_an_ordinary_write_error_leaves_the_row_unanchored_and_in_the_log(self):
-        self.expectErrorLog(self.LOG)
+    def _run_with_failing_rows_4023n(self, *bad):
+        """Run the patch with a write error injected for each of `bad`; -> (error raised, times fired)."""
+        error = None
+        names = [row.name for row in bad]
+        with driver_fault(
+            1064,
+            error_class=MySQLdb.ProgrammingError,
+            message="injected ordinary error",
+            predicate=lambda text, args: "`tabMembership Dues Schedule`" in text
+            and any(name in str(args) for name in names),
+            write_only=True,
+            persistent=True,
+        ) as fired:
+            try:
+                patch.execute()
+            except Exception as e:  # swallow-ok: the raise is what is under test
+                error = e
+        return error, fired
+
+    def test_an_ordinary_write_error_fails_the_patch_naming_the_row_after_all_rows_are_done(self):
         _m, _ms, bad = self._legacy_4023n()
+        _m, _ms, also_bad = self._legacy_4023n()
         _m, _ms, good = self._legacy_4023n()
 
-        with self.assertErrorLog(self.LOG):
-            with driver_fault(
-                1064,
-                error_class=MySQLdb.ProgrammingError,
-                message="injected ordinary error",
-                match=bad.name,
-                write_only=True,
-            ) as fired:
-                patch.execute()
+        error, fired = self._run_with_failing_rows_4023n(bad, also_bad)
 
         self.assertTrue(fired, "the write error never fired")
+        self.assertIsNotNone(error, "a row that could not be anchored must fail the migrate")
+        self.assertIn(bad.name, str(error))
+        self.assertIn(also_bad.name, str(error), "every failing row is named, not only the first")
+        self.assertNotIn(good.name, str(error))
         self.assertIsNone(self._anchor_4023n(bad), "a write error must not move the member's period grid")
-        self.assertIsNotNone(self._anchor_4023n(good), "the other row is still anchored")
-        logged = frappe.get_all(
-            "Error Log",
-            {"method": ["like", f"{self.LOG}%"], "error": ["like", f"%{bad.name}%"]},
-            pluck="error",
+        self.assertIsNotNone(self._anchor_4023n(good), "the other rows were still processed")
+
+    def test_the_retry_anchors_the_failed_rows_and_leaves_the_others_alone(self):
+        _m, _ms, bad = self._legacy_4023n()
+        _m, _ms, good = self._legacy_4023n()
+        error, _fired = self._run_with_failing_rows_4023n(bad)
+        self.assertIn(bad.name, str(error), "precondition: the first run failed on the bad row")
+        kept = self._anchor_4023n(good)
+        modified_before = frappe.db.get_value("Membership Dues Schedule", good.name, "modified")
+
+        patch.execute()
+
+        self.assertIsNotNone(self._anchor_4023n(bad), "the retry anchors the row that failed")
+        self.assertEqual(self._anchor_4023n(good), kept, "an anchored row is skipped, not moved")
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", good.name, "modified"), modified_before)
+        anchors = {r.name: r.coverage_anchor_date for r in frappe.get_all(
+            "Membership Dues Schedule", {"name": ["in", [bad.name, good.name]]}, ["name", "coverage_anchor_date"]
+        )}
+        patch.execute()  # a third run changes nothing
+        self.assertEqual(
+            anchors,
+            {r.name: r.coverage_anchor_date for r in frappe.get_all(
+                "Membership Dues Schedule", {"name": ["in", [bad.name, good.name]]}, ["name", "coverage_anchor_date"]
+            )},
         )
-        self.assertTrue(logged, "the row must be in the log summary")
-        self.assertIn("left unanchored", logged[0])
 
     def test_a_deadlock_on_the_write_stops_the_run(self):
         _m, _ms, bad = self._legacy_4023n()
@@ -339,6 +396,14 @@ class TestOneRuleForPatchAndReport4023r(_Case4023r):
             with pinned_setting("auto_submit_membership_invoices", 0):
                 self._invoice_4023n(s, m, m.name)
 
+        def no_coverage_dates(m, s):
+            invoice = self._invoice_4023n(s, m, m.name)
+            frappe.db.set_value(
+                "Sales Invoice",
+                invoice.name,
+                {"custom_coverage_start_date": None, "custom_coverage_end_date": None},
+            )
+
         def cancelled(m, s):
             frappe.get_doc("Sales Invoice", self._invoice_4023n(s, m, m.name).name).cancel()
 
@@ -376,6 +441,7 @@ class TestOneRuleForPatchAndReport4023r(_Case4023r):
             "never invoiced": (none, True),
             "own submitted invoice": (own, False),
             "draft only": (draft, True),
+            "submitted invoice without coverage dates": (no_coverage_dates, True),
             "cancelled only": (cancelled, True),
             "invoice and a return": (returned, False),
             "shared, invoice names nobody": (shared_blank, True),

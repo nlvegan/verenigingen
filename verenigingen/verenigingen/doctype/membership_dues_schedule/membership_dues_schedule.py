@@ -446,7 +446,9 @@ class MembershipDuesSchedule(Document):
         # from the member's join date, so a mid-month joiner's period straddles two
         # calendar months and the calendar probe permanently overlaps the member's own
         # latest invoice, blocking generation for most of every month.
-        proposed_coverage_start, proposed_coverage_end = self.calculate_next_coverage_period()
+        proposed_coverage_start, proposed_coverage_end = self.calculate_next_coverage_period(
+            include_drafts=True
+        )
 
         # Delegate to service
         detector = DuplicateInvoiceDetector(self)
@@ -470,7 +472,7 @@ class MembershipDuesSchedule(Document):
 
         return calculator.get_latest_coverage_end_date(member_doc)
 
-    def calculate_next_coverage_period(self, force_date=None):
+    def calculate_next_coverage_period(self, force_date=None, include_drafts=False):
         """
         Calculate next coverage period using sequential logic for gap-free coverage.
 
@@ -478,6 +480,9 @@ class MembershipDuesSchedule(Document):
 
         Args:
             force_date: Override date for coverage calculation (for testing/manual generation)
+            include_drafts: A draft invoice's period counts as taken, so the next period follows it (#4023).
+                The daily generation route passes True. The default is off: whoever creates an invoice
+                and then asks again must not see its own draft.
 
         Returns:
             tuple: (coverage_start, coverage_end) dates
@@ -487,7 +492,9 @@ class MembershipDuesSchedule(Document):
         member_doc = frappe.get_doc("Member", self.member)
         calculator = CoverageCalculator(self)
 
-        result = calculator.calculate_next_coverage_period(member_doc=member_doc, force_date=force_date)
+        result = calculator.calculate_next_coverage_period(
+            member_doc=member_doc, force_date=force_date, include_drafts=include_drafts
+        )
 
         # Validate result (now uses OperationResult pattern)
         if not result.success:

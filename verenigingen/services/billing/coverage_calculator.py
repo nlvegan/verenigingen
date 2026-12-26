@@ -21,6 +21,7 @@ import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.member_utils import member_solely_holds_customer
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
@@ -98,7 +99,11 @@ class CoverageCalculator(StatelessService):
     # ========== Primary Public API ==========
 
     def calculate_next_coverage_period(
-        self, member_doc: Any, force_date: Optional[date] = None, use_sequential: Optional[bool] = None
+        self,
+        member_doc: Any,
+        force_date: Optional[date] = None,
+        use_sequential: Optional[bool] = None,
+        include_drafts: bool = False,
     ) -> OperationResult[CoveragePeriod]:
         """
         Calculate the next coverage period for invoice generation.
@@ -110,6 +115,8 @@ class CoverageCalculator(StatelessService):
             member_doc: Member document (for customer lookup)
             force_date: Override date for testing/manual generation
             use_sequential: Override sequential setting (None = use global setting)
+            include_drafts: The period of a draft invoice counts as taken, so the next period follows
+                it. The daily generation route passes True; see `get_latest_coverage_end_date`.
 
         Returns:
             OperationResult[CoveragePeriod] with period data on success, error details on failure
@@ -129,7 +136,7 @@ class CoverageCalculator(StatelessService):
 
             # Sequential logic: Build on previous coverage
             if seq:
-                latest_coverage_end = self.get_latest_coverage_end_date(member_doc)
+                latest_coverage_end = self.get_latest_coverage_end_date(member_doc, include_drafts)
                 metadata["previous_coverage_end"] = latest_coverage_end
 
                 if latest_coverage_end:
@@ -216,7 +223,9 @@ class CoverageCalculator(StatelessService):
         Determine if invoice generation is needed to cover through cutoff_date.
 
         The logic is based solely on actual invoice coverage:
-        - Query the latest coverage_end_date from submitted Sales Invoices
+        - Query the latest coverage_end_date from submitted Sales Invoices and from the member's own
+          drafts (a draft's period is taken: the next period follows it, see
+          get_latest_coverage_end_date)
         - If coverage exists and extends to/past the effective cutoff: no invoice needed
         - If coverage exists but ends before it: invoice needed
         - If NO coverage exists (0 invoices): invoice needed (0% of period is covered)
@@ -241,7 +250,7 @@ class CoverageCalculator(StatelessService):
 
         # Query for latest coverage if not provided
         if latest_coverage_end is None:
-            latest_coverage_end = self.get_latest_coverage_end_date(None)
+            latest_coverage_end = self.get_latest_coverage_end_date(None, include_drafts=True)
 
         # If we have coverage, check if it extends to cutoff
         if latest_coverage_end is not None:
@@ -267,7 +276,9 @@ class CoverageCalculator(StatelessService):
 
     # ========== Data Access Methods ==========
 
-    def get_latest_coverage_end_date(self, member_doc: Optional[Any]) -> Optional[date]:
+    def get_latest_coverage_end_date(
+        self, member_doc: Optional[Any], include_drafts: bool = False
+    ) -> Optional[date]:
         """
         Query database for the latest coverage end date from submitted invoices.
 
@@ -277,6 +288,10 @@ class CoverageCalculator(StatelessService):
 
         Args:
             member_doc: Member document (for customer lookup). Can be None if using self.member_name.
+            include_drafts: Also count the member's draft invoices (#4023). The daily route picks the
+                next period with this on: a draft's period is taken, so the run goes on with the period
+                after it instead of billing the same period again. Everywhere else a draft is not a bill
+                and this stays off.
 
         Returns:
             date: Latest coverage end date, or None if no invoices exist
@@ -291,22 +306,32 @@ class CoverageCalculator(StatelessService):
             return self._floor_at_coverage_anchor(None)
 
         # Query for the absolute latest submitted invoice with coverage dates
-        latest_invoice = frappe.db.sql(
-            """
-            SELECT custom_coverage_end_date
-            FROM `tabSales Invoice`
-            WHERE customer = %s
-            AND docstatus = 1
-            AND custom_coverage_end_date IS NOT NULL
-            ORDER BY custom_coverage_end_date DESC
-            LIMIT 1
-        """,
-            member_doc.customer,
-            as_dict=True,
+        latest_end = self._latest_end_of(member_doc.customer, 1)
+        if include_drafts:
+            draft_end = self._latest_draft_end_of(member_doc)
+            if draft_end and (latest_end is None or getdate(draft_end) > getdate(latest_end)):
+                latest_end = draft_end
+        return self._floor_at_coverage_anchor(latest_end)
+
+    @staticmethod
+    def _latest_end_of(customer, docstatus, member_name=None):
+        filters = {
+            "customer": customer,
+            "docstatus": docstatus,
+            "custom_coverage_end_date": ["is", "set"],
+        }
+        if member_name:
+            filters["member"] = member_name
+        return frappe.db.get_value(
+            "Sales Invoice", filters, "custom_coverage_end_date", order_by="custom_coverage_end_date desc"
         )
 
-        latest_end = latest_invoice[0].custom_coverage_end_date if latest_invoice else None
-        return self._floor_at_coverage_anchor(latest_end)
+    def _latest_draft_end_of(self, member_doc):
+        """The latest end among the member's own drafts. On a Customer shared with another member only a
+        draft that names this member is theirs (the rule of `never_invoiced_rule`)."""
+        if member_solely_holds_customer(member_doc.name, member_doc.customer):
+            return self._latest_end_of(member_doc.customer, 0)
+        return self._latest_end_of(member_doc.customer, 0, member_doc.name)
 
     def _floor_at_coverage_anchor(self, latest_end):
         """Coverage that ended before the schedule's anchor is not chained onto.
