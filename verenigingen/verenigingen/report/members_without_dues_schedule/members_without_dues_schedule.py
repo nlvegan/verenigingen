@@ -478,6 +478,35 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             existing_membership or draft_membership, default_membership_type_info
         )
 
+        # An existing membership (active or draft) keeps its own type, frequency and
+        # rate; only a membership created just now is of the default type (#4451).
+        used_membership = existing_membership or draft_membership
+        schedule_type_info = (
+            _membership_type_dues_info(used_membership[0].membership_type)
+            if used_membership
+            else default_membership_type_info
+        )
+        if not schedule_type_info:
+            return {
+                "member": member_id,
+                "success": False,
+                "message": _(
+                    "There is no membership type to use. Mark one active membership type as 'Default for "
+                    "New Members' and check its dues schedule template."
+                ),
+            }
+        # Before anything is made or submitted: without a price there is nothing to repair (#4975).
+        if not skip_reason and schedule_type_info["dues_rate"] is None:
+            return {
+                "member": member_id,
+                "success": False,
+                "message": _(
+                    "No amount is known for membership type {0}. Fill in the Dues Rate or the suggested "
+                    "amount in its dues schedule template. For a free type: contribution mode Fixed and "
+                    "Dues Rate 0."
+                ).format(schedule_type_info["name"]),
+            }
+
         if existing_membership:
             membership_name = existing_membership[0].name
         else:
@@ -505,9 +534,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 try:
                     membership = frappe.new_doc("Membership")
                     membership.member = member_id
-                    membership.membership_type = (
-                        default_membership_type_info["name"] if default_membership_type_info else "Maandlid"
-                    )
+                    membership.membership_type = schedule_type_info["name"]
                     membership.start_date = today()
                     membership.renewal_date = add_months(today(), 12)  # 1 year from now
                     membership.status = "Active"  # Changed from "Current" to "Active"
@@ -532,30 +559,16 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 "message": f"{member_id}: {skip_reason}" + _leftover_drafts_note(leftover_drafts),
             }
 
-        # An existing membership (active or draft) keeps its own type, frequency and
-        # rate; only a membership created just now is of the default type (#4451).
-        used_membership = existing_membership or draft_membership
-        schedule_type_info = (
-            _membership_type_dues_info(used_membership[0].membership_type)
-            if used_membership
-            else default_membership_type_info
-        )
         schedule = frappe.new_doc("Membership Dues Schedule")
-        schedule.schedule_name = (
-            f"Auto-{member_id}-{schedule_type_info['billing_frequency'] if schedule_type_info else 'Monthly'}"
-        )
+        schedule.schedule_name = f"Auto-{member_id}-{schedule_type_info['billing_frequency']}"
         schedule.member = member_id
         schedule.membership = membership_name
-        schedule.membership_type = (
-            schedule_type_info["name"] if schedule_type_info else "Maandlid"
-        )  # Required field
+        schedule.membership_type = schedule_type_info["name"]  # Required field
         schedule.status = "Active"  # Required field
 
         # The membership type's period is translated to the schedule's frequency
         # vocabulary in _dues_info_from_type_row
-        schedule.billing_frequency = (
-            schedule_type_info["billing_frequency"] if schedule_type_info else "Monthly"
-        )  # Required field
+        schedule.billing_frequency = schedule_type_info["billing_frequency"]  # Required field
         if schedule.billing_frequency == "Custom":
             # The schedule sizes a Custom period by its own number + unit; the type
             # stores the length in months (#4459).
@@ -563,14 +576,8 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             schedule.custom_frequency_unit = "Months"
         schedule.currency = "EUR"  # Required field
 
-        # Use the correct dues rate from the template (already in the right period)
-        if schedule_type_info:
-            # The dues_rate from the template is already in the correct billing period
-            schedule.dues_rate = schedule_type_info["dues_rate"]
-        else:
-            # Fallback if no default membership type found
-            schedule.dues_rate = 15.0  # €15 monthly as fallback
-
+        # The dues_rate from the template is already in the correct billing period
+        schedule.dues_rate = schedule_type_info["dues_rate"]
         schedule.auto_generate = 1
         schedule.next_invoice_date = today()
 
@@ -727,15 +734,10 @@ def _get_default_membership_type_with_dues_info():
 
         return _dues_info_from_type_row(membership_type)
 
-    except Exception as e:
+    except frappe.DoesNotExistError as e:
+        # Its template is gone. Only members without a membership need the default type, so the others go on.
         frappe.log_error(f"Error getting default membership type info: {str(e)}", "Membership Type Error")
-        # Return safe fallback
-        return {
-            "name": "Maandlid",
-            "billing_frequency": "Monthly",
-            "dues_rate": 15.0,
-            "minimum_amount": 5.0,
-        }
+        return None
 
 
 def _membership_type_dues_info(membership_type_name):
@@ -750,20 +752,15 @@ def _membership_type_dues_info(membership_type_name):
 
 
 def _dues_info_from_type_row(membership_type):
-    # Get the dues rate from the template
+    """What a member of this type pays. ``dues_rate`` is None if nobody filled in a price (#4975)."""
+    dues_rate = membership_type.minimum_amount or None
     template_name = membership_type.get("dues_schedule_template")
     if template_name:
         template = frappe.get_doc("Membership Dues Schedule", template_name)
-        # Use suggested_amount first, then dues_rate, then minimum_amount as fallback
-        dues_rate = (
-            template.suggested_amount
-            or template.dues_rate
-            or membership_type.minimum_amount
-            or 15.0  # Final fallback
-        )
-    else:
-        # No template - use minimum_amount
-        dues_rate = membership_type.minimum_amount or 15.0
+        dues_rate = template.suggested_amount or template.dues_rate or dues_rate
+        # An empty amount is stored as 0. Only a Fixed plan says with it that the type is free.
+        if dues_rate is None and template.contribution_mode == "Fixed":
+            dues_rate = 0
 
     billing_period = membership_type.billing_period or "Monthly"
     return {
@@ -772,6 +769,6 @@ def _dues_info_from_type_row(membership_type):
         # Lifetime has no frequency; callers skip it before using this.
         "billing_frequency": BILLING_PERIOD_TO_FREQUENCY.get(billing_period),
         "billing_period_in_months": membership_type.get("billing_period_in_months"),
-        "dues_rate": float(dues_rate),
+        "dues_rate": None if dues_rate is None else float(dues_rate),
         "minimum_amount": float(membership_type.minimum_amount or 0),
     }

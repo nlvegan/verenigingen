@@ -18,9 +18,6 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.settings_utils import populate_income_calculator_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
-# Default fallback fee amount in EUR
-DEFAULT_STANDARD_FEE = 15.0
-
 
 def get_context(context):
     """Get context for membership fee adjustment page"""
@@ -64,15 +61,7 @@ def get_context(context):
     # Get standard fee for template display
     template = load_template_for_membership_type(membership_type)
 
-    # Get standard fee with proper fallback chain
-    standard_fee = (
-        template.dues_rate
-        or template.suggested_amount
-        or membership_type.minimum_amount
-        or DEFAULT_STANDARD_FEE
-    )
-    # Ensure standard_fee is never None/empty for template rendering
-    context.standard_fee = float(standard_fee) if standard_fee else DEFAULT_STANDARD_FEE
+    context.standard_fee = get_standard_fee(template, membership_type)
 
     # Determine billing frequency from active dues schedule (not string matching)
     billing_frequency = "Monthly"  # Default
@@ -236,6 +225,11 @@ def get_effective_fee_for_member(member, membership):
             f"Error getting effective fee for member {member.name}: {str(e)}", "Fee Calculation Error"
         )
         return {"amount": 0, "source": "error"}
+
+
+def get_standard_fee(template, membership_type):
+    """The ordinary price of this type; 0 for a free type (#4975)."""
+    return flt(template.dues_rate or template.suggested_amount or membership_type.minimum_amount)
 
 
 def get_minimum_fee(member, membership_type, membership=None):
@@ -602,16 +596,7 @@ def get_fee_calculation_info():
     # Calculate fees using new priority system
     template = load_template_for_membership_type(membership_type)
 
-    # Get standard fee with proper fallback chain
-    standard_fee = (
-        template.dues_rate
-        or template.suggested_amount
-        or membership_type.minimum_amount
-        or DEFAULT_STANDARD_FEE
-    )
-
-    # Ensure standard_fee is never None/empty for template rendering
-    standard_fee = float(standard_fee) if standard_fee else DEFAULT_STANDARD_FEE
+    standard_fee = get_standard_fee(template, membership_type)
     minimum_fee = get_minimum_fee(member_doc, membership_type)
     current_fee = get_effective_fee_for_member(member_doc, membership)
 

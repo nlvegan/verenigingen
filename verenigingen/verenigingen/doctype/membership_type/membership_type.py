@@ -1,7 +1,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt
+from frappe.utils import flt, fmt_money, get_link_to_form
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
@@ -14,6 +14,9 @@ from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 # stored field assigns the same (most-restricted) member profile the system would
 # have used at account-creation time anyway. It does not grant any new permission.
 DEFAULT_ROLE_PROFILE = "Verenigingen Member"
+
+# What the plan of a new type costs until staff fill in its price. Only used when the type is made (#4972).
+STARTING_AMOUNT = 15.0
 
 
 class MembershipType(Document):
@@ -83,7 +86,10 @@ class MembershipType(Document):
             frappe.db.set_value("Membership Type", other, "default_for_new_members", 0)
 
     def update_dues_schedule_template(self):
-        """Update the dues schedule template when membership type changes.
+        """Check the dues schedule template at every save, and copy a changed minimum to it.
+
+        A save of the type never changes the price of its template (#4972). The minimum on the template is
+        a read-only copy of the one here, so it follows when staff change that.
 
         A template the schedule controller refuses to save (e.g. a progressive template saved
         before #3944 whose lower threshold is not below its reference income, #4314) must fail
@@ -95,12 +101,12 @@ class MembershipType(Document):
 
         template = frappe.get_doc("Membership Dues Schedule", self.dues_schedule_template)
 
-        # Update template with default amount (preserve existing if set)
-        if not template.suggested_amount:
-            template.suggested_amount = 15.0
-
         try:
-            template.save()
+            if self.has_value_changed("minimum_amount"):
+                template.save()
+            else:
+                template.load_doc_before_save()  # its checks compare with what is stored
+                template.validate()
         except frappe.ValidationError as e:
             frappe.throw(
                 _("Dues schedule template {0} could not be updated: {1}").format(
@@ -231,31 +237,34 @@ class MembershipType(Document):
         frappe.msgprint(_("Item {0} created for membership type").format(item.name))
         return item.name
 
+    def _contribution_options_without_template(self):
+        """No plan (or one that cannot be read): the only amount that is known is the minimum (#4975)."""
+        minimum = flt(self.minimum_amount)
+        return {
+            "mode": "Calculator",
+            "minimum": minimum,
+            "suggested": minimum,
+            "maximum": minimum * 10,
+            "calculator": {
+                "enabled": True,
+                "percentage": 0.75,
+                "description": "We suggest 0.75% of your monthly net income",
+            },
+            "tiers": [],
+            "quick_amounts": [],
+        }
+
     def get_contribution_options(self):
         """Get contribution options from the dues schedule template"""
         if not self.dues_schedule_template:
-            # Return basic defaults if no template
-            return {
-                "mode": "Calculator",
-                "minimum": self.minimum_amount or 5.0,
-                "suggested": 15.0,
-                "maximum": 15.0 * 10,
-                "calculator": {
-                    "enabled": True,
-                    "percentage": 0.75,
-                    "description": "We suggest 0.75% of your monthly net income",
-                },
-                "tiers": [],
-                "quick_amounts": [],
-            }
+            return self._contribution_options_without_template()
 
         try:
             template = frappe.get_doc("Membership Dues Schedule", self.dues_schedule_template)
 
             # Get all configuration from the template
-            # Use explicit None checks to allow 0 as a valid amount (e.g., for trial memberships)
-            suggested = template.suggested_amount if template.suggested_amount is not None else 15.0
-            minimum = template.minimum_amount if template.minimum_amount is not None else 5.0
+            suggested = flt(template.suggested_amount)
+            minimum = flt(template.minimum_amount)
             options = {
                 "mode": template.contribution_mode or "Income-Based",
                 "minimum": minimum,
@@ -335,20 +344,7 @@ class MembershipType(Document):
 
         except Exception as e:
             frappe.log_error(f"Error getting contribution options: {str(e)}", "Membership Type")
-            # Return defaults on error
-            return {
-                "mode": "Calculator",
-                "minimum": self.minimum_amount or 5.0,
-                "suggested": 15.0,
-                "maximum": 15.0 * 10,
-                "calculator": {
-                    "enabled": True,
-                    "percentage": 0.75,
-                    "description": "We suggest 0.75% of your monthly net income",
-                },
-                "tiers": [],
-                "quick_amounts": [],
-            }
+            return self._contribution_options_without_template()
 
     def after_insert(self):
         """Create dues schedule template after membership type creation"""
@@ -390,33 +386,31 @@ class MembershipType(Document):
             template.schedule_name = fixture_template_name
             template.membership_type = self.name
             template.status = "Active"
-            # Set required fields to avoid validation errors during creation
-            template.suggested_amount = 15.0  # Default template amount
+            # Nobody gave a price yet. A price below the minimum would refuse every application.
+            template.suggested_amount = template.dues_rate = max(STARTING_AMOUNT, flt(self.minimum_amount))
 
         # Set/update template fields with sensible defaults, preserving existing values
         if not template.billing_frequency:
             template.billing_frequency = "Annual"  # Only set default if not already set
         if not template.contribution_mode:
             template.contribution_mode = "Income-Based"  # Only set default if not already set
-        if not template.minimum_amount:
-            template.minimum_amount = 5.0  # Only set default if not already set
-        if not template.suggested_amount:
-            template.suggested_amount = 15.0  # Default template suggested amount
         if not template.invoice_days_before:
             template.invoice_days_before = 30  # Only set default if not already set
         template.auto_generate = 1  # Always ensure auto_generate is enabled
         template.status = "Active"  # Always ensure template is active
-        # Ensure dues_rate is set for templates (field confirmed in JSON schema)
-        if not template.dues_rate:
-            template.dues_rate = 15.0  # Default template dues rate
 
-        if existing_template:
-            template.save()
-        else:
-            template.insert()
-            # Link template back to membership type
-            self.dues_schedule_template = template.name
-            self.save()
+        template.insert()
+        # Link template back to membership type
+        self.dues_schedule_template = template.name
+        self.save()
+        frappe.msgprint(
+            _(
+                "The dues schedule template {0} starts with an amount of {1}. Check it, also for a free type."
+            ).format(
+                get_link_to_form("Membership Dues Schedule", template.name),
+                fmt_money(template.dues_rate, currency=template.currency),
+            )
+        )
 
         return template.name
 

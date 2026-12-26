@@ -64,14 +64,16 @@ class TestLegacyProgressiveTemplates4314(VereningingenTestCase):
         self.assertIn("must be less than", str(ctx.exception))
 
     def test_membership_type_edit_with_valid_template_saves_and_updates_it(self):
-        """Control: a healthy progressive template with no suggested amount is still defaulted."""
+        """Control: a healthy progressive template gets the new minimum, and keeps its amounts (#4972)."""
         mt = self._membership_type_4314()
         frappe.db.set_value("Membership Dues Schedule", mt.dues_schedule_template, "suggested_amount", 0)
         mt.minimum_amount = 6
         mt.save()
         self.assertEqual(
-            frappe.db.get_value("Membership Dues Schedule", mt.dues_schedule_template, "suggested_amount"),
-            15.0,
+            frappe.db.get_value(
+                "Membership Dues Schedule", mt.dues_schedule_template, ["suggested_amount", "minimum_amount"]
+            ),
+            (0, 6),
         )
 
     def test_report_lists_broken_template_and_not_healthy_one(self):
