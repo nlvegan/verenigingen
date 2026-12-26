@@ -29,6 +29,19 @@ REQUIRED_COLUMNS = [
     "Datum van ondertekening",
 ]
 
+# Every column that map_row reads, by exact name.
+READ_COLUMNS = frozenset(
+    [
+        *REQUIRED_COLUMNS,
+        "Debiteur naam",
+        "Opzegdatum",
+        "Type machtiging",
+        "Incasso-afspraak ID",
+        "Administratie",
+        "Pre-notificatie datum",
+    ]
+)
+
 MANDATE_TYPE_MAP = {
     "doorlopend": "RCUR",
     "eenmalig": "OOFF",

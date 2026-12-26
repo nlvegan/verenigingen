@@ -579,6 +579,17 @@ class TestDDBatchAPI(EnhancedTestCase):
         )
         self.assertTrue(any("escalated" in (c["content"] or "").lower() for c in comments))
 
+    def test_escalate_conflicts_accepts_a_json_string(self):
+        """#4720: a form-encoded request sends `conflicts` as a JSON string."""
+        batch, *_ = self._make_batch()
+        conflicts = [
+            {"member_name": "Jane Doe", "error": "Mandate revoked", "type": "processing_error"},
+            {"member_name": "John Doe", "error": "Mandate expired", "type": "processing_error"},
+        ]
+        result = escalate_conflicts(batch.name, frappe.as_json(conflicts))
+        self.assertTrue(result["success"], msg=result)
+        self.assertEqual(result["escalated_conflicts"], 2)
+
     def test_escalate_conflicts_requires_inputs(self):
         result = escalate_conflicts(None, None)
         self.assertFalse(result["success"])
