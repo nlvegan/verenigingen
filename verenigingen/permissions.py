@@ -2762,7 +2762,8 @@ def has_application_permission(doc, user=None, ptype=None):
 # user whose Sales Invoice read comes from the board role alone, also when that user holds Staff (a
 # national seat): Staff has no Sales Invoice row of its own. Fail closed: only another role whose
 # row gives UNRESTRICTED read lifts the limit (accounts, treasurer, webhook, administrators), or a live
-# Financial or Admin seat on the national board chapter (Chapter Role.permissions_level). A row
+# Financial or Admin seat on the national board chapter (Chapter Role.permissions_level), who then reads the
+# invoices that belong to a member, of every chapter. A row
 # restricted to the owner, and a row for a role every seat holds anyway, do not.
 BOARD_PROFILE = "Verenigingen Chapter Board Member"
 _ROLES_EVERY_USER_HOLDS = frozenset({"All", "Guest", "Desk User"})
@@ -2845,13 +2846,19 @@ def _board_invoice_member_condition(user, member_column):
     return f"{member_column} IN (SELECT m.`name` FROM `tabMember` m WHERE {condition})", params
 
 
+_MEMBER_LINKED_INVOICE = "IFNULL(`tabSales Invoice`.`member`, '') != ''"
+
+
 def get_sales_invoice_permission_query(user):
     """List scope for Sales Invoice: unchanged except for a user limited to the board grant. An invoice
-    without a Member link is not listed."""
+    without a Member link is not listed, also for a seat that sees every chapter."""
     if not user:
         user = frappe.session.user
-    if not _sales_invoice_access_is_board_scoped(user):
+    scope = _sales_invoice_board_scope(user)
+    if scope is None:
         return ""
+    if scope == "all":
+        return _MEMBER_LINKED_INVOICE
     sql, params = _board_invoice_member_condition(user, "`tabSales Invoice`.`member`")
     return sql % tuple(frappe.db.escape(param) for param in params)
 
@@ -2870,7 +2877,7 @@ def has_sales_invoice_permission(doc, user=None, ptype=None):
     if ptype not in ("read", "select", "report"):
         return False  # the board grant is read only, also where the national seat lifts the chapter limit
     if scope == "all":
-        return True
+        return bool(frappe.db.get_value("Sales Invoice", doc.name, "member"))
     sql, params = _board_invoice_member_condition(user, "si.`member`")
     return bool(
         frappe.db.sql(

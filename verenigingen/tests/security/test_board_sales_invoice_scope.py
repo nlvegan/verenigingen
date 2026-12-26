@@ -424,10 +424,45 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         in_report = self.member_b.name in self._report_member_names(user)
         return listed, readable, in_report, self._chart_total(user, "Dues Revenue by Payment Status")
 
+    ALL_SEAT_CHARTS_SI = (
+        "Dues Revenue by Payment Status",
+        "Monthly Dues Revenue",
+        "Dues Revenue by Quarter",
+        "Outstanding Dues Invoices by Month",
+        "Members with Outstanding Invoices",
+    )
+
     def _assert_sees_all_si(self, user):
         listed, readable, in_report, chart = self._view_si(user)
         self.assertEqual((listed, readable, in_report), (True, True, True))
         self.assertGreaterEqual(chart, self._grand_total(self.inv_a) + self._grand_total(self.inv_b))
+        # the invoices that belong to a member, of every chapter: not one without a member link
+        self.assertIn(self.inv_a, self._listed(user))
+        self.assertNotIn(self.inv_unlinked, self._listed(user))
+        self.assertFalse(self._can_read(user, self.inv_unlinked))
+        with self.as_user(user):
+            counted = frappe.get_list(
+                "Sales Invoice",
+                fields=[{"COUNT": "name", "as": "n"}],
+                filters={"name": ["in", [self.inv_a, self.inv_b, self.inv_unlinked]]},
+            )
+        self.assertEqual(counted[0].n, 2)
+
+    def _assert_all_five_charts_si(self, user):
+        """Every dues chart counts the member-linked invoices of every chapter and not the unlinked one."""
+        staff = self._staff_user("SiStaffCharts", role="Verenigingen Staff")
+        gap = {
+            "Dues Revenue by Payment Status": self._grand_total(self.inv_unlinked),
+            "Monthly Dues Revenue": self._grand_total(self.inv_unlinked),
+            "Dues Revenue by Quarter": self._grand_total(self.inv_unlinked),
+            "Outstanding Dues Invoices by Month": self._si_outstanding(self.inv_unlinked),
+        }
+        own_total = {chart: self._chart_total(self.seats["Admin"], chart) for chart in self.ALL_SEAT_CHARTS_SI}
+        for chart in self.ALL_SEAT_CHARTS_SI:
+            with self.subTest(chart=chart):
+                seat_total = self._chart_total(user, chart)
+                self.assertGreater(seat_total, own_total[chart], "chapter B adds to the own chapter")
+                self.assertGreaterEqual(self._chart_total(staff, chart) - seat_total, gap.get(chart, 0) - 0.0001)
 
     def _assert_sees_own_only_si(self, user):
         listed, readable, in_report, chart = self._view_si(user)
@@ -463,6 +498,27 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
                 with self.subTest(ptype=ptype, invoice=invoice):
                     self.assertFalse(self._can_ptype(user, invoice, ptype))
         self.assertTrue(self._can_ptype(user, self.inv_b, "read"), "control: read is lifted")
+
+    def test_a_national_financial_seat_without_the_staff_role_sees_every_chapter_in_the_report(self):
+        seat = self._seat_si(self._national_chapter_si().name, "Financial")
+        frappe.db.delete("Has Role", {"parent": seat.user, "role": "Verenigingen Staff"})
+        frappe.clear_cache(user=seat.user)
+        self.assertNotIn("Verenigingen Staff", frappe.get_roles(seat.user), "setup: Staff is gone")
+        self.assertIn(self.member_b.name, self._report_member_names(seat.user))
+        self._assert_sees_all_si(seat.user)
+
+    def test_a_national_seat_that_sees_every_chapter_charts_all_five_dues_charts(self):
+        seat = self._seat_si(self._national_chapter_si().name, "Admin")
+        self._assert_all_five_charts_si(seat.user)
+
+    def test_a_national_seat_that_sees_every_chapter_can_not_create_an_invoice(self):
+        user = self._seat_si(self._national_chapter_si().name, "Financial").user
+        with self.as_user(user):
+            self.assertFalse(frappe.has_permission("Sales Invoice", "create", user=user))
+            draft = frappe.new_doc("Sales Invoice")
+            draft.customer = frappe.db.get_value("Member", self.member_a.name, "customer")
+            with self.assertRaises(frappe.PermissionError):
+                draft.insert()
 
     def test_an_ended_national_financial_seat_lifts_nothing(self):
         national = self._national_chapter_si()
