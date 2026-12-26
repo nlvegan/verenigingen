@@ -176,10 +176,14 @@ class TestMixedSequenceBatchXML(_SEPASeqBase):
             if seq == "RCUR":
                 self._seed_collected_usage(mandate.name, 25.0 + (i * 5))
             membership = self._sepa.create_test_membership(member=member.name)
-            invoice = self._sepa.create_test_sales_invoice(
-                customer=customer.name, member=member.name, membership=membership.name, submit=True
-            )
             amount = 25.0 + (i * 5)
+            invoice = self._sepa.create_test_sales_invoice(
+                customer=customer.name,
+                member=member.name,
+                membership=membership.name,
+                grand_total=amount,
+                submit=True,
+            )
             batch.append(
                 "invoices",
                 {

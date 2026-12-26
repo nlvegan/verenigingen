@@ -26,6 +26,7 @@ from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase
 from verenigingen.tests.security.test_authorization_coverage import AuthorizationTestBase
 from verenigingen.tests.utils.query_counter import count_queries
 from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
+from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_RETURNED_CODE
 
 API = "verenigingen.verenigingen_payments.api.sepa_batch_ui"
 INFO = f"{API}.get_invoice_mandate_info"
@@ -220,6 +221,32 @@ class TestInvoiceMandateEndpoints1090(AuthorizationTestBase):
         for cmd in (INFO, VALIDATE):
             got = self._dispatch_mi1090(self.reader, cmd, invoice=self.batched_invoice, batch_name=self.batch.name)
             self.assertIsNone(got["exc_type"], got)
+
+    def _return_the_batched_invoice_1090(self):
+        """Shortcut: the row as record_returned_collection leaves it."""
+        frappe.db.set_value(
+            "Direct Debit Batch Invoice",
+            self.batch.invoices[0].name,
+            {"status": "Failed", "result_code": ROW_RETURNED_CODE},
+        )
+
+    def test_a_returned_debit_opens_that_invoice_for_batch_readers_only(self):
+        """It can go in a new batch by hand (#4741). Nobody else gains, and no other invoice opens."""
+        # Shortcut: the factory leaves the member off its invoices, and those are never open for batching.
+        for row in self.batch.invoices:
+            frappe.db.set_value("Sales Invoice", row.invoice, "member", row.member)
+        for cmd in (INFO, VALIDATE):
+            self._assert_refused_mi1090(self._dispatch_mi1090(self.reader, cmd, invoice=self.batched_invoice))
+        self._return_the_batched_invoice_1090()
+        still_held = self.batch.invoices[1].invoice
+        for cmd in (INFO, VALIDATE):
+            got = self._dispatch_mi1090(self.reader, cmd, invoice=self.batched_invoice)
+            self.assertIsNone(got["exc_type"], got)
+            self._assert_refused_mi1090(self._dispatch_mi1090(self.reader, cmd, invoice=still_held))
+            self._assert_refused_mi1090(self._dispatch_mi1090(self.outsider, cmd, invoice=self.batched_invoice))
+        frappe.db.set_value("Sales Invoice", self.batched_invoice, "status", "Paid", update_modified=False)
+        for cmd in (INFO, VALIDATE):
+            self._assert_refused_mi1090(self._dispatch_mi1090(self.reader, cmd, invoice=self.batched_invoice))
 
     def test_not_open_invoice_is_refused(self):
         frappe.db.set_value("Sales Invoice", self.invoice, "status", "Paid", update_modified=False)

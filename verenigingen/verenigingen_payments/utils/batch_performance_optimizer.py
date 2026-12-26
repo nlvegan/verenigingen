@@ -190,7 +190,7 @@ class BatchPerformanceOptimizer:
             LEFT JOIN `tabMembership` mem ON m.membership = mem.name
             WHERE si.name IN %(invoice_names)s
             AND si.docstatus = 1
-            AND si.status IN ('Unpaid', 'Overdue')
+            AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
         """,
             {"invoice_names": invoice_names},
             as_dict=True,

@@ -225,19 +225,22 @@ class DirectDebitBatch(Document):
         A unique key cannot express this: "open" depends on the parent batch's status.
         Step 1 reads this transaction's snapshot, so a holder released since the snapshot
         refuses spuriously; that fails closed and a retry succeeds.
+
+        A row that no longer asks the bank for anything does not count in either read (#4741), as
+        when the file is made: see `get_batches_asking_for`.
         """
-        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_holders
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_batches_asking_for
 
         invoices = self._invoices_to_check_against_other_batches()
         if not invoices:
             return
-        holders = get_open_batch_holders(invoices, exclude_batch=self.name)
+        holders = get_batches_asking_for(invoices, exclude_batch=self.name)
         if not holders:
             frappe.db.sql(
                 "SELECT name FROM `tabSales Invoice` WHERE name IN %(invoices)s ORDER BY name FOR UPDATE",
                 {"invoices": tuple(invoices)},
             )
-            holders = get_open_batch_holders(invoices, exclude_batch=self.name, for_share=True)
+            holders = get_batches_asking_for(invoices, exclude_batch=self.name, for_share=True)
         if holders:
             self._refuse_invoices_held_elsewhere(holders)
 
@@ -307,6 +310,13 @@ class DirectDebitBatch(Document):
             omitted = validation_result.get("omitted_invoice_count", 0)
             if omitted:
                 detail += _(" (and {0} more invalid invoice(s) not shown)").format(omitted)
+            if batch_processing_service.is_stored_as_submitted(self):
+                # trigger_sepa_generation: a submitted batch is not saved and cannot be edited.
+                frappe.throw(
+                    _("This batch contains {0} invalid invoice(s): {1}").format(
+                        validation_result["invalid_invoice_count"], detail
+                    )
+                )
             frappe.throw(
                 _(
                     "This batch contains {0} invalid invoice(s) and cannot be saved. "

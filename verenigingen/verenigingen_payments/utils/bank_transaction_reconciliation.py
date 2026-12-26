@@ -30,7 +30,11 @@ from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     is_mollie_style_reference,
     refuse_staff_cancelled_forward_payment,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
+    PAIN002_STATUS_MEANINGS,
+    batch_submitted_sql_condition,
+)
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
@@ -891,7 +895,7 @@ class PaymentReconciliationManager:
         choice = unambiguous_invoice(
             filters={
                 "member": member,
-                "status": ["in", ["Unpaid", "Overdue"]],
+                "status": ["in", COLLECTABLE_INVOICE_STATUSES],
                 "docstatus": 1,
             },
             amount=deposit,
@@ -1214,7 +1218,7 @@ class PaymentReconciliationManager:
                 JOIN `tabSales Invoice` si ON si.member = m.name
                 WHERE
                     si.outstanding_amount = %(amount)s
-                    AND si.status IN ('Unpaid', 'Overdue')
+                    AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                     AND si.docstatus = 1
                 ORDER BY si.due_date DESC
                 LIMIT 50
@@ -1258,7 +1262,7 @@ class PaymentReconciliationManager:
                 WHERE
                     si.member = %(member_id)s
                     AND si.outstanding_amount = %(amount)s
-                    AND si.status IN ('Unpaid', 'Overdue')
+                    AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                     AND si.docstatus = 1
                 ORDER BY si.due_date DESC
                 LIMIT 5
@@ -3317,17 +3321,6 @@ def parse_pain002_file(file_content, strict=False):
     """
     import xml.etree.ElementTree as ET
 
-    # ISO 20022 transaction-status codes -> internal vocabulary.
-    status_map = {
-        "RJCT": "Rejected",
-        "ACCP": "Accepted",
-        "ACSP": "Accepted",
-        "ACSC": "Accepted",
-        "ACWC": "Accepted",
-        "PDNG": "Pending",
-        "RCVD": "Pending",
-    }
-
     def localname(tag):
         # Strip the namespace prefix ({urn:...}TxSts -> TxSts) so the parser is
         # namespace-version agnostic (pain.002.001.03 / .10 / etc.).
@@ -3375,7 +3368,7 @@ def parse_pain002_file(file_content, strict=False):
         return_data.append(
             {
                 "end_to_end_id": find_descendant_text(element, "OrgnlEndToEndId") or "",
-                "status": status_map.get((raw_status or "").upper(), "Pending"),
+                "status": PAIN002_STATUS_MEANINGS.get((raw_status or "").upper(), "Pending"),
                 "raw_status": raw_status,
                 "reason_code": find_reason_code(element) or "",
                 "reason_text": find_descendant_text(element, "AddtlInf") or "",
@@ -3481,7 +3474,7 @@ def mark_payment_successful(end_to_end_id):
 
     # Update invoice status
     invoice = frappe.get_doc("Sales Invoice", invoice_name)
-    if invoice.status in ["Unpaid", "Overdue"]:
+    if invoice.status in COLLECTABLE_INVOICE_STATUSES:
         # Payment will be created when bank transaction is imported
         invoice.add_comment("Comment", "SEPA payment accepted by bank")
 
