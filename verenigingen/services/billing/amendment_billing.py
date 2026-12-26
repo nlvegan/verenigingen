@@ -28,6 +28,7 @@ def per_period(period):
         "Quarterly": _("per quarter"),
         "Semi-Annual": _("every 6 months"),
         "Annual": _("per year"),
+        "Lifetime": _("once"),
     }
     return labels.get(frequency) or _(frequency)
 
@@ -39,13 +40,22 @@ def present_period(member):
 
 
 def usual_period(membership_type):
-    """What the type is normally billed on: its template, else its billing period. None if it says neither."""
+    """What the type is normally billed on: its template, else its billing period. None if it says neither.
+
+    A schedule has no frequency for a lifetime type, so there the template says nothing about it.
+    """
     template, period = frappe.db.get_value(
         "Membership Type", membership_type, ["dues_schedule_template", "billing_period"]
     )
-    if template:
+    if template and period != "Lifetime":
         return template_terms(template)[0]
     return (BILLING_PERIOD_TO_FREQUENCY.get(period, period), None, None) if period else None
+
+
+def _period_of_first_schedule(membership_type):
+    """What a member without a schedule gets: the template's, also for a lifetime type."""
+    template = frappe.db.get_value("Membership Type", membership_type, "dues_schedule_template")
+    return template_terms(template)[0] if template else usual_period(membership_type)
 
 
 def frequency_choices(member, membership_type):
@@ -66,6 +76,14 @@ def choice_options(choices):
     present, usual = choices
     periods = [present, usual] if _can_be_filled_in(usual) else [present]
     return [{"value": period[0], "label": per_period(period)} for period in periods]
+
+
+def frequency_to_keep(request):
+    """The frequency that an approved request without one bills, to write into it; None if it cannot be."""
+    if not changes_type(request):
+        return None
+    present = present_period(request.member)
+    return present[0] if present and _can_be_filled_in(present) else None
 
 
 def changes_type(request):
@@ -94,15 +112,17 @@ def amendment_billing(request):
     chosen = new_type and request.replacement_billing_frequency
     period = (chosen, None, None) if chosen else present_period(request.member)
     if not period:
-        period = usual_period(new_type or request.current_membership_type)
+        period = _period_of_first_schedule(new_type or request.current_membership_type)
     choices = frequency_choices(request.member, new_type) if new_type else None
+    usual = usual_period(new_type) if new_type else None
     return {
         "amount": amount,
         "billed": f"{amount} {per_period(period)}" if period else amount,
         "type": new_type,
         "present": per_period(choices[0]) if choices else None,
-        "usual": per_period(choices[1]) if choices else None,
+        "usual": per_period(usual) if usual else None,
         "ask": bool(choices) and not chosen,
+        "unusual": bool(usual and period != usual),  # not what the type normally has
         "options": choice_options(choices),
         "must_choose": bool(choices) and not chosen and _can_be_filled_in(choices[0]),
     }

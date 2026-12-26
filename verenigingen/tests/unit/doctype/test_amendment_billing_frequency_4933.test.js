@@ -127,6 +127,20 @@ describe('amendment form: how often is the amount billed', () => {
 		expect(first.options).toContain('normally billed per year');
 	});
 
+	it('tells the approver that another frequency than the usual one was chosen', () => {
+		const chosen = { ...ASK, ask: false, unusual: true, usual: 'per month', billed: '€ 120.00 per year' };
+		const text = 'Yearly &lt;b&gt; is normally billed per month. Will be billed: € 120.00 per year';
+		frm.doc.__onload = { billing: chosen };
+		handlers.refresh(frm);
+		expect(frm.set_intro).toHaveBeenLastCalledWith(text, 'orange');
+		frm.buttons.Approve();
+		expect(global.frappe.prompt.mock.calls[0][0][0].options).toBe(`<p>${text}</p>`);
+		frm.set_intro.mockClear();
+		frm.doc.__onload = { billing: { ...chosen, unusual: false } };
+		handlers.refresh(frm);
+		expect(frm.set_intro.mock.calls).toEqual([['']]);
+	});
+
 	it('ignores an older answer that comes in later', async () => {
 		const answers = [];
 		global.frappe.call = jest.fn(() => new Promise((resolve) => answers.push(resolve)));

@@ -21,13 +21,20 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.agreed_dues import template_terms
 from verenigingen.services.billing.amendment_billing import amendment_billing
 from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import AMENDMENT_FLOW, mark_doc_in_status_flow
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    release_savepoint_if_present,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
@@ -202,7 +209,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
     def apply_amendment(self) -> Dict[str, str]:
         """
-        Apply the approved amendment to the membership and dues schedule.
+        Apply the approved amendment to the membership and dues schedule: all of it, or nothing.
 
         Returns:
             dict: Operation result with status ("success", "error", "warning") and message
@@ -228,6 +235,9 @@ class ContributionAmendmentApprovalService(StatefulService):
                 )
                 return {"status": "warning", "message": "Amendment scheduled for future date"}
 
+        # The schedule and the member are written before the request: a refused save must undo them (#4855).
+        savepoint = safe_savepoint_name("apply_amendment", self.request.name)
+        frappe.db.savepoint(savepoint)
         try:
             membership = frappe.get_doc("Membership", self.request.membership)
 
@@ -243,11 +253,18 @@ class ContributionAmendmentApprovalService(StatefulService):
             self.request.applied_date = now_datetime()
             self.request.applied_by = frappe.session.user
             self.request.save()
+            release_savepoint_if_present(savepoint)  # queueing the Mollie sync commits
 
             frappe.msgprint(_("Amendment applied successfully"), indicator="green")
             return {"status": "success", "message": "Amendment applied successfully"}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            rollback_to_savepoint(savepoint)
+            raise
         except Exception as e:
+            rollback_to_savepoint(savepoint)
+            reraise_if_job_timeout(e)
+            self.request.reload()
             self.logger.error(f"Error applying amendment {self.request.name}: {str(e)}")
             frappe.msgprint(_("Error applying amendment: {0}").format(str(e)), indicator="red")
             return {"status": "error", "message": f"Error applying amendment: {str(e)}"}
@@ -297,6 +314,8 @@ class ContributionAmendmentApprovalService(StatefulService):
             # Update member record
             self._update_member_fee_fields(member_doc, current_rate)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.throw(_("Error applying fee change: {0}").format(str(e)))
 
@@ -481,6 +500,8 @@ class ContributionAmendmentApprovalService(StatefulService):
                 f"Dues schedule {self.request.new_dues_schedule} updated."
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.throw(_("Error applying membership type change: {0}").format(str(e)))
 
@@ -500,9 +521,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             # Deactivate existing active or paused dues schedule
             repo = DuesScheduleRepository()
-            existing_schedule_info = repo.get_active_or_paused_schedule(
-                self.request.member, fields=["name", "billing_frequency"]
-            )
+            existing_schedule_info = repo.get_active_or_paused_schedule(self.request.member, fields=["name"])
 
             if existing_schedule_info:
                 cancel_result = repo.cancel_schedule(
@@ -535,9 +554,11 @@ class ContributionAmendmentApprovalService(StatefulService):
             dues_schedule.contribution_mode = "Fixed"
             dues_schedule.dues_rate = self.request.requested_amount
 
-            dues_schedule.billing_frequency = self._replacement_billing_frequency(
-                existing_schedule_info, dues_schedule.membership_type
-            )
+            (
+                dues_schedule.billing_frequency,
+                dues_schedule.custom_frequency_number,
+                dues_schedule.custom_frequency_unit,
+            ) = self._replacement_billing_period(existing_schedule_info, dues_schedule.membership_type)
             dues_schedule.status = "Active"
             dues_schedule.auto_generate = 1
             dues_schedule.test_mode = 0
@@ -564,43 +585,45 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             return dues_schedule.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error creating dues schedule for amendment: {str(e)}", "Amendment Dues Schedule Error"
             )
             frappe.throw(_("Error creating dues schedule: {0}").format(str(e)))
 
-    def _replacement_billing_frequency(self, replaced_schedule, membership_type_name: str) -> str:
-        """Frequency for a schedule that replaces `replaced_schedule` (#1937).
+    def _replacement_billing_period(self, replaced_schedule, membership_type_name: str) -> tuple:
+        """(frequency, custom number, custom unit) for a schedule that replaces `replaced_schedule` (#1937).
 
         The amendment's explicit request wins, then the member's own cadence. The Membership
         Type's template only decides when there is no schedule being replaced.
         """
-        return (
-            self.request.replacement_billing_frequency
-            or (replaced_schedule and replaced_schedule.billing_frequency)
-            or self._get_billing_frequency(membership_type_name)
-        )
+        if self.request.replacement_billing_frequency:
+            return (self.request.replacement_billing_frequency, None, None)
+        kept = replaced_schedule and template_terms(replaced_schedule.name)[0]
+        return kept if kept and kept[0] else self._get_billing_period(membership_type_name)
 
-    def _get_billing_frequency(self, membership_type_name: str) -> str:
-        """Get billing frequency for a membership type."""
+    def _get_billing_period(self, membership_type_name: str) -> tuple:
+        """Get (frequency, custom number, custom unit) for a membership type."""
+        monthly = ("Monthly", None, None)
         if not membership_type_name:
-            return "Monthly"
+            return monthly
 
         try:
             membership_type_doc = frappe.get_doc("Membership Type", membership_type_name)
             if membership_type_doc.dues_schedule_template:
-                template = frappe.get_doc(
-                    "Membership Dues Schedule", membership_type_doc.dues_schedule_template
-                )
-                return template.billing_frequency or "Monthly"
+                period = template_terms(membership_type_doc.dues_schedule_template)[0]
+                return period if period[0] else monthly
             else:
                 billing_period = getattr(membership_type_doc, "billing_period", None)
                 if not billing_period:
-                    return "Monthly"
-                return BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Monthly")
+                    return monthly
+                return (BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Monthly"), None, None)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception:
-            return "Monthly"
+            return monthly
 
     # ====== Conflict Handling ======
 

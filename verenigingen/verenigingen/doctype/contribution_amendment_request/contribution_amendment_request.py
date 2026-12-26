@@ -1,15 +1,19 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_days, getdate, now_datetime, today
+from frappe.utils import add_days, escape_html, getdate, now_datetime, today
 from frappe.utils.background_jobs import is_job_enqueued
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
-from verenigingen.services.billing.amendment_billing import amendment_billing, require_frequency
+from verenigingen.services.billing.amendment_billing import (
+    amendment_billing,
+    frequency_to_keep,
+    require_frequency,
+)
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.notification_helpers import resolve_admin_recipients
+from verenigingen.utils.notification_helpers import notify_administrators, resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -21,7 +25,6 @@ from verenigingen.utils.security.permission_existence_guard import require_recor
 from verenigingen.utils.status_transition_guard import (
     AMENDMENT_FLOW,
     AMENDMENT_PROTECTED,
-    mark_doc_in_status_flow,
     refuse_unowned_status_change,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -76,10 +79,14 @@ class ContributionAmendmentRequest(Document):
             self.set_default_effective_date()
             self.set_requested_by()
         self.validate_frequency_is_named()
+        if self.status == "Approved":
+            # Bill what was approved, also if the schedule gets another frequency before it is applied
+            self.replacement_billing_frequency = self.replacement_billing_frequency or frequency_to_keep(self)
 
     def validate_frequency_is_named(self):
         """Only when somebody makes or changes the request: approving one from before #4933 must work."""
         asked_by = (
+            "membership",
             "amendment_type",
             "requested_membership_type",
             "requested_amount",
@@ -784,6 +791,34 @@ class ContributionAmendmentRequest(Document):
 # Module-level functions for scheduled tasks and API calls
 
 
+def _report_not_applied(amendment, error):
+    """The hourly job tries an approved request again; staff hear once a day that it did not work."""
+    mark = f"[{today()}] Not applied"
+    if mark in (amendment.internal_notes or ""):
+        return
+    amendment.db_set(
+        "internal_notes",
+        f"{amendment.internal_notes or ''}\n{mark}: {escape_html(error)}",
+        update_modified=False,
+    )
+    notify_administrators(
+        subject=_("Amendment {0} could not be applied").format(amendment.name),
+        message="<p>{}</p><p>{}</p>".format(
+            escape_html(
+                _("The approved amendment {0} of member {1} was not applied: {2}").format(
+                    amendment.name, amendment.member, error
+                )
+            ),
+            _("Nothing was changed; the present dues schedule stays. It is tried again every hour."),
+        ),
+        document_type=amendment.doctype,
+        document_name=amendment.name,
+        notification_key="dues_schedule_creation_failed",  # literal: key discovery greps for it
+        exclude_users=["Administrator"],  # ruling 2026-11-01: staff alerts never go to Administrator
+        staff_alert=True,
+    )
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def process_pending_amendments():
@@ -830,12 +865,7 @@ def process_pending_amendments():
                     )
                 else:
                     error_count += 1
-                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
-                    amendment.status = "Failed"
-                    amendment.internal_notes = (
-                        amendment.internal_notes or ""
-                    ) + f"\nScheduled processing failed: {result.get('message', 'Unknown error')}"
-                    amendment.save()
+                    _report_not_applied(amendment, result.get("message", "Unknown error"))
 
                     error_info = format_error_for_logging(
                         result.get("message", "Unknown error"),
@@ -843,16 +873,13 @@ def process_pending_amendments():
                     )
                     frappe.logger().error(f"Failed to apply amendment {amendment.name}", extra=error_info)
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
                 error_count += 1
                 try:
                     amendment = frappe.get_doc("Contribution Amendment Request", amendment_data.name)
-                    mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
-                    amendment.status = "Failed"
-                    amendment.internal_notes = (
-                        amendment.internal_notes or ""
-                    ) + f"\nScheduled processing exception: {str(e)[:200]}"
-                    amendment.save()
+                    _report_not_applied(amendment, str(e))
                 except Exception as save_error:
                     frappe.logger().error(
                         f"Could not update failed amendment {amendment_data.name}: {save_error}"

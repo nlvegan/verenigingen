@@ -12,11 +12,17 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, flt, getdate, today
 
+from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.approval import ContributionAmendmentApprovalService
 from verenigingen.templates.pages import membership_adjustment
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
     get_amendment_billing,
+    process_pending_amendments,
+)
+from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
+    MembershipDuesSchedule,
 )
 
 CAR = "Contribution Amendment Request"
@@ -76,7 +82,10 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
             doc.approve_amendment()
         self.assertEqual(doc.apply_amendment()["status"], "success")
         doc.reload()
-        invoice = frappe.get_doc(SCHEDULE, doc.new_dues_schedule).generate_invoice(force=True)
+        return self._invoice_of_4933(doc.new_dues_schedule)
+
+    def _invoice_of_4933(self, schedule):
+        invoice = frappe.get_doc(SCHEDULE, schedule).generate_invoice(force=True)
         self.track_doc("Sales Invoice", invoice.name)
         start = getdate(invoice.custom_coverage_start_date)
         after = getdate(add_days(invoice.custom_coverage_end_date, 1))
@@ -149,6 +158,145 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         self._set_schedule_4933(custom_frequency_number=3)
         billing = get_amendment_billing(self._new_4933(two_months).as_json())
         self.assertEqual((billing["present"], billing["usual"]), ("every 3 months", "every 2 months"))
+
+    # ------------------------------------------------------------------ the hourly job
+
+    def _hourly_jobs_4933(self, times=2):
+        """Returns the messages to staff."""
+        # Mock justified: External Service - who gets the mail depends on the users of the site
+        with patch(
+            f"{process_pending_amendments.__module__}.notify_administrators", return_value={"success": True}
+        ) as notify:
+            for _i in range(times):
+                process_pending_amendments()
+        return [call.kwargs for call in notify.call_args_list if self.member.name in call.kwargs["message"]]
+
+    def _every_two_months_4933(self):
+        self._set_schedule_4933(
+            billing_frequency="Custom", custom_frequency_number=2, custom_frequency_unit="Months"
+        )
+
+    def _live_4933(self):
+        return frappe.get_all(
+            SCHEDULE,
+            {"member": self.member.name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            ["name", "dues_rate", "billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
+        )
+
+    def _invoice_of_live_4933(self):
+        (live,) = self._live_4933()
+        return self._invoice_of_4933(live.name)
+
+    def test_the_hourly_job_keeps_every_two_months(self):
+        self._every_two_months_4933()
+        doc = self._insert_4933(amendment_type="Fee Change")
+        self.assertEqual(doc.status, "Approved")
+        self.assertEqual(self._hourly_jobs_4933(), [])
+        self.assertEqual(frappe.db.get_value(CAR, doc.name, "status"), "Applied")
+        self.assertEqual(self._invoice_of_live_4933(), (120.0, 2))
+
+    def test_without_a_schedule_the_custom_frequency_of_the_type_is_used(self):
+        self._set_schedule_4933(status="Cancelled")
+        doc = self._insert_4933(self._type_4933("Custom", billing_period="Monthly"))
+        self.assertEqual(self._invoice_4933(doc), (120.0, 2))
+
+    def test_if_the_new_schedule_fails_the_old_one_stays_and_staff_hear_it_once_a_day(self):
+        doc = self._insert_4933(amendment_type="Fee Change", replacement_billing_frequency="Annual")
+        before = self._live_4933()
+        self.expectErrorLog("Amendment Dues Schedule Error")
+        # Mock justified: fault injection, after the old schedule was cancelled
+        with patch.object(MembershipDuesSchedule, "validate", side_effect=frappe.ValidationError("schedule-boom-4933")):
+            (told,) = self._hourly_jobs_4933()
+        self.assertEqual(self._live_4933(), before)
+        self.assertIn("schedule-boom-4933", told["message"])
+        self.assertIn(doc.name, told["message"])
+        doc.reload()
+        self.assertEqual(doc.status, "Approved", "the job tries again")
+        self.assertIn("schedule-boom-4933", doc.internal_notes)
+
+        self.assertEqual(self._hourly_jobs_4933(1), [])
+        self.assertEqual(self._invoice_of_live_4933(), (120.0, 12))
+
+    def test_staff_hear_it_if_applying_raises(self):
+        doc = self._insert_4933(amendment_type="Fee Change", replacement_billing_frequency="Annual")
+        # Mock justified: fault injection, an error outside the part that is rolled back
+        with patch.object(
+            ContributionAmendmentApprovalService, "apply_amendment", side_effect=RuntimeError("boom-4933")
+        ):
+            (told,) = self._hourly_jobs_4933()
+        self.assertIn(doc.name, told["message"])
+        self.assertIn("boom-4933", told["message"])
+
+    def test_a_lock_error_in_the_hourly_job_is_no_message_to_staff(self):
+        self._insert_4933(amendment_type="Fee Change", replacement_billing_frequency="Annual")
+        # Mock justified: fault injection
+        with patch.object(
+            ContributionAmendmentApprovalService, "apply_amendment", side_effect=frappe.QueryTimeoutError("lock")
+        ):
+            self.assertEqual(self._hourly_jobs_4933(), [])
+
+    def test_a_lock_error_is_not_swallowed_and_changes_nothing(self):
+        for amendment_type, broken in (
+            ("Fee Change", (ContributionAmendmentApprovalService, "_replacement_billing_period")),
+            ("Membership Type Change", (DuesScheduleRepository, "update_schedule_for_type_change")),
+        ):
+            with self.subTest(amendment_type):
+                doc = self._insert_4933(
+                    amendment_type=amendment_type, replacement_billing_frequency="Annual"
+                )
+                if doc.status != "Approved":
+                    doc.approve_amendment()
+                before = self._live_4933()
+                membership = frappe.db.get_value("Membership", doc.membership, "membership_type")
+                # Mock justified: fault injection, after the first changes were made
+                with patch.object(*broken, side_effect=frappe.QueryTimeoutError("lock-4933")):
+                    with self.assertRaises(frappe.QueryTimeoutError):
+                        doc.apply_amendment()
+                self.assertEqual(self._live_4933(), before)
+                self.assertEqual(
+                    frappe.db.get_value("Membership", doc.membership, "membership_type"), membership
+                )
+                self.assertNotIn("lock-4933", frappe.db.get_value(CAR, doc.name, "internal_notes"))
+                frappe.delete_doc(CAR, doc.name, force=True)
+
+    def test_what_was_approved_is_billed_if_the_schedule_changes_after_that(self):
+        doc = self._insert_4933(self._type_4933("Monthly"))
+        doc.approve_amendment()
+        self._set_schedule_4933(billing_frequency="Annual")
+        self._hourly_jobs_4933()
+        self.assertEqual(self._invoice_of_live_4933(), (120.0, 1))
+
+    def test_what_was_approved_automatically_is_billed_too(self):
+        self._insert_4933(self._type_4933("Monthly"), amendment_type="Fee Change")
+        self._set_schedule_4933(billing_frequency="Annual")
+        self._hourly_jobs_4933()
+        self.assertEqual(self._invoice_of_live_4933(), (120.0, 1))
+
+    def test_a_request_that_moves_to_another_member_is_asked_again(self):
+        doc = self._insert_4933(self._type_4933("Annual"), replacement_billing_frequency="Annual")
+        frappe.db.set_value(CAR, doc.name, "replacement_billing_frequency", None)
+        self._set_schedule_4933(billing_frequency="Annual")
+        other = self._create_schedule_test_member("AmendOther")
+        membership = self._submit_membership_via_template(other, "Monthly", "Monthly", start_date=today())
+        doc.reload()
+        doc.membership = membership.name
+        self.assert_refused_4933(doc.save, "per month", "per year")
+
+    def test_a_choice_that_is_not_the_usual_one_is_named(self):
+        self._set_schedule_4933(billing_frequency="Annual")
+        monthly = self._type_4933("Monthly")
+        for frequency, unusual in (("Annual", True), ("Monthly", False)):
+            billing = get_amendment_billing(
+                self._new_4933(monthly, replacement_billing_frequency=frequency).as_json()
+            )
+            self.assertEqual((billing["unusual"], billing["ask"]), (unusual, False))
+
+    def test_a_lifetime_type_is_not_normally_billed_per_year(self):
+        lifetime = self._type_4933("Annual", billing_period="Lifetime")
+        self.assert_refused_4933(self._new_4933(lifetime).insert, "normally billed once", "per month")
+        # Without a schedule the amendment makes one from the template: that is what is shown
+        self._set_schedule_4933(status="Cancelled")
+        self.assertEqual(get_amendment_billing(self._new_4933(lifetime).as_json())["billed"], "€ 120.00 per year")
 
     # ------------------------------------------------------------------ pending from before
 

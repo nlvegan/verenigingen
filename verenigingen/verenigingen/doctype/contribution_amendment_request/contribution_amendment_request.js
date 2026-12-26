@@ -137,13 +137,21 @@ function billing_question(billing) {
 	]);
 }
 
+/** For staff: what the type normally has, if this amendment bills at another frequency, and what it bills. */
+function billing_text(billing) {
+	const billed = __('Will be billed: {0}', [billing.billed]);
+	if (billing.ask) {
+		return `${billing_question(billing)} ${billed}`;
+	}
+	return billing.unusual ? `${__('{0} is normally billed {1}.', [billing.type, billing.usual])} ${billed}` : billed;
+}
+
 function show_billing(frm, billing) {
 	frm.billing = billing;
 	frm.set_df_property('requested_amount', 'description', billing ? __('Will be billed: {0}', [billing.billed]) : '');
 	frm.set_intro('');
-	if (billing && billing.ask) {
-		const text = `${billing_question(billing)} ${__('Will be billed: {0}', [billing.billed])}`;
-		frm.set_intro(frappe.utils.escape_html(text), 'orange');
+	if (billing && (billing.ask || billing.unusual)) {
+		frm.set_intro(frappe.utils.escape_html(billing_text(billing)), 'orange');
 	}
 }
 
@@ -322,11 +330,7 @@ function load_impact_preview(frm) {
 }
 
 function approve_amendment(frm) {
-	const billing = frm.billing;
-	let what = '';
-	if (billing) {
-		what = `${billing.ask ? `${billing_question(billing)} ` : ''}${__('Will be billed: {0}', [billing.billed])}`;
-	}
+	const what = frm.billing ? billing_text(frm.billing) : '';
 	frappe.prompt(
 		[
 			{
