@@ -25,6 +25,7 @@ from frappe.model.document import Document
 from frappe.utils import getdate, today
 
 from verenigingen.utils.jinja_safe_url import safe_url
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class OrganizationDocument(Document):
@@ -326,6 +327,8 @@ def has_file_permission(doc, ptype=None, user=None):
             fields=["organization_type", "chapter", "team", "movement"],
         )
         return not documents or any(_may_read_document_row(row, user) for row in documents)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception:  # swallow-ok: caller-checks (False refuses the row: fail closed)
         frappe.log_error(
             title="Organization Document file permission check failed",

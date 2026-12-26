@@ -300,6 +300,22 @@ class TestOrganizationDocumentFileDownload(ViewRuleFixture):
             self.assertTrue(has_file_permission(row, "read", self.lead["email"]), "the uploader's own row")
             self.assertTrue(has_file_permission(row, "write", self.mate["email"]), "only reading is judged")
 
+    def test_a_lock_error_in_the_lookup_is_passed_on(self):
+        """FAULT INJECTION at frappe.get_all: a lock error ends the transaction, so it is not a "no"."""
+        url = self._portal_upload_fd(self.lead["email"], "Team", self.team_a.name)
+        row = frappe.get_doc("File", {"file_url": url, "attached_to_doctype": "Team"})
+        real_get_all = frappe.get_all
+        for error in (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
+
+            def locked_lookup(doctype, *args, _error=error, **kwargs):
+                if doctype == "Organization Document":
+                    raise _error("lock")
+                return real_get_all(doctype, *args, **kwargs)
+
+            with self.subTest(error.__name__), patch.object(frappe, "get_all", side_effect=locked_lookup):
+                with self.assertRaises(error):
+                    has_file_permission(row, "read", self.mate["email"])
+
     def test_the_controls_keep_their_rules(self):
         """Published chapter, ordinary attachment, own and public files, one url used by two documents."""
         for control in (
