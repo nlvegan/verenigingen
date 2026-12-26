@@ -46,6 +46,7 @@ from frappe import _
 from frappe.utils import now
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.services.termination.mollie_subscription_cancellation import note_subscription
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -145,6 +146,9 @@ class TerminationExecutionService(StatelessService):
 
             # STEP 3: Execute system updates using declarative operations
             results = self.execute_system_updates(termination_request)
+
+            # Mollie collects by itself: a job cancels the member's subscription after the commit (#4861)
+            note_subscription(termination_request)
 
             # STEP 4: Update execution tracking fields and status
             self._update_tracking(termination_request, results)

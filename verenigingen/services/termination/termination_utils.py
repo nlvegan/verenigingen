@@ -77,6 +77,10 @@ def validate_termination_readiness(member_name: str):
         # Check Mollie mandates
         mollie_mandate_id = frappe.db.get_value("Member", member_name, "mollie_mandate_id")
         readiness["impact"]["mollie_mandates"] = 1 if mollie_mandate_id else 0
+        readiness["impact"]["mollie_subscriptions"] = int(
+            bool(member.mollie_subscription_id)
+            and member.subscription_status not in ("canceled", "completed")
+        )
 
         # Check board positions - look for both volunteer-linked and direct member-linked positions
         board_positions = 0
