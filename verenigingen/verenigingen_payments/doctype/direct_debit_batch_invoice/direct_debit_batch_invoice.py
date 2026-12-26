@@ -43,4 +43,4 @@ class DirectDebitBatchInvoice(Document):
     def on_trash(self):
         """Only for a row that is deleted on its own. A save of the batch does not come here."""
         if not self.flags.force_delete:
-            sepa_batch_file.refuse_if_draft_has_file(self.parent)
+            sepa_batch_file.refuse_if_batch_has_file(self.parent)

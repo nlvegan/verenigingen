@@ -64,7 +64,14 @@ def refuse_if_draft_has_file(batch_name) -> None:
         _refuse(batch_name)
 
 
-def _refuse(batch_name, what="") -> None:
+def refuse_if_batch_has_file(batch_name) -> None:
+    """For a row on its own. Frappe lets staff delete a row of a submitted batch."""
+    stored = lock_batch(batch_name)
+    if stored and stored.docstatus != 2 and stored.sepa_file_generated:
+        _refuse(batch_name, draft=stored.docstatus == 0)
+
+
+def _refuse(batch_name, what="", draft=True) -> None:
     frappe.throw(
         " ".join(
             filter(
@@ -76,19 +83,34 @@ def _refuse(batch_name, what="") -> None:
                         "a member could be debited twice."
                     ).format(batch_name),
                     what,
-                    what_staff_can_do(),
+                    what_staff_can_do(draft),
                 ),
             )
         )
     )
 
 
-def what_staff_can_do() -> str:
+def what_staff_can_do(draft=True) -> str:
+    if not draft:
+        return _(
+            "If the file was not sent to the bank, a treasurer can choose 'The file was not sent to the bank' "
+            "on the batch, cancel the batch and make a new one. If the file was sent, leave the batch as it is."
+        )
     return _(
         "If the file was not sent to the bank, a treasurer can choose 'The file was not sent to the bank' on "
         "the batch. Then the batch can be changed, and it gets a new file. If the file was sent, leave the "
         "batch as it is and submit it."
     )
+
+
+def what_staff_can_do_with_a_wrong_invoice(batch_name) -> str:
+    """The batch cannot be submitted like this, so do not advise that."""
+    return _(
+        "If the file was not sent to the bank, a treasurer can choose 'The file was not sent to the bank' on "
+        "the batch. Then remove or fix these invoices and make a new file. If the file was sent, book the "
+        "payments that the bank collected by hand, each with {0} in the field 'SEPA Batch' before it is "
+        "submitted."
+    ).format(batch_name)
 
 
 def _changed_fields(old, new, fieldnames) -> list[str]:

@@ -363,7 +363,7 @@ class DirectDebitBatch(Document):
                         validation_result["invalid_invoice_count"], detail.rstrip(".")
                     )
                     + " "
-                    + sepa_batch_file.what_staff_can_do()
+                    + sepa_batch_file.what_staff_can_do_with_a_wrong_invoice(self.name)
                 )
             frappe.throw(
                 _(
@@ -428,7 +428,7 @@ class DirectDebitBatch(Document):
         before_save = self.get_doc_before_save()
         saved = {row.name: row for row in (before_save.invoices if before_save else [])}
         for idx, row in enumerate(self.invoices or [], start=1):
-            if not (row.invoice and row.mandate_reference and self._row_counts(row)):
+            if not (row.invoice and row.mandate_reference):
                 continue  # reported by validate_sequence_types
             settled = self.docstatus == 0 or (before_save and before_save.sepa_file_generated)
             if settled and not mandate_candidates.row_needs_purpose_check(saved.get(row.name), row):
