@@ -119,7 +119,9 @@ class MijnroodCSVImport(Document):
     def _parser(self):
         """Lazy-initialized SecureCSVParser instance with document encoding."""
         if not hasattr(self, "_MijnroodCSVImport__parser"):
-            self.__parser = SecureCSVParser(encoding=getattr(self, "encoding", None))
+            self.__parser = SecureCSVParser(
+                encoding=getattr(self, "encoding", None), reads_column=CSVDataValidator.reads_column
+            )
         return self.__parser
 
     def validate(self):

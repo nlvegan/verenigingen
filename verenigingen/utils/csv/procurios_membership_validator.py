@@ -17,6 +17,19 @@ from frappe.utils import getdate
 
 REQUIRED_COLUMNS = ["Debiteur Id", "Type", "Ingangsdatum", "Id"]
 
+# Every column that map_row reads, by exact name.
+READ_COLUMNS = frozenset(
+    [
+        *REQUIRED_COLUMNS,
+        "Debiteur Naam",
+        "Looptijd",
+        "Opgezegd",
+        "Einddatum",
+        "Normale prijs (type)",
+        "Normale prijs (abonnement)",
+    ]
+)
+
 
 @dataclass
 class ProcuriosMembershipRow:

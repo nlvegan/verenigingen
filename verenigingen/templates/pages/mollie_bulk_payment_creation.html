@@ -453,6 +453,12 @@ function esc(value) {
     return frappe.utils.escape_html(value == null ? '' : String(value));
 }
 
+// For the message about a wrong extension: the earlier file and its rows stay.
+function stillSelected(label) {
+    const name = label.textContent.replace('✓ ', '');
+    return name ? ` Still selected: ${esc(name)}` : '';
+}
+
 // File upload handling
 const dropzone = document.getElementById('dropzone');
 const fileInput = document.getElementById('csv_file');
@@ -483,26 +489,59 @@ dropzone.addEventListener('drop', (e) => {
 fileInput.addEventListener('change', (e) => {
     if (e.target.files.length > 0) {
         handleFile(e.target.files[0]);
+        // Without this, choosing the corrected file under the same name fires no change event.
+        e.target.value = '';
     }
 });
+
+// Goes up when a file is selected or validated, so that a late answer for an earlier file is dropped.
+let validationRun = 0;
+
+// The rows of an earlier file may not stay usable (#4771).
+function clearValidationResults() {
+    validationResults = [];
+    document.getElementById('validation_table_body').innerHTML = '';
+    document.getElementById('validation_summary').innerHTML = '';
+    document.getElementById('validation_results_card').classList.add('hidden');
+    document.getElementById('select_all').checked = false;
+    document.getElementById('create_payments_btn').disabled = true;
+}
 
 function handleFile(file) {
     if (!file.name.endsWith('.csv')) {
         frappe.msgprint({
             title: 'Invalid File',
-            message: 'Please upload a CSV file',
+            message: `Please upload a CSV file.${stillSelected(fileName)}`,
             indicator: 'red'
         });
         return;
     }
 
+    const run = ++validationRun;
+    csvContent = null;
+    clearValidationResults();
+    validateBtn.disabled = true;
+    document.getElementById('validate_spinner').classList.add('hidden');
+    dropText.classList.add('hidden');
+    fileName.classList.remove('hidden');
+    fileName.textContent = `${file.name}`;
+
     const reader = new FileReader();
     reader.onload = (e) => {
+        if (run !== validationRun) return;
         csvContent = e.target.result;
-        dropText.classList.add('hidden');
-        fileName.classList.remove('hidden');
-        fileName.textContent = `${file.name}`;
         validateBtn.disabled = false;
+    };
+    reader.onerror = () => {
+        if (run !== validationRun) return;
+        fileName.textContent = '';
+        fileName.classList.add('hidden');
+        dropText.classList.remove('hidden');
+        frappe.msgprint({
+            title: 'Error',
+            message: `Could not read ${esc(file.name)}. Please select the file again.`,
+            indicator: 'red'
+        });
     };
     reader.readAsText(file);
 }
@@ -518,6 +557,8 @@ validateBtn.addEventListener('click', async () => {
     const paymentInterval = document.getElementById('payment_interval').value;
     const paymentTimes = parseInt(document.getElementById('payment_times').value) || 1;
 
+    const run = ++validationRun;
+    clearValidationResults();
     validateBtn.disabled = true;
     document.getElementById('validate_spinner').classList.remove('hidden');
 
@@ -535,6 +576,7 @@ validateBtn.addEventListener('click', async () => {
             }
         });
 
+        if (run !== validationRun) return;
         console.log('Validation response:', response.message);
 
         if (response.message.status === 'error') {
@@ -550,14 +592,18 @@ validateBtn.addEventListener('click', async () => {
         displayValidationResults(response.message);
 
     } catch (error) {
+        if (run !== validationRun) return;
+        clearValidationResults();
         frappe.msgprint({
             title: 'Error',
             message: esc(error.message || 'Failed to validate CSV'),
             indicator: 'red'
         });
     } finally {
-        validateBtn.disabled = false;
-        document.getElementById('validate_spinner').classList.add('hidden');
+        if (run === validationRun) {
+            validateBtn.disabled = false;
+            document.getElementById('validate_spinner').classList.add('hidden');
+        }
     }
 });
 
@@ -680,9 +726,11 @@ document.getElementById('create_payments_btn').addEventListener('click', async (
     // Calculate total amount for confirmation
     const totalAmount = selectedPayments.reduce((sum, p) => sum + parseFloat(p.amount || 0), 0);
 
+    // The dialog can still be open when another file is selected.
+    const run = validationRun;
     frappe.confirm(
         `You are about to create ${selectedPayments.length} payment(s) totaling €${totalAmount.toFixed(2)}. These will be charged to the members' bank accounts via SEPA Direct Debit. Continue?`,
-        () => executePayments(selectedPayments)
+        () => run === validationRun && executePayments(selectedPayments)
     );
 });
 
@@ -717,7 +765,7 @@ async function executePayments(payments) {
             indicator: 'red'
         });
     } finally {
-        btn.disabled = false;
+        updateCreateButton();
         document.getElementById('create_spinner').classList.add('hidden');
     }
 }
