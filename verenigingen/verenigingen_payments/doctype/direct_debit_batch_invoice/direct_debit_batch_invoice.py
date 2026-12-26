@@ -1,9 +1,34 @@
 # Copyright (c) 2025, Your Name and contributors
 # For license information, please see license.txt
 
-# import frappe
+import frappe
+from frappe import _
 from frappe.model.document import Document
 
 
 class DirectDebitBatchInvoice(Document):
-    pass
+    def validate(self):  # child-validate-ok: runs only for a row written directly (REST on this doctype)
+        """Refuse what the parent's validate would have refused, for a row written DIRECTLY.
+
+        A row saved through its Direct Debit Batch never reaches this method (Frappe does not
+        run a child's validate for a parent save), so the parent's checks cover that route.
+        `POST /api/resource/Direct Debit Batch Invoice` is `new_doc(...).insert()` on the
+        child itself: it skipped both the within-batch duplicate rule and the cross-batch rule
+        and put one invoice in two open batches (#1222).
+
+        Decision: refuse a direct INSERT and a direct change of `invoice` outright, rather than
+        re-run the batch checks here. No production code inserts a child row directly (every
+        writer appends to the batch and saves it), so there is no caller to keep working; and
+        a second copy of the locking check on the child would be a second place to get the lock
+        order wrong. A direct save that leaves `invoice` alone stays allowed: dd_batch_api's
+        update_mandate path loads a row and saves it standalone.
+        """
+        if self.parent_doc is not None:
+            return
+        if self.is_new() or self.has_value_changed("invoice"):
+            frappe.throw(
+                _(
+                    "A batch row cannot be created or re-pointed on its own. Add the invoice "
+                    "through the Direct Debit Batch {0}, so every batch check runs."
+                ).format(self.parent or "")
+            )

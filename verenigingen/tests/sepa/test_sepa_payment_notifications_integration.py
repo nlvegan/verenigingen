@@ -61,10 +61,10 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
 
         # Dutch bank mandates with realistic IBANs
         dutch_banks = [
-            {"iban": "NL91RABO0300065264", "bank": "Rabobank"},
-            {"iban": "NL69INGB0123456789", "bank": "ING"},
+            {"iban": "NL39RABO0300065264", "bank": "Rabobank"},
+            {"iban": "NL69INGB0123456789", "bank": "ING Bank"},
             {"iban": "NL02ABNA0123456789", "bank": "ABN AMRO"},
-            {"iban": "NL44BUNQ2025123456", "bank": "Bunq"},
+            {"iban": "NL23BUNQ2025123456", "bank": "bunq"},
         ]
 
         for i, bank_data in enumerate(dutch_banks):
@@ -105,7 +105,7 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
 
             # Verify IBAN masking in the rendered context
             context = call_args["context"]
-            self.assertEqual(context["iban"], "NL91****5264")  # Should be masked
+            self.assertEqual(context["iban"], "NL39****5264")  # Should be masked
             self.assertNotIn("0300065264", context["iban"])  # Full IBAN should not appear
 
     def test_sepa_mandate_cancelled_notification_flow(self):
@@ -182,10 +182,10 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
     def test_dutch_bank_identification(self):
         """Test Dutch bank identification from IBAN"""
         test_cases = [
-            ("NL91RABO0300065264", "Rabobank"),
-            ("NL69INGB0123456789", "ING"),
+            ("NL39RABO0300065264", "Rabobank"),
+            ("NL69INGB0123456789", "ING Bank"),
             ("NL02ABNA0123456789", "ABN AMRO"),
-            ("NL44BUNQ2025123456", "Bunq"),
+            ("NL23BUNQ2025123456", "bunq"),
             ("DE89370400440532013000", "Unknown Bank"),  # German bank
             ("INVALID_IBAN", "Unknown Bank"),
         ]
@@ -202,7 +202,7 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
     def test_iban_masking_dutch_formats(self):
         """Test IBAN masking for various Dutch formats"""
         test_cases = [
-            ("NL91RABO0300065264", "NL91****5264"),
+            ("NL39RABO0300065264", "NL39****5264"),
             ("NL69INGB0123456789", "NL69****6789"),
             # Spaced format: _mask_iban() normalizes (strips spaces, uppercases)
             # before masking, so the result is the compact masked form.
@@ -253,7 +253,7 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
         # Verify Dutch-specific formatting
         self.assertIn("Johannes van der Meer", context["member_name"])
         self.assertIn("Vereniging Test Nederland", context["company_name"])
-        self.assertIn("NL91****5264", context["iban"])
+        self.assertIn("NL39****5264", context["iban"])
 
         # Test context with missing data
         incomplete_member_data = {"name": "test", "full_name": "", "email": ""}
@@ -346,7 +346,7 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
             "member": self.dutch_member.name,
             "expiry_date": add_days(today(), 15),  # Expiring in 15 days
             "mandate_id": "MAND-2024-EXPIRING",
-            "iban": "NL91RABO0300065264"
+            "iban": "NL39RABO0300065264"
         }
 
         # Mock database queries
@@ -443,7 +443,7 @@ class TestSEPANotificationIntegration(EnhancedTestCase):
 
             # Verify required SEPA compliance elements
             self.assertEqual(context["mandate_id"], mandate.mandate_id)  # Mandate reference
-            self.assertEqual(context["iban"], "NL91****5264")  # Masked bank account
+            self.assertEqual(context["iban"], "NL39****5264")  # Masked bank account
 
             # Should include unsubscribe/preference link for compliance
             context_used = self.notification_manager._prepare_context({})

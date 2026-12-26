@@ -9,14 +9,26 @@ the escaped text.
 
 import re
 
-# Exactly what frappe.utils.escape_html emits, so no other text is changed: ``AT&T`` and ``&copy`` stay.
-_ESCAPE_HTML_ENTITIES = {"&amp;": "&", "&quot;": '"', "&apos;": "'", "&gt;": ">", "&lt;": "<"}
-_ENTITY = re.compile("|".join(_ESCAPE_HTML_ENTITIES))
+# Exactly what html.escape and frappe.utils.escape_html (Python ``&apos;``, JS ``&#39;`` ``&#x60;`` ``&#x3D;``)
+# emit, so no other text is changed: ``AT&T``, ``&copy;`` and ``&lt`` stay. The JS twin is
+# verenigingen.utils.escapeTextOnce (public/js/utils/operation-result-helpers.js): keep the sets equal.
+_ESCAPE_HTML_ENTITIES = {
+    "&amp;": "&",
+    "&quot;": '"',
+    "&apos;": "'",
+    "&#39;": "'",
+    "&#x27;": "'",
+    "&#x60;": "`",
+    "&#x3d;": "=",
+    "&gt;": ">",
+    "&lt;": "<",
+}
+_ENTITY = re.compile("|".join(_ESCAPE_HTML_ENTITIES), re.IGNORECASE)
 
 
 def decode_escaped_entities(text):
     """One pass, so the typed text ``&amp;`` (escaped to ``&amp;amp;``) reads ``&amp;`` again."""
-    return _ENTITY.sub(lambda match: _ESCAPE_HTML_ENTITIES[match.group()], text)
+    return _ENTITY.sub(lambda match: _ESCAPE_HTML_ENTITIES[match.group().lower()], text)
 
 
 def decode_subject_header(email_body):

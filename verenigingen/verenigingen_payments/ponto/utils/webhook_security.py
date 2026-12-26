@@ -107,12 +107,14 @@ class PontoWebhookVerifier:
         return self._jwks_client
 
     def _is_mtls_enabled(self) -> bool:
-        """Check if mTLS is enabled in Ponto Settings."""
-        try:
-            settings = frappe.get_single("Ponto Settings")
-            return bool(settings.use_ibanity_mtls)
-        except Exception:
-            return False
+        """Check if mTLS is enabled in Ponto Settings.
+
+        An unreadable setting is not "off": the error propagates (to ``_fetch_signing_key``, which
+        turns it into a PontoWebhookError, so the delivery is rejected and can be retried). This only
+        fetches public keys, so no credential was at stake, but a read failure must not silently pick
+        the other transport either.
+        """
+        return bool(frappe.get_single("Ponto Settings").use_ibanity_mtls)
 
     def _fetch_jwks_with_mtls(self) -> dict:
         """

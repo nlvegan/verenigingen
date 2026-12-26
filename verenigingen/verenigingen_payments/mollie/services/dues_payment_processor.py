@@ -23,7 +23,9 @@ from verenigingen.services.billing.coverage_overlap_detector import check_covera
 from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
 from verenigingen.utils.bank_account_creation import create_party_bank_account, find_bank_account_by_iban
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
 from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
@@ -212,7 +214,7 @@ class DuesPaymentProcessor:
                 return
 
             # Clean IBAN
-            clean_iban = consumer_account.replace(" ", "").upper()
+            clean_iban = normalize_iban(consumer_account)
 
             # Get Member document
             member = frappe.get_doc("Member", member_name)
@@ -1287,7 +1289,7 @@ class DuesPaymentProcessor:
         if invoice_name:
             company = frappe.db.get_value("Sales Invoice", invoice_name, "company")
         if not company:
-            company = verenigingen_settings.company or frappe.defaults.get_global_default("company")
+            company = resolve_company()
 
         # Get currency after company is determined
         currency = extractor.extract_currency(payment, company)
