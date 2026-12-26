@@ -65,26 +65,5 @@ frappe.ui.form.on('SEPA Audit Log', {
 				__('Related Records')
 			);
 		}
-
-		// Set status indicator
-		if (frm.doc.transaction_status) {
-			const statusColor = {
-				Pending: 'orange',
-				Processed: 'blue',
-				Completed: 'green',
-				Failed: 'red',
-				Rejected: 'red',
-				Cancelled: 'gray'
-			};
-
-			frm.set_indicator_label(frm.doc.transaction_status, statusColor[frm.doc.transaction_status] || 'gray');
-		}
-	},
-
-	transaction_reference(frm) {
-		// Validate transaction reference format
-		if (frm.doc.transaction_reference && !/^[A-Z0-9]{1,35}$/.test(frm.doc.transaction_reference)) {
-			frappe.msgprint(__('Transaction reference must be alphanumeric and max 35 characters'));
-		}
 	}
 });

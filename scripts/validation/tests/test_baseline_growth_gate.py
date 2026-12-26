@@ -92,7 +92,7 @@ class RenameTests(unittest.TestCase):
 FAKE_VALIDATOR = '''\
 import sys
 from pathlib import Path
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[{depth}]
 WIDE = {wide}
 LINE = {line!r}
 args = sys.argv[1:]
@@ -144,7 +144,7 @@ class ToyRepo:
     def set_validator(self, wide):
         self.write(self.validator, FAKE_VALIDATOR.format(
             wide=wide, line=self.line, baseline=self.baseline, scan_root=self.scan_root,
-            key_root=self.key_root))
+            key_root=self.key_root, depth=len(Path(self.validator).parts) - 1))
 
     def regenerate_baseline(self):
         subprocess.run([sys.executable, self.validator, "--update-baseline"], cwd=self.dir, check=True,
@@ -337,6 +337,7 @@ _STEP_SPLIT = re.compile(r"^    - name: (?P<name>.+)$", re.M)
 STEP_KINDS = {
     "submittability_drift_baseline.txt": ("path", True),
     "field_reference_baseline.txt": ("path", True),
+    "javascript_form_field_baseline.txt": ("path", True),
     "failed_write_baseline.txt": ("path", True),
     "error_swallow_baseline.txt": ("path", True),
     "log_error_arg_order_baseline.txt": ("path", True),
@@ -406,6 +407,15 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         # Control: a scan that finds no steps would pass every test below.
         got = sorted(Path(b).name for _, b, _, _ in self.steps)
         self.assertEqual(got, sorted(STEP_KINDS), got)
+
+    def test_every_job_that_compares_with_the_base_checks_out_full_history(self):
+        # A depth-1 checkout has no base commit, so the gate fails closed on every PR (#4661 review).
+        jobs = re.split(r"\n(?=  [\w-]+:\n)", WORKFLOW.read_text())
+        gated = [job for job in jobs if re.search(r"^ +python scripts/validation/baseline_growth_gate\.py", job, re.M)]
+        self.assertGreater(len(gated), 5)
+        for job in gated:
+            with self.subTest(job=job.strip().split(":", 1)[0]):
+                self.assertRegex(job, r"uses: actions/checkout@v\d+\n +with:\n(?: +.*\n)*? +fetch-depth: 0\n")
 
     def test_each_steps_path_prefix_matches_the_validators_real_key_root(self):
         # The toy repo takes its prefix from the YAML, so the YAML itself needs an independent

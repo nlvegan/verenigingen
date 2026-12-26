@@ -30,7 +30,6 @@
  * @version 1.0.0
  * @since 2024
  * @see {@link ../volunteer/volunteer.js|Volunteer DocType}
- * @see {@link ../volunteer_interest_area/volunteer_interest_area.js|Volunteer Interest Area}
  */
 
 // Copyright (c) 2025, Your Organization and contributors

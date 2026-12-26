@@ -27,7 +27,6 @@
  * @version 1.0.0
  * @since 2024
  * @see {@link ../../doctype/team/team.js|Team DocType}
- * @see {@link ../../doctype/team_member/team_member.js|Team Member DocType}
  */
 
 frappe.query_reports['Team Members'] = {

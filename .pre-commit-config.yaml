@@ -137,19 +137,16 @@ repos:
         exclude: '(\.test\.js$)|^(tests/|test_|.*_test\.(html|js)|debug_|.*_debug\.(html|js)|scripts/testing/|scripts/debug/|frontend_tests/|node_modules/)'
 
       - id: javascript-doctype-validator
-        name: JavaScript DocType field validation [advisory]
-        # Advisory (#3117, #1950): now that it validates the staged files, its
-        # context inference reports false positives on first-party JS (16 errors in
-        # 6 files), so the `|| true` keeps it from blocking a push. Re-enable as
-        # blocking (drop `|| true`, verbose) once #1950 is fixed.
-        entry: bash -c 'python scripts/validation/production/javascript_doctype_field_validator.py "$@" || true' --
+        name: JavaScript DocType field validation (ratchet)
+        # #4661, #1950: a form script naming, through `frm`, a field its form does not have. Known
+        # references are in scripts/validation/javascript_form_field_baseline.txt; a new one fails
+        # the push. A field that does exist at runtime: end the line with `// js-field-ok: <reason>`.
+        # Whole tree, because a DocType JSON edit can orphan a reference in another file.
+        entry: python scripts/validation/production/javascript_doctype_field_validator.py --ratchet
         language: system
-        pass_filenames: true
-        files: '\.js$'
+        pass_filenames: false
+        files: '\.js$|/doctype/.*\.json$|\.py$'
         stages: [pre-push]
-        # verbose: pre-commit hides stdout for passing hooks; findings must stay visible.
-        verbose: true
-        exclude: '^(tests/|test_|.*_test\.js|debug_|.*_debug\.js|scripts/testing/|scripts/debug/|frontend_tests/|node_modules/)'
 
       - id: cache-guard-validator
         name: 🧪 Test-Isolation Cache-Guard (blocking)
@@ -359,10 +356,12 @@ repos:
           grandfather in. A deliberate exception (a controller invoked directly,
           never through parent.save()) is exempted with
           `def validate(self):  # child-validate-ok: <reason>`.
+          Also blocks code in a child DocType's own form script: Frappe never serves
+          it (#4755); child-row events belong in the parent's form script.
         entry: python scripts/validation/child_doctype_validate_guard.py
         language: system
         pass_filenames: true
-        files: '/doctype/.*\.py$'
+        files: '/doctype/.*\.(py|js)$'
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/)'
 

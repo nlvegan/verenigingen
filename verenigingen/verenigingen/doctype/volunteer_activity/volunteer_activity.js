@@ -85,7 +85,6 @@
  * @requires frappe.db
  *
  * @see {@link volunteer.js} Volunteer Profile Management
- * @see {@link volunteer_assignment.js} Assignment Coordination
  * @see {@link event.js} Event Integration
  */
 
