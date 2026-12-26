@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Optional
 import frappe
 from frappe.utils import today
 
+from verenigingen.services.billing.agreed_dues import billing_period, refuse_rate_of_another_period
 from verenigingen.services.billing.billing_period_calculator import (
     NOMINAL_PERIOD_DAYS,
     get_nominal_period_days,
@@ -314,6 +315,13 @@ class TemplateCreationService(StatelessService):
             # User has selected a specific dues rate during application - preserve it
             # The contribution_mode (Income-Based/Flexible) already implies user selection
             schedule.dues_rate = user_selected_rate
+            # Of a member who had a schedule before, this can be the amount of another period (#4903)
+            refuse_rate_of_another_period(
+                member_doc,
+                membership_type or template.membership_type,
+                billing_period(schedule),
+                standard_rate=template.dues_rate or template.suggested_amount,
+            )
 
             # Validate user's selection against template minimum
             template_minimum = getattr(template, "minimum_amount", 0)
