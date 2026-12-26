@@ -3,8 +3,14 @@
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import add_to_date, escape_html, get_datetime, now_datetime
+from frappe.utils import add_days, add_to_date, escape_html, get_datetime, getdate, now_datetime
 
+from verenigingen.services.member.utils.membership_counts import (
+    churn_rate,
+    count_members,
+    growth_figures,
+    member_on_sql,
+)
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
@@ -52,20 +58,14 @@ class AnalyticsAlertRule(Document):
     def get_metric_value(self):
         """Get the current value of the monitored metric"""
         if self.metric == "Total Members":
-            return frappe.db.count("Member", {"status": "Active"})
+            return count_members(*member_on_sql(getdate()))
 
         elif self.metric == "New Members":
             # New members in the last period based on check frequency
             period_days = {"Hourly": 1, "Daily": 1, "Weekly": 7, "Monthly": 30}
             days = period_days.get(self.check_frequency, 1)
 
-            return frappe.db.count(
-                "Member",
-                {
-                    "member_since": [">=", add_to_date(now_datetime(), days=-days)],
-                    "status": ["!=", "Rejected"],
-                },
-            )
+            return growth_figures(add_days(getdate(), -days), getdate())["new_members"]
 
         elif self.metric == "Churn Rate":
             return self.calculate_churn_rate()
@@ -297,13 +297,7 @@ class AnalyticsAlertRule(Document):
         period_days = {"Hourly": 1, "Daily": 30, "Weekly": 30, "Monthly": 365}
         days = period_days.get(self.check_frequency, 30)
 
-        active_members = frappe.db.count("Member", {"status": "Active"})
-        terminated = frappe.db.count(
-            "Membership Termination Request",
-            {"status": "Executed", "termination_date": [">=", add_to_date(now_datetime(), days=-days)]},
-        )
-
-        return (terminated / active_members * 100) if active_members > 0 else 0
+        return churn_rate(add_days(getdate(), -days), getdate())
 
     def calculate_current_revenue(self):
         """Calculate current monthly revenue"""
@@ -320,22 +314,8 @@ class AnalyticsAlertRule(Document):
         return result or 0
 
     def calculate_growth_rate(self):
-        """Calculate member growth rate"""
-        current_members = frappe.db.count("Member", {"status": "Active"})
-
-        # Members 30 days ago
-        past_members = frappe.db.sql(
-            """
-            SELECT COUNT(*)
-            FROM `tabMember`
-            WHERE status = 'Active'
-            AND member_since <= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
-        """
-        )[0][0]
-
-        if past_members > 0:
-            return ((current_members - past_members) / past_members) * 100
-        return 0
+        """Growth rate of the last 30 days"""
+        return growth_figures(add_days(getdate(), -30), getdate())["growth_rate"]
 
     def calculate_payment_failure_rate(self):
         """Calculate recent payment failure rate"""

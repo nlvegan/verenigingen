@@ -358,10 +358,7 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         segmentation = get_segmentation_data(current_year)
 
         # Verify the segmentation types that get_segmentation_data actually
-        # returns. NOTE: get_region_segmentation and get_payment_method_segmentation
-        # still exist in the module but are no longer wired into this dict, so
-        # "by_region"/"by_payment_method" are not present. (Flagged for product
-        # review — see report.)
+        # returns. "by_region"/"by_payment_method" are not among them.
         self.assertIn("by_chapter", segmentation)
         self.assertIn("by_age", segmentation)
         self.assertIn("by_join_year", segmentation)
@@ -454,11 +451,13 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         # Test summary sheet preparation
         summary_sheet = prepare_summary_sheet(data)
         self.assertEqual(summary_sheet[0], ["Metric", "Value"])
-        self.assertEqual(len(summary_sheet), 7)  # Header + 6 metrics
+        self.assertEqual(len(summary_sheet), 12)  # Header + 11 metrics (#4901, #4938)
         
         # Test growth sheet preparation
         growth_sheet = prepare_growth_sheet(data)
-        self.assertEqual(growth_sheet[0], ["Period", "New Members", "Lost Members", "Net Growth"])
+        self.assertEqual(
+            growth_sheet[0], ["Period", "New Members", "Lost Members", "Of Whom Deceased", "Net Growth"]
+        )
         self.assertEqual(len(growth_sheet), 3)  # Header + 2 months
     
     def test_snapshot_creation_and_retrieval(self):
