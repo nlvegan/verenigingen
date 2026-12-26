@@ -35,6 +35,11 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
 )
 from verenigingen.mijnrood_sync.utils import safe_int, safe_json_load
 from verenigingen.services.billing.agreed_dues import period_label, template_terms
+from verenigingen.services.csv_import.membership_import_service import (
+    billed_otherwise,
+    live_schedules,
+    why_not_invoiced,
+)
 from verenigingen.utils.csv.data_transformers import (
     determine_membership_type_for_csv_import,
     map_payment_period_to_billing_frequency,
@@ -640,6 +645,17 @@ class MijnRoodRelatedRecordsOrchestrator:
             # Membership exists without a dues schedule — backfill it
             return self._backfill_dues_schedule(member_doc, existing_membership, row_data, event)
 
+        # Making the membership would put a live schedule on MijnRood's amount and frequency. An import file is
+        # a choice of staff; this event can be about an address (#4934).
+        difference = billed_otherwise(member_name, row_data)
+        if difference:
+            refusal = _(
+                "{0}. No membership was made. Check what was agreed, make the membership by hand and then "
+                "correct dues schedule {1} if needed"
+            ).format(difference, live_schedules(member_name)[0].name)
+            self.alert_step_failed("membership", member_name, refusal)
+            return refusal
+
         from verenigingen.services.csv_import.membership_import_service import (
             get_membership_import_service,
         )
@@ -763,6 +779,16 @@ class MijnRoodRelatedRecordsOrchestrator:
                 changes.append(_("status"))
         return ", ".join(changes)
 
+    @staticmethod
+    def _amount_before(event) -> Optional[float]:
+        """MijnRood's old amount if this event changes the amount; None if it does not, or if it was not known."""
+        if getattr(event, "event_type", None) == "Changed":
+            for change in safe_json_load(event.changed_fields, default=[]):
+                if change.get("field") == "contribution_per_period_in_cents":
+                    row = get_mapping_service().map_member_fields({change["field"]: change.get("old")})
+                    return row.get("dues_rate")
+        return None
+
     def _report_dues_not_changed(self, member_name: str, refusal: str, event) -> str:
         """Tell staff once, for the event that brought the change (#4934).
 
@@ -826,7 +852,10 @@ class MijnRoodRelatedRecordsOrchestrator:
     def _update_existing_dues_schedule(
         self, member_name: str, new_rate: float, row_data: dict | None = None, event=None
     ) -> Optional[str]:
-        """Update an existing dues schedule's rate if it differs from the incoming MijnRood rate.
+        """Copy MijnRood's amount to the dues schedule if this event changes it and the schedule had the old one.
+
+        Every event carries the amount. If the schedule bills another one than MijnRood had, staff corrected it
+        or agreed it here: copying would undo that, so they are told instead (#4934).
 
         Delegates to DuesScheduleRepository.update_schedule_rate() for the
         actual update logic (idempotent — no-ops when rates match).
@@ -839,10 +868,26 @@ class MijnRoodRelatedRecordsOrchestrator:
         repo = DuesScheduleRepository()
         schedule = repo.get_active_or_paused_schedule(member_name)
         if not schedule:
-            return None
+            reason = why_not_invoiced(member_name)
+            if not reason:
+                return None
+            refusal = _("{0}. Make or correct the dues schedule by hand").format(reason)
+            return self._report_dues_not_changed(member_name, refusal, event)
 
         refusal = self._rate_of_another_agreement(schedule.name, new_rate, row_data or {})
         if refusal:
+            return self._report_dues_not_changed(member_name, refusal, event)
+
+        _period, rate = template_terms(schedule.name)
+        if flt(new_rate, 2) == flt(rate, 2):
+            return None
+        before = self._amount_before(event)
+        if before is None or flt(before, 2) != flt(rate, 2):
+            frequency = map_payment_period_to_billing_frequency(
+                (row_data or {}).get("payment_period"), unknown="frequency not known"
+            )
+            mijnrood = f"{fmt_money(new_rate)} ({_(frequency)})"
+            refusal = self._not_changed_text(mijnrood, schedule.name)
             return self._report_dues_not_changed(member_name, refusal, event)
 
         result = repo.update_schedule_rate(

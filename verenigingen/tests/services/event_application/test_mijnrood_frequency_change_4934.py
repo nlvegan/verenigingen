@@ -143,6 +143,77 @@ class TestMijnRoodFrequencyChange4934(MijnRoodApplicationCase):
         self.assertEqual(self._change_4934(contribution_per_period_in_cents=4500)[1], [])
         self.assertEqual(self._billed_4934(), (45.0, "Monthly"))
 
+    def test_an_amount_that_staff_corrected_stays_when_something_else_changes(self):
+        self._change_4934(contribution_period=2)
+        self._set_schedule_4934(360, "Annual")
+        self.assertEqual(self._change_4934(city="Zeist")[1], [])
+        self.assertEqual(self._billed_4934(), (360.0, "Annual"))
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self.member)), (360.0, 12))
+
+    def test_a_new_amount_in_mijnrood_after_staff_corrected_the_schedule(self):
+        """MijnRood changes from 30 to 35, but the schedule bills 360: staff decide, and are told."""
+        self._change_4934(contribution_period=2)
+        self._set_schedule_4934(360, "Annual")
+        event, messages = self._change_4934(contribution_per_period_in_cents=3500)
+        self.assert_told_4934(messages, "amount from 30.00 to 35.00", "35.00 (Annual)", "360.00 (Annual)")
+        frappe.db.set_value("MijnRood Sync Event", event, "status", "Approved")
+        self.assertEqual(self._apply_4934(event), [], "the same event again")
+        self.assertEqual(self._billed_4934(), (360.0, "Annual"))
+        self.assertEqual(self._change_4934(contribution_per_period_in_cents=36000)[1], [], "it is the same now")
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self.member)), (360.0, 12))
+
+    def test_the_same_event_does_not_undo_a_correction_by_staff(self):
+        event, messages = self._change_4934(contribution_per_period_in_cents=4500)
+        self.assertEqual(messages, [])
+        frappe.db.set_value("MijnRood Sync Event", event, "status", "Approved")
+        self.assertEqual(self._apply_4934(event), [])
+        self.assertEqual(self._billed_4934(), (45.0, "Monthly"))
+        self._set_schedule_4934(50, "Monthly")
+        frappe.db.set_value("MijnRood Sync Event", event, "status", "Approved")
+        self.assert_told_4934(self._apply_4934(event), "amount from 30.00 to 45.00", "50.00 (Monthly)")
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self.member)), (50.0, 1))
+
+    def test_an_active_membership_without_a_live_schedule(self):
+        frappe.db.set_value(SCHEDULE, only_dues_schedule(self.member).name, "status", "Cancelled")
+        _event, messages = self._change_4934(contribution_period=2)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("never be invoiced", messages[0])
+        self.assertIn("frequency from Monthly to Annual", messages[0])
+        self.assertEqual(self._change_4934(city="Zeist")[1], [])
+        frappe.db.set_value("Membership Type", self.membership_type.name, "billing_period", "Lifetime")
+        self.assertEqual(self._change_4934(contribution_period=0)[1], [], "nothing is due")
+
+    def test_an_expired_membership_does_not_change_a_live_schedule(self):
+        """Without an active membership an event makes a new one, on the live schedule."""
+
+        def schedule_then_expire(amount, frequency):
+            frappe.db.set_value("Membership", {"member": self.member}, "status", "Active")
+            self._set_schedule_4934(amount, frequency)
+            frappe.db.set_value("Membership", {"member": self.member}, "status", "Expired")
+
+        def active():
+            return frappe.db.count("Membership", {"member": self.member, "status": "Active", "docstatus": 1})
+
+        for fields, amount, frequency, old in (
+            ({"contribution_period": 2}, 30, "Monthly", "30.00 (Monthly)"),
+            ({"city": "Zeist"}, 360, "Annual", "360.00 (Annual)"),
+        ):
+            with self.subTest(old):
+                schedule_then_expire(amount, frequency)
+                _event, messages = self._change_4934(**fields)
+                self.assertEqual(len(messages), 1, messages)
+                for text in ("30.00 (Annual)", old, "No membership was made", "by hand"):
+                    self.assertIn(text, messages[0])
+                self.assertEqual(active(), 0)
+                self.assertEqual(self._billed_4934(), (amount, frequency))
+
+        schedule_then_expire(30, "Annual")
+        self.assertEqual(self._change_4934(city="Utrecht")[1], [], "the schedule is what MijnRood says")
+        self.assertEqual(active(), 1)
+        for name in frappe.get_all("Membership", {"member": self.member}, pluck="name"):
+            self.factory.track_document("Membership", name, priority=5)  # before the schedule and the type
+        self.assertEqual(invoice_next_period(self, only_dues_schedule(self.member)), (30.0, 12))
+
     def test_a_member_who_left_or_has_no_schedule_gives_no_message_about_dues(self):
         """There is no schedule to correct, or it ends with the member."""
         frappe.db.set_value(SCHEDULE, only_dues_schedule(self.member).name, "status", "Suspended")

@@ -291,13 +291,14 @@ class TestMemberStepAlerts2309(EnhancedTestCase):
         self.assertEqual(has, with_schedule, "control: the fixture must leave the schedule state asked for")
         return membership
 
-    def _dues_event_at_rate(self, rate_cents=1250, period=0):
+    def _dues_event_at_rate(self, rate_cents=1250, period=0, changed_fields=None):
         return self._apply(
             new_data={
                 **self._member_fields(),
                 "contribution_per_period_in_cents": rate_cents,
                 "contribution_period": period,
-            }
+            },
+            changed_fields=changed_fields,
         )
 
     def test_a_failed_membership_creation_alerts_on_the_money_key(self):
@@ -343,7 +344,8 @@ class TestMemberStepAlerts2309(EnhancedTestCase):
             return_value=failed,
         ):
             # Yearly, as the schedule: an amount for another frequency is not written at all (#4908)
-            result = self._dues_event_at_rate(rate_cents=9900, period=2)
+            change = {"field": "contribution_per_period_in_cents", "old": 10000, "new": 9900}
+            result = self._dues_event_at_rate(rate_cents=9900, period=2, changed_fields=[change])
 
         self._assert_applied(result)
         self.assertIn("Dues schedule update failed", result["message"])
