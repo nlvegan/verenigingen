@@ -454,7 +454,7 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         # Test summary sheet preparation
         summary_sheet = prepare_summary_sheet(data)
         self.assertEqual(summary_sheet[0], ["Metric", "Value"])
-        self.assertEqual(len(summary_sheet), 7)  # Header + 6 metrics
+        self.assertEqual(len(summary_sheet), 10)  # Header + 9 metrics (#4901)
         
         # Test growth sheet preparation
         growth_sheet = prepare_growth_sheet(data)
