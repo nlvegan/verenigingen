@@ -15,6 +15,8 @@ Usage:
 import re
 from decimal import Decimal
 
+from frappe import _
+
 # =============================================================================
 # SEPA Character Set
 # =============================================================================
@@ -95,6 +97,13 @@ RECURRING_COLLECTION_MIN_OFFSET = 2  # D+2 for RCUR
 VALID_BATCH_TYPES = ["CORE", "B2B", "COR1"]
 VALID_SEQUENCE_TYPES = ["FRST", "RCUR", "OOFF", "FNAL"]
 
+# Sales Invoice statuses direct debit collects from. A "Partly Paid" invoice is collected for its
+# outstanding amount only, never its total (#4741, maintainer ruling 2026-12-24).
+COLLECTABLE_INVOICE_STATUSES = ("Unpaid", "Overdue", "Partly Paid")
+
+# Batch row statuses that say the money was collected and booked.
+COLLECTED_ROW_STATUSES = ("Successful", "Processed")
+
 # A Direct Debit Batch Invoice row the XML generator left out of the pain.008 file
 # (#2839: undeterminable SeqTp; also an invalid debtor IBAN). It is written as
 # status "Failed" with this result_code, so it is told apart from a row that
@@ -120,6 +129,30 @@ ROW_RETURNED_CODE = "RETURNED"
 def row_returned_by_bank(status, result_code) -> bool:
     """True for a batch row whose booked collection the bank later returned."""
     return status == "Failed" and result_code == ROW_RETURNED_CODE
+
+
+# What the transaction status in a bank status report (pain.002) means. Another code is not known.
+PAIN002_STATUS_MEANINGS = {
+    "RJCT": "Rejected",
+    "ACCP": "Accepted",
+    "ACSP": "Accepted",
+    "ACSC": "Accepted",
+    "ACWC": "Accepted",
+    "PDNG": "Pending",
+    "RCVD": "Pending",
+}
+
+
+def keep_batch_advice(batches) -> str:
+    """What to do with batches whose file asks the bank for an invoice (#4741).
+
+    Cancelling such a batch frees its invoices here, but the bank keeps the file: a second file would
+    then debit the member twice.
+    """
+    return _(
+        "Do not cancel {0} while the bank can still collect it: the member would be debited twice. "
+        "If the bank returned the debit, process the return on that batch first."
+    ).format(", ".join(sorted(set(batches))))
 
 
 # =============================================================================
