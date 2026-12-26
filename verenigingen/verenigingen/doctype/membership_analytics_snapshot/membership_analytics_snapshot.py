@@ -3,16 +3,31 @@
 
 import json
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_days, add_months, flt, getdate, today
+from frappe.utils import add_months, flt, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
+from verenigingen.services.member.utils.membership_counts import (
+    churn_rate,
+    count_members,
+    growth_figures,
+    member_on_sql,
+    retention_rate,
+)
 from verenigingen.utils.dutch_provinces import region_of
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.verenigingen.page.membership_analytics.membership_analytics import (
+    SnapshotPeriod,
+    calculate_projected_revenue,
+    get_chapter_segmentation,
+    get_cohort_analysis,
+    get_join_year_segmentation,
+    get_membership_types_on,
+)
 
 
 class MembershipAnalyticsSnapshot(Document):
@@ -46,6 +61,7 @@ def create_snapshot(snapshot_type="Daily", specific_date=None):
             "snapshot_date": snapshot_date,
             "snapshot_type": snapshot_type,
             "period": period["label"],
+            "counted_from_dates": 1,
         }
     )
 
@@ -102,79 +118,33 @@ def calculate_period(snapshot_type, snapshot_date):
     return {"start_date": start_date, "end_date": end_date, "label": label}
 
 
+def _last_day(period):
+    """The day for which a snapshot counts the members: the end of its period, but not later than today"""
+    return min(getdate(period["end_date"]), getdate())
+
+
 def calculate_member_metrics(snapshot, period):
-    """Calculate member-related metrics"""
-    # Total and active members
-    snapshot.total_members = frappe.db.count("Member")
-    snapshot.active_members = frappe.db.count("Member", filters={"status": "Active"})
+    """Members at the end of the period, and who joined and left in it, as on the page"""
+    start_date, end_date = period["start_date"], period["end_date"]
+    member_on, params = member_on_sql(_last_day(period))
 
-    # New members in period
-    snapshot.new_members = frappe.db.count(
-        "Member",
-        filters={
-            "member_since": ["between", [period["start_date"], period["end_date"]]],
-            "status": ["!=", "Rejected"],
-        },
-    )
-
-    # Lost members in period
-    snapshot.lost_members = frappe.db.count(
-        "Membership Termination Request",
-        filters={
-            "termination_date": ["between", [period["start_date"], period["end_date"]]],
-            "status": "Executed",
-        },
-    )
-
-    # Net growth
-    snapshot.net_growth = snapshot.new_members - snapshot.lost_members
-
-    # Growth rate
-    members_at_start = frappe.db.count(
-        "Member", filters={"member_since": ["<", period["start_date"]], "status": "Active"}
-    )
-
-    if members_at_start > 0:
-        snapshot.growth_rate = (snapshot.net_growth / members_at_start) * 100
-    else:
-        snapshot.growth_rate = 0
-
-    # Churn rate
-    if snapshot.active_members > 0:
-        snapshot.churn_rate = (snapshot.lost_members / snapshot.active_members) * 100
-    else:
-        snapshot.churn_rate = 0
-
-    # Retention rate
-    snapshot.retention_rate = 100 - snapshot.churn_rate
+    snapshot.total_members = count_members(member_on, params)
+    # A suspension has no date: who is suspended now counts as suspended in the past too.
+    snapshot.active_members = count_members(f"{member_on} AND m.status != 'Suspended'", params)
+    snapshot.update(growth_figures(start_date, end_date))
+    snapshot.retention_rate = retention_rate(start_date, end_date) or 0
+    snapshot.churn_rate = churn_rate(start_date, end_date)
 
 
 def calculate_financial_metrics(snapshot, period):
-    """Calculate financial metrics"""
-    # Get all active memberships with fees
-    revenue_data = frappe.db.sql(
-        """
-        SELECT
-            SUM(COALESCE(mem.dues_rate, mt.minimum_amount, 0)) as total_revenue,
-            COUNT(DISTINCT m.member) as member_count
-        FROM `tabMembership` m
-        JOIN `tabMember` mem ON m.member = mem.name
-        JOIN `tabMembership Type` mt ON m.membership_type = mt.name
-        WHERE m.status = 'Active'
-    """,
-        as_dict=True,
-    )[0]
+    """Income of a year, from the fees of the members at the end of the period"""
+    day = _last_day(period)
+    membership_types = get_membership_types_on(day)
+    memberships = sum(row["count"] for row in membership_types)
 
-    snapshot.total_revenue = revenue_data.total_revenue or 0
-
-    # Average member value
-    if revenue_data.member_count > 0:
-        snapshot.average_member_value = snapshot.total_revenue / revenue_data.member_count
-    else:
-        snapshot.average_member_value = 0
-
-    # Projected annual revenue (based on current active members)
-    snapshot.projected_annual_revenue = snapshot.total_revenue
+    snapshot.total_revenue = sum(flt(row.revenue) for row in membership_types)
+    snapshot.average_member_value = snapshot.total_revenue / memberships if memberships else 0
+    snapshot.projected_annual_revenue = calculate_projected_revenue(day.year)
 
 
 def _snapshot_age_band(age):
@@ -191,167 +161,69 @@ def _snapshot_age_band(age):
 
 def calculate_segmentation_data(snapshot, period):
     """Calculate segmentation breakdowns"""
-    # By Chapter - join to Chapter Member child table since current_chapter_display is HTML field
-    chapter_data = frappe.db.sql(
-        """
-        SELECT
-            COALESCE(cm.parent, 'No Chapter') as chapter,
-            COUNT(DISTINCT m.name) as member_count,
-            SUM(CASE WHEN m.member_since BETWEEN %s AND %s THEN 1 ELSE 0 END) as new_members
-        FROM `tabMember` m
-        LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.parenttype = 'Chapter'
-            AND cm.enabled = 1 AND cm.status != 'Pending'
-        WHERE m.status = 'Active'
-        GROUP BY cm.parent
-    """,
-        (period["start_date"], period["end_date"]),
-        as_dict=True,
+    day = _last_day(period)
+    snapshot_period = SnapshotPeriod(period["start_date"], period["end_date"], day)
+
+    snapshot.by_chapter = json.dumps(
+        [
+            {"chapter": row.name, "member_count": row.total_members, "new_members": row.new_members}
+            for row in get_chapter_segmentation(day.year, "", snapshot=snapshot_period)
+        ]
+    )
+    snapshot.by_membership_type = json.dumps(
+        [
+            {"membership_type": row.membership_type, "member_count": row["count"], "revenue": row.revenue}
+            for row in get_membership_types_on(day)
+        ]
+    )
+    snapshot.by_join_year = json.dumps(
+        [
+            {"join_year": row.name, "member_count": row.total_members, "avg_fee": row.avg_fee}
+            for row in get_join_year_segmentation(day.year, "", snapshot=snapshot_period)
+        ]
     )
 
-    snapshot.by_chapter = json.dumps(chapter_data)
-
-    # By Region, from the postcode. A snapshot from before #4938 keeps the wrong regions of its time.
-    addresses = frappe.db.sql(
-        """
-        SELECT a.pincode, a.country
+    member_on, params = member_on_sql(day)
+    members = frappe.db.sql(
+        f"""
+        SELECT m.birth_date, m.payment_method, a.pincode, a.country
         FROM `tabMember` m
         LEFT JOIN `tabAddress` a ON m.primary_address = a.name
-        WHERE m.status = 'Active'
-    """
-    )
-    region_counts = Counter(region_of(pincode, country) for pincode, country in addresses)
-    region_data = [{"region": region, "member_count": count} for region, count in region_counts.items()]
-
-    snapshot.by_region = json.dumps(region_data)
-
-    # By Membership Type
-    type_data = frappe.db.sql(
-        """
-        SELECT
-            ms.membership_type,
-            COUNT(DISTINCT ms.member) as member_count,
-            SUM(COALESCE(m.dues_rate, mt.minimum_amount, 0)) as revenue
-        FROM `tabMembership` ms
-        JOIN `tabMember` m ON ms.member = m.name
-        JOIN `tabMembership Type` mt ON ms.membership_type = mt.name
-        WHERE ms.status = 'Active'
-        GROUP BY ms.membership_type
+        WHERE {member_on}
     """,
+        params,
         as_dict=True,
     )
 
-    snapshot.by_membership_type = json.dumps(type_data)
+    def count_by(label, values):
+        return json.dumps([{label: value, "member_count": count} for value, count in Counter(values).items()])
 
-    # By Payment Method
-    payment_data = frappe.db.sql(
-        """
-        SELECT
-            COALESCE(payment_method, 'Not Set') as payment_method,
-            COUNT(*) as member_count
-        FROM `tabMember`
-        WHERE status = 'Active'
-        GROUP BY payment_method
-    """,
-        as_dict=True,
+    # From the postcode. A snapshot from before #4938 keeps the wrong regions of its time.
+    snapshot.by_region = count_by("region", (region_of(row.pincode, row.country) for row in members))
+    snapshot.by_payment_method = count_by(
+        "payment_method", (row.payment_method or "Not Set" for row in members)
     )
-
-    snapshot.by_payment_method = json.dumps(payment_data)
-
-    # By Age Group: the age comes from the age owner (site clock), not MariaDB's CURDATE() (#3832)
-    snapshot_age_counts = {}
-    for birth_date in frappe.get_all(
-        "Member", filters={"status": "Active", "birth_date": ["is", "set"]}, pluck="birth_date"
-    ):
-        band = _snapshot_age_band(calculate_member_age(birth_date))
-        snapshot_age_counts[band] = snapshot_age_counts.get(band, 0) + 1
-    age_data = [{"age_group": band, "member_count": count} for band, count in snapshot_age_counts.items()]
-
-    snapshot.by_age_group = json.dumps(age_data)
-
-    # By Join Year
-    join_year_data = frappe.db.sql(
-        """
-        SELECT
-            YEAR(member_since) as join_year,
-            COUNT(*) as member_count,
-            AVG(COALESCE(dues_rate,
-                (SELECT minimum_amount FROM `tabMembership Type` mt
-                 JOIN `tabMembership` ms ON ms.membership_type = mt.name
-                 WHERE ms.member = m.name AND ms.status = 'Active'
-                 LIMIT 1), 0)) as avg_fee
-        FROM `tabMember` m
-        WHERE status = 'Active' AND member_since IS NOT NULL
-        GROUP BY join_year
-        ORDER BY join_year DESC
-        LIMIT 10
-    """,
-        as_dict=True,
+    # The age comes from the age owner (site clock), not MariaDB's CURDATE() (#3832)
+    snapshot.by_age_group = count_by(
+        "age_group",
+        (_snapshot_age_band(calculate_member_age(row.birth_date, day)) for row in members if row.birth_date),
     )
-
-    snapshot.by_join_year = json.dumps(join_year_data)
 
 
 def calculate_cohort_data(snapshot, period):
-    """Calculate cohort retention data"""
-    # Get cohorts for the last 12 months
+    """Retention of who joined in the last 12 months, up to the end of the period, as on the page"""
+    last_month = _last_day(period).replace(day=1)
+    page_cohorts = {row["cohort"]: row for row in get_cohort_analysis(cohort_interval="monthly")}
+
     cohort_data = []
-
     for months_back in range(12):
-        cohort_date = add_months(period["end_date"], -months_back)
-        cohort_month = cohort_date.replace(day=1)
-
-        # Get members who joined in this cohort
-        cohort_members = frappe.db.sql(
-            """
-            SELECT COUNT(*) as initial_count
-            FROM `tabMember`
-            WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
-            AND status != 'Rejected'
-        """,
-            cohort_month.strftime("%Y-%m"),
-        )[0][0]
-
-        if cohort_members > 0:
-            # Calculate retention for each subsequent month
-            retention_data = {"cohort": cohort_month.strftime("%Y-%m"), "initial": cohort_members}
-
-            for month_offset in range(1, min(months_back + 1, 13)):
-                check_date = add_months(cohort_month, month_offset)
-
-                # Count how many are still active. A member who was terminated and
-                # later legitimately rejoined must NOT have that old termination held
-                # against them (maintainer ruling, #1544) -- only a termination that
-                # belongs to their CURRENT membership (i.e. happened after their
-                # current member_since, which a real reapplication + approval resets
-                # to the rejoin date) counts against retention. `>` rather than `>=`
-                # is deliberate: a same-day rejoin can leave termination_date equal to
-                # the new member_since, and that coincidence must not exclude them.
-                # COALESCE(termination_date, execution_date): symmetric with the
-                # member_utils.update_termination_status_display hook's own
-                # `target_date = term_data.termination_date or term_data.execution_date`.
-                retained = frappe.db.sql(
-                    """
-                    SELECT COUNT(*)
-                    FROM `tabMember` m
-                    WHERE DATE_FORMAT(member_since, '%%Y-%%m') = %s
-                    AND status = 'Active'
-                    AND NOT EXISTS (
-                        SELECT 1 FROM `tabMembership Termination Request` t
-                        WHERE t.member = m.name
-                        AND t.status = 'Executed'
-                        AND COALESCE(t.termination_date, t.execution_date) < %s
-                        AND COALESCE(t.termination_date, t.execution_date) > m.member_since
-                    )
-                """,
-                    (cohort_month.strftime("%Y-%m"), check_date),
-                )[0][0]
-
-                retention_data[f"month_{month_offset}"] = {
-                    "count": retained,
-                    "percentage": (retained / cohort_members) * 100,
-                }
-
-            cohort_data.append(retention_data)
+        cohort_month = getdate(add_months(last_month, -months_back))
+        cohort = page_cohorts.get(cohort_month.strftime("%b %Y"))
+        if cohort:
+            row = {"cohort": cohort_month.strftime("%Y-%m"), "initial": cohort["initial"]}
+            for step in cohort["retention"][1 : months_back + 1]:
+                row[f"month_{step['month']}"] = {"count": step["count"], "percentage": step["rate"]}
+            cohort_data.append(row)
 
     snapshot.cohort_data = json.dumps(cohort_data)
 

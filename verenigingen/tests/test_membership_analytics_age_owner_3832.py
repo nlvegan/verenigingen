@@ -46,12 +46,15 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
 
     def _member_aged(self, years, delta_days=0):
         """A real Active member who is `years` old on the SITE date (+delta_days on the birth date)."""
-        return self.create_test_member(
+        member = self.create_test_member(
             first_name="AgeOwner",
             last_name=f"A{frappe.generate_hash(length=6)}",
             birth_date=str(add_days(add_years(self.site_date, -years), delta_days)),
             status="Active",
         )
+        # Without a date of joining nobody is in a snapshot (#4956).
+        frappe.db.set_value("Member", member.name, "member_since", add_years(self.site_date, -1))
+        return member
 
     def _snapshot_counts(self):
         snapshot = frappe._dict()

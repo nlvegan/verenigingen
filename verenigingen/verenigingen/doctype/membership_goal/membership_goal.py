@@ -10,7 +10,12 @@ from frappe.query_builder import DocType
 from frappe.query_builder.functions import Count
 from frappe.utils import flt, getdate, now_datetime
 
-from verenigingen.services.member.utils.membership_counts import NEW_MEMBER_SQL, retention_rate
+from verenigingen.services.member.utils.membership_counts import (
+    NEW_MEMBER_SQL,
+    churn_rate,
+    growth_figures,
+    retention_rate,
+)
 from verenigingen.utils.api_response import api_response_handler
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
@@ -127,33 +132,12 @@ class MembershipGoal(Document):
 
     def calculate_member_growth(self) -> int:
         """Calculate net member growth"""
-        filters = {
-            "member_since": ["between", [self.start_date, self.end_date]],
-            "status": ["!=", "Rejected"],
-        }
-
-        # Apply scope filters
-        chapter_member_names = None
+        conditions, params = "", []
         if not self.applies_to_all_chapters and self.chapter:
-            chapter_member_names = self._chapter_member_names()
-            filters["name"] = ["in", chapter_member_names]
-
-        # New members
-        new_members = frappe.db.count("Member", filters=filters)
-
-        # Lost members (terminated)
-        termination_filters = {
-            "termination_date": ["between", [self.start_date, self.end_date]],
-            "status": "Executed",
-        }
-
-        if chapter_member_names is not None:
-            # Get members who were in this chapter when terminated
-            termination_filters["member"] = ["in", chapter_member_names]
-
-        lost_members = frappe.db.count("Membership Termination Request", filters=termination_filters)
-
-        return new_members - lost_members
+            names = self._chapter_member_names()
+            conditions = f" AND m.name IN ({', '.join(['%s'] * len(names))})" if names else " AND 1 = 0"
+            params = names
+        return growth_figures(self.start_date, self.end_date, conditions, params)["net_growth"]
 
     def calculate_revenue_growth(self) -> float:
         """Calculate revenue growth - OPTIMIZED to eliminate N+1 patterns"""
@@ -231,8 +215,7 @@ class MembershipGoal(Document):
 
     def calculate_churn_rate(self) -> float:
         """Percentage of the members at the start of the period who left in it"""
-        retained = retention_rate(self.start_date, self.end_date)
-        return 0 if retained is None else 100 - retained
+        return churn_rate(self.start_date, self.end_date)
 
     def calculate_chapter_expansion(self) -> int:
         """Calculate number of new chapters with active members"""

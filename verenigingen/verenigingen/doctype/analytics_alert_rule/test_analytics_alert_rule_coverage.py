@@ -381,4 +381,6 @@ class TestAnalyticsAlertRuleCoverage(EnhancedTestCase):
             last_name="Member",
             email=f"aar.churn.{frappe.generate_hash(length=8)}@example.com",
         )
+        # The rate is about who was a member at the start of the period (#4956).
+        frappe.db.set_value("Member", member.name, "member_since", frappe.utils.add_months(today(), -30))
         return member

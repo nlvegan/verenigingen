@@ -18,9 +18,10 @@ from typing import Any, Dict
 
 import frappe
 from frappe import _
-from frappe.utils import add_to_date, now
+from frappe.utils import add_days, add_to_date, getdate, now
 
 from verenigingen.services.communication.email_service import get_email_service
+from verenigingen.services.member.utils.membership_counts import growth_figures
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -228,11 +229,10 @@ class AlertManager:
         """Generate daily monitoring report"""
         try:
             # Collect daily metrics
+            yesterday = add_days(getdate(), -1)
             daily_stats = {
                 "errors_24h": frappe.db.count("Error Log", {"creation": (">=", add_to_date(now(), days=-1))}),
-                "members_created": frappe.db.count(
-                    "Member", {"creation": (">=", add_to_date(now(), days=-1))}
-                ),
+                "new_members": growth_figures(yesterday, yesterday)["new_members"],
                 "invoices_generated": frappe.db.count(
                     "Sales Invoice", {"creation": (">=", add_to_date(now(), days=-1)), "docstatus": 1}
                 ),
@@ -255,7 +255,7 @@ class AlertManager:
         <h4>System Health</h4>
         <ul>
             <li>Errors (24h): {stats.get('errors_24h', 0)}</li>
-            <li>New Members: {stats.get('members_created', 0)}</li>
+            <li>New Members (yesterday): {stats.get('new_members', 0)}</li>
             <li>Invoices Generated: {stats.get('invoices_generated', 0)}</li>
         </ul>
 
@@ -319,20 +319,14 @@ class AlertManager:
     def check_business_process_alerts(self):
         """Check for business process-related alerts"""
         try:
-            # Check for high member churn
-            member_changes = frappe.db.count(
-                "Member",
-                {
-                    "status": ("in", ["Quit", "Expelled"]),
-                    "modified": (">=", add_to_date(now(), days=-1)),
-                },
-            )
+            # Check for high member churn: who left yesterday or today
+            member_changes = growth_figures(add_days(getdate(), -1), getdate())["lost_members"]
 
             if member_changes > self.alert_thresholds["member_churn_daily"]:
                 self.send_alert(
                     alert_type="HIGH_MEMBER_CHURN",
                     severity="MEDIUM",
-                    message=f"High member churn detected: {member_changes} members terminated/expelled today",
+                    message=f"High member churn detected: {member_changes} members left since yesterday",
                     details={"member_changes": member_changes},
                 )
 

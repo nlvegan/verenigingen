@@ -350,6 +350,16 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(page.build_predictive_html({})).toContain('do not apply');
 	});
 
+	test('the forecast shows a loss as a loss (#4956)', () => {
+		const growth = (expected_growth) =>
+			$(page.build_predictive_html({ member_growth_forecast: { metrics: { current_members: 40, forecast_members: 40 + expected_growth, expected_growth } } }))
+				.find('.metric-card')
+				.last();
+		expect(growth(12).find('h3').text()).toBe('+12');
+		expect(growth(-12).find('h3').text()).toBe('-12');
+		expect(growth(-12).find('.text-success')).toHaveLength(0);
+	});
+
 	test('goals, cohorts, forecasts and errors are shown as they are written', () => {
 		const goal = {
 			name: ODD_NAME,

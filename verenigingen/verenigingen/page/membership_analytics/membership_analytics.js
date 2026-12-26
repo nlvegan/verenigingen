@@ -1599,7 +1599,7 @@ class MembershipAnalytics {
                                 </div>
                                 <div class="metric-card">
                                     <h6>${__('Expected Growth')}</h6>
-                                    <h3 class="text-success">+${this.format_number(data.member_growth_forecast.metrics.expected_growth)}</h3>
+                                    <h3>${this.format_growth_number(data.member_growth_forecast.metrics.expected_growth)}</h3>
                                     <small>${data.member_growth_forecast.metrics.growth_rate}%</small>
                                 </div>
                             </div>

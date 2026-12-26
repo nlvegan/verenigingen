@@ -358,10 +358,7 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         segmentation = get_segmentation_data(current_year)
 
         # Verify the segmentation types that get_segmentation_data actually
-        # returns. NOTE: get_payment_method_segmentation
-        # still exists in the module but is no longer wired into this dict, so
-        # "by_region"/"by_payment_method" are not present. (Flagged for product
-        # review — see report.)
+        # returns. "by_region"/"by_payment_method" are not among them.
         self.assertIn("by_chapter", segmentation)
         self.assertIn("by_age", segmentation)
         self.assertIn("by_join_year", segmentation)
