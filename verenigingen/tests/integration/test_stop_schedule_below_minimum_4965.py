@@ -15,7 +15,9 @@ from frappe.utils import add_days, flt, today
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing import sepa_return_dunning_service as dunning
 from verenigingen.services.billing.dues_schedule_lifecycle_service import get_dues_schedule_lifecycle_service
+from verenigingen.services.termination.termination_utils import validate_termination_readiness
 from verenigingen.tests.integration.test_rejoin_keeps_price_per_period_4908 import SCHEDULE, Rejoin4908
+from verenigingen.tests.support.termination_request import execute_real_termination
 from verenigingen.utils.exceptions import InvalidStatusTransitionError
 from verenigingen.verenigingen.doctype.membership.membership import (
     cancel_dues_schedule_if_end_of_period_cancelled,
@@ -78,6 +80,19 @@ class TestStopping4965(StopSchedule4965):
                 self._leave_4908(member)
                 self.assert_schedule_4965(schedule, "Cancelled")
                 self.assertEqual(frappe.db.get_value("Membership", membership, "status"), "Cancelled")
+
+    def test_a_termination_stops_it_also_after_the_membership_expired(self):
+        for status in ("Active", *STOPPED):
+            with self.subTest(status=status):
+                member, membership, schedule = self._pays_eight_4965(status)
+                # Shortcut: what the daily job writes at the end of the period
+                ended = {"status": "Expired", "commitment_end_date": add_days(today(), -60)}
+                frappe.db.set_value("Membership", membership, ended)
+                impact = validate_termination_readiness(member)["impact"]
+                self.assertEqual(impact["active_dues_schedules"], 1, "the dialog ticks the box from this")
+                execute_real_termination(self, member, today())
+                self.assert_schedule_4965(schedule, "Cancelled")
+                self.assertEqual(frappe.db.get_value("Member", member, "status"), "Quit")
 
     def test_staff_can_stop_it_on_the_form(self):
         for status in (*STOPPED, "Cancelled"):

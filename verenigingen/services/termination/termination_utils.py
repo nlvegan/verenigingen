@@ -1,6 +1,7 @@
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -124,7 +125,8 @@ def validate_termination_readiness(member_name: str):
                 "Membership Dues Schedule",
                 {
                     "member": member.name,
-                    "status": ["in", ["Active", "Past Due"]],
+                    "is_template": 0,
+                    "status": ["in", LIVE_SCHEDULE_STATUSES],  # as CancelDuesSchedulesOperation
                 },
             )
             readiness["impact"]["active_dues_schedules"] = active_dues_schedules
