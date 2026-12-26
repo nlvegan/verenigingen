@@ -30,6 +30,8 @@ Tiered Validation Rules:
 """
 
 import ast
+import copy
+import functools
 import io
 import os
 import re
@@ -56,6 +58,61 @@ PRUNE_DIRS = {"node_modules", ".git", "__pycache__", "worktrees", ".claude", "ar
 # A single violation, in the form the baseline is keyed on. `qualname` is resolved
 # from the AST, not by scanning backwards for `def ` -- see _scope_map.
 Finding = namedtuple("Finding", "path lineno qualname kind message")
+
+
+# A test file is analysed by about a dozen pure helpers that each took the file's
+# `content` and re-derived the same facts from it (a parse, a tokenize pass), and
+# `_matching_ast_targets` alone runs three of them once per rule. Parse once and
+# share what the helpers return. The cache key is the CONTENT itself, never the
+# path, so an edited file or a different file can never read another's result;
+# a small bound keeps a whole-tree scan from holding every file. Results are
+# handed out as deep copies, so a caller that mutates a list, set or dict cannot
+# corrupt the next caller's view.
+_CONTENT_CACHE_SIZE = 8
+
+
+@functools.lru_cache(maxsize=_CONTENT_CACHE_SIZE)
+def _parse_outcome(content: str):
+    """(tree, None) or (None, exception) for `content`; the exception is replayed."""
+    try:
+        # Parsing someone else's source re-emits their SyntaxWarnings (e.g. an
+        # invalid escape in a non-raw string). That is their file's business, not
+        # a finding, and it would pollute this tool's output.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return ast.parse(content), None
+    except (SyntaxError, ValueError) as exc:
+        return None, exc
+
+
+def _parse_content(content: str):
+    """`ast.parse(content)`, once per distinct content. Callers only read the tree."""
+    tree, exc = _parse_outcome(content)
+    if exc is not None:
+        raise exc
+    return tree
+
+
+@functools.lru_cache(maxsize=_CONTENT_CACHE_SIZE)
+def _all_nodes(tree) -> tuple:
+    """`tuple(ast.walk(tree))`: the six whole-file walks share one traversal.
+
+    Keyed on the tree object (identity); the cache holds the tree, so its id cannot
+    be reused by a different tree while the entry lives.
+    """
+    return tuple(ast.walk(tree))
+
+
+def _cached_by_content(fn):
+    """Memoise a pure `fn(content)` on the content; return a private copy each call."""
+    cached = functools.lru_cache(maxsize=_CONTENT_CACHE_SIZE)(fn)
+
+    @functools.wraps(fn)
+    def wrapper(content):
+        return copy.deepcopy(cached(content))
+
+    wrapper.cache_clear = cached.cache_clear
+    return wrapper
 
 
 def _rel(path) -> str:
@@ -90,6 +147,7 @@ def iter_test_files(root: str = ".") -> Iterator[str]:
                 yield candidate
 
 
+@_cached_by_content
 def _scope_map(content: str) -> List[Tuple[str, int, int]]:
     """Return (qualified name, first line, last line) for every function.
 
@@ -106,12 +164,7 @@ def _scope_map(content: str) -> List[Tuple[str, int, int]]:
     function it decorates.
     """
     try:
-        # Parsing someone else's source re-emits their SyntaxWarnings (e.g. an
-        # invalid escape in a non-raw string). That is their file's business, not
-        # a finding, and it would pollute this tool's output.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tree = ast.parse(content)
+        tree = _parse_content(content)
     except SyntaxError:
         return []
 
@@ -145,6 +198,7 @@ def _qualname_for(scopes: List[Tuple[str, int, int]], lineno: int) -> str:
     return best[0] if best else "<module>"
 
 
+@_cached_by_content
 def _protected_spans(content: str) -> Dict[int, List[Tuple[int, int]]]:
     """Per-line column spans covered by a comment or a string literal.
 
@@ -193,7 +247,7 @@ def _protected_spans(content: str) -> Dict[int, List[Tuple[int, int]]]:
 def _patch_alias_names(tree) -> set:
     """Local names bound to unittest.mock.patch, including aliased imports."""
     names = {"patch"}
-    for node in ast.walk(tree):
+    for node in _all_nodes(tree):
         if isinstance(node, ast.ImportFrom) and node.module in ("unittest.mock", "mock"):
             for a in node.names:
                 if a.name == "patch":
@@ -228,6 +282,7 @@ def _target_of(node) -> str:
     return ""
 
 
+@_cached_by_content
 def _patch_targets(content: str) -> List[Tuple[int, str]]:
     """Every statically-resolvable unittest.mock.patch(...) target, as (line, target).
 
@@ -259,13 +314,13 @@ def _patch_targets(content: str) -> List[Tuple[int, str]]:
     """
     out: List[Tuple[int, str]] = []
     try:
-        tree = ast.parse(content)
+        tree = _parse_content(content)
     except (SyntaxError, ValueError):
         return out
 
     aliases = _patch_alias_names(tree)
 
-    for node in ast.walk(tree):
+    for node in _all_nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -330,7 +385,7 @@ def _db_attr_helper_names(tree) -> Tuple[Dict[str, str], set]:
     """
     names: Dict[str, str] = {}
     modules: set = set()
-    for node in ast.walk(tree):
+    for node in _all_nodes(tree):
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == _DB_ATTR_HELPER_MODULE:
             for a in node.names:
                 if a.name in _DB_ATTR_HELPERS:
@@ -348,6 +403,7 @@ def _db_attr_helper_names(tree) -> Tuple[Dict[str, str], set]:
     return names, modules
 
 
+@_cached_by_content
 def _db_attr_helper_targets(content: str) -> List[Tuple[int, str]]:
     """`frappe.db.<name>` stubs made through the attr_patching helpers (#4588).
 
@@ -363,11 +419,11 @@ def _db_attr_helper_targets(content: str) -> List[Tuple[int, str]]:
     """
     out: List[Tuple[int, str]] = []
     try:
-        tree = ast.parse(content)
+        tree = _parse_content(content)
     except (SyntaxError, ValueError):
         return out
     names, modules = _db_attr_helper_names(tree)
-    for node in ast.walk(tree):
+    for node in _all_nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -400,6 +456,7 @@ def _db_attr_helper_targets(content: str) -> List[Tuple[int, str]]:
     return out
 
 
+@_cached_by_content
 def _db_mock_justifications(content: str) -> dict:
     """line -> reason for every `# Mock justified: <reason>` comment that may
     exempt a Tier 2 DATABASE MOCK site (#1493).
@@ -426,6 +483,7 @@ def _db_mock_justifications(content: str) -> dict:
     return out
 
 
+@_cached_by_content
 def _tier3_justified_lines(content: str) -> set:
     """Lines a Tier 3 justification comment is ATTACHED to (#1601).
 
@@ -466,6 +524,7 @@ def _tier3_justified_lines(content: str) -> set:
     return out
 
 
+@_cached_by_content
 def _reassign_targets(content: str) -> List[Tuple[int, str]]:
     """Every direct `frappe.<...> = <value>` reassignment, as (line, dotted target).
 
@@ -487,7 +546,7 @@ def _reassign_targets(content: str) -> List[Tuple[int, str]]:
     """
     out: List[Tuple[int, str]] = []
     try:
-        tree = ast.parse(content)
+        tree = _parse_content(content)
     except (SyntaxError, ValueError):
         return out
 
@@ -513,7 +572,7 @@ def _reassign_targets(content: str) -> List[Tuple[int, str]]:
         elif isinstance(target, ast.Attribute):
             yield target
 
-    for node in ast.walk(tree):
+    for node in _all_nodes(tree):
         if isinstance(node, ast.Call):
             target = _setattr_target(node, resolve)
             if target:
@@ -622,7 +681,7 @@ def _frappe_root_aliases(tree) -> Dict[str, str]:
     would instead let one `db = None` anywhere opt a whole file out of the guard.
     """
     roots = {"frappe": "frappe"}
-    for node in ast.walk(tree):
+    for node in _all_nodes(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.name == "frappe" or a.name.startswith("frappe."):
@@ -929,9 +988,7 @@ class TestQualityEnforcer:
 
     def _record_if_unparseable(self, file_path: str, content: str) -> None:
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                ast.parse(content)
+            _parse_content(content)
         except (SyntaxError, ValueError) as exc:
             self.unscannable.append(f"{file_path}: {type(exc).__name__}: {exc}")
 

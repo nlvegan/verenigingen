@@ -211,39 +211,50 @@ class TestPermissionQueryBuilders(PermissionsCoverageBase):
         self.assertIn("EXISTS", board_cond)
         self.assertIn(self.chapter_a.name, board_cond)
 
-    def test_termination_query_includes_national_chapter(self):
-        """A board member must additionally see termination requests scoped to the
-        configured national_board_chapter. The national chapter (here chapter_b,
-        where board_user has NO board seat) must be appended to the query.
-
-        The Single is configured via NON-committed set_single_value so it rolls
-        back with the test and production reads it in the same transaction (no
-        parallel-shard race from a committed Single)."""
+    def test_termination_query_national_setting_alone_grants_nothing(self):
+        """Configuring national_board_chapter must not widen the list for a board
+        member whose seat is elsewhere: the per-document check
+        (has_membership_termination_request_permission) refuses those rows, and
+        the list agrees with it. The national chapter here is chapter_b, where
+        board_user has NO seat."""
         from verenigingen.permissions import get_termination_permission_query
-
-        # Pre-condition: without a national chapter the board user is scoped to
-        # chapter_a only and chapter_b never appears.
-        baseline = get_termination_permission_query(self.board_user.name)
-        self.assertNotIn(self.chapter_b.name, baseline)
 
         frappe.db.set_single_value(
             "Verenigingen Settings", "national_board_chapter", self.chapter_b.name
         )
         cond = get_termination_permission_query(self.board_user.name)
-        self.assertIn(self.chapter_b.name, cond, "national chapter must be appended for board user")
+        self.assertIn(self.chapter_a.name, cond)
+        self.assertNotIn(self.chapter_b.name, cond)
 
-    def test_termination_query_national_board_grants_visibility_e2e(self):
-        """End-to-end: a board member of the configured national_board_chapter
-        can actually SELECT a termination request for a member of that national
-        chapter, while a regular (non-board) member cannot.
-
-        other_member belongs to chapter_b. board_user has a board seat only in
-        chapter_a, so without the national grant the board_user's query excludes
-        other_member (fail-before for the national grantor). Once chapter_b is the
-        national chapter, the national-chapter block is the SOLE grantor of
-        visibility for other_member."""
+    def test_termination_query_national_board_member_sees_national_rows(self):
+        """Control: a user who DOES hold a seat in the national chapter lists its
+        requests, through that seat. The full persona matrix is in
+        test_termination_list_matches_document."""
         from verenigingen.permissions import get_termination_permission_query
 
+        national_user = self.create_test_user(
+            email=f"perm-natl-{self.token}@test.com",
+            roles=[Roles.VERENIGINGEN_MEMBER, Roles.CHAPTER_BOARD_MEMBER],
+        )
+        national_member = self.create_test_member(
+            first_name="Perm", last_name="Natl", email=national_user.name, user=national_user.name
+        )
+        volunteer = self.create_test_volunteer(national_member.name)
+        frappe.get_doc(
+            {
+                "doctype": "Chapter Board Member",
+                "parent": self.chapter_b.name,
+                "parenttype": "Chapter",
+                "parentfield": "board_members",
+                "volunteer": volunteer.name,
+                "chapter_role": self.financial_role.name,
+                "from_date": today(),
+                "is_active": 1,
+            }
+        ).insert()
+        frappe.db.set_single_value(
+            "Verenigingen Settings", "national_board_chapter", self.chapter_b.name
+        )
         termination = frappe.get_doc(
             {
                 "doctype": "Membership Termination Request",
@@ -256,31 +267,18 @@ class TestPermissionQueryBuilders(PermissionsCoverageBase):
             }
         ).insert()
 
-        def board_can_see():
-            cond = get_termination_permission_query(self.board_user.name)
-            rows = frappe.db.sql(
-                f"SELECT name FROM `tabMembership Termination Request` "
-                f"WHERE name = %s AND {cond}",
-                termination.name,
+        def listed(user):
+            cond = get_termination_permission_query(user)
+            return bool(
+                frappe.db.sql(
+                    f"SELECT name FROM `tabMembership Termination Request` WHERE name = %s AND {cond}",
+                    termination.name,
+                )
             )
-            return bool(rows)
 
-        # Pre-condition (no national chapter configured): board_user (board of
-        # chapter_a only) cannot see a chapter_b member's termination request, and
-        # a regular member with no board seat is denied entirely.
-        self.assertFalse(board_can_see(), "board_user must not see chapter_b termination pre-national-grant")
-        self.assertEqual(
-            get_termination_permission_query(self.regular_user.name),
-            "1=0",
-            "non-board member gets no termination visibility",
-        )
-
-        # Configure chapter_b as the national board chapter -> the national block
-        # is now the sole grantor of visibility for other_member.
-        frappe.db.set_single_value(
-            "Verenigingen Settings", "national_board_chapter", self.chapter_b.name
-        )
-        self.assertTrue(board_can_see(), "national board member must see national-chapter termination")
+        self.assertTrue(listed(national_user.name), "national board member must see national-chapter request")
+        self.assertFalse(listed(self.board_user.name), "board_user (chapter_a seat only) must not")
+        self.assertEqual(get_termination_permission_query(self.regular_user.name), "1=0")
 
     def test_volunteer_query_admin_member_and_management(self):
         from verenigingen.permissions import get_volunteer_permission_query

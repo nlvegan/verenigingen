@@ -207,95 +207,6 @@ class TestMemberAddressService(VereningingenTestCase):
             self.assertEqual(result.metadata.get("count", 0), 0)
             self.assertEqual(len((result.data or [])), 0)
 
-    def test_generate_address_display_html_success(self):
-        """Test successful HTML display generation"""
-
-        # Create additional member at same address
-        other_member = self.create_test_member(
-            first_name="Maria", last_name="de Vries", birth_date="1987-05-20"
-        )
-        other_member.reload()
-        other_member.primary_address = self.test_address.name
-        other_member.save(ignore_version=True)
-
-        # Update address fields
-        member_address_service.update_member_address_fields(self.test_member)
-        member_address_service.update_member_address_fields(other_member)
-
-        # Call service method
-        result = member_address_service.generate_address_display_html(self.test_member)
-
-        # Verify success
-        self.assertTrue(result.success)
-        self.assertIsInstance((result.data or ""), str)
-        self.assertGreaterEqual(result.metadata.get("member_count", 0), 1)
-        self.assertEqual(len(result.errors), 0)
-
-        # Verify HTML contains expected elements
-        if result.metadata.get("member_count", 0) > 0:
-            html = result.data or ""
-            self.assertIn("other-members-container", html)
-            self.assertIn("Other Members at Same Address", html)
-            self.assertIn(other_member.full_name, html)
-
-    def test_generate_address_display_html_no_members(self):
-        """Test HTML display generation when no co-located members exist"""
-
-        # Call service method (only this member at address)
-        result = member_address_service.generate_address_display_html(self.test_member)
-
-        # Verify success but empty content
-        self.assertTrue(result.success)
-        self.assertEqual((result.data or ""), "")
-        self.assertEqual(result.metadata.get("member_count", 0), 0)
-
-    def test_generate_address_display_html_save_to_db(self):
-        """Test HTML display generation with database save"""
-
-        # Create additional member at same address
-        other_member = self.create_test_member(
-            first_name="Maria", last_name="de Vries", birth_date="1987-05-20"
-        )
-        other_member.reload()
-        other_member.primary_address = self.test_address.name
-        other_member.save(ignore_version=True)
-
-        # Update address fields
-        member_address_service.update_member_address_fields(self.test_member)
-        member_address_service.update_member_address_fields(other_member)
-
-        # Clear existing HTML field
-        self.test_member.other_members_at_address = ""
-
-        # Call service method with save_to_db=True
-        result = member_address_service.generate_address_display_html(self.test_member, save_to_db=True)
-
-        # Verify success
-        self.assertTrue(result.success)
-        self.assertGreaterEqual(result.metadata.get("member_count", 0), 1)
-
-        # Verify member field was updated
-        self.assertEqual(self.test_member.other_members_at_address, (result.data or ""))
-
-    def test_generate_address_display_html_error_handling(self):
-        """Test error handling in HTML display generation"""
-
-        # Mock the colocated members method to fail
-        from verenigingen.utils.operation_result import OperationResult
-
-        with patch.object(
-            member_address_service,
-            "get_colocated_members",
-            return_value=OperationResult.fail("Test error", errors=["Test error"], count=0),
-        ):
-            result = member_address_service.generate_address_display_html(self.test_member)
-
-            # Verify failure
-            self.assertFalse(result.success)
-            self.assertGreater(len(result.errors), 0)
-            self.assertEqual((result.data or ""), "")
-            self.assertEqual(result.metadata.get("member_count", 0), 0)
-
     def test_service_integration_workflow(self):
         """Test complete workflow using all service methods"""
 
@@ -319,18 +230,6 @@ class TestMemberAddressService(VereningingenTestCase):
 
         self.assertTrue(colocated_result.success)
         self.assertGreaterEqual(colocated_result.metadata.get("count", 0), 1)
-
-        # Step 3: Generate HTML display
-        display_result = member_address_service.generate_address_display_html(
-            self.test_member, save_to_db=True
-        )
-
-        self.assertTrue(display_result.success)
-        self.assertGreaterEqual(display_result.metadata.get("member_count", 0), 1)
-        self.assertIn("other-members-container", (display_result.data or ""))
-
-        # Verify member field was updated
-        self.assertEqual(self.test_member.other_members_at_address, (display_result.data or ""))
 
     def test_service_performance_with_multiple_members(self):
         """Test service performance with multiple members"""

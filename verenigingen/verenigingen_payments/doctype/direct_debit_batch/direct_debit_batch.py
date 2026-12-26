@@ -57,6 +57,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, getdate, now_datetime, today
 
+from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     can_clear_security_level,
@@ -82,6 +83,7 @@ class DirectDebitBatch(Document):
         """Validation logic - runs on save"""
         self.refuse_a_changed_file_record()
         # All document-modifying logic runs here during save
+        self.validate_no_terminated_members()  # first: it names the real reason (#4648)
         self.validate_no_duplicate_invoices()
         self.validate_invoices_not_in_another_open_batch()
         self.validate_invoices()
@@ -110,6 +112,44 @@ class DirectDebitBatch(Document):
             batch.get("sepa_file") or "",
             batch.get("sepa_message_id") or "",
         )
+
+    def validate_no_terminated_members(self):
+        """Refuse a row whose member has quit, died or been banned (#4648, R7-F4).
+
+        Every loader leaves such a member out, but a draft saved BEFORE the termination, a hand-typed row
+        and ``create_sepa_batch_validated`` bypass the loaders. The member is resolved from the row AND from
+        the invoice's own dues schedule (the row's member field can be typed over the invoice's).
+
+        ``validate`` runs for a new batch, a draft save and the submit transition, and NOT for an update after
+        submit, so a batch already with the bank keeps saving (processing, reconciliation) when a member in it
+        quits later.
+        """
+        for row in self.invoices or []:
+            members = self.members_of_row_4648(row)
+            statuses = {
+                m.name: m.status
+                for m in frappe.get_all(
+                    "Member", filters={"name": ["in", members]}, fields=["name", "status"]
+                )
+            }
+            for member, status in statuses.items():
+                if is_terminated_member_status(status):
+                    frappe.throw(
+                        _(
+                            "Row {0} (invoice {1}): {2} is terminated ({3}); remove the row from the batch"
+                        ).format(row.idx, row.invoice, member, status)
+                    )
+
+    @staticmethod
+    def members_of_row_4648(row):
+        members = {row.member} if row.member else set()
+        schedule = row.invoice and frappe.db.get_value(
+            "Sales Invoice", row.invoice, "membership_dues_schedule_display"
+        )
+        owner = schedule and frappe.db.get_value("Membership Dues Schedule", schedule, "member")
+        if owner:
+            members.add(owner)
+        return list(members) or [""]
 
     def validate_no_duplicate_invoices(self):
         """Reject a batch that lists the same Sales Invoice more than once (#606).

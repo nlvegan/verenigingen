@@ -39,10 +39,10 @@ class INGCheckoutMandate(Document):
         # Only a new or changed IBAN is checked: the webhook and the status sync re-save existing rows,
         # and a legacy row with a bad checksum must still be able to record Cancelled/Expired/Failed.
         if self.debtor_iban and (self.is_new() or self.has_value_changed("debtor_iban")):
-            from verenigingen.utils.validation.iban_validator import validate_iban
+            from verenigingen.utils.validation.iban_validator import normalize_iban, validate_sepa_iban
 
-            iban = self.debtor_iban.replace(" ", "").upper()
-            result = validate_iban(iban)
+            iban = normalize_iban(self.debtor_iban)
+            result = validate_sepa_iban(iban)
             if not result["valid"]:
                 frappe.throw(_("Invalid IBAN: {0}").format(result["message"]))
             self.debtor_iban = iban

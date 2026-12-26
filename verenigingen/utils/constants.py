@@ -178,6 +178,14 @@ class Membership:
     STATUS_SUSPENDED = "Suspended"
     STATUS_TERMINATED = "Quit"
 
+    # The Member statuses that mean "this person has left, died or been expelled".
+    # THE definition of "terminated" for what the association sends and collects: payment
+    # reminders and direct-debit batches skip these members (#4648). Suspended is NOT
+    # terminated: a suspended member is still a member and is still billed and reminded.
+    # Names are the Member.status Select options, not the termination types ("Expulsion"
+    # ends as Banned, "Voluntary" as Quit).
+    TERMINATED_MEMBER_STATUSES = ("Quit", "Banned", "Deceased")
+
 
 # Volunteer system constants
 class Volunteer:
@@ -398,3 +406,16 @@ class SQLFilters:
             SQL WHERE clause fragment for membership invoices
         """
         return f"({table_alias}.is_membership_invoice = 1)"
+
+
+def is_terminated_member_status(status) -> bool:
+    """True when a Member.status means the member has quit, died or been banned (#4648)."""
+    return status in Membership.TERMINATED_MEMBER_STATUSES
+
+
+def terminated_member_statuses_sql(extra=()) -> str:
+    """The terminated statuses (plus ``extra``) as a SQL ``IN`` list body: ``'Quit', 'Banned', ...``.
+
+    Built from constants only, never from input, so it is safe to format into a query.
+    """
+    return ", ".join(f"'{status}'" for status in (*Membership.TERMINATED_MEMBER_STATUSES, *extra))

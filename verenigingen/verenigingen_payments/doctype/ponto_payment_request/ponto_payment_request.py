@@ -39,6 +39,7 @@ from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
     alert_payment_entry_conflict,
     as_system_update,
     as_system_update_from_db,
+    payment_entry_verdict,
     persist_cancelled_status,
     refuse_unless_system_update,
 )
@@ -108,9 +109,9 @@ class PontoPaymentRequest(PontoSubmitCompensation, Document):
             return
 
         # Canonical validator (country length, BBAN shape, mod-97): money is sent to this IBAN (#3900)
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 
-        iban = self.creditor_iban.replace(" ", "").upper()
+        iban = normalize_iban(self.creditor_iban)
         result = validate_iban(iban)
         if not result["valid"]:
             frappe.throw(
@@ -472,61 +473,21 @@ class PontoPaymentRequest(PontoSubmitCompensation, Document):
 
     def _payment_entry_verdict(self, party, company, paid_from, party_type):
         """Classify the Payment Entries that carry this request as Reference No (cancelled ones
-        are ignored): ``none`` (book), ``link`` (one matching submitted entry) or ``conflict``."""
-        entries = frappe.get_all(
-            "Payment Entry",
-            filters={"reference_no": self.name, "docstatus": ["in", [0, 1]]},
-            fields=[
-                "name",
-                "docstatus",
-                "party_type",
-                "party",
-                "paid_from",
-                "paid_amount",
-                "payment_type",
-                "company",
-                "paid_from_account_currency",
-            ],
-            order_by="creation asc, name asc",
+        are ignored): ``none`` (book), ``link`` (one matching submitted entry) or ``conflict``.
+        The rule itself is shared with the Ponto Payment Link (#4711)."""
+        return payment_entry_verdict(
+            [self.name],
+            {
+                "party_type": party_type,
+                "party": party,
+                "paid_from": paid_from,
+                "paid_amount": self.amount,
+                "payment_type": "Pay",
+                "company": company,
+                "paid_from_account_currency": self.currency,
+            },
+            "request",
         )
-        names = [e.name for e in entries]
-        if not entries:
-            return frappe._dict(action="none", entries=[])
-        drafts = [e.name for e in entries if e.docstatus == 0]
-        if drafts:
-            return frappe._dict(
-                action="conflict",
-                entries=names,
-                reason=_(
-                    "a draft Payment Entry carries this request as its Reference No; booking "
-                    "beside it would double-book once the draft is submitted"
-                ),
-            )
-        if len(entries) > 1:
-            return frappe._dict(
-                action="conflict",
-                entries=names,
-                reason=_("more than one submitted Payment Entry carries this request as its Reference No"),
-            )
-        e = entries[0]
-        if (
-            e.party_type != party_type
-            or e.party != party
-            or e.paid_from != paid_from
-            or flt(e.paid_amount) != flt(self.amount)
-            or e.payment_type != "Pay"
-            or e.company != company
-            or e.paid_from_account_currency != self.currency
-        ):
-            return frappe._dict(
-                action="conflict",
-                entries=names,
-                reason=_(
-                    "the Payment Entry carrying this request as its Reference No differs in "
-                    "party, paying bank account, amount, payment type, company or currency"
-                ),
-            )
-        return frappe._dict(action="link", entries=names)
 
     def _link_existing_payment_entry(self, party, company, paid_from, party_type) -> bool:
         """Link, instead of booking again, a submitted Payment Entry that already carries this
