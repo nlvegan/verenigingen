@@ -867,7 +867,7 @@ class TestImport4908(Rejoin4908):
             "member_since": today(),
             "dues_rate": amount,
         }
-        # Both imports make the member Active before the membership; a member who left is not invoiced.
+        # The CSV import and the MijnRood sync make the member Active before the membership; a member who left is not invoiced.
         frappe.db.set_value("Member", member, "status", "Active")
         return get_membership_import_service().create_membership_from_csv(frappe.get_doc("Member", member), row)
 
