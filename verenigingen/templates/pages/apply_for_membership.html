@@ -306,7 +306,7 @@
                                 </div>
                                 {% endif %}
                             </div>
-                            <div class="text-red-500 text-sm hidden mt-2" id="membership_type_error">{{ _("Please select a membership type") }}</div>
+                            <div class="text-red-500 text-sm hidden mt-2" id="membership_type_error" role="alert">{{ _("Please select a membership type") }}</div>
                         </div>
 
                         <!-- Phase 2: Payment Plan Selection (hidden until membership type selected) -->
@@ -320,7 +320,7 @@
                                 </div>
                             </div>
 
-                            <div class="text-red-500 text-sm hidden mt-2" id="payment_plan_error">{{ _("Please select a payment plan") }}</div>
+                            <div class="text-red-500 text-sm hidden mt-2" id="payment_plan_error" role="alert">{{ _("Please select a payment plan") }}</div>
                         </div>
 
                         <!-- Payment Plan Details: mode-specific sub-UI rendered here by JS -->
@@ -888,7 +888,6 @@ function initializeMembershipSelection() {
                 <p class="text-sm text-gray-600">{{ _("Use the calculator below to determine your suggested contribution.") }}</p>
             </div>
         `;
-        container.style.display = 'block';
         // Store calculator settings
         window.currentCalculatorSettings = {
             mode: 'Income-Based',
@@ -901,10 +900,9 @@ function initializeMembershipSelection() {
         startPlan(schedule, membershipType); // no amount until the applicant applies the calculated one
         customContribution.style.display = 'none';
         // Show calculator
-        setTimeout(() => {
-            initializeCalculator('Income-Based', schedule.billing_frequency);
-            document.getElementById('income-calculator').style.display = 'block';
-        }, 100);
+        const canCalculate = initializeCalculator(schedule.billing_frequency);
+        container.style.display = canCalculate ? 'block' : 'none';
+        document.getElementById('income-calculator').style.display = 'block';
     }
 
     function renderFlexibleMode(schedule, container, membershipType) {
@@ -1158,36 +1156,13 @@ function initializeMembershipSelection() {
 }
 
 // Calculator functionality
-function initializeCalculator(mode, billingFrequency) {
-    const incomeInput = document.getElementById('calc-monthly-income');
-    const intervalSelect = document.getElementById('calc-payment-interval');
-    const calcResult = document.getElementById('calc-result');
-    const progressiveResult = document.getElementById('progressive-calc-result');
-    const applyButton = document.getElementById('apply-calculated-amount');
-    const suggestedAmountSpan = document.getElementById('calc-suggested-amount');
-    const paymentFrequencySpan = document.getElementById('calc-payment-frequency');
-
-    // The period of the plan; the applicant cannot change it
-    if (intervalSelect) {
-        intervalSelect.value = ContributionCalculator.intervalFor(billingFrequency);
-    }
-
-    // Remove old event listeners by cloning elements
-    if (incomeInput) {
-        const newIncomeInput = incomeInput.cloneNode(true);
-        incomeInput.parentNode.replaceChild(newIncomeInput, incomeInput);
-        newIncomeInput.addEventListener('input', calculateContribution);
-    }
-    if (applyButton) {
-        const newApplyButton = applyButton.cloneNode(true);
-        applyButton.parentNode.replaceChild(newApplyButton, applyButton);
-        newApplyButton.addEventListener('click', applyCalculatedAmount);
-    }
-
-    // Hide results initially
-    if (calcResult) calcResult.style.display = 'none';
-    if (progressiveResult) progressiveResult.style.display = 'none';
-    if (applyButton) document.getElementById('apply-calculated-amount').style.display = 'none';
+/** Starts the calculator for the period of a plan; the applicant cannot change that. Returns whether it can be used. */
+function initializeCalculator(billingFrequency) {
+    const canCalculate = ContributionCalculator.setPlan(billingFrequency);
+    document.getElementById('calc-monthly-income').oninput = calculateContribution;
+    document.getElementById('apply-calculated-amount').onclick = applyCalculatedAmount;
+    calculateContribution(); // an income that was filled in before still counts
+    return canCalculate;
 }
 
 function calculateContribution() {

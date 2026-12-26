@@ -32,6 +32,8 @@ def get_context(context):
             'Enter your income and choose "Use This Amount".',
             "This amount is too low.",
             "The minimum amount is {0}.",
+            "The price of this payment plan is below the minimum. Please choose another plan, or contact us.",
+            "The calculator cannot be used for this payment plan. Please choose another plan, or contact us.",
         ]
     )
 

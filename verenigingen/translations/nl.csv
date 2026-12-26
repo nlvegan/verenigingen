@@ -679,3 +679,6 @@ Please enter a valid amount. The minimum amount is {0}.,Vul een geldig bedrag in
 Please choose an amount for this payment plan. The minimum amount is {0}.,Kies een bedrag voor deze betaalwijze. Het minimumbedrag is {0}.,
 This amount is too low. The minimum amount is {0}.,Dit bedrag is te laag. Het minimumbedrag is {0}.,
 "This amount does not belong to this payment plan. The prices may have changed: reload the page and choose again.","Dit bedrag hoort niet bij deze betaalwijze. Misschien zijn de prijzen gewijzigd: laad de pagina opnieuw en kies nog een keer.",
+"The calculator cannot be used for this payment plan. Please choose another plan, or contact us.","De rekenhulp werkt niet voor deze betaalwijze. Kies een andere betaalwijze, of neem contact met ons op.",
+"The price of this payment plan is below the minimum. Please choose another plan, or contact us.","De prijs van deze betaalwijze is lager dan het minimum. Kies een andere betaalwijze, of neem contact met ons op.",
+This payment plan is no longer offered. Reload the page and choose again.,Deze betaalwijze wordt niet meer aangeboden. Laad de pagina opnieuw en kies nog een keer.,

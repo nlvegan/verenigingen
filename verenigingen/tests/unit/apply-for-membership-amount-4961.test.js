@@ -26,6 +26,7 @@ const plain = (source) =>
 const PAGE = read('pages/apply_for_membership.html');
 const between = (text, start, end) => text.slice(text.indexOf(start), text.indexOf(end, text.indexOf(start)));
 const STEP = plain(between(PAGE, '<div id="payment-plan-phase"', '{% if enable_volunteer_signup %}'));
+const TYPE_ERROR = plain(PAGE.match(/<div [^>]*id="membership_type_error".*<\/div>/)[0]);
 const CALCULATOR = plain(read('includes/contribution_calculator.html'));
 const SCRIPT = plain(
 	between(PAGE, '// Two-phase membership selection functionality', '// Skills section functionality')
@@ -59,7 +60,13 @@ const INCOME = {
 	contribution_settings: { mode: 'Income-Based', lowest_amount: 10, calculation_type: 'Percentage', percentage: 0.5 }
 };
 const MONTHLY = { ...INCOME, name: 'Monthly plan', billing_frequency: 'Monthly' };
+const weekly = (name, billing_frequency) => ({ ...INCOME, name, billing_frequency });
+const CHEAP = { ...FIXED, name: 'Cheap plan', amount: 5, contribution_settings: { mode: 'Fixed', lowest_amount: 10 } };
 const PLANS = {
+	Week: [weekly('Weekly plan', 'Weekly')],
+	WeekFlex: [{ ...FLEX, billing_frequency: 'Weekly' }],
+	Periods: [INCOME, weekly('Weekly plan', 'Weekly'), weekly('Two months', 'Custom'), MONTHLY, FIXED],
+	Cheap: [CHEAP],
 	Month: [MONTHLY],
 	One: [FLEX],
 	Several: [FLEX, INCOME, FIXED],
@@ -101,6 +108,10 @@ function stoppedBy() {
 		.map($id)
 		.filter((box) => !box.classList.contains('hidden'));
 	expect(shown).toHaveLength(goesOn ? 0 : 1);
+	if (!goesOn) {
+		expect(shown[0].closest('[style*="display: none"]')).toBeNull(); // the applicant can see it
+		expect(shown[0].getAttribute('role')).toBe('alert');
+	}
 	return goesOn ? null : shown[0].textContent.replace(/\s+/g, ' ');
 }
 
@@ -112,7 +123,7 @@ function openPage() {
 					`<label class="membership-type-option"><input type="radio" name="membership_type_selection" value="${name}"></label>`
 			)
 			.join('')}
-		<div class="hidden" id="membership_type_error"></div>${STEP}${CALCULATOR}`;
+		${TYPE_ERROR}${STEP}${CALCULATOR}`;
 	jest.spyOn(window.MembershipApplication.prototype, 'init').mockImplementation(() => {}); // loads the page's lists
 	app = new window.MembershipApplication({ enableVolunteerStep: true });
 	window.membershipApp = app;
@@ -274,11 +285,78 @@ describe('no going on without a usable amount', () => {
 		expect(stoppedBy()).toBeNull();
 	});
 
-	test('a fixed plan has its own amount, whatever the minimum is', () => {
-		chooseType('Several');
-		choosePlan('Fixed plan');
-		app.state.get('plan').lowest = 30;
+	test('a fixed price below the minimum stops here, not at the end', () => {
+		chooseType('Cheap');
+		expect(stoppedBy()).toBe(
+			'The price of this payment plan is below the minimum. Please choose another plan, or contact us.'
+		);
+		app.state.get('plan').lowest = 5;
 		expect(stoppedBy()).toBeNull();
+	});
+});
+
+describe('the calculator on the page', () => {
+	const NOT_POSSIBLE =
+		'The calculator cannot be used for this payment plan. Please choose another plan, or contact us.';
+	const isShown = (id) => $id(id).closest('[style*="display: none"]') === null;
+
+	test('a plan with a period that the calculator does not know says so and stops', () => {
+		chooseType('Week');
+		expect(isShown('calculator-not-possible')).toBe(true);
+		expect($id('calculator-not-possible').textContent.trim()).toBe(NOT_POSSIBLE);
+		expect(isShown('calc-monthly-income')).toBe(false);
+		expect(isShown('payment-plan-details')).toBe(false); // "Use the calculator below"
+		expect(stoppedBy()).toBe(NOT_POSSIBLE);
+		expect(sent()[2]).toBe(0);
+	});
+
+	test('a weekly plan with an amount to choose does not need it', () => {
+		chooseType('WeekFlex');
+		expect(stoppedBy()).toBeNull();
+	});
+
+	test('a plan with another period calculates again', () => {
+		chooseType('Periods');
+		choosePlan('Income plan');
+		calculate('3000');
+		choosePlan('Monthly plan');
+		expect($id('calc-suggested-amount').textContent).toBe('€15.00');
+		window.applyCalculatedAmount();
+		expect(sent()[2]).toBe(15);
+	});
+
+	test('another plan makes it usable again', () => {
+		chooseType('Periods');
+		choosePlan('Two months');
+		expect(stoppedBy()).toBe(NOT_POSSIBLE);
+		choosePlan('Monthly plan');
+		expect(isShown('calculator-not-possible')).toBe(false);
+		expect(isShown('payment-plan-details')).toBe(true);
+		calculate('3000');
+		window.applyCalculatedAmount();
+		expect(sent()[2]).toBe(15);
+		expect(stoppedBy()).toBeNull();
+	});
+
+	test('it does not come up over a plan that was chosen right after', () => {
+		chooseType('Several');
+		pick('input[name="schedule_selection"][value="Income plan"]'); // the arrow keys pass over it
+		pick('input[name="schedule_selection"][value="Fixed plan"]');
+		jest.runAllTimers();
+		expect(isShown('income-calculator')).toBe(false);
+	});
+
+	test('coming back to the plan calculates again from the income that is still there', () => {
+		chooseType('Several');
+		choosePlan('Income plan');
+		calculate('3000');
+		choosePlan('Fixed plan');
+		choosePlan('Income plan');
+		expect($id('calc-monthly-income').value).toBe('3000');
+		expect(isShown('apply-calculated-amount')).toBe(true);
+		expect(sent()[2]).toBe(0);
+		window.applyCalculatedAmount();
+		expect(sent()[2]).toBe(180);
 	});
 });
 

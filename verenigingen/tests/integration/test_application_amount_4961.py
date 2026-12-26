@@ -219,13 +219,55 @@ class TestApplicationAmount4961(ApprovalCase):
             with self.subTest(mode=mode):
                 self._assert_accepted(self._plan(mode), custom_contribution_fee=51.23)
 
-    def test_a_fixed_plan_without_a_rate_accepts_what_approval_bills(self):
-        """The page shows 0 for it and sends that; the suggested amount is what the approval takes."""
+    def _shown_plans(self):
+        """What the page gets, by name."""
+        result = get_membership_application_service().get_dues_schedules(self.membership_type.name)
+        return {row["name"]: row for row in result["schedules"]}
+
+    def test_a_plan_without_a_rate_shows_accepts_and_bills_its_suggested_amount(self):
+        rates = {"dues_rate": 0, "suggested_amount": 30}
+        plan = self._plan("Fixed", **rates)
+        self.assertEqual(self._shown_plans()[plan]["amount"], 30)
+        self._assert_not_of_the_plan(plan, 29)
+        application = self._stage_and_confirm(
+            email=self._fresh_applicant_email(), selected_dues_schedule=plan, custom_contribution_fee=30
+        )
+        result = self._approve_as(application, create_invoice=True)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", result["invoice"], "grand_total"), 30)
+
+        choices = self._plan("Flexible", suggestion_multipliers="1,2", allow_custom_amount=0, **rates)
+        shown = self._shown_plans()[choices]["contribution_settings"]["suggestions"]
+        self.assertEqual([row["amount"] for row in shown], [30, 60])
+        for amount in (30, 60):
+            self._assert_accepted(choices, custom_contribution_fee=amount)
+
+    def test_the_default_plan_shows_its_suggested_amount_too(self):
+        """The page gets it by another route when the type has no other plans."""
+        default = self.membership_type.dues_schedule_template
+        of_type = {"membership_type": self.membership_type.name, "is_template": 1}
+        frappe.db.set_value("Membership Dues Schedule", of_type, "status", "Paused")
+        frappe.db.set_value("Membership Dues Schedule", default, {"dues_rate": 0, "suggested_amount": 30})
+        self.assertEqual(self._shown_plans()[default]["amount"], 30)
+
+    def test_a_plan_that_is_no_longer_offered_asks_to_reload(self):
         plan = self._plan("Fixed")
-        frappe.db.set_value("Membership Dues Schedule", plan, {"dues_rate": 0, "suggested_amount": 30})
-        for amount in (0, 30):
+        self._assert_accepted(plan, custom_contribution_fee=RATE)
+        frappe.db.set_value("Membership Dues Schedule", plan, "status", "Paused")
+        self.assertNotIn(plan, self._shown_plans())
+        for amount in (RATE, None):
             with self.subTest(amount=amount):
-                self._assert_accepted(plan, custom_contribution_fee=amount)
+                response, stored = self._submit(plan, custom_contribution_fee=amount)
+                self.assertEqual(
+                    response["error"]["message"],
+                    "This payment plan is no longer offered. Reload the page and choose again.",
+                )
+                self.assertIsNone(stored)
+
+    def test_the_default_plan_is_accepted_when_the_page_offers_nothing_else(self):
+        of_type = {"membership_type": self.membership_type.name, "is_template": 1}
+        frappe.db.set_value("Membership Dues Schedule", of_type, "status", "Paused")
+        ((name, shown),) = self._shown_plans().items()
+        self._assert_accepted(name, custom_contribution_fee=shown["amount"])
 
     def test_an_income_plan_without_a_rate_is_not_free(self):
         plan = self._plan("Income-Based", rate=0.0, membership_type=(free := self._free_type()))

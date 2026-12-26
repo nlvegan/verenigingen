@@ -234,10 +234,15 @@
 		}
 		byId('income-calculator').style.display = 'block';
 		byId('calculator-description').textContent = (plan.calculator && plan.calculator.description) || '';
-		byId('calc-payment-interval').value = calculator.intervalFor(plan.frequency);
+		calculator.setPlan(plan.frequency);
 		byId('calc-monthly-income').value = '';
 		calculator.render(null);
 		byId('calculator-hint').style.display = '';
+	}
+
+	function cannotCalculate(plan) {
+		const calculator = window.ContributionCalculator;
+		return Boolean(plan && plan.mode === 'Income-Based' && calculator && !calculator.intervalFor(plan.frequency));
 	}
 
 	function bindCalculator(state) {
@@ -355,7 +360,9 @@
 			found.push(__('Please choose a payment plan.'));
 		}
 		const minimum = minimumFor(state.plan, isPostal(state.form));
-		if (!data.amount || Number(data.amount) < minimum) {
+		if (cannotCalculate(state.plan)) {
+			found.push(byId('calculator-not-possible').textContent.trim());
+		} else if (!data.amount || Number(data.amount) < minimum) {
 			found.push(
 				minimum ? __('The amount must be at least {0}.', [format(minimum)]) : __('Please choose an amount.')
 			);

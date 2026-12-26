@@ -751,6 +751,7 @@ class _MembershipApplication {
 		this.state.set('selected_dues_schedule', schedule.name);
 		this.state.set('plan', {
 			mode: settings.mode || 'Fixed',
+			frequency: schedule.billing_frequency,
 			lowest: parseFloat(settings.lowest_amount) || 0,
 			currency: schedule.currency || 'EUR'
 		});
@@ -773,10 +774,25 @@ class _MembershipApplication {
 		if (!plan) {
 			return { id: 'payment_plan_error', text: __('Please select a payment plan') };
 		}
-		if (plan.mode === 'Fixed') {
-			return null;
-		}
 		const amount = this.state.get('custom_contribution_fee');
+		if (plan.mode === 'Fixed') {
+			return amount < plan.lowest
+				? {
+						id: 'payment_plan_error',
+						text: __(
+							'The price of this payment plan is below the minimum. Please choose another plan, or contact us.'
+						)
+					}
+				: null;
+		}
+		if (plan.mode === 'Income-Based' && !window.ContributionCalculator.intervalFor(plan.frequency)) {
+			return {
+				id: 'payment_plan_error',
+				text: __(
+					'The calculator cannot be used for this payment plan. Please choose another plan, or contact us.'
+				)
+			};
+		}
 		const minimum = plan.lowest.toLocaleString('nl-NL', { style: 'currency', currency: plan.currency });
 		const amountProblem = (text) => ({
 			id: 'amount_error',

@@ -15,6 +15,7 @@ from frappe.utils import flt, fmt_money
 from verenigingen.services.billing.template_configuration_service import TemplateConfigurationService
 from verenigingen.services.member.application.membership_application_service import (
     get_membership_application_service,
+    plan_rate,
 )
 
 # The page rounds an amount to cents, and half a cent can go either way
@@ -39,6 +40,8 @@ def amount_refusal(membership_type: str, dues_schedule, amount) -> str | None:
     free. Any other plan needs one: approval would bill the standard amount without saying so.
     """
     plan = _applied_plan(membership_type, dues_schedule)
+    if plan.is_retired:
+        return _("This payment plan is no longer offered. Reload the page and choose again.")
     lowest = lowest_amount(membership_type, plan.rate)
     minimum = fmt_money(lowest, currency=plan.currency or "EUR")
     number = _number(amount)
@@ -87,15 +90,26 @@ def _applied_plan(membership_type, dues_schedule) -> frappe._dict:
         row = frappe.db.get_value("Membership Dues Schedule", dues_schedule, fields, as_dict=True)
         if row and not (row.is_template and row.membership_type in (membership_type, None, "")):
             row = None
+    is_retired = bool(row) and not _is_offered(membership_type, dues_schedule)
     if not row:
         default = frappe.db.get_value("Membership Type", membership_type, "dues_schedule_template")
         row = default and frappe.db.get_value("Membership Dues Schedule", default, fields, as_dict=True)
     row = row or frappe._dict()
     mode = row.contribution_mode or "Fixed"
-    rate = flt(row.dues_rate) or flt(row.suggested_amount)
+    rate = plan_rate(row)
     return frappe._dict(
-        mode=mode, rate=rate, currency=row.currency, offered=_offered_amounts(mode, rate, row)
+        mode=mode,
+        rate=rate,
+        currency=row.currency,
+        offered=_offered_amounts(mode, rate, row),
+        is_retired=is_retired,
     )
+
+
+def _is_offered(membership_type, dues_schedule) -> bool:
+    """Whether the page shows this plan for the type now."""
+    result = get_membership_application_service().get_dues_schedules(membership_type)
+    return any(plan["name"] == dues_schedule for plan in result.get("schedules", []))
 
 
 def _offered_amounts(mode, rate, row) -> list[float] | None:
