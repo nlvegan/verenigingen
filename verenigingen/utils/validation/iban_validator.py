@@ -37,8 +37,11 @@ def validate_iban(iban: str) -> dict:
     if not iban:
         return {"valid": False, "message": _("IBAN is required")}
 
-    # Remove spaces and convert to uppercase
-    iban_clean = iban.replace(" ", "").upper()
+    # A tab or line break means damaged input, not formatting: refuse it, because not every reader
+    # of a stored IBAN strips more than spaces. Spaces, NBSP and case are formatting (#3941).
+    if re.search(r"[\t\n\r\f\v]", iban):
+        return {"valid": False, "message": _("IBAN contains invalid characters")}
+    iban_clean = normalize_iban(iban)
 
     # Check for too short IBAN
     if len(iban_clean) < 4:
@@ -101,6 +104,51 @@ def validate_iban(iban: str) -> dict:
         }
 
     return {"valid": True, "message": _("Valid IBAN")}
+
+
+# IBAN country codes of the SEPA scheme countries of the European Payments Council list
+# "EPC409-09 EPC List of SEPA Scheme Countries", v8.0 (24 December 2025). Keys are IBAN
+# prefixes: the overseas parts of FR, PT and ES share their country's prefix, and Guernsey,
+# Jersey and the Isle of Man share GB. GI (Gibraltar) is a territory with its own IBAN prefix.
+SEPA_IBAN_COUNTRIES = frozenset(
+    # EU member states (27)
+    "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split()
+    # EEA, not EU (3)
+    + "IS LI NO".split()
+    # Other scheme countries (11)
+    + "CH GB MC SM VA AD AL ME MD MK RS".split()
+    # Gibraltar, own IBAN prefix
+    + ["GI"]
+)
+
+
+def sepa_country_refusal(iban: str) -> Optional[dict]:
+    """None when the IBAN's country is a SEPA scheme country, else a ``validate_iban``-shaped refusal.
+
+    Checks the country only; the caller has validated (or will validate) the IBAN itself.
+    """
+    country_code = normalize_iban(iban)[:2]
+    if country_code in SEPA_IBAN_COUNTRIES:
+        return None
+    return {
+        "valid": False,
+        "message": _("IBAN country {0} is not a SEPA country, so it cannot be used for direct debit").format(
+            country_code
+        ),
+    }
+
+
+def validate_sepa_iban(iban: str) -> dict:
+    """``validate_iban`` plus the SEPA rule: the country must be a SEPA scheme country.
+
+    For every place a SEPA mandate or direct debit is meant (application form, mandate
+    creation). ``validate_iban`` itself stays country-agnostic because stored, imported and
+    credit-transfer accounts (bank statements, Ponto, e-Boekhouden) may be non-SEPA.
+    """
+    result = validate_iban(iban)
+    if not result["valid"]:
+        return result
+    return sepa_country_refusal(iban) or result
 
 
 def validate_iban_checksum(iban):
@@ -245,147 +293,87 @@ def format_iban(iban: Optional[str]) -> Optional[str]:
     if not iban:
         return None if iban is None else ""
 
-    # Clean IBAN
-    iban_clean = iban.replace(" ", "").upper()
+    iban_clean = normalize_iban(iban)
 
     # Format in groups of 4
     formatted = " ".join([iban_clean[i : i + 4] for i in range(0, len(iban_clean), 4)])
     return formatted
 
 
+# Dutch bank code (IBAN positions 5-8) -> (display name, BIC). One table for the display name
+# and the BIC. The names are the spelling the app already writes into Bank records (Ponto
+# ``DUTCH_BANK_CODES`` and the e-Boekhouden CoA import ``identify_bank_name_enhanced``), so a
+# Bank row created from either matches what is shown next to an IBAN (#3900). A bank whose
+# name is None has a known BIC but no vetted name, and gets no ``get_bank_from_iban`` answer.
+NL_BANKS = {
+    "INGB": ("ING Bank", "INGBNL2A"),
+    "ABNA": ("ABN AMRO", "ABNANL2A"),
+    "RABO": ("Rabobank", "RABONL2U"),
+    "TRIO": ("Triodos Bank", "TRIONL2U"),
+    "SNSB": ("SNS Bank", "SNSBNL2A"),
+    "ASNB": ("ASN Bank", "ASNBNL21"),
+    "KNAB": ("Knab", "KNABNL2H"),
+    "BUNQ": ("bunq", "BUNQNL2A"),
+    "RBRB": ("RegioBank", "RBRBNL21"),
+    "REVO": ("Revolut", "REVOLT21"),
+    "BITV": ("Bitonic", "BITVNL21"),
+    "FVLB": ("Van Lanschot", "FVLBNL22"),
+    "HAND": ("Handelsbanken", "HANDNL2A"),
+    "DHBN": ("Demir-Halk Bank Nederland", "DHBNNL2R"),
+    "NWAB": ("Nederlandse Waterschapsbank", "NWABNL2G"),
+    "COBA": ("Commerzbank", "COBANL2X"),
+    "DEUT": ("Deutsche Bank", "DEUTNL2A"),
+    "FBHL": ("Credit Europe Bank", "FBHLNL2A"),
+    "NNBA": ("Nationale-Nederlanden Bank", "NNBANL2G"),
+    "AEGN": (None, "AEGNNL2A"),
+    "ZWLB": (None, "ZWLBNL21"),
+    "VOPA": (None, "VOPANL22"),
+    # Mock banks for testing purposes
+    "TEST": ("Test Bank (Mock)", "TESTNL2A"),
+    "MOCK": ("Mock Bank for Testing", "MOCKNL2A"),
+    "DEMO": ("Demo Bank for Testing", "DEMONL2A"),
+}
+
+
 @frappe.whitelist(methods=["POST"])
 def get_bank_from_iban(iban: str) -> Optional[dict]:
     """
-    Extract bank information from IBAN
-    Returns: dict with bank_code and bank_name
+    Extract bank information from a VALID Dutch IBAN.
+    Returns: dict with bank_code, bank_name and bic; None for an invalid IBAN (bad checksum
+    included), a non-Dutch one, or a bank without a vetted name.
     """
-    if not iban:
+    if not iban or not validate_iban(iban)["valid"]:
         return None
 
-    iban_clean = iban.replace(" ", "").upper()
-
-    if len(iban_clean) < 8:
+    iban_clean = normalize_iban(iban)
+    if iban_clean[:2] != "NL":
         return None
 
-    country_code = iban_clean[:2]
+    bank_code = iban_clean[4:8]
+    name, bic = NL_BANKS.get(bank_code, (None, None))
+    if not name:
+        return None
 
-    if country_code == "NL":
-        # Dutch IBAN: NLkk BBBB CCCC CCCC CC
-        bank_code = iban_clean[4:8]
-        bank_names = {
-            "INGB": "ING",
-            "ABNA": "ABN AMRO",
-            "RABO": "Rabobank",
-            "TRIO": "Triodos Bank",
-            "SNSB": "SNS Bank",
-            "ASNB": "ASN Bank",
-            "KNAB": "Knab",
-            "BUNQ": "Bunq",
-            "RBRB": "RegioBank",
-            "REVO": "Revolut",
-            "BITV": "Bitonic",
-            "FVLB": "Van Lanschot Kempen",
-            "HAND": "Svenska Handelsbanken",
-            "DHBN": "Demir-Halk Bank Nederland",
-            "NWAB": "Nederlandse Waterschapsbank",
-            "COBA": "Commerzbank",
-            "DEUT": "Deutsche Bank",
-            "FBHL": "Credit Europe Bank",
-            "NNBA": "Nationale-Nederlanden Bank",
-            # Mock banks for testing purposes
-            "TEST": "Test Bank (Mock)",
-            "MOCK": "Mock Bank for Testing",
-            "DEMO": "Demo Bank for Testing",
-        }
-        # Get BIC code mapping
-        nl_bic_codes = {
-            "INGB": "INGBNL2A",
-            "ABNA": "ABNANL2A",
-            "RABO": "RABONL2U",
-            "TRIO": "TRIONL2U",
-            "SNSB": "SNSBNL2A",
-            "ASNB": "ASNBNL21",
-            "KNAB": "KNABNL2H",
-            "BUNQ": "BUNQNL2A",
-            "REVO": "REVOLT21",
-            "BITV": "BITVNL21",
-            "FVLB": "FVLBNL22",
-            "HAND": "HANDNL2A",
-            "DHBN": "DHBNNL2R",
-            "NWAB": "NWABNL2G",
-            "COBA": "COBANL2X",
-            "DEUT": "DEUTNL2A",
-            "FBHL": "FBHLNL2A",
-            "NNBA": "NNBANL2G",
-            "RBRB": "RBRBNL21",
-            # Mock banks for testing purposes
-            "TEST": "TESTNL2A",
-            "MOCK": "MOCKNL2A",
-            "DEMO": "DEMONL2A",
-        }
-        # Return None if bank is not recognized
-        if bank_code not in bank_names:
-            return None
-
-        return {
-            "bank_code": bank_code,
-            "bank_name": bank_names.get(bank_code),
-            "bic": nl_bic_codes.get(bank_code, f"{bank_code}NL2U"),
-        }
-
-    # Only support Dutch banks for now
-    return None
+    return {"bank_code": bank_code, "bank_name": name, "bic": bic}
 
 
 @frappe.whitelist(methods=["POST"])
 def derive_bic_from_iban(iban: str) -> Optional[str]:
     """
-    Enhanced BIC derivation from IBAN with extended bank database
+    BIC derivation from a valid IBAN (Dutch banks only)
     """
     if not iban:
         return None
 
-    iban_clean = iban.replace(" ", "").upper()
+    iban_clean = normalize_iban(iban)
 
     # Validate IBAN first
     validation = validate_iban(iban)
     if not validation["valid"]:
         return None
 
-    country_code = iban_clean[:2]
-
-    # Enhanced Dutch BIC database
-    if country_code == "NL":
-        bank_code = iban_clean[4:8]
-        nl_bic_codes = {
-            "INGB": "INGBNL2A",
-            "ABNA": "ABNANL2A",
-            "RABO": "RABONL2U",
-            "TRIO": "TRIONL2U",
-            "SNSB": "SNSBNL2A",
-            "ASNB": "ASNBNL21",
-            "KNAB": "KNABNL2H",
-            "BUNQ": "BUNQNL2A",
-            "REVO": "REVOLT21",
-            "BITV": "BITVNL21",
-            "FVLB": "FVLBNL22",
-            "HAND": "HANDNL2A",
-            "DHBN": "DHBNNL2R",
-            "NWAB": "NWABNL2G",
-            "COBA": "COBANL2X",
-            "DEUT": "DEUTNL2A",
-            "FBHL": "FBHLNL2A",
-            "NNBA": "NNBANL2G",
-            "AEGN": "AEGNNL2A",
-            "ZWLB": "ZWLBNL21",
-            "VOPA": "VOPANL22",
-            "RBRB": "RBRBNL21",
-            # Mock banks for testing purposes
-            "TEST": "TESTNL2A",
-            "MOCK": "MOCKNL2A",
-            "DEMO": "DEMONL2A",
-        }
-        return nl_bic_codes.get(bank_code)
+    if iban_clean[:2] == "NL":
+        return NL_BANKS.get(iban_clean[4:8], (None, None))[1]
 
     # For now, only support Dutch BIC derivation
     # Belgian BIC database (commented out as tests expect None)

@@ -12,7 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.settings_utils import is_chapter_management_enabled
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
-from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_sepa_iban
 
 
 class PaymentMixin:
@@ -268,6 +268,22 @@ class PaymentMixin:
 
             if not self.bank_account_name:
                 frappe.throw(_("Account Holder Name is required for SEPA Direct Debit payment method"))
+
+            # No mandate can be created on a non-SEPA IBAN, so refuse it when the member is new, the
+            # IBAN changes or the method is switched to direct debit. A member already on direct debit
+            # with the same IBAN stays saveable. Spacing never decides: compared normalised.
+            if self._sepa_country_rule_applies():
+                sepa_result = validate_sepa_iban(self.iban)
+                if not sepa_result["valid"]:
+                    frappe.throw(sepa_result["message"])
+
+    def _sepa_country_rule_applies(self):
+        before = None if self.is_new() else self.get_doc_before_save()
+        if not before:
+            return True
+        return before.get("payment_method") != self.payment_method or normalize_iban(
+            before.get("iban")
+        ) != normalize_iban(self.iban)
 
     def validate_iban_format(self, iban):
         """
