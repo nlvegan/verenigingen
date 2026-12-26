@@ -17,7 +17,7 @@
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
 #
-# Totals at generation: 102 sites across 87 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 88
+# Totals at generation: 100 sites across 86 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 86
 
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
@@ -76,7 +76,6 @@ verenigingen/services/member/approval/member_approval_service.py::resolve_member
 verenigingen/services/member/donor/donor_auto_creation.py::create_donor_from_customer::1
 verenigingen/services/member/lifecycle/member_cleanup_service.py::MemberCleanupService.handle_member_deletion::5
 verenigingen/services/member_merge_service.py::MemberMergeService._delete_source_member_and_dependencies::2
-verenigingen/services/mollie_debug_service.py::MollieDebugService.admin_revoke_mandate::2
 verenigingen/services/termination/termination_integration.py::end_board_positions_safe::1
 verenigingen/services/termination/termination_integration.py::restore_team_memberships_safe::1
 verenigingen/services/termination/termination_integration.py::suspend_team_memberships_safe::2

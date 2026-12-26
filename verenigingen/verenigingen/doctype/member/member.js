@@ -3334,7 +3334,10 @@ function add_mollie_mandate_actions(frm) {
 										frappe.msgprint({
 											title: __('Error'),
 											indicator: 'red',
-											message: r.message?.error || __('Failed to cancel mandate')
+											// The server says what was cancelled and what is still active
+											message: frappe.utils.escape_html(
+												r.message?.error || __('Failed to cancel mandate')
+											)
 										});
 									}
 								}
