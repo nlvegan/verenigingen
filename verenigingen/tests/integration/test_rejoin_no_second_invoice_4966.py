@@ -15,14 +15,17 @@ from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_retu
 from freezegun import freeze_time
 from frappe.utils import add_days, add_months, flt, getdate, today
 
+from verenigingen.api.membership_application_review import retry_application_invoice
 from verenigingen.mijnrood_sync.services.event_application.application_sync_service import MijnRoodApplicationSyncService
 from verenigingen.services.billing.bulk_invoice_generation_service import (
     BulkGenerationResult,
     BulkInvoiceGenerationService,
 )
 from verenigingen.services.csv_import.membership_import_service import get_membership_import_service
+from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
 from verenigingen.tests.integration.test_rejoin_keeps_price_per_period_4908 import SCHEDULE, SUBMISSION, Rejoin4908
 from verenigingen.tests.support.termination_request import execute_real_termination
+from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 
 
 class Rejoin4966(Rejoin4908):
@@ -241,6 +244,27 @@ class TestEachPeriodOnce4966(Rejoin4966):
                 self.application(member)
                 self.assertEqual([row.name for row in self._invoices_4966(member)], [invoice])
                 self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount"), still_open)
+
+    def test_the_retry_says_that_the_invoice_already_existed(self):
+        """The approval could not make an invoice, for example because the company was not set."""
+        ensure_outgoing_email_account(self)
+        for undo, message in (
+            (None, "The invoice already existed"),
+            (self._journal_entry_4966, "Invoice created and the approval email sent to the applicant. Note: invoice"),
+        ):
+            with self.subTest(message=message):
+                member, old = self._left_4966()
+                if undo:
+                    undo(old)
+                application = self._apply_4908(self.monthly)
+                # Mock justified: Infrastructure - a failure while the approval looks at the invoices
+                with patch.object(MembershipCreationService, "_invoice_that_covers", side_effect=ValueError("4966")):
+                    self.expectErrorLog("Membership Invoice Creation Failed")
+                    self.assertTrue(self._approve_as(application, create_invoice=True)["invoice_failed"])
+                with self.as_user(self.admin_user.email):
+                    result = retry_application_invoice(application)
+                self.assertIn(message, result["message"])
+                self.assertEqual(result["invoice"] == old, not undo)
 
 
 class TestNothingIsMissed4966(Rejoin4966):

@@ -1569,7 +1569,9 @@ def _retry_application_invoice_locked(application_name):
             "the retry sends the email and creates no new invoice."
         )
     elif created:
-        message = _("Invoice created and the approval email sent to the applicant.")
+        message = _("Invoice created and the approval email sent to the applicant.") + _earlier_invoice_note(
+            membership.flags.earlier_invoice
+        )
     else:
         message = _("The invoice already existed; the held approval email was sent to the applicant.")
     return _retry_response(application_name, member, invoice, mail_sent, message)
@@ -1671,7 +1673,8 @@ def _existing_or_new_membership_invoice(member, membership, membership_type):
     )
     if not invoice and not rollback_to_savepoint(savepoint):
         frappe.db.rollback()  # savepoint already gone (a nested commit): nothing of ours to keep
-    return invoice, True
+    earlier = membership.flags.earlier_invoice
+    return invoice, not (invoice and earlier and earlier.name == invoice.name)
 
 
 def _retry_period_start(member, membership):
