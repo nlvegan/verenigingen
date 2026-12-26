@@ -513,7 +513,6 @@ _reload_chapter::4  # clone family, 6 near-identical pair(s)
 _render_with_user::2
 _report_progress::2  # clone family, 1 near-identical pair(s)
 _resolve::3
-_resolve_company::2  # clone family, 1 near-identical pair(s)
 _resolve_file_location::2
 _resolve_handler::4  # clone family, 6 near-identical pair(s)
 _resolve_mapped_folder::2
