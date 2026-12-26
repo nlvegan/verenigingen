@@ -497,6 +497,11 @@ def migration_transaction(
         frappe.set_user(current_user)
 
 
+# Set by a caller that runs one unit of work in a savepoint and commits it itself, so the atomic
+# operations inside it must not commit (see atomic_migration_operation).
+DEFER_COMMIT_FLAG = "defer_commit_to_enclosing_unit"
+
+
 @contextmanager
 def atomic_migration_operation(operation_type: str = "general"):
     """
@@ -539,8 +544,14 @@ def atomic_migration_operation(operation_type: str = "general"):
 
         yield
 
-        # Commit if successful (commit automatically releases savepoints)
-        frappe.db.commit()
+        if frappe.flags.get(DEFER_COMMIT_FLAG):
+            # Inside a unit that owns the transaction (the overwrite of a mutation, #4635): its caller
+            # commits once at the end or rolls everything back, so a commit here would make the
+            # caller's savepoint unrestorable. Only the savepoint is released.
+            release_savepoint_if_present("atomic_migration")
+        else:
+            # Commit if successful (commit automatically releases savepoints)
+            frappe.db.commit()
 
         frappe.logger().info(f"Atomic migration operation completed: {operation_type}")
 

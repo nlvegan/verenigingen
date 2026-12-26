@@ -14,6 +14,7 @@ from verenigingen.utils.security.api_security_framework import (
     public_api,
     standard_api,
 )
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 
 
 class BrandSettings(Document):
@@ -955,6 +956,7 @@ def get_organization_logo():
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def create_default_brand_settings():
     """Create default brand settings if none exist"""
     # Brand Settings is a Single DocType: frappe.db.exists(dt, dt) is
@@ -1006,6 +1008,7 @@ def create_default_brand_settings():
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def sync_brand_settings_to_owl_theme():
     """Manual function to sync active Brand Settings to Owl Theme"""
     try:
