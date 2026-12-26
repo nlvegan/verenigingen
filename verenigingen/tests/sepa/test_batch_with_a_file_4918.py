@@ -4,11 +4,13 @@ The files are made by the real generator. Amounts: every invoice is 25.00.
 """
 
 import threading
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
+from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENERATION_4741
 from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui, sepa_batch_ui_secure
 from verenigingen.verenigingen_payments.api.dd_batch_api import apply_conflict_resolutions
 from verenigingen.verenigingen_payments.api.sepa_reconciliation import find_matching_sepa_batches
@@ -189,6 +191,46 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
         self.assertNotIn("Remove or fix", message)
         self.assertNotIn("submit it", message)
 
+    def test_a_row_that_cannot_be_collected_any_more(self):
+        """The bank may have the file, so "remove the row" is no use: staff read about the button."""
+
+        def cancelled_invoice(chain):
+            # Shortcut: what a cancel leaves in the database.
+            frappe.db.set_value("Sales Invoice", chain["invoice"].name, {"docstatus": 2, "status": "Cancelled"})
+
+        def mandate_ended(chain):
+            frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Cancelled")
+
+        for change in (cancelled_invoice, mandate_ended):
+            for others in ((), ("AndAnother",)):
+                name = change.__name__.title().replace("_", "")
+                with self.subTest(change=name, others=len(others)):
+                    chains, batch, _asked = self._draft_and_file_4918(name, *(name + other for other in others))
+                    change(chains[0])
+                    doc = frappe.get_doc(BATCH, batch.name)  # as in the form, where every fault is refused
+                    frappe.clear_messages()
+                    message = self._refused_4918(batch, doc.save, chains[0]["invoice"].name, BUTTON)
+                    self.assertEqual(message.count(BUTTON), 1)
+                    self.assertEqual(str(frappe.get_message_log()[-1]).count(BUTTON), 1)
+                    shown = [text for text in map(str, frappe.get_message_log()) if chains[0]["invoice"].name in text]
+                    self.assertEqual(len(shown), 1, shown)
+
+    def test_a_submitted_batch_cannot_be_changed_so_that_is_not_advised(self):
+        (chain,), batch, _asked = self._draft_and_file_4918("SubmittedAdvice")
+        doc = self._submit_4918(batch)
+        frappe.db.set_value("Sales Invoice", chain["invoice"].name, {"docstatus": 2, "status": "Cancelled"})
+        with self.assertRaises(frappe.ValidationError) as refused:
+            frappe.get_doc(BATCH, doc.name).save()
+        self.assertNotIn("remove or fix", str(refused.exception))
+
+    def test_without_a_file_the_message_does_not_name_the_button(self):
+        (chain,), batch = self._draft_4918("NoFileNoButton")
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Cancelled")
+        with self.assertRaises(frappe.ValidationError) as refused:
+            frappe.get_doc(BATCH, batch.name).save()
+        self.assertIn(chain["invoice"].name, str(refused.exception))
+        self.assertNotIn(BUTTON, str(refused.exception))
+
     def test_the_list_of_conflicts(self):
         left_out, control, batch, _asked = self._draft_with_a_row_left_out_4918("Conflict")
         before = self._in_database_4918(batch)
@@ -287,7 +329,8 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
             frappe.db.set_value(BATCH, doc.name, "batch_date", add_days(today(), -1))
         self._submit_4918(batch)
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
-        with self.assertRaisesRegex(frappe.ValidationError, "is in the past"):
+        # Also when the submit does not make the file, as for staff who may not make it.
+        with patch(XML_GENERATION_4741), self.assertRaisesRegex(frappe.ValidationError, "is in the past"):
             self._submit_4918(without_file)
 
 
@@ -335,6 +378,55 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         self.assertNotEqual(new.sepa_message_id, batch.sepa_message_id)
         self.assertNotEqual(new.sepa_payment_info_id, batch.sepa_payment_info_id)
         self.assertNotEqual(new.sepa_file, batch.sepa_file)
+
+    def test_another_attachment_stays_with_the_batch(self):
+        _chains, batch, _asked = self._draft_and_file_4918("OtherFile")
+        note = frappe.get_doc(
+            {
+                "doctype": "File",
+                "file_name": f"approval-{batch.name}.txt",
+                "attached_to_doctype": BATCH,
+                "attached_to_name": batch.name,
+                "content": "approved",
+                "is_private": 1,
+            }
+        ).insert()
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertEqual(frappe.get_all("File", {"attached_to_name": batch.name}, pluck="name"), [note.name])
+
+    def test_the_log_says_what_to_do_when_it_was_a_mistake(self):
+        _chains, batch, _asked = self._draft_and_file_4918("Mistake")
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertIn("do not send the new file", frappe.db.get_value(BATCH, batch.name, "batch_log"))
+
+    def test_the_next_file_is_not_for_a_date_in_the_past(self):
+        _chains, draft, _asked = self._draft_and_file_4918("PastDraft")
+        _chains, submitted, _asked = self._draft_and_file_4918("PastSubmitted")
+        self._submit_4918(submitted)
+        for batch, advice in ((draft, "a future date"), (submitted, "cancel it and make a new batch")):
+            with self.subTest(docstatus=batch.name):
+                frappe.db.set_value(BATCH, batch.name, "batch_date", add_days(today(), -1))
+                # Until then it is about the existing file, and the date does not stop it.
+                self.assertEqual(self._generate_4741(batch.name)[0], "25.00")
+                sepa_file_was_not_sent(batch.name, confirmed=1)
+                doc = frappe.get_doc(BATCH, batch.name)
+                self._refused_any_4918(doc.generate_sepa_xml, f"is in the past.*{advice}")
+        frappe.db.set_value(BATCH, draft.name, "batch_date", today())
+        self.assertEqual(self._generate_4741(draft.name)[0], "25.00")
+
+    def test_submit_to_bank_does_not_make_the_next_file(self):
+        """A page that was opened before still has the button "Submit to Bank"."""
+        self.expectErrorLog("SEPA Direct Debit Batch Processing Error")
+        self.expectErrorLog("SEPA Direct Debit Payment Error")
+        _chains, batch, _asked = self._draft_and_file_4918("OldPage")
+        self._submit_4918(batch)
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self._refused_4918(batch, lambda: process_batch(batch.name), "Make the file", "send it to the bank")
+
+        asked = self._generate_4741(batch.name)
+        self.assertEqual(asked[0], "25.00")
+        process_batch(batch.name)
+        self.assertEqual(frappe.db.get_value(BATCH, batch.name, "status"), "Submitted")
 
     def test_the_same_rows_get_another_message_number(self):
         _chains, batch, asked = self._draft_and_file_4918("SameRows")
@@ -580,10 +672,13 @@ class TestTwoPeopleAtTheSameMoment4918(BatchWithAFileBase4918):
         def to_the_bank(doc):
             doc.process_batch()
 
+        def to_the_bank_with_the_button(doc):
+            process_batch(doc.name)
+
         def booked(doc):
             doc.mark_invoices_as_paid()
 
-        for go_on in (to_the_bank, booked):
+        for go_on in (to_the_bank, to_the_bank_with_the_button, booked):
             with self.subTest(go_on=go_on.__name__):
                 batch = self._submitted_4918("Race" + go_on.__name__.title().replace("_", ""))
                 doc = frappe.get_doc(BATCH, batch.name)

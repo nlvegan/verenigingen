@@ -14,6 +14,7 @@ global.$ = jest.fn(() => ({
 	find: jest.fn(() => global.$()),
 	prepend: jest.fn(),
 	on: jest.fn(),
+	text: jest.fn(),
 	length: 1
 }));
 
@@ -54,6 +55,7 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 				...fields
 			}
 		});
+		frm.dashboard.set_headline_alert = jest.fn();
 		frm.fields_dict = { invoices: { wrapper: global.$() } };
 		testFormEvent('Direct Debit Batch', 'refresh', frm, { 'Direct Debit Batch': batchHandlers });
 		return frm;
@@ -90,6 +92,25 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 		expect(readOnly(free, 'invoices')).toBe(false);
 	});
 
+	it('lets staff change the description of a draft', () => {
+		expect(readOnly(refreshed({}), 'batch_description')).toBe(false);
+		expect(readOnly(refreshed({ docstatus: 1, status: 'Generated' }), 'batch_description')).toBe(true);
+	});
+
+	it('shows the total of the rows that are in the file', () => {
+		const invoices = [
+			{ amount: 25, iban: 'NL1', mandate_reference: 'M1', status: 'Pending' },
+			{ amount: 25, iban: 'NL2', mandate_reference: 'M2', status: 'Failed', result_code: 'NOT_IN_FILE' }
+		];
+		const shown = (fields) => {
+			const frm = refreshed({ invoices, ...fields });
+			return frm.dashboard.set_headline_alert.mock.calls[0][0];
+		};
+		expect(shown({})).toContain('€25,00');
+		expect(shown({})).not.toContain('€50,00');
+		expect(shown({ sepa_file_generated: 0 })).toContain('€50,00');
+	});
+
 	it('asks for a confirmation first, and then reloads the batch', () => {
 		const frm = refreshed({});
 		const [, click] = frm.add_custom_button.mock.calls.find((call) => call[0] === NOT_SENT);
@@ -99,6 +120,7 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 
 		const [question, yes] = global.frappe.confirm.mock.calls[0];
 		expect(question).toContain('was not sent to the bank?');
+		expect(question).toContain('do not send the new file');
 		yes();
 		const request = global.frappe.call.mock.calls[0][0];
 		expect(request.method).toBe(

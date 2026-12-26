@@ -4,9 +4,11 @@ The app does not know whether staff sent the file. So the batch keeps describing
 process batches says that it was not sent (`take_file_back`).
 """
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
-from frappe.utils import cstr, flt, formatdate, getdate
+from frappe.utils import cstr, flt, formatdate, getdate, today
 
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE, batch_is_submitted
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
@@ -31,7 +33,7 @@ def lock_batch(batch_name):
     """The batch as it is stored now, or None. What is read here stays true until the transaction ends."""
     rows = frappe.db.sql(
         f"""
-        SELECT name, docstatus, status, submitted_on, batch_log, {", ".join(NOT_SENT)}
+        SELECT name, docstatus, status, batch_date, submitted_on, batch_log, {", ".join(NOT_SENT)}
         FROM `tabDirect Debit Batch` WHERE name = %s FOR UPDATE
         """,
         (batch_name,),
@@ -101,6 +103,36 @@ def what_staff_can_do(draft=True) -> str:
         "the batch. Then the batch can be changed, and it gets a new file. If the file was sent, leave the "
         "batch as it is and submit it."
     )
+
+
+@contextmanager
+def advice_for_a_draft_with_a_file(batch):
+    """A check that refuses a row says "remove it" or nothing at all. With a file, add what does help."""
+    try:
+        yield
+    except frappe.ValidationError as refusal:
+        if batch.sepa_file_generated and frappe.db.get_value(BATCH, batch.name, "docstatus") == 0:
+            message = f"{str(refusal).rstrip('.')}. {what_staff_can_do_with_a_wrong_invoice(batch.name)}"
+            refusal.args = (message,)  # the same exception: some carry more than a text
+            frappe.clear_last_message()
+            frappe.msgprint(message, indicator="red")
+        raise
+
+
+def refuse_a_date_in_the_past(batch) -> None:
+    """For a batch without a file: the bank cannot collect on a day that is over."""
+    if batch.batch_date and getdate(batch.batch_date) < getdate(today()):
+        frappe.throw(
+            _(
+                "Batch date {0} is in the past. A SEPA collection cannot be scheduled "
+                "for a past date -- set the batch date to today or a future date."
+            ).format(batch.batch_date)
+            + (
+                " " + _("Batch {0} is submitted: cancel it and make a new batch.").format(batch.name)
+                if frappe.db.get_value(BATCH, batch.name, "docstatus") == 1
+                else ""
+            )
+        )
 
 
 def what_staff_can_do_with_a_wrong_invoice(batch_name) -> str:
@@ -201,9 +233,10 @@ def take_file_back(batch_name) -> None:
     batch.batch_log = stored.batch_log
     BatchLoggingUtilities.add_to_document_batch_log(
         batch,
-        _("{0} confirmed that the SEPA file with message number {1} was not sent to the bank").format(
-            frappe.session.user, stored.sepa_message_id
-        ),
+        _(
+            "{0} confirmed that the SEPA file with message number {1} was not sent to the bank. Was this a "
+            "mistake? Then make the file again, do not send the new file, and submit and book the batch."
+        ).format(frappe.session.user, stored.sepa_message_id),
     )
     status = "Draft" if stored.status == "Generated" else stored.status
     batch.db_set({**NOT_SENT, "status": status, "batch_log": batch.batch_log})

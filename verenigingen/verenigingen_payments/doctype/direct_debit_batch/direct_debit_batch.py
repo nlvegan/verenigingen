@@ -55,7 +55,7 @@ License: MIT
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, getdate, now_datetime, today
+from frappe.utils import cint, now_datetime
 
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -84,13 +84,19 @@ class DirectDebitBatch(Document):
         self.refuse_a_changed_file_record()
         sepa_batch_file.refuse_changes_to_the_file(self.get_doc_before_save(), self)
         # All document-modifying logic runs here during save
-        self.validate_no_duplicate_invoices()
-        self.validate_invoices_not_in_another_open_batch()
-        self.validate_invoices()
-        self.validate_row_mandates_belong_to_row_members()
-        self.validate_row_mandates_are_for_the_invoice()
-        self.validate_sequence_types()
+        with sepa_batch_file.advice_for_a_draft_with_a_file(self):
+            self.validate_no_duplicate_invoices()
+            self.validate_invoices_not_in_another_open_batch()
+            self.validate_invoices()
+            self.validate_row_mandates_belong_to_row_members()
+            self.validate_row_mandates_are_for_the_invoice()
+            self.validate_sequence_types()
         self.calculate_totals()
+
+    def _validate_links(self):
+        """Frappe refuses a cancelled invoice here, before `validate`."""
+        with sepa_batch_file.advice_for_a_draft_with_a_file(self):
+            super()._validate_links()
 
     def refuse_a_changed_file_record(self):
         """Only making the file records that a batch has a file: `sepa_file_generated`, `sepa_file` and
@@ -359,11 +365,9 @@ class DirectDebitBatch(Document):
                 )
             if self.sepa_file_generated:
                 frappe.throw(
-                    _("This batch contains {0} invalid invoice(s) and cannot be saved: {1}.").format(
-                        validation_result["invalid_invoice_count"], detail.rstrip(".")
+                    _("This batch contains {0} invalid invoice(s) and cannot be saved: {1}").format(
+                        validation_result["invalid_invoice_count"], detail
                     )
-                    + " "
-                    + sepa_batch_file.what_staff_can_do_with_a_wrong_invoice(self.name)
                 )
             frappe.throw(
                 _(
@@ -730,13 +734,7 @@ class DirectDebitBatch(Document):
         """
         if self.sepa_file_generated:
             return
-        if self.batch_date and getdate(self.batch_date) < getdate(today()):
-            frappe.throw(
-                _(
-                    "Batch date {0} is in the past. A SEPA collection cannot be scheduled "
-                    "for a past date -- set the batch date to today or a future date."
-                ).format(self.batch_date)
-            )
+        sepa_batch_file.refuse_a_date_in_the_past(self)
 
     def on_submit(self):
         """Generate SEPA file on submit if not already generated.
@@ -874,7 +872,12 @@ class DirectDebitBatch(Document):
 
             # As stored now: somebody can say at this moment that the file was not sent.
             if not sepa_batch_file.lock_batch(self.name).sepa_file_generated:
-                frappe.throw(_("SEPA file must be generated before processing"))
+                frappe.throw(
+                    _(
+                        "SEPA file must be generated before processing. Make the file of batch {0}, look at it "
+                        "and send it to the bank first."
+                    ).format(self.name)
+                )
 
             # #3797 (maintainer ruling): a shortfall status stays visible; the submission is
             # recorded in submitted_on instead. Only a batch without a shortfall becomes
@@ -1005,12 +1008,9 @@ def process_batch(batch_name: str):
         if batch.docstatus != 1:
             frappe.throw(_("Batch must be submitted before processing"))
 
-        # Before generate_sepa_xml(), which would otherwise rebuild the file of a dead batch
         batch_processing_service.refuse_if_rolled_back(batch.name, _("processed"))
 
-        if not batch.sepa_file_generated:
-            batch.generate_sepa_xml()
-
+        # Never makes the file: nobody has seen or sent that one (#4918).
         result = batch.process_batch()
 
         return result

@@ -435,15 +435,19 @@ function add_batch_summary(frm) {
 }
 
 function calculate_batch_summary(frm) {
+	// As the total on the server: without the rows that the file left out (#4918).
+	const rows = frm.doc.invoices.filter(
+		(inv) => !(frm.doc.sepa_file_generated && inv.status === 'Failed' && inv.result_code === 'NOT_IN_FILE')
+	);
 	const summary = {
-		total_count: frm.doc.invoices.length,
+		total_count: rows.length,
 		total_amount: 0,
 		ready_count: 0,
 		ready_amount: 0,
 		issue_count: 0
 	};
 
-	frm.doc.invoices.forEach((inv) => {
+	rows.forEach((inv) => {
 		summary.total_amount += inv.amount || 0;
 
 		if (inv.iban && inv.mandate_reference) {
@@ -830,7 +834,7 @@ function submit_to_bank_dialog(frm) {
 function confirm_file_not_sent(frm) {
 	frappe.confirm(
 		__(
-			'Are you sure that the SEPA file of {0} was not sent to the bank? The file is taken from the batch, and a new file can be made. If the bank does have the old file, members can be debited twice.',
+			'Are you sure that the SEPA file of {0} was not sent to the bank? The file is taken from the batch, and a new file can be made. If the bank does have the old file, members can be debited twice. Did you choose this by mistake? Then make the file again, do not send the new file, and submit and book the batch.',
 			[frm.doc.name]
 		),
 		() => {
@@ -1041,12 +1045,15 @@ function set_field_properties(frm) {
 		(frm.doc.status === 'Partially Collected' && frm.doc.submitted_on);
 
 	// Fields to disable when batch is generated/submitted
-	const fields_to_disable = ['batch_date', 'batch_description', 'batch_type', 'sequence_type', 'currency'];
+	const fields_to_disable = ['batch_date', 'batch_type', 'sequence_type', 'currency'];
 
 	// Disable fields based on status
 	fields_to_disable.forEach((field) => {
 		frm.set_df_property(field, 'read_only', is_generated || frm.doc.docstatus === 1);
 	});
+
+	// The description is not in the file (#4918).
+	frm.set_df_property('batch_description', 'read_only', frm.doc.docstatus !== 0);
 
 	// Special handling for invoices table
 	frm.set_df_property('invoices', 'read_only', is_generated || frm.doc.docstatus === 1);

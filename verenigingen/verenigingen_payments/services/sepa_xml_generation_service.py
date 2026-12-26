@@ -74,6 +74,8 @@ class SEPAXMLGenerationService:
             sepa_batch_file.refuse_if_file_is_final(
                 stored, _("So it is not made again: every member in it could be debited twice.")
             )
+            if not stored.sepa_file_generated:
+                sepa_batch_file.refuse_a_date_in_the_past(batch_doc)
             # The document can be older than what another session did with the file.
             batch_doc.update({field: stored[field] for field in sepa_batch_file.NOT_SENT})
 
