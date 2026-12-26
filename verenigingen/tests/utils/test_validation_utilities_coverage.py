@@ -210,11 +210,27 @@ class TestQueryBuilderFilters(EnhancedTestCase):
         self.assertNotIn("status", filters)
         self.assertEqual(filters["docstatus"], 1)
 
-    def test_active_filters_unknown_doctype_fallback(self):
-        # User has a docstatus column but no status -> falls back to docstatus=1.
-        filters = QueryBuilder.get_active_records_filters("User")
-        self.assertEqual(filters.get("docstatus"), 1)
-        self.assertNotIn("status", filters)
+    def test_active_filters_unknown_non_submittable_has_no_docstatus(self):
+        # #4640: every table has a docstatus column, but a User row is always docstatus 0, so
+        # docstatus=1 matched no User at all.
+        self.assertFalse(frappe.get_meta("User").is_submittable)
+        self.assertEqual(QueryBuilder.get_active_records_filters("User"), {})
+        user = self.create_test_user(f"active4640-{self.uid[:8]}@example.com").name
+        records = QueryBuilder.get_all_active_records("User", additional_filters={"name": user})
+        self.assertEqual([r.name for r in records], [user])
+
+    def test_active_filters_unknown_submittable_keeps_docstatus(self):
+        # Direct Debit Batch: submittable and not in DOCTYPE_STATUS_CONFIG.
+        self.assertNotIn("Direct Debit Batch", QueryBuilder.DOCTYPE_STATUS_CONFIG)
+        filters = QueryBuilder.get_active_records_filters("Direct Debit Batch")
+        self.assertEqual(filters, {"status": "Active", "docstatus": 1})
+        drafts_too = QueryBuilder.get_active_records_filters("Direct Debit Batch", include_draft=True)
+        self.assertEqual(drafts_too, {"status": "Active"})
+
+    def test_active_filters_unknown_doctype_caller_filters_win(self):
+        # #4640: as in the DOCTYPE_STATUS_CONFIG branch, the caller's own filter is not overwritten.
+        own = {"status": ["in", ["Draft", "Generated"]], "docstatus": 0}
+        self.assertEqual(QueryBuilder.get_active_records_filters("Direct Debit Batch", own), own)
 
     def test_inactive_filters_single_value(self):
         # SEPA Mandate inactive set has 3 entries -> ["in", [...]].

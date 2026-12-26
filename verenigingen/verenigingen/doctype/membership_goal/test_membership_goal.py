@@ -53,6 +53,7 @@ from verenigingen.services.chapter.chapter_membership_manager import ChapterMemb
 from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen.doctype.chapter.chapter import assign_member_to_chapter_with_cleanup
+from verenigingen.verenigingen.doctype.membership_goal.membership_goal import update_all_goals
 
 
 class TestMembershipGoalChapterScope(EnhancedTestCase):
@@ -411,3 +412,47 @@ class TestMembershipGoalChapterScope(EnhancedTestCase):
 
         goal = self._make_goal("New Member Acquisition", self.chapter_a.name)
         self.assertEqual(goal.current_value, 0)
+
+
+class TestUpdateAllGoals4640(EnhancedTestCase):
+    """HOLD: the daily scheduler job updates no goal, on purpose, until goal scoring is settled (#4734).
+
+    It never found a goal (QueryBuilder added docstatus=1, which no Membership Goal has). Now that
+    the helper is fixed, update_all_goals carries that filter itself. Before removing it, fix:
+    - Churn Reduction: zero churn scores 0% and ends Missed, churn above target scores Achieved;
+    - a running goal (e.g. Retention Rate) becomes Achieved early and is never rechecked.
+    Then turn this test around: open goals are recalculated, Draft/Achieved/Missed ones are not.
+    """
+
+    STALE = 987
+
+    def _stale_goal_4640(self, status, start, end):
+        """A real goal whose stored figures no longer match what a recalculation gives."""
+        goal = frappe.get_doc(
+            {
+                "doctype": "Membership Goal",
+                "goal_name": f"MG4640-{status}-{self.uid}",
+                "goal_type": "New Member Acquisition",
+                "target_value": 1000000,
+                "start_date": add_days(today(), start),
+                "end_date": add_days(today(), end),
+            }
+        ).insert()
+        self.track_doc("Membership Goal", goal.name)
+        # The state the job meets later on: time has passed since the last save.
+        frappe.db.set_value("Membership Goal", goal.name, {"status": status, "current_value": self.STALE})
+        return goal.name
+
+    def test_job_is_held_and_leaves_open_goals_alone(self):
+        goals = {
+            self._stale_goal_4640("Active", 3650, 3660): "Active",
+            self._stale_goal_4640("In Progress", -3, 3): "In Progress",
+            self._stale_goal_4640("In Progress", -9, -5): "In Progress",  # ended: would become Missed
+        }
+
+        with patch("frappe.db.commit"):  # Mock justified: keep the job's writes in the test transaction
+            update_all_goals()
+
+        for name, status in goals.items():
+            stored = frappe.db.get_value("Membership Goal", name, ["status", "current_value"])
+            self.assertEqual(stored, (status, self.STALE), "the held job updated an open goal")

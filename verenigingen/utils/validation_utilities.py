@@ -706,13 +706,14 @@ class QueryBuilder:
         """
         config = cls.DOCTYPE_STATUS_CONFIG.get(doctype)
         if not config:
-            # Fallback for unknown DocTypes
+            # Fallback for unknown DocTypes; as below, the caller's own filters win
             filters = additional_filters.copy() if additional_filters else {}
-            # Try common patterns
             if frappe.db.has_column(doctype, "status"):
-                filters["status"] = "Active"
-            if frappe.db.has_column(doctype, "docstatus") and not include_draft:
-                filters["docstatus"] = 1
+                filters.setdefault("status", "Active")
+            # Every table has a docstatus column, but only a submittable DocType ever leaves 0. A child
+            # table is never submittable itself, so its rows are not filtered on the parent's docstatus.
+            if frappe.get_meta(doctype).is_submittable and not include_draft:
+                filters.setdefault("docstatus", 1)
             return filters
 
         filters = {}
