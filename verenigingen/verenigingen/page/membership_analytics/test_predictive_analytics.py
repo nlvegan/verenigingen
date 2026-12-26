@@ -80,11 +80,12 @@ class TestPredictiveAnalyticsEmptyHistory(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         # A real row that would be counted if the window were not emptied below.
-        self.create_test_member(
+        member = self.create_test_member(
             first_name="SeasonalEmpty",
             last_name="Member",
             email=f"seasonal.empty.{frappe.generate_hash(length=8)}@example.com",
         )
+        frappe.db.set_value("Member", member.name, "member_since", today(), update_modified=False)
         # Uncommitted; EnhancedTestCase.tearDown rolls it back. Only rows inside
         # detect_seasonal_patterns()'s 3-year window need moving.
         frappe.db.sql(
@@ -117,9 +118,10 @@ class TestPredictiveAnalyticsEmptyHistory(EnhancedTestCase):
             result = get_predictive_analytics()
 
         self.assertIn("error", result["seasonal_patterns"])
-        self.assertIn("error", result["member_growth_forecast"])
+        # Members of ten years ago and nobody since: a forecast, but no percentage of growth (#4960)
+        self.assertIn("metrics", result["member_growth_forecast"])
+        self.assertIn("error", result["growth_scenarios"])
         # the other sections still render
-        self.assertIn("scenarios", result["growth_scenarios"])
         self.assertIsInstance(result["recommendations"], list)
 
 
@@ -137,8 +139,8 @@ class TestSeasonalPatternsPositiveControl(EnhancedTestCase):
             last_name="Member",
             email=f"seasonal.control.{frappe.generate_hash(length=8)}@example.com",
         )
-        frappe.db.set_value("Member", member.name, "member_since", today(), update_modified=False)
+        frappe.db.set_value("Member", member.name, "member_since", add_months(today(), -12))
 
         result = detect_seasonal_patterns()
         self.assertNotIn("error", result)
-        self.assertGreaterEqual(len(result["seasonal_indices"]), 1)
+        self.assertEqual(len(result["seasonal_indices"]), 12)

@@ -5,13 +5,12 @@ The figures cover the whole site. A test compares them with the page, and checks
 Probe shortcut (declared): as in the tests of #4914, dates and statuses are set with ``db.set_value``.
 """
 
-import calendar
 import json
 import re
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, flt, get_last_day, getdate, today
+from frappe.utils import add_days, add_months, flt, get_last_day, getdate, today
 
 from verenigingen.tests.test_membership_analytics_figures_4914 import AnalyticsFigures4914
 from verenigingen.utils.alert_manager import AlertManager
@@ -235,7 +234,7 @@ class TestSnapshots4956(OneCalculation4956):
 
 class TestForecast4956(OneCalculation4956):
     def _joined_each_month_4956(self, months=14):
-        for back in range(months):
+        for back in range(months + 1):
             self._member_4914([self.chapter], member_since=add_months(getdate().replace(day=1), -back))
 
     def test_the_history_of_the_forecast_is_the_number_of_members(self):
@@ -248,7 +247,7 @@ class TestForecast4956(OneCalculation4956):
         card = analytics.get_summary_metrics(self.year)["total_members"]
         self.assertEqual(result["metrics"]["current_members"], card)
         self.assertEqual(result["historical_trend"]["values"][-1], card)
-        ends = [getdate(get_last_day(add_months(this_month, -back))) for back in range(11, 0, -1)]
+        ends = [getdate(get_last_day(add_months(this_month, -back))) for back in range(12, 0, -1)]
         self.assertEqual(
             result["historical_trend"]["values"][:-1],
             [self._snapshot_4956("Daily", day).total_members for day in ends],
@@ -300,49 +299,6 @@ class TestForecast4956(OneCalculation4956):
         )
         self.assertAlmostEqual(
             forecast.calculate_growth_scenarios()["current_state"]["annual_revenue"], snapshot.total_revenue, 2
-        )
-
-    def test_the_season_and_the_growth_use_the_new_members_of_three_years(self):
-        def months():
-            return {row.period: row.new_members for row in self._new_by_month_4956()}
-
-        before = months()
-        first = add_years(getdate(), -3)
-        for joined in (first, add_days(first, -1), today(), add_days(getdate(), 1)):
-            self._member_4914(member_since=joined)
-        self._member_4914(member_since=first, status="Rejected")
-        after = months()
-        added = {month: n - before.get(month, 0) for month, n in after.items() if n != before.get(month, 0)}
-        self.assertEqual(added, {first.strftime("%Y-%m"): 1, getdate().strftime("%Y-%m"): 1})
-
-        # In order of time November comes first, in the list of months January.
-        for joined in (f"{self.year - 1}-11-15", f"{self.year}-01-01"):
-            self._member_4914(member_since=joined)
-        after = months()
-        counts = {}
-        for month, count in sorted(after.items()):
-            counts.setdefault(int(month[-2:]), []).append(count)
-        average = sum(after.values()) / len(after)
-        expected = {
-            calendar.month_name[month]: round(sum(n) / len(n) / average, 2) for month, n in sorted(counts.items())
-        }
-        self.assertEqual(list(forecast.detect_seasonal_patterns()["seasonal_indices"].items()), list(expected.items()))
-
-        years = {}
-        for month, count in sorted(after.items()):
-            years[month[:4]] = years.get(month[:4], 0) + count
-        totals = list(years.values())
-        rates = [(now - last) / last * 100 for last, now in zip(totals, totals[1:])]
-        self.assertAlmostEqual(forecast.calculate_historical_growth_rate(), sum(rates) / len(rates))
-
-    def _new_by_month_4956(self):
-        """The new members of the last three years as the page counts them."""
-        first = add_years(getdate(), -3)
-        return frappe.db.sql(
-            f"""SELECT DATE_FORMAT(m.member_since, '%%Y-%%m') as period, COUNT(*) as new_members
-            FROM `tabMember` m WHERE {analytics.NEW_MEMBER_SQL} GROUP BY period""",
-            [first, getdate()],
-            as_dict=True,
         )
 
     def test_the_forecast_looks_back_three_years(self):

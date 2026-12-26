@@ -446,6 +446,24 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(bar_heights).toEqual([2, 3, 4]);
 	});
 
+	test('a forecast or scenarios that are not possible are a sentence, with what they are worth above (#4960)', () => {
+		const sentence = (part) => `There is no ${part} <b>and</b> no number`;
+		const shown = $(
+			page.build_predictive_html({
+				member_growth_forecast: { error: sentence('forecast') },
+				revenue_forecast: { error: sentence('revenue') },
+				growth_scenarios: { error: sentence('scenario'), current_state: { members: 12, growth_rate: null } }
+			})
+		);
+		const alerts = shown.find('.alert-warning').toArray();
+		expect(alerts.map((element) => element.textContent.trim())).toEqual(
+			['forecast', 'revenue', 'scenario'].map(sentence)
+		);
+		expect(shown.find('#scenarios-chart')).toHaveLength(0);
+		expect(shown.text()).not.toMatch(/null|NaN|undefined/);
+		expect(shown.find('.method-note').text()).toContain('not for a target or a budget');
+	});
+
 	test('goals, cohorts, forecasts and errors are shown as they are written', () => {
 		const goal = {
 			name: ODD_NAME,

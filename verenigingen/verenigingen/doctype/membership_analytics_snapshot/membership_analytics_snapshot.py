@@ -8,7 +8,7 @@ from datetime import timedelta
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_months, flt, getdate, today
+from frappe.utils import add_days, add_months, flt, getdate, today
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.services.member.utils.membership_counts import (
@@ -228,27 +228,32 @@ def calculate_cohort_data(snapshot, period):
     snapshot.cohort_data = json.dumps(cohort_data)
 
 
+def _last_days_of_ended_periods(today_date):
+    """Type and last day of the periods that have just ended. For days also the one before: the job can miss one."""
+    yesterday = add_days(today_date, -1)
+    ended = [("Daily", add_days(yesterday, -1)), ("Daily", yesterday)]
+    for snapshot_type in ("Weekly", "Monthly", "Quarterly", "Yearly"):
+        # The day before the period of today began
+        start_date = calculate_period(snapshot_type, today_date)["start_date"]
+        ended.append((snapshot_type, add_days(start_date, -1)))
+    return ended
+
+
 def create_scheduled_snapshots():
-    """Create snapshots based on schedule (called by scheduler)"""
-    # today() is a str; the weekday/day/month gates below need a date (#4025).
-    today_date = getdate(today())
-
-    types = ["Daily"]
-    if today_date.weekday() == 6:
-        types.append("Weekly")
-    if today_date.day == 1:
-        types.append("Monthly")
-        if today_date.month in [1, 4, 7, 10]:
-            types.append("Quarterly")
-        if today_date.month == 1:
-            types.append("Yearly")
-
-    for snapshot_type in types:
-        # Skip a type already taken so a re-run (or a manual Daily) cannot abort
-        # the types after it; create_snapshot throws on a duplicate.
-        if not frappe.db.exists(
-            "Membership Analytics Snapshot", {"snapshot_date": today_date, "snapshot_type": snapshot_type}
+    """Create the snapshots of the periods that have just ended (called by scheduler, every day)"""
+    # A snapshot that is already there is skipped, so a second or a later run makes what is missing.
+    for snapshot_type, last_day in _last_days_of_ended_periods(getdate(today())):
+        if frappe.db.exists(
+            "Membership Analytics Snapshot", {"snapshot_date": last_day, "snapshot_type": snapshot_type}
         ):
-            create_snapshot(snapshot_type, today_date)
-
-    frappe.db.commit()
+            continue
+        try:
+            create_snapshot(snapshot_type, last_day)
+        except Exception:
+            # create_snapshot commits, so this undoes only the type that failed.
+            frappe.db.rollback()
+            frappe.log_error(
+                title=f"Analytics snapshot not made: {snapshot_type} {last_day}",
+                message=frappe.get_traceback(),
+            )
+            frappe.db.commit()

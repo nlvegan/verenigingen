@@ -3,13 +3,12 @@
 
 import calendar
 import json
-from datetime import datetime
 
 import frappe
 import numpy as np
 import pandas as pd
 from frappe import _
-from frappe.utils import add_months, add_years, flt, get_last_day, getdate, now_datetime
+from frappe.utils import add_months, flt, get_last_day, getdate, now_datetime
 from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import PolynomialFeatures
 
@@ -52,21 +51,18 @@ def get_predictive_analytics(months_ahead: int | str = 12):
 
 def forecast_member_growth(months_ahead=12):
     """Forecast member growth using historical data"""
-    today = getdate()
-    # The months in which someone joined
-    historical_data = _new_members_by("DATE_FORMAT(m.member_since, '%%Y-%%m')", add_months(today, -36))
+    complete_months = _complete_months(36)
 
-    if len(historical_data) < 12:
-        return {"error": "Insufficient historical data for forecasting"}
+    if len(complete_months) < 12:
+        return {
+            "error": _(
+                "There is no forecast: it needs 12 complete months with members, and there are {0}."
+            ).format(len(complete_months))
+        }
 
     # Prepare data for regression
-    months = []
-    member_counts = []
-
-    for i, data in enumerate(historical_data):
-        months.append(i)
-        month_end = getdate(get_last_day(f"{data.period}-01"))
-        member_counts.append(count_members(*member_on_sql(min(month_end, today))))
+    months = list(range(len(complete_months)))
+    member_counts = [count_members(*member_on_sql(get_last_day(month))) for month in complete_months]
 
     # Convert to numpy arrays
     X = np.array(months).reshape(-1, 1)
@@ -84,10 +80,11 @@ def forecast_member_growth(months_ahead=12):
     forecast_values = []
     confidence_intervals = []
 
-    last_month_idx = len(months) - 1
+    # The current month is not complete. The forecast starts with the month after it.
+    current_month_idx = len(months)
 
     for i in range(1, months_ahead + 1):
-        month_idx = last_month_idx + i
+        month_idx = current_month_idx + i
         X_pred = poly.transform([[month_idx]])
         prediction = model.predict(X_pred)[0]
 
@@ -95,20 +92,22 @@ def forecast_member_growth(months_ahead=12):
         std_dev = np.std(y) * (1 + 0.05 * i)  # Increasing uncertainty
 
         forecast_months.append(add_months(now_datetime(), i).strftime("%B %Y"))
-        forecast_values.append(max(0, int(prediction)))
+        forecast_values.append(max(0, round(prediction)))
         confidence_intervals.append(
             {"lower": max(0, int(prediction - 1.96 * std_dev)), "upper": int(prediction + 1.96 * std_dev)}
         )
 
     # Calculate growth metrics
+    today = getdate()
     current_members = count_members(*member_on_sql(today))
     forecast_end = forecast_values[-1] if forecast_values else current_members
     growth_rate = ((forecast_end - current_members) / current_members * 100) if current_members > 0 else 0
 
     return {
         "historical_trend": {
-            "months": [datetime.strptime(d.period, "%Y-%m").strftime("%b %Y") for d in historical_data[-12:]],
-            "values": member_counts[-12:],
+            "months": [month.strftime("%b %Y") for month in complete_months[-12:]]
+            + [_("{0} (today)").format(today.strftime("%b %Y"))],
+            "values": [*member_counts[-12:], current_members],
         },
         "forecast": {
             "months": forecast_months,
@@ -129,7 +128,7 @@ def forecast_revenue(months_ahead=12):
     member_forecast = forecast_member_growth(months_ahead)
 
     if "error" in member_forecast:
-        return {"error": "Cannot forecast revenue without member projections"}
+        return {"error": _("There is no forecast of the revenue without one of the members.")}
 
     avg_revenue_per_member = calculate_average_revenue_per_member()
 
@@ -312,35 +311,30 @@ def analyze_churn_risk():
 
 def detect_seasonal_patterns():
     """Detect seasonal patterns in membership and revenue"""
-    # Get monthly patterns over past 3 years
-    monthly_patterns = _new_members_by("DATE_FORMAT(m.member_since, '%%Y-%%m')", add_years(getdate(), -3))
-    # From January to December
-    monthly_patterns.sort(key=lambda pattern: pattern.period[-2:])
+    # Whole years, so that every calendar month counts the same
+    months = _complete_months(36)
+    months = months[len(months) % 12 :]
+    if not months:
+        return {"error": _("There are no seasons: they need 12 complete months with members.")}
 
-    # Calculate seasonal indices
-    seasonal_indices = {}
     months_data = {}
+    for month, new_members in zip(months, _new_members_per_month(months)):
+        months_data.setdefault(month.month, []).append(new_members)
 
-    for pattern in monthly_patterns:
-        month = int(pattern.period[-2:])
-        if month not in months_data:
-            months_data[month] = []
-        months_data[month].append(pattern.new_members)
+    # Nothing to compare, and nothing to divide by (#1503)
+    if not any(any(counts) for counts in months_data.values()):
+        return {"error": _("There are no seasons: nobody joined in the last three years.")}
 
-    # Same guard as forecast_member_growth(): with no member_since history in the
-    # window there is nothing to average, and the division below raised
-    # ZeroDivisionError out of the whole get_predictive_analytics() call (#1503).
-    if not months_data:
-        return {"error": "Insufficient historical data for seasonal analysis"}
-
+    seasonal_indices = {}
     # Calculate average for each month
     overall_avg = sum(sum(counts) for counts in months_data.values()) / sum(
         len(counts) for counts in months_data.values()
     )
 
-    for month, counts in months_data.items():
+    # From January to December
+    for month, counts in sorted(months_data.items()):
         month_avg = sum(counts) / len(counts)
-        seasonal_indices[month] = month_avg / overall_avg if overall_avg > 0 else 1.0
+        seasonal_indices[month] = month_avg / overall_avg
 
     # Identify peak and low seasons
     sorted_months = sorted(seasonal_indices.items(), key=lambda x: x[1], reverse=True)
@@ -362,11 +356,28 @@ def calculate_growth_scenarios():
 
     # Base growth rate from historical data
     base_growth_rate = calculate_historical_growth_rate()
+    current_state = {
+        "members": current_members,
+        "annual_revenue": round(current_revenue, 2),
+        "growth_rate": None if base_growth_rate is None else round(base_growth_rate, 1),
+    }
+    if base_growth_rate is None:
+        months = len(_complete_months(24))
+        if months < 24:
+            error = _(
+                "There are no scenarios: they need 24 complete months with members, and there are {0}."
+            ).format(months)
+        else:
+            error = _("There are no scenarios: nobody joined in the year before the last 12 complete months.")
+        return {"error": error, "current_state": current_state}
+
+    # Also when fewer people join, a better scenario has the higher rate. Nobody loses more than everyone.
+    half_as_much = abs(base_growth_rate) * 0.5
 
     scenarios = {
         "conservative": {
             "name": "Conservative",
-            "growth_rate": max(0, base_growth_rate * 0.5),
+            "growth_rate": max(-100, base_growth_rate - half_as_much),
             "description": "Assumes reduced growth due to market conditions",
         },
         "moderate": {
@@ -376,12 +387,12 @@ def calculate_growth_scenarios():
         },
         "optimistic": {
             "name": "Optimistic",
-            "growth_rate": base_growth_rate * 1.5,
+            "growth_rate": base_growth_rate + half_as_much,
             "description": "Assumes successful growth initiatives",
         },
         "aggressive": {
             "name": "Aggressive",
-            "growth_rate": base_growth_rate * 2,
+            "growth_rate": base_growth_rate + 2 * half_as_much,
             "description": "Requires significant investment and campaigns",
         },
     }
@@ -415,11 +426,7 @@ def calculate_growth_scenarios():
         scenario["requirements"] = calculate_scenario_requirements(scenario["growth_rate"])
 
     return {
-        "current_state": {
-            "members": current_members,
-            "annual_revenue": round(current_revenue, 2),
-            "growth_rate": round(base_growth_rate, 1),
-        },
+        "current_state": current_state,
         "scenarios": scenarios,
     }
 
@@ -434,7 +441,7 @@ def generate_recommendations():
     revenue_per_member = calculate_average_revenue_per_member()
 
     # Growth recommendations
-    if growth_rate < 5:
+    if growth_rate is not None and growth_rate < 5:
         recommendations.append(
             {
                 "category": "Growth",
@@ -451,12 +458,19 @@ def generate_recommendations():
 
     # Retention recommendations
     if current_churn > 10:
+        saved = int(count_members(*member_on_sql(getdate())) * 0.02)
         recommendations.append(
             {
                 "category": "Retention",
                 "priority": "Critical",
                 "recommendation": "Focus on member retention programs",
-                "impact": f"Reducing churn by 2% could save {int(current_churn * 0.02 * count_members(*member_on_sql(getdate())))} members annually",
+                "impact": _(
+                    "Bringing churn down by two percentage points, from {0}% to {1}%, would keep {2} a year"
+                ).format(
+                    f"{current_churn:.1f}",
+                    f"{current_churn - 2:.1f}",
+                    _("about {0} more members").format(saved) if saved else _("less than 1 more member"),
+                ),
                 "actions": [
                     "Implement member engagement scoring",
                     "Create re-engagement campaigns for at-risk members",
@@ -522,19 +536,33 @@ def generate_recommendations():
 
 
 # Helper functions
-def _new_members_by(period_sql, first_day):
-    """Number of new members per period, from first_day to today"""
-    return frappe.db.sql(
-        f"""
-        SELECT {period_sql} as period, COUNT(*) as new_members
+def _complete_months(limit):
+    """First day of the last complete months, oldest first; not from before the first member joined"""
+    this_month = getdate().replace(day=1)
+    first_joined = frappe.db.sql(
+        f"SELECT MIN(m.member_since) FROM `tabMember` m WHERE {NEW_MEMBER_SQL}",
+        ["1000-01-01", getdate()],
+    )[0][0]
+    if not first_joined:
+        return []
+    months = [getdate(add_months(this_month, -back)) for back in range(limit, 0, -1)]
+    return [month for month in months if month >= first_joined.replace(day=1)]
+
+
+def _new_members_per_month(months):
+    """Number of new members in each of these consecutive months, also 0"""
+    joined = dict(
+        frappe.db.sql(
+            f"""
+        SELECT DATE_FORMAT(m.member_since, '%%Y-%%m') as month, COUNT(*)
         FROM `tabMember` m
         WHERE {NEW_MEMBER_SQL}
-        GROUP BY period
-        ORDER BY period
+        GROUP BY month
     """,
-        [first_day, getdate()],
-        as_dict=True,
+            [months[0], get_last_day(months[-1])],
+        )
     )
+    return [joined.get(month.strftime("%Y-%m"), 0) for month in months]
 
 
 def get_seasonal_revenue_factors():
@@ -558,22 +586,16 @@ def get_seasonal_revenue_factors():
 
 
 def calculate_historical_growth_rate():
-    """Calculate average growth rate from historical data"""
-    growth_data = _new_members_by("YEAR(m.member_since)", add_years(getdate(), -3))
+    """Percentage more (or fewer) new members in the last 12 complete months than in the 12 before.
 
-    if len(growth_data) < 2:
-        return 5.0  # Default 5% if insufficient data
-
-    # Calculate year-over-year growth rates
-    growth_rates = []
-    for i in range(1, len(growth_data)):
-        prev_year = growth_data[i - 1].new_members
-        curr_year = growth_data[i].new_members
-        if prev_year > 0:
-            rate = ((curr_year - prev_year) / prev_year) * 100
-            growth_rates.append(rate)
-
-    return sum(growth_rates) / len(growth_rates) if growth_rates else 5.0
+    None with less than 24 complete months, or without new members to compare with.
+    """
+    months = _complete_months(24)
+    if len(months) < 24:
+        return None
+    new_members = _new_members_per_month(months)
+    before, last = sum(new_members[:12]), sum(new_members[12:])
+    return (last - before) / before * 100 if before else None
 
 
 def calculate_current_churn_rate():

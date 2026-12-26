@@ -1566,7 +1566,6 @@ class MembershipAnalytics {
                     <h4>${__('Member Growth Forecast')}</h4>
                     <div class="alert alert-warning">
                         <i class="fa fa-exclamation-triangle"></i> ${frappe.utils.escape_html(data.member_growth_forecast.error)}
-                        <br><small>Please ensure you have at least 12 months of historical member data.</small>
                     </div>
                 </div>`;
 		} else if (data.member_growth_forecast && data.member_growth_forecast.metrics) {
@@ -1659,6 +1658,14 @@ class MembershipAnalytics {
                         ${this.build_scenarios_html(data.growth_scenarios)}
                     </div>
                 </div>`;
+		} else if (data.growth_scenarios && data.growth_scenarios.error) {
+			growthScenariosSection = `
+                <div class="section mt-4">
+                    <h4>${__('Growth Scenarios')}</h4>
+                    <div class="alert alert-warning">
+                        <i class="fa fa-exclamation-triangle"></i> ${frappe.utils.escape_html(data.growth_scenarios.error)}
+                    </div>
+                </div>`;
 		} else {
 			growthScenariosSection = `
                 <div class="section mt-4">
@@ -1735,8 +1742,13 @@ class MembershipAnalytics {
 			? `<p class="text-muted">${__('The filters do not apply to these forecasts. They cover all members.')}</p>`
 			: '';
 
+		const methodNote = __(
+			'These figures only carry the past forward: the forecast draws a curve through the last 36 months, and the scenarios let the members grow as fast as the number of new members did, so use them as an impression, not for a target or a budget.'
+		);
+
 		return `
             <div class="predictive-analytics-content">
+                <p class="text-muted method-note">${methodNote}</p>
                 ${filterNote}
                 ${memberGrowthSection}
                 ${revenueForecastSection}
