@@ -55,7 +55,7 @@ License: MIT
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import getdate, now_datetime, today
+from frappe.utils import cint, getdate, now_datetime, today
 
 from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.security.api_security_framework import (
@@ -68,6 +68,7 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
+from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
@@ -80,14 +81,37 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import (
 class DirectDebitBatch(Document):
     def validate(self):
         """Validation logic - runs on save"""
+        self.refuse_a_changed_file_record()
         # All document-modifying logic runs here during save
         self.validate_no_terminated_members()  # first: it names the real reason (#4648)
         self.validate_no_duplicate_invoices()
         self.validate_invoices_not_in_another_open_batch()
         self.validate_invoices()
         self.validate_row_mandates_belong_to_row_members()
+        self.validate_row_mandates_are_for_the_invoice()
         self.validate_sequence_types()
         self.calculate_totals()
+
+    def refuse_a_changed_file_record(self):
+        """Only making the file records that a batch has a file: `sepa_file_generated`, `sepa_file` and
+        `sepa_message_id`. That code writes them with `db_set`, so a save never changes them.
+        """
+        before_save = self.get_doc_before_save()
+        if self._file_record(self) == self._file_record(before_save or {}):
+            return
+        if before_save and before_save.sepa_file_generated:
+            frappe.throw(_("This batch already has a SEPA file. That cannot be changed. Reload the page."))
+        if before_save and before_save.docstatus == 1:
+            frappe.throw(_("This batch has no SEPA file yet. A treasurer makes the file."))
+        frappe.throw(_("This batch has no SEPA file yet. Submit the batch; a treasurer then makes the file."))
+
+    @staticmethod
+    def _file_record(batch):
+        return (
+            cint(batch.get("sepa_file_generated")),
+            batch.get("sepa_file") or "",
+            batch.get("sepa_message_id") or "",
+        )
 
     def validate_no_terminated_members(self):
         """Refuse a row whose member has quit, died or been banned (#4648, R7-F4).
@@ -265,19 +289,22 @@ class DirectDebitBatch(Document):
         A unique key cannot express this: "open" depends on the parent batch's status.
         Step 1 reads this transaction's snapshot, so a holder released since the snapshot
         refuses spuriously; that fails closed and a retry succeeds.
+
+        A row that no longer asks the bank for anything does not count in either read (#4741), as
+        when the file is made: see `get_batches_asking_for`.
         """
-        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_holders
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_batches_asking_for
 
         invoices = self._invoices_to_check_against_other_batches()
         if not invoices:
             return
-        holders = get_open_batch_holders(invoices, exclude_batch=self.name)
+        holders = get_batches_asking_for(invoices, exclude_batch=self.name)
         if not holders:
             frappe.db.sql(
                 "SELECT name FROM `tabSales Invoice` WHERE name IN %(invoices)s ORDER BY name FOR UPDATE",
                 {"invoices": tuple(invoices)},
             )
-            holders = get_open_batch_holders(invoices, exclude_batch=self.name, for_share=True)
+            holders = get_batches_asking_for(invoices, exclude_batch=self.name, for_share=True)
         if holders:
             self._refuse_invoices_held_elsewhere(holders)
 
@@ -347,6 +374,13 @@ class DirectDebitBatch(Document):
             omitted = validation_result.get("omitted_invoice_count", 0)
             if omitted:
                 detail += _(" (and {0} more invalid invoice(s) not shown)").format(omitted)
+            if batch_processing_service.is_stored_as_submitted(self):
+                # trigger_sepa_generation: a submitted batch is not saved and cannot be edited.
+                frappe.throw(
+                    _("This batch contains {0} invalid invoice(s): {1}").format(
+                        validation_result["invalid_invoice_count"], detail
+                    )
+                )
             frappe.throw(
                 _(
                     "This batch contains {0} invalid invoice(s) and cannot be saved. "
@@ -397,6 +431,25 @@ class DirectDebitBatch(Document):
                         "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
                     ).format(idx, row.invoice)
                 )
+
+    def validate_row_mandates_are_for_the_invoice(self):
+        """A mandate that is only for donations does not collect dues, nor the other way round (#4847).
+
+        Checked for rows that a save adds or changes, and for every row at a submit that makes the first
+        file. When a file already exists the bank may have it, so the batch must go on. An older draft with
+        such a row can still be saved. A file made after the submit leaves the row out
+        (`SEPAXMLAdapter._refuse_a_mandate_for_another_purpose`). A row that is saved on its own does not
+        come here: `DirectDebitBatchInvoice.validate` checks it.
+        """
+        before_save = self.get_doc_before_save()
+        saved = {row.name: row for row in (before_save.invoices if before_save else [])}
+        for idx, row in enumerate(self.invoices or [], start=1):
+            if not (row.invoice and row.mandate_reference):
+                continue  # reported by validate_sequence_types
+            settled = self.docstatus == 0 or (before_save and before_save.sepa_file_generated)
+            if settled and not mandate_candidates.row_needs_purpose_check(saved.get(row.name), row):
+                continue
+            mandate_candidates.refuse_row_for_another_purpose(idx, row)
 
     @staticmethod
     def _invoice_member(invoice):
@@ -660,9 +713,13 @@ class DirectDebitBatch(Document):
         saved_invoice = saved_invoices.get(row.name)
         return saved_invoice is not None and saved_invoice != row.invoice
 
+    def before_cancel(self):
+        self.refuse_a_changed_file_record()
+
     def before_update_after_submit(self):
         """#3074: a Rolled Back batch stays Rolled Back. `status` is allow_on_submit, so a plain
         save (e.g. frappe.client.set_value) would otherwise reopen it for processing."""
+        self.refuse_a_changed_file_record()
         if self.status != "Rolled Back":
             batch_processing_service.refuse_if_rolled_back(self.name, _("reopened"))
 

@@ -445,7 +445,7 @@ class TestSEPARollbackManagerIntegration(EnhancedTestCase):
         # No payment entries linked -> empty cancel list, success.
         batch = self._make_batch(invoice_count=2)
         invoice_names = [row.invoice for row in batch.invoices]
-        res = self.mgr._rollback_payment_entries(invoice_names)
+        res = self.mgr._rollback_payment_entries(invoice_names, batch.name)
         self.assertTrue(res["success"])
         self.assertEqual(res["cancelled_payments"], [])
 
@@ -633,7 +633,7 @@ class TestRollbackResetsCollectedBatchRows3021(EnhancedTestCase):
 
         batch = self._factory3021.create_test_direct_debit_batch(invoice_count=2)
         self._batches3021.append(batch.name)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         self.assertEqual(batch_processing_service.mark_batch_invoices_as_paid(batch), 2)

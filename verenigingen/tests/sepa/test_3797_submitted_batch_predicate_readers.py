@@ -71,7 +71,7 @@ class TestReadersUseThePredicate(_SubmittedBatchBase):
     def _shortfall_batch(self):
         batch = self._sepa.create_test_direct_debit_batch(invoice_count=2)
         self._track("Direct Debit Batch", batch.name)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.status = "Partially Collected"
         batch.save()
         batch.submit()
@@ -121,7 +121,8 @@ class TestReadersUseThePredicate(_SubmittedBatchBase):
         def action():
             return detector._detect_cross_batch_conflicts(invoices)[0].suggested_action
 
-        self.assertIn("Remove invoice from batch", action(), "control: never sent, still removable")
+        # It has a file, so the bank may have it although nobody marked it as sent (#4741).
+        self.assertIn("Do not cancel", action(), "control: not marked as sent")
         self._mark_sent(batch)
         self.assertEqual(action(), "Cannot include invoice - already being processed")
 

@@ -107,7 +107,7 @@ class TestAddProcessedInvoiceToBatch(_ReturnsBase):
             "invoice_data": {
                 "name": invoice.name,
                 "membership": None,
-                "grand_total": invoice.grand_total,
+                "outstanding_amount": invoice.grand_total,  # what the bulk lookup of the invoice returns
                 "currency": "EUR",
             },
             "member_data": {"name": member.name, "full_name": member.full_name},

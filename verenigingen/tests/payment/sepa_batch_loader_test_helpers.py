@@ -94,7 +94,6 @@ def put_invoice_in_batch(
     batch.sequence_type = "RCUR"
     batch.currency = "EUR"
     batch.status = "Draft"
-    batch.sepa_file_generated = 1 if sepa_file_generated else 0
     row = batch.append("invoices", {})
     row.invoice = chain["invoice"].name
     row.amount = float(chain["invoice"].outstanding_amount)
@@ -106,6 +105,8 @@ def put_invoice_in_batch(
     row.mandate_reference = chain["mandate"].mandate_id
     row.status = "Pending"
     batch.insert()
+    if sepa_file_generated:
+        batch.db_set("sepa_file_generated", 1)
     test_case._track_test_document("Direct Debit Batch", batch.name)
 
     if status != "Draft":
