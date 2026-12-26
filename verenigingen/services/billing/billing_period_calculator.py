@@ -42,35 +42,6 @@ BILLING_PERIOD_TO_FREQUENCY = {
 }
 
 
-# The billing period whose memberships get NO dues schedule (maintainer ruling on
-# #4022, 2026-12-17; built on every creation path in #4450). Custom, blank and every
-# other period are billed as before.
-NO_DUES_SCHEDULE_BILLING_PERIOD = "Lifetime"
-
-# The same predicate for a SQL WHERE clause: ``<alias>.membership_type NOT IN`` this.
-NO_DUES_SCHEDULE_TYPES_SQL = (
-    f"(SELECT name FROM `tabMembership Type` WHERE billing_period = '{NO_DUES_SCHEDULE_BILLING_PERIOD}')"
-)
-
-
-def membership_type_has_no_dues_schedule(membership_type) -> bool:
-    """True when this Membership Type's billing period is Lifetime: a member of it is billed once."""
-    if not membership_type:
-        return False
-    return (
-        frappe.db.get_value("Membership Type", membership_type, "billing_period")
-        == NO_DUES_SCHEDULE_BILLING_PERIOD
-    )
-
-
-def no_dues_schedule_message(membership_type) -> str:
-    """The one sentence every path uses to say why a Lifetime membership has no schedule."""
-    return (
-        f"Membership type '{membership_type}' has billing period {NO_DUES_SCHEDULE_BILLING_PERIOD}: "
-        "a Lifetime membership is not billed through a dues schedule"
-    )
-
-
 def get_nominal_period_days(billing_frequency: str) -> int:
     """
     Approximate length, in days, of one billing period for the given frequency.
@@ -728,3 +699,33 @@ def derive_coverage_from_invoice_data(
         )
 
     return coverage_start, coverage_end
+
+
+# The billing period whose memberships get NO dues schedule (maintainer ruling on
+# #4022, 2026-12-17; built on every creation path in #4450). Custom, blank and every
+# other period are billed as before.
+NO_DUES_SCHEDULE_BILLING_PERIOD = "Lifetime"
+
+# The same predicate for a SQL WHERE clause: ``<alias>.membership_type NOT IN`` this.
+NO_DUES_SCHEDULE_TYPES_SQL = (
+    "(SELECT lt.name FROM `tabMembership Type` lt "
+    f"WHERE lt.billing_period = '{NO_DUES_SCHEDULE_BILLING_PERIOD}')"
+)
+
+
+def membership_type_has_no_dues_schedule(membership_type) -> bool:
+    """True when this Membership Type's billing period is Lifetime: a member of it is billed once."""
+    if not membership_type:
+        return False
+    return (
+        frappe.db.get_value("Membership Type", membership_type, "billing_period")
+        == NO_DUES_SCHEDULE_BILLING_PERIOD
+    )
+
+
+def no_dues_schedule_message(membership_type) -> str:
+    """The one sentence every path uses to say why a Lifetime membership has no schedule."""
+    return (
+        f"Membership type '{membership_type}' has billing period {NO_DUES_SCHEDULE_BILLING_PERIOD}: "
+        "a Lifetime membership is not billed through a dues schedule"
+    )
