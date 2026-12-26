@@ -798,7 +798,6 @@ def setup_termination_settings():
 
     # Add termination system settings if they don't exist
     termination_defaults = {
-        "enable_termination_system": 1,
         "require_secondary_approval": 1,
         "appeal_deadline_days": 30,
         "appeal_review_days": 60,
@@ -883,20 +882,13 @@ def check_termination_system_status():
     status = {
         "settings_configured": False,
         "roles_exist": False,
-        "system_enabled": False,
     }
 
     try:
         # Check settings. frappe.db.exists(dt, dt) is unconditionally truthy
         # for a Single (#889); check whether it has actually been saved
         # instead, so this diagnostic reflects real configuration state.
-        if settings_are_saved():
-            from verenigingen.utils.settings_utils import get_verenigingen_settings
-
-            settings = get_verenigingen_settings()
-            if hasattr(settings, "enable_termination_system"):
-                status["settings_configured"] = True
-                status["system_enabled"] = bool(settings.enable_termination_system)
+        status["settings_configured"] = settings_are_saved()
 
         # No termination Workflow is checked: none is built (#1640, #1611), the
         # service layer owns termination status (#2790).
