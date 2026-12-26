@@ -122,7 +122,7 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
         cases = {
             "Amount": change("amount", 15),
             "Invoice": change("invoice", added["invoice"].name),
-            "IBAN": change("iban", added["mandate"].iban),
+            "IBAN": change("iban", "NL00BANK0000000000"),  # the test IBANs are random and can be equal
             "Mandate Reference": change("mandate_reference", added["mandate"].mandate_id),
             "Member Name": change("member_name", "Somebody Else"),
             "Sequence Type": change("sequence_type", "RCUR"),
