@@ -352,7 +352,13 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 
 	test('the forecast shows a loss as a loss (#4956)', () => {
 		const growth = (expected_growth) =>
-			$(page.build_predictive_html({ member_growth_forecast: { metrics: { current_members: 40, forecast_members: 40 + expected_growth, expected_growth } } }))
+			$(
+				page.build_predictive_html({
+					member_growth_forecast: {
+						metrics: { current_members: 40, forecast_members: 40 + expected_growth, expected_growth }
+					}
+				})
+			)
 				.find('.metric-card')
 				.last();
 		expect(growth(12).find('h3').text()).toBe('+12');
@@ -411,7 +417,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 			expect(drawn).toEqual([]);
 			appear(windows[time]);
 			const [members, revenue, scenarios] = chart_places(windows[time]);
-			expect(drawn.map(([, type]) => type)).toEqual(['line', 'line', 'bar']);
+			expect(drawn.map(([, type]) => type)).toEqual(['bar', 'line', 'bar']);
 			[members, revenue, scenarios].forEach((place, index) => expect(drawn[index][0]).toBe(place));
 		}
 
@@ -424,6 +430,20 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		appear(windows[2]);
 		expect(drawn).toEqual([]);
 		jest.useRealTimers();
+	});
+
+	test('the members do not seem to drop to 0 where the forecast begins (#4956)', () => {
+		// The chart library draws a missing value as 0: a line falls to it, a stacked bar has no height.
+		page.render_forecast_chart('#member-forecast-chart', {
+			historical_trend: { months: ['Nov 2026', 'Dec 2026'], values: [2, 3] },
+			forecast: { months: ['Jan 2027'], values: [4] }
+		});
+		const { type, barOptions, data } = charts['#member-forecast-chart'];
+		expect([type, barOptions]).toEqual(['bar', { stacked: 1 }]);
+		const bar_heights = data.labels.map((_, month) =>
+			data.datasets.reduce((sum, { values }) => sum + values[month], 0)
+		);
+		expect(bar_heights).toEqual([2, 3, 4]);
 	});
 
 	test('goals, cohorts, forecasts and errors are shown as they are written', () => {

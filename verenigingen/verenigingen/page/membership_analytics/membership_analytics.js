@@ -1897,7 +1897,9 @@ class MembershipAnalytics {
 
 		new frappe.Chart(element, {
 			data: chartData,
-			type: 'line',
+			// A missing value is drawn as 0: a line would fall to it where the forecast begins.
+			type: 'bar',
+			barOptions: { stacked: 1 },
 			height: 300,
 			colors: ['#5e64ff', '#00d2d3'],
 			axisOptions: {
