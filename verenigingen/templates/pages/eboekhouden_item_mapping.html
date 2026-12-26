@@ -157,6 +157,9 @@ frappe.ready(function() {
     function displayUnmappedAccounts(accounts) {
         const tbody = $('#unmapped-table tbody');
         tbody.empty();
+        // The rows are rebuilt: only choices for accounts that are still unmapped stay pending
+        const previousMappings = pendingMappings;
+        pendingMappings = {};
 
         accounts.forEach(function(account) {
             const row = $('<tr class="mapping-row">');
@@ -229,6 +232,12 @@ frappe.ready(function() {
             typeTd.append(typeSelect);
             row.append(typeTd);
 
+            const previous = previousMappings[account.account_code];
+            if (previous) {
+                typeSelect.val(previous.transaction_type);
+                select.val(previous.item_code).trigger('change');
+            }
+
             tbody.append(row);
         });
     }
@@ -244,7 +253,11 @@ frappe.ready(function() {
 
         $('#progress-section').show();
         const progressBar = $('#progress-bar');
+        progressBar.css('width', '0%');
+        const saveButton = $('#save-all');
+        saveButton.prop('disabled', true);
         let completed = 0;
+        const failures = [];
 
         frappe.show_alert({
             message: `Creating ${mappingsToCreate.length} mappings...`,
@@ -262,18 +275,46 @@ frappe.ready(function() {
                     item_code: mapping.item_code,
                     transaction_type: mapping.transaction_type
                 },
-                callback: function(r) {
+                // Not `callback`/`error`: on website pages those run after `always`, and `error` only
+                // for HTTP 417. `always` runs once for every call, with the parsed answer.
+                always: function(body) {
                     completed++;
                     const progress = (completed / mappingsToCreate.length) * 100;
                     progressBar.css('width', progress + '%');
 
+                    const result = body?.message;
+                    if (result?.success) {
+                        delete pendingMappings[mapping.account_code];
+                    } else {
+                        const fallback = 'No confirmation received';
+                        // `_error_message` is frappe's own text for a permission error
+                        const reason = result
+                            ? verenigingen.utils.getErrorMessage(result, fallback)
+                            : verenigingen.utils.getHttpErrorMessage(
+                                body?._error_message ? { message: body._error_message } : body,
+                                fallback
+                            );
+                        failures.push(`${escapeHtml(mapping.account_code)}: ${escapeHtml(reason)}`);
+                    }
+
                     if (completed === mappingsToCreate.length) {
-                        frappe.show_alert({
-                            message: 'All mappings created successfully!',
-                            indicator: 'green'
-                        });
-                        pendingMappings = {};
-                        $('#save-all').hide();
+                        if (failures.length) {
+                            frappe.msgprint({
+                                title: 'Save All Mappings',
+                                message: `${completed - failures.length} done, ${failures.length} failed<br><br>${failures.join('<br>')}`,
+                                indicator: 'orange'
+                            });
+                        } else {
+                            frappe.show_alert({
+                                message: 'All mappings created successfully!',
+                                indicator: 'green'
+                            });
+                            // A choice made while saving is still pending
+                            if (!Object.keys(pendingMappings).length) {
+                                saveButton.hide();
+                            }
+                        }
+                        saveButton.prop('disabled', false);
                         $('#progress-section').hide();
                         // Reload
                         $('#load-unmapped').click();
