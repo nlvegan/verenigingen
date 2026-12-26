@@ -206,7 +206,7 @@ def calculate_segmentation_data(snapshot, period):
     # The age comes from the age owner (site clock), not MariaDB's CURDATE() (#3832)
     snapshot.by_age_group = count_by(
         "age_group",
-        (_snapshot_age_band(calculate_member_age(row.birth_date, day)) for row in members if row.birth_date),
+        (_snapshot_age_band(calculate_member_age(row.birth_date, day)) for row in members),
     )
 
 
