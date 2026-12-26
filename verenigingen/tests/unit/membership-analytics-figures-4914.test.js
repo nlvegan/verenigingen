@@ -462,6 +462,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(shown.find('#scenarios-chart')).toHaveLength(0);
 		expect(shown.text()).not.toMatch(/null|NaN|undefined/);
 		expect(shown.find('.method-note').text()).toContain('not for a target or a budget');
+		expect(shown.find('.method-note').text()).toContain('assumed seasons, not measured ones');
 	});
 
 	test('goals, cohorts, forecasts and errors are shown as they are written', () => {

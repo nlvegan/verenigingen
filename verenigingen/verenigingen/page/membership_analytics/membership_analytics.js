@@ -1743,7 +1743,7 @@ class MembershipAnalytics {
 			: '';
 
 		const methodNote = __(
-			'These figures only carry the past forward: the forecast draws a curve through the last 36 months, and the scenarios let the members grow as fast as the number of new members did, so use them as an impression, not for a target or a budget.'
+			'These figures only carry the past forward: the forecast draws a curve through the last 36 months, and the scenarios let the members grow as fast as the number of new members did. The revenue forecast also uses assumed seasons, not measured ones. Use all of this as an impression, not for a target or a budget.'
 		);
 
 		return `
