@@ -27,7 +27,12 @@ function press(results) {
 			})
 	};
 	const translate = (text) => text;
-	const stripHtml = (text) => String(text).replace(/<[^>]*>/g, '');
+	// As strip_html of the framework: what stands between < and > is left out.
+	const stripHtml = (text) =>
+		String(text)
+			.split('<')
+			.map((part, i) => (i ? part.slice(part.indexOf('>') + 1) : part))
+			.join('');
 	new Function('frappe', '__', 'strip_html', fs.readFileSync(REPORT, 'utf8'))(frappe, translate, stripHtml);
 	let click;
 	Object.values(frappe.query_reports)[0].onload({
