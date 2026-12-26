@@ -1167,7 +1167,6 @@ def create_application_email_templates():
                         # use_html=1 makes Frappe and EmailService read response_html, so the
                         # body must live there; in `response` it renders empty (#2009).
                         "response_html": template_data["response"],
-                        "enabled": 1,
                     }
                 )
                 template.insert(ignore_permissions=True)

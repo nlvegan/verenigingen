@@ -384,13 +384,15 @@ repos:
           Link.sepa_mandate_doctype`. A hard gate, not a ratchet -- the census on
           this branch is zero after fixing #667's four sites, so there is
           nothing pre-existing to grandfather in.
+          Also refuses a DocType JSON whose Dynamic Link options do not name a
+          Link to DocType or a Select field (#4655).
         entry: python scripts/validation/dynamic_link_append_validator.py
         language: system
         pass_filenames: true
         # Scoped to match SCAN_ROOT in the validator (verenigingen/ only) -- a
         # file outside that root scanned here but not covered by a no-args
         # "whole tree" run would report clean locally with no way to reproduce.
-        files: '^verenigingen/.*\.py$'
+        files: '^verenigingen/(.*\.py|.*/doctype/.*\.json)$'
         stages: [pre-commit]
         exclude: '^(archived_unused/|archived_deleted/|archived_removal/|scripts/validation/archived/)'
 
