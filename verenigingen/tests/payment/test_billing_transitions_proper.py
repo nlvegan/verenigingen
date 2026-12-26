@@ -182,6 +182,7 @@ class TestBillingTransitionProper(BaseTestCase):
             "amendment_type": "Membership Type Change",  # Correct option from JSON
             "current_membership_type": membership_doc.membership_type,
             "requested_membership_type": "Annual Test Type",
+            "replacement_billing_frequency": "Annual",
             "reason": "Member wants to upgrade to annual membership",
             "status": "Draft", 
             "requested_by_member": 1,

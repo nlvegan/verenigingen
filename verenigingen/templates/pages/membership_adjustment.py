@@ -6,6 +6,13 @@ import frappe
 from frappe import _
 from frappe.utils import flt, get_datetime, getdate, today
 
+from verenigingen.services.billing.amendment_billing import (
+    amendment_billing,
+    choice_options,
+    frequency_choices,
+    per_period,
+    usual_period,
+)
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_portal_utils import setup_portal_context
@@ -151,6 +158,9 @@ def get_context(context):
     # Combine all pending requests
     pending_requests = pending_fee_requests + pending_type_requests
     pending_requests.sort(key=lambda x: x["creation"], reverse=True)
+    for request in pending_requests:
+        billing = amendment_billing(frappe.get_doc("Contribution Amendment Request", request.name))
+        request.billed = billing["billed"] if billing else ""
     context.pending_requests = pending_requests
 
     # Add member portal links
@@ -747,6 +757,7 @@ def get_available_membership_types():
     for mt in membership_types_raw:
         # Get the suggested amount from the dues schedule template
         suggested_amount = mt.minimum_amount  # Fallback to minimum
+        usual = usual_period(mt.name)
 
         if mt.dues_schedule_template:
             template_amount = frappe.db.get_value(
@@ -763,6 +774,9 @@ def get_available_membership_types():
                 "minimum_amount": mt.minimum_amount,
                 "amount": suggested_amount,  # This is what the JavaScript expects
                 "suggested_amount": suggested_amount,
+                "per": per_period(usual) if usual else "",
+                # Asked if the member is billed at another frequency now (#4933)
+                "frequencies": choice_options(frequency_choices(member, mt.name)),
             }
         )
 
@@ -772,12 +786,15 @@ def get_available_membership_types():
 @frappe.whitelist()
 @self_service_api(operation_type=OperationType.FINANCIAL, implicit_allowed=True)
 def submit_membership_type_change_request(
-    new_membership_type, reason="", effective_date=None, requested_amount=None
+    new_membership_type, reason="", effective_date=None, requested_amount=None, billing_frequency=None
 ):
     """Submit a membership type change request from member portal.
 
     Note: effective_date parameter is ignored - type changes always take effect
     at the end of the current billing period (next_invoice_date on dues schedule).
+
+    billing_frequency: how often the amount is billed; required if the new type is normally billed at
+    another frequency than the member is now, and then one of these two (#4933).
 
     Self-service: member is derived from session via get_current_user_member_name().
     Auth tier is LOW (any authenticated user); ownership is implicit (the
@@ -847,6 +864,17 @@ def submit_membership_type_change_request(
         # Use the minimum amount if no custom amount provided
         requested_amount = new_type_doc.minimum_amount
 
+    options = choice_options(frequency_choices(member, new_membership_type))
+    if options and billing_frequency not in [option["value"] for option in options]:
+        frappe.throw(
+            _("Please choose how often you want to pay {0}: {1}").format(
+                frappe.utils.fmt_money(requested_amount, currency="EUR"),
+                " / ".join(option["label"] for option in options),
+            )
+        )
+    # "Custom" cannot be stored; empty keeps the frequency that the member has
+    replacement_frequency = billing_frequency if options and billing_frequency != "Custom" else None
+
     # Create amendment request
     amendment = frappe.get_doc(
         {
@@ -856,6 +884,7 @@ def submit_membership_type_change_request(
             "amendment_type": "Membership Type Change",
             "current_membership_type": membership.membership_type,
             "requested_membership_type": new_membership_type,
+            "replacement_billing_frequency": replacement_frequency,
             "current_amount": old_type_doc.minimum_amount,
             "requested_amount": requested_amount,
             "reason": reason,
@@ -888,7 +917,7 @@ def submit_membership_type_change_request(
         amendment = frappe.get_doc("Contribution Amendment Request", result.doc_name)
 
         # Send notification to membership committee
-        send_membership_type_change_notification(member_doc, old_type_doc, new_type_doc, reason)
+        send_membership_type_change_notification(member_doc, old_type_doc, new_type_doc, reason, amendment)
 
         # Create message with effective date information
         if effective_date == getdate(today()):
@@ -914,7 +943,7 @@ def submit_membership_type_change_request(
         frappe.throw(_("Error creating membership type change request: {0}").format(str(e)))
 
 
-def send_membership_type_change_notification(member, old_type, new_type, reason):
+def send_membership_type_change_notification(member, old_type, new_type, reason, amendment):
     """Send notification about membership type change request"""
     from frappe.utils import escape_html
 
@@ -945,12 +974,15 @@ def send_membership_type_change_notification(member, old_type, new_type, reason)
             safe_old_type = escape_html(old_type.membership_type_name or "")
             safe_new_type = escape_html(new_type.membership_type_name or "")
             safe_reason = escape_html(reason or "")
+            billing = amendment_billing(amendment)
+            billed = escape_html(billing["billed"]) if billing else "-"
 
             message = f"""
                 <h3>Membership Type Change Request</h3>
                 <p><strong>Member:</strong> {safe_full_name} ({safe_member_name})</p>
                 <p><strong>Current Type:</strong> {safe_old_type} (€{old_type.minimum_amount:.2f})</p>
                 <p><strong>Requested Type:</strong> {safe_new_type} (€{new_type.minimum_amount:.2f})</p>
+                <p><strong>Will be billed:</strong> {billed}</p>
                 <p><strong>Reason:</strong> {safe_reason}</p>
                 <p><strong>Submitted:</strong> {frappe.utils.now_datetime()}</p>
                 <br>

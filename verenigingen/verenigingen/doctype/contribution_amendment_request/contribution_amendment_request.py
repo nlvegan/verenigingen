@@ -6,6 +6,7 @@ from frappe.utils.background_jobs import is_job_enqueued
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.amendment_billing import amendment_billing, require_frequency
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
@@ -57,6 +58,10 @@ def format_error_for_logging(error, context=""):
 
 
 class ContributionAmendmentRequest(Document):
+    def onload(self):
+        open_request = self.status in ("Draft", "Pending Approval", "Approved")
+        self.set_onload("billing", amendment_billing(self) if open_request else None)
+
     def validate(self):
         """Validate amendment request"""
         refuse_unowned_status_change(self, "status", AMENDMENT_PROTECTED, AMENDMENT_FLOW)
@@ -70,6 +75,18 @@ class ContributionAmendmentRequest(Document):
             self.set_current_details()
             self.set_default_effective_date()
             self.set_requested_by()
+        self.validate_frequency_is_named()
+
+    def validate_frequency_is_named(self):
+        """Only when somebody makes or changes the request: approving one from before #4933 must work."""
+        asked_by = (
+            "amendment_type",
+            "requested_membership_type",
+            "requested_amount",
+            "replacement_billing_frequency",
+        )
+        if any(self.has_value_changed(field) for field in asked_by):  # always so for a new one
+            require_frequency(self)
 
     def validate_replacement_billing_frequency(self):
         """A requested frequency only applies where the schedule is replaced or re-typed.
@@ -926,6 +943,20 @@ def create_fee_change_amendment(member_name: str, new_amount, reason, effective_
         amendment.approve_amendment("Auto-approved fee increase by member")
 
     return amendment
+
+
+@frappe.whitelist()
+@standard_api(operation_type=OperationType.REPORTING)
+def get_amendment_billing(doc: str):
+    """What this amendment, as it is in the form, would bill and how often. See amendment_billing."""
+    request = frappe.get_doc({**frappe.parse_json(doc), "doctype": "Contribution Amendment Request"})
+    if not request.membership:
+        return None
+    require_record_permission("Membership", request.membership)
+    request.member, request.current_membership_type = frappe.db.get_value(
+        "Membership", request.membership, ["member", "membership_type"]
+    )
+    return amendment_billing(request)
 
 
 @frappe.whitelist()

@@ -1,0 +1,286 @@
+# Copyright (c) 2026, Verenigingen and contributors
+# For license information, please see license.txt
+
+"""An amendment to a type with another frequency says how often the amount is billed (#4933).
+
+Empty still means "the frequency the member has" (#1937). But if the new type is normally billed at another
+one, somebody has to say so before the amendment is made. Through to the invoice.
+"""
+
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import add_days, flt, getdate, today
+
+from verenigingen.templates.pages import membership_adjustment
+from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
+from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
+    get_amendment_billing,
+)
+
+CAR = "Contribution Amendment Request"
+SCHEDULE = "Membership Dues Schedule"
+
+
+class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        self.member = self._create_schedule_test_member("AmendNames")
+        self.membership = self._submit_membership_via_template(
+            self.member, "Monthly", "Monthly", start_date=today()
+        )
+        self.yearly = self._type_4933("Annual")
+
+    def _type_4933(self, frequency, billing_period="Annual"):
+        mtype = self.create_test_membership_type(billing_period=billing_period)
+        template = frappe.get_doc(SCHEDULE, {"is_template": 1, "membership_type": mtype.name})
+        template.update({"billing_frequency": frequency})
+        if frequency == "Custom":
+            template.update({"custom_frequency_number": 2, "custom_frequency_unit": "Months"})
+        template.save()
+        return mtype.name
+
+    def _set_schedule_4933(self, **values):
+        frappe.db.set_value(SCHEDULE, {"member": self.member.name, "is_template": 0}, values)
+
+    def _new_4933(self, mtype=None, **values):
+        return frappe.get_doc(
+            {
+                "doctype": CAR,
+                "membership": self.membership.name,
+                "member": self.member.name,
+                "amendment_type": "Membership Type Change",
+                "requested_membership_type": mtype or self.yearly,
+                "requested_amount": 120,
+                "reason": "test",
+                "effective_date": today(),
+                **values,
+            }
+        )
+
+    def _insert_4933(self, *args, **values):
+        doc = self._new_4933(*args, **values).insert()
+        self.track_doc(CAR, doc.name)
+        return doc
+
+    def _made_before_4933(self, **values):
+        """A pending amendment from before this rule: no frequency was asked."""
+        doc = self._insert_4933(replacement_billing_frequency="Monthly", **values)
+        frappe.db.set_value(CAR, doc.name, "replacement_billing_frequency", None)
+        return frappe.get_doc(CAR, doc.name)
+
+    def _invoice_4933(self, doc):
+        """Approve and apply; (amount, months) of the next invoice."""
+        if doc.status == "Pending Approval":
+            doc.approve_amendment()
+        self.assertEqual(doc.apply_amendment()["status"], "success")
+        doc.reload()
+        invoice = frappe.get_doc(SCHEDULE, doc.new_dues_schedule).generate_invoice(force=True)
+        self.track_doc("Sales Invoice", invoice.name)
+        start = getdate(invoice.custom_coverage_start_date)
+        after = getdate(add_days(invoice.custom_coverage_end_date, 1))
+        return flt(invoice.grand_total), (after.year - start.year) * 12 + after.month - start.month
+
+    def assert_refused_4933(self, call, *words):
+        with self.assertRaises(frappe.ValidationError) as refused:
+            call()
+        for word in (*words, "120.00"):
+            self.assertIn(word, str(refused.exception))
+
+    def test_without_a_frequency_it_is_refused(self):
+        self.assert_refused_4933(self._new_4933().insert, "per month", "per year", self.yearly)
+
+    def test_the_present_frequency_can_be_chosen(self):
+        doc = self._insert_4933(replacement_billing_frequency="Monthly")
+        self.assertEqual(self._invoice_4933(doc), (120.0, 1))
+
+    def test_the_usual_frequency_can_be_chosen(self):
+        doc = self._insert_4933(replacement_billing_frequency="Annual")
+        self.assertEqual(self._invoice_4933(doc), (120.0, 12))
+
+    def test_nothing_is_asked_if_the_frequency_is_the_same(self):
+        doc = self._insert_4933(self._type_4933("Monthly"))
+        self.assertFalse(doc.replacement_billing_frequency)
+        self.assertEqual(self._invoice_4933(doc), (120.0, 1))
+
+    def test_a_fee_change_with_another_type_is_refused_too(self):
+        self.assert_refused_4933(self._new_4933(amendment_type="Fee Change").insert, "per month", "per year")
+        self._insert_4933(amendment_type="Fee Change", requested_membership_type=None)
+
+    def test_a_fee_change_that_names_the_same_type_asks_nothing(self):
+        """It changes only the amount, and a frequency may not be given there."""
+        self._set_schedule_4933(billing_frequency="Quarterly")
+        doc = self._insert_4933(self.membership.membership_type, amendment_type="Fee Change")
+        self.assertEqual(get_amendment_billing(doc.as_json())["billed"], "€ 120.00 per quarter")
+
+    def test_a_paused_schedule_counts_and_no_schedule_asks_nothing(self):
+        self._set_schedule_4933(status="Paused")
+        self.assert_refused_4933(self._new_4933().insert, "per month")
+        self._set_schedule_4933(status="Cancelled")
+        doc = self._insert_4933()
+        self.assertEqual(get_amendment_billing(doc.as_json())["billed"], "€ 120.00 per year")
+
+    def test_without_an_amount_the_minimum_is_named(self):
+        frappe.db.set_value("Membership Type", self.yearly, "minimum_amount", 120)
+        self.assert_refused_4933(self._new_4933(requested_amount=None).insert)
+
+    def test_a_type_without_a_template_uses_its_billing_period(self):
+        frappe.db.set_value("Membership Type", self.yearly, "dues_schedule_template", None)
+        self.assert_refused_4933(self._new_4933().insert, "per year")
+        frappe.db.set_value("Membership Type", self.yearly, "billing_period", None)
+        frappe.clear_document_cache("Membership Type", self.yearly)
+        self._insert_4933()
+
+    def test_custom_frequencies(self):
+        two_months = self._type_4933("Custom", billing_period="Monthly")
+        self.assert_refused_4933(self._new_4933(two_months).insert, "every 2 months", "per month")
+
+        # The field has no "Custom", so the present frequency cannot be filled in: not refused, but shown.
+        self._set_schedule_4933(
+            billing_frequency="Custom", custom_frequency_number=2, custom_frequency_unit="Months"
+        )
+        self.assertFalse(get_amendment_billing(self._new_4933(two_months).as_json())["ask"])
+        doc = self._insert_4933()
+        billing = get_amendment_billing(doc.as_json())
+        self.assertTrue(billing["ask"])
+        self.assertEqual(billing["billed"], "€ 120.00 every 2 months")
+        self.assertEqual([option["value"] for option in billing["options"]], ["Custom", "Annual"])
+        self._set_schedule_4933(custom_frequency_number=3)
+        billing = get_amendment_billing(self._new_4933(two_months).as_json())
+        self.assertEqual((billing["present"], billing["usual"]), ("every 3 months", "every 2 months"))
+
+    # ------------------------------------------------------------------ pending from before
+
+    def test_an_older_pending_amendment_is_not_stuck_and_shows_what_is_billed(self):
+        doc = self._made_before_4933()
+        doc.run_method("onload")
+        billing = doc.get_onload("billing")
+        self.assertEqual(billing["billed"], "€ 120.00 per month")
+        self.assertEqual(billing["usual"], "per year")
+        self.assertTrue(billing["ask"])
+        self.assertEqual(self._invoice_4933(doc), (120.0, 1))
+        doc.run_method("onload")
+        self.assertIsNone(doc.get_onload("billing"), "it is applied: nothing is going to be billed by it")
+
+    def test_an_older_pending_amendment_can_be_rejected_and_corrected(self):
+        doc = self._made_before_4933()
+        doc.internal_notes = "a note"
+        doc.save()
+        doc.requested_amount = 120.5
+        with self.assertRaisesRegex(frappe.ValidationError, "per year"):
+            doc.save()
+        doc.reload()
+        doc.replacement_billing_frequency = "Annual"
+        doc.save()
+        doc.replacement_billing_frequency = ""
+        self.assert_refused_4933(doc.save, "per year")
+        doc.reload()
+        doc.reject_amendment("no")
+        self.assertEqual(doc.status, "Rejected")
+
+    # ------------------------------------------------------------------ the form
+
+    def test_the_form_gets_the_question_for_an_unsaved_amendment(self):
+        billing = get_amendment_billing(self._new_4933().as_json())
+        self.assertTrue(billing["ask"])
+        self.assertEqual(billing["billed"], "€ 120.00 per month")
+        self.assertEqual(
+            billing["options"],
+            [
+                {"value": "Monthly", "label": "per month"},
+                {"value": "Annual", "label": "per year"},
+            ],
+        )
+        chosen = get_amendment_billing(self._new_4933(replacement_billing_frequency="Annual").as_json())
+        self.assertFalse(chosen["ask"])
+        self.assertEqual(chosen["billed"], "€ 120.00 per year")
+        self.assertIsNone(get_amendment_billing(self._new_4933(membership=None).as_json()))
+
+    def test_the_form_gets_nothing_about_a_membership_that_the_user_may_not_read(self):
+        email = f"other{frappe.generate_hash(length=6)}@test.invalid"
+        other = self.create_test_user(email, ["Verenigingen Chapter Board Member"])
+        with self.as_user(other.name):
+            self.assertIsNone(get_amendment_billing(self._new_4933(membership=None).as_json()), "may call it")
+            with self.assertRaises(frappe.PermissionError):
+                get_amendment_billing(self._new_4933().as_json())
+
+    # ------------------------------------------------------------------ the mails
+
+    def _mail_4933(self, call):
+        # Mock justified: External Service - what the template gets is what the mail shows
+        with patch(
+            "verenigingen.services.communication.email_service.EmailService.send_templated_email"
+        ) as send:
+            call()
+        (sent,) = send.call_args_list
+        return sent.kwargs["context"]
+
+    def test_the_mails_name_the_frequency_next_to_the_amount(self):
+        doc = self._made_before_4933()
+        self.assertEqual(self._mail_4933(doc.approve_amendment)["new_amount"], "€ 120.00 per month")
+        frappe.delete_doc(CAR, doc.name, force=True)
+        doc = self._insert_4933(replacement_billing_frequency="Annual")
+        context = self._mail_4933(lambda: doc.reject_amendment("no"))
+        self.assertEqual(context["requested_amount"], "€ 120.00 per year")
+
+    # ------------------------------------------------------------------ the page for members
+
+    def _submit_on_page_4933(self, mtype=None, **values):
+        # Mock justified: which member is logged in is not what this tests
+        with patch.object(membership_adjustment, "get_current_user_member_name", return_value=self.member.name):
+            result = membership_adjustment.submit_membership_type_change_request(
+                mtype or self.yearly, reason="test", requested_amount=120, **values
+            )
+        result = result.get("data") or result
+        self.track_doc(CAR, result["amendment_id"])
+        return frappe.get_doc(CAR, result["amendment_id"])
+
+    def test_the_page_shows_the_frequency_of_each_type(self):
+        monthly = self._type_4933("Monthly")
+        with patch.object(membership_adjustment, "get_current_user_member_name", return_value=self.member.name):
+            result = membership_adjustment.get_available_membership_types()
+        types = {row["name"]: row for row in (result.get("data") or result)["membership_types"]}
+        self.assertEqual(types[self.yearly]["per"], "per year")
+        self.assertEqual(
+            types[self.yearly]["frequencies"],
+            [{"value": "Monthly", "label": "per month"}, {"value": "Annual", "label": "per year"}],
+        )
+        self.assertEqual(types[monthly]["frequencies"], [])
+
+    def test_the_page_refuses_without_a_frequency_and_takes_the_choice(self):
+        self.assert_refused_4933(self._submit_on_page_4933, "per month", "per year")
+        self.assert_refused_4933(
+            lambda: self._submit_on_page_4933(billing_frequency="Daily"), "per month", "per year"
+        )
+        doc = self._submit_on_page_4933(billing_frequency="Annual")
+        self.assertEqual(doc.replacement_billing_frequency, "Annual")
+        self.assertEqual(doc.status, "Pending Approval")
+
+    def test_the_pending_list_and_the_notice_to_approvers_name_the_frequency(self):
+        frappe.db.set_value("Member", self.member.name, "user", "Administrator")
+        # Mock justified: the notice is read, not sent
+        with patch("verenigingen.utils.notification_helpers.create_system_notification") as notice:
+            self._submit_on_page_4933(billing_frequency="Annual")
+        self.assertIn("€ 120.00 per year", notice.call_args.kwargs["message"])
+        context = frappe._dict()
+        with patch.object(membership_adjustment, "setup_portal_context", return_value=self.member.name):
+            membership_adjustment.get_context(context)
+        self.assertEqual([row.billed for row in context.pending_requests], ["€ 120.00 per year"])
+
+    def test_the_page_does_not_offer_a_custom_frequency_that_cannot_be_stored(self):
+        two_months = self._type_4933("Custom", billing_period="Monthly")
+        self.assert_refused_4933(lambda: self._submit_on_page_4933(two_months, billing_frequency="Custom"))
+        doc = self._submit_on_page_4933(two_months, billing_frequency="Monthly")
+        self.assertEqual(doc.replacement_billing_frequency, "Monthly")
+
+    def test_the_page_can_keep_a_custom_frequency_and_ignores_a_choice_that_was_not_asked(self):
+        doc = self._submit_on_page_4933(self._type_4933("Monthly"), billing_frequency="Annual")
+        self.assertFalse(doc.replacement_billing_frequency)
+        frappe.delete_doc(CAR, doc.name, force=True)
+        self._set_schedule_4933(
+            billing_frequency="Custom", custom_frequency_number=2, custom_frequency_unit="Months"
+        )
+        self.assert_refused_4933(self._submit_on_page_4933, "every 2 months")
+        doc = self._submit_on_page_4933(billing_frequency="Custom")
+        self.assertFalse(doc.replacement_billing_frequency)

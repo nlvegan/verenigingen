@@ -21,6 +21,7 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.amendment_billing import amendment_billing
 from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
@@ -684,11 +685,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                     "member_name": member.full_name,
                     "amendment_id": self.request.name,
                     "amendment_type": self.request.amendment_type or "N/A",
-                    "new_amount": (
-                        frappe.format_value(self.request.requested_amount, "Currency")
-                        if self.request.requested_amount
-                        else None
-                    ),
+                    "new_amount": self._amount_and_frequency(),
                     "effective_date": (
                         frappe.utils.formatdate(self.request.effective_date)
                         if self.request.effective_date
@@ -733,11 +730,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                     "member_name": member.full_name,
                     "amendment_id": self.request.name,
                     "amendment_type": self.request.amendment_type or "N/A",
-                    "requested_amount": (
-                        frappe.format_value(self.request.requested_amount, "Currency")
-                        if self.request.requested_amount
-                        else None
-                    ),
+                    "requested_amount": self._amount_and_frequency(),
                     "rejection_reason": self.request.rejection_reason or "No reason provided",
                     "portal_link": frappe.utils.get_url()
                     + "/app/contribution-amendment-request/"
@@ -757,6 +750,10 @@ class ContributionAmendmentApprovalService(StatefulService):
             raise
         except Exception as e:
             frappe.log_error(f"Error sending rejection notification: {str(e)}")
+
+    def _amount_and_frequency(self) -> Optional[str]:
+        billing = amendment_billing(self.request)
+        return billing["billed"] if billing else None
 
     def _log_send_result(self, result, kind: str, error_title: str) -> None:
         """Log a notification send outcome; a skip (cooldown, disabled key, opt-out) is not a send (#2096)."""

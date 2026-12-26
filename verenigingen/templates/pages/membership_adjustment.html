@@ -136,10 +136,11 @@
                         <div>
                             {% if request.amendment_type == 'Fee Change' %}
                                 <p class="mb-1"><span class="font-medium">{{ _("Type") }}:</span> {{ _("Fee Adjustment") }}</p>
-                                <p class="mb-1"><span class="font-medium">{{ _("Requested Amount") }}:</span> €{{ "%.2f"|format(request.requested_amount)|e }}</p>
+                                <p class="mb-1"><span class="font-medium">{{ _("Requested Amount") }}:</span> {{ request.billed|e }}</p>
                             {% elif request.amendment_type == 'Membership Type Change' %}
                                 <p class="mb-1"><span class="font-medium">{{ _("Type") }}:</span> {{ _("Membership Type Change") }}</p>
                                 <p class="mb-1"><span class="font-medium">{{ _("Requested Type") }}:</span> {{ request.requested_membership_type|e }}</p>
+                                {% if request.billed %}<p class="mb-1">{{ _("Will be billed: {0}").format(request.billed)|e }}</p>{% endif %}
                             {% endif %}
                             <p class="mb-1"><span class="font-medium">{{ _("Status") }}:</span> {{ _(request.status)|e }}</p>
                             <p class="text-sm text-gray-600">{{ _("Submitted") }}: {{ frappe.utils.format_datetime(request.creation)|e }}</p>
@@ -682,8 +683,8 @@ $(document).ready(function() {
                         <div class="flex-1">
                             <h6 class="font-medium text-gray-800 mb-1">${type.membership_type_name}${currentBadge}</h6>
                             <p class="text-sm text-gray-600 mb-2">${(type.description || '').replace(/\n/g, ' ')}</p>
-                            <p class="text-sm"><strong>{{ _("Minimum Dues Rate:") }}</strong> €${parseFloat(type.minimum_amount || 0).toFixed(2)}</p>
-                            ${type.suggested_amount && type.suggested_amount !== type.minimum_amount ? '<p class="text-sm text-gray-500"><em>{{ _("Suggested:") }} €' + parseFloat(type.suggested_amount || 0).toFixed(2) + '</em></p>' : ''}
+                            <p class="text-sm"><strong>{{ _("Minimum Dues Rate:") }}</strong> €${parseFloat(type.minimum_amount || 0).toFixed(2)} ${type.per}</p>
+                            ${type.suggested_amount && type.suggested_amount !== type.minimum_amount ? '<p class="text-sm text-gray-500"><em>{{ _("Suggested:") }} €' + parseFloat(type.suggested_amount || 0).toFixed(2) + ' ' + type.per + '</em></p>' : ''}
                         </div>
                         ${!isCurrent ? '<i class="fa fa-chevron-right text-gray-400 ml-4"></i>' : ''}
                     </div>
@@ -711,6 +712,15 @@ $(document).ready(function() {
                                    class="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-primary-500 focus:border-primary-500"
                                    step="0.01" min="0" placeholder="{{ _('Leave empty to use minimum rate') }}">
                             <p class="mt-1 text-sm text-gray-500">{{ _("You can set a custom amount above the minimum rate for your chosen membership type") }}</p>
+                        </div>
+
+                        <div class="mb-4" id="change-frequency-block" style="display: none;">
+                            <label for="change-frequency" class="block text-sm font-medium text-gray-700 mb-1">
+                                {{ _("How often do you want to pay this amount?") }} <span class="text-red-500">*</span>
+                            </label>
+                            <select id="change-frequency"
+                                    class="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-primary-500 focus:border-primary-500"></select>
+                            <p class="mt-1 text-sm text-gray-500">{{ _("This membership type is normally paid at another frequency than you pay now.") }}</p>
                         </div>
 
                         <div class="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
@@ -789,6 +799,12 @@ $(document).ready(function() {
             // Add selection to clicked option
             $(this).addClass('selected border-primary-500 bg-primary-50')
                 .css({ 'border-color': 'var(--primary-color)', 'background-color': 'var(--primary-50, #fef2f2)' });
+
+            const chosen = membershipTypes.find((type) => type.name === $(this).attr('data-type'));
+            const frequencies = (chosen && chosen.frequencies) || [];
+            const select = $('#change-frequency').empty().append($('<option>').val('').text(''));
+            frequencies.forEach((option) => select.append($('<option>').val(option.value).text(option.label)));
+            $('#change-frequency-block').toggle(frequencies.length > 0);
         });
 
         // Handle submit button click
@@ -808,18 +824,28 @@ $(document).ready(function() {
                 return;
             }
 
+            const frequency = $('#change-frequency').val();
+            if ($('#change-frequency option').length > 1 && !frequency) {
+                showMessage('{{ _("Please choose how often you want to pay this amount") }}', 'warning');
+                return;
+            }
+
             closeModal();
             $(document).off('keydown.modal');
-            submitMembershipTypeChange(selectedType, reason, requestedAmount);
+            submitMembershipTypeChange(selectedType, reason, requestedAmount, frequency);
         });
     }
 
-    function submitMembershipTypeChange(newType, reason, requestedAmount) {
+    function submitMembershipTypeChange(newType, reason, requestedAmount, frequency) {
         const args = {
             new_membership_type: newType,
             reason: reason
             // effective_date is auto-calculated on the server
         };
+
+        if (frequency) {
+            args.billing_frequency = frequency;
+        }
 
         // Only include requested_amount if it was provided and is a valid number
         if (requestedAmount !== null && requestedAmount !== undefined && requestedAmount !== '') {

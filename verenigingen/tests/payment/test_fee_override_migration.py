@@ -124,6 +124,7 @@ class TestFeeOverrideMigration(VereningingenTestCase):
                 "current_membership_type": self.test_membership_type.name,
                 "requested_membership_type": new_type.name,
                 "requested_amount": 120.0,
+                "replacement_billing_frequency": "Annual",
                 "reason": "Switching membership type",
                 "effective_date": today(),
             }

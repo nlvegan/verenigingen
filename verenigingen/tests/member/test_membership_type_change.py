@@ -351,6 +351,7 @@ class TestMembershipTypeChange(BaseTestCase):
                 "current_amount": self.quarterly_type.minimum_amount,
                 "requested_amount": self.basic_type.minimum_amount,
                 "reason": "Prefer monthly payments",
+                "replacement_billing_frequency": "Monthly",
                 "status": "Approved",
                 "requested_by_member": 1,
                 "effective_date": today(),
