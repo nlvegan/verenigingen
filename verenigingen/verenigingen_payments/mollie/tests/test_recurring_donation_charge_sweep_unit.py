@@ -11,11 +11,14 @@ what it does with each payment it finds.
 """
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
+from rq.timeouts import JobTimeoutException
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import exception_chain
 from verenigingen.verenigingen_payments.mollie.services.recurring_donation_charge_sweep import (
     sweep_recurring_donation_charges,
 )
@@ -549,6 +552,128 @@ class TestSweepRetriesMollieReads(_SweepTestBase):
             sdk.calls, {"customers.get": 1, "subscriptions.get": 1, "payments.list": 1, "get_next": 1}
         )
         self.sleep.assert_not_called()
+
+
+class TestSweepWithoutUsableMollieClient4690(_SweepTestBase):
+    """#4690: a MollieClient that cannot be built is recorded and logged once, not raised.
+
+    MollieClient is real; only the Mollie Settings row it reads is stubbed, so the outcome does
+    not depend on whether this site has keys.
+    """
+
+    _PROBLEMS_TITLE = "Recurring Donation Charge Sweep Problems"
+    _CANNOT_START_TITLE = "Recurring Donation Charge Sweep Cannot Start"
+
+    def _mollie_settings_read(self, **behaviour):
+        """Patch the read of Mollie Settings only; ``behaviour`` is return_value or side_effect."""
+        real_get_single = frappe.get_single
+        stub = Mock(**behaviour)
+
+        def _get_single(doctype, *args, **kwargs):
+            if doctype == "Mollie Settings":
+                return stub()
+            return real_get_single(doctype, *args, **kwargs)
+
+        return patch("frappe.get_single", side_effect=_get_single)
+
+    def _missing_key_4690(self, mode):
+        # The other mode's key is set because MollieClient hands out a dummy key inside a test run when
+        # BOTH keys are empty; the missing key then takes production's "not configured" raise.
+        test_mode = mode == "test"
+        return self._mollie_settings_read(
+            return_value=SimpleNamespace(
+                test_mode=int(test_mode),
+                test_secret_key=None if test_mode else "test_unused",
+                live_secret_key="live_unused" if test_mode else None,
+            )
+        )
+
+    def _sweep_log_count_4690(self, title):
+        return frappe.db.count("Error Log", {"method": title})
+
+    def test_unconfigured_mollie_is_recorded_once_and_the_sweep_returns(self):
+        self.expectErrorLog(self._PROBLEMS_TITLE)
+        self._origin(frappe.generate_hash(length=8))  # a subscription the sweep would otherwise walk
+        for mode in ("test", "live"):
+            with self.subTest(mode=mode):
+                before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
+
+                with self._missing_key_4690(mode):
+                    summary = sweep_recurring_donation_charges()
+
+                self.assertEqual(len(summary["errors"]), 1, summary)
+                self.assertIn(f"Mollie {mode} API key not configured", summary["errors"][0]["error"])
+                self.assertEqual(summary["subscriptions_checked"], 0, summary)
+                self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE) - before, 1)
+
+    def test_control_the_reversal_sweep_records_the_same_condition(self):
+        from verenigingen.verenigingen_payments.mollie.services.reversal_rediscovery_sweep import (
+            sweep_missed_reversals,
+        )
+
+        title = "Mollie reversal rediscovery sweep: problem(s)"
+        self.expectErrorLog(title)
+        before = self._sweep_log_count_4690(title)
+
+        with self._missing_key_4690("test"):
+            summary = sweep_missed_reversals()
+
+        self.assertEqual(len(summary["errors"]), 1, summary)
+        self.assertIn("Mollie test API key not configured", summary["errors"][0]["error"])
+        self.assertEqual(self._sweep_log_count_4690(title) - before, 1)
+
+    def _assert_logged_as_cannot_start_4690(self, broken_client, marker):
+        self.expectErrorLog(self._CANNOT_START_TITLE)
+        problems_before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
+
+        with broken_client:
+            summary = sweep_recurring_donation_charges()
+
+        self.assertEqual(len(summary["errors"]), 1, summary)
+        rows = frappe.get_all(
+            "Error Log",
+            filters={"method": self._CANNOT_START_TITLE, "error": ["like", f"%{marker}%"]},
+            pluck="error",
+        )
+        self.assertEqual(len(rows), 1, "one row, under its own title")
+        self.assertIn("Traceback (most recent call last)", rows[0])
+        self.assertIn("in sweep_recurring_donation_charges", rows[0])
+        self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE), problems_before)
+
+    def test_unreadable_settings_get_their_own_title_and_a_traceback(self):
+        # The text says "not configured" on purpose: the title must not depend on the wording.
+        marker = f"Mollie Settings not configured properly {frappe.generate_hash(length=8)}"
+        self._assert_logged_as_cannot_start_4690(
+            self._mollie_settings_read(side_effect=frappe.ValidationError(marker)), marker
+        )
+
+    def test_a_failure_the_client_does_not_wrap_gets_its_own_title_and_a_traceback(self):
+        marker = f"no attribute {frappe.generate_hash(length=8)}"
+        self._assert_logged_as_cannot_start_4690(
+            patch(f"{_MODULE}.MollieClient", side_effect=AttributeError(marker)), marker
+        )
+
+    def test_a_job_timeout_while_building_the_client_still_propagates(self):
+        before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
+        with self._mollie_settings_read(side_effect=JobTimeoutException()):
+            with self.assertRaises(Exception) as raised:
+                sweep_recurring_donation_charges()
+
+        # MollieClient wraps it in a MolliePaymentError, so look down the chain.
+        self.assertTrue(any(isinstance(e, JobTimeoutException) for e in exception_chain(raised.exception)))
+        self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE), before)
+
+    def test_a_lock_error_while_building_the_client_still_propagates(self):
+        for code, error_class in ((1205, frappe.QueryTimeoutError), (1213, frappe.QueryDeadlockError)):
+            with self.subTest(code=code):
+                before = self._sweep_log_count_4690(self._PROBLEMS_TITLE)
+                with driver_fault(code, frames={"_get_api_key"}) as fired:
+                    with self.assertRaises(Exception) as raised:
+                        sweep_recurring_donation_charges()
+
+                self.assertTrue(fired, "the lock fault never fired")
+                self.assertTrue(any(isinstance(e, error_class) for e in exception_chain(raised.exception)))
+                self.assertEqual(self._sweep_log_count_4690(self._PROBLEMS_TITLE), before)
 
 
 class TestResolveJournalEntryByReference(_SweepTestBase):
