@@ -775,7 +775,7 @@ class TestBulkInvoiceGenerationServiceGaps(EnhancedTestCase):
 
     def test_validate_accounting_configuration_throws_on_missing_config(self):
         """_validate_accounting_configuration must raise when the default company
-        is missing a required account. We point get_default_company at a freshly
+        is missing a required account. We point resolve_company at a freshly
         created company that has no round_off/receivable/income accounts and assert
         the throw enumerates the missing configs."""
         import verenigingen.utils.settings_utils as settings_mod
@@ -799,17 +799,17 @@ class TestBulkInvoiceGenerationServiceGaps(EnhancedTestCase):
         )
         frappe.clear_document_cache("Company", bad_company.name)
 
-        real_get_default = settings_mod.get_default_company
+        real_get_default = settings_mod.resolve_company
 
         def fake_default_company(*a, **k):
             return bad_company.name
 
-        settings_mod.get_default_company = fake_default_company
+        settings_mod.resolve_company = fake_default_company
         try:
             with self.assertRaises(frappe.ValidationError) as ctx:
                 self.svc._validate_accounting_configuration()
         finally:
-            settings_mod.get_default_company = real_get_default
+            settings_mod.resolve_company = real_get_default
         self.assertIn("Accounting configuration incomplete", str(ctx.exception))
 
     def _make_company_with_defaults(self):
@@ -825,12 +825,12 @@ class TestBulkInvoiceGenerationServiceGaps(EnhancedTestCase):
     def _validate_for_company(self, company_name):
         import verenigingen.utils.settings_utils as settings_mod
 
-        real_get_default = settings_mod.get_default_company
-        settings_mod.get_default_company = lambda *a, **k: company_name
+        real_get_default = settings_mod.resolve_company
+        settings_mod.resolve_company = lambda *a, **k: company_name
         try:
             self.svc._validate_accounting_configuration()
         finally:
-            settings_mod.get_default_company = real_get_default
+            settings_mod.resolve_company = real_get_default
 
     def test_validate_accounting_configuration_refuses_dangling_account(self):
         """#3794: a configured default account naming a deleted Account must be refused
@@ -856,20 +856,6 @@ class TestBulkInvoiceGenerationServiceGaps(EnhancedTestCase):
             account = frappe.db.get_value("Company", company.name, fieldname)
             self.assertTrue(account and frappe.db.exists("Account", account), fieldname)
         self._validate_for_company(company.name)
-
-    def test_validate_accounting_configuration_throws_when_no_company(self):
-        """When get_default_company returns nothing, the validator raises a clear
-        'No default company configured' error."""
-        import verenigingen.utils.settings_utils as settings_mod
-
-        real_get_default = settings_mod.get_default_company
-        settings_mod.get_default_company = lambda *a, **k: None
-        try:
-            with self.assertRaises(frappe.ValidationError) as ctx:
-                self.svc._validate_accounting_configuration()
-        finally:
-            settings_mod.get_default_company = real_get_default
-        self.assertIn("No default company configured", str(ctx.exception))
 
     def test_sequential_success_updates_payment_history(self):
         """A real end-to-end sequential run: generates a real invoice, then

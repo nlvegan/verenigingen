@@ -58,6 +58,9 @@ class TestVerenigingenSettings(EnhancedTestCase):
         invoice = frappe.new_doc("Sales Invoice")
         invoice.company = company
         invoice.debit_to = company_default  # starts at the company default
+        # The app's own dues marker decides (#4667); the item name/group literals no
+        # longer do, so a hand-typed "Membership" item would not be a dues invoice.
+        invoice.is_membership_invoice = 1
         invoice.append(
             "items",
             {

@@ -20,7 +20,11 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
-from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
+from verenigingen.utils.settings_utils import (
+    get_payments_settings,
+    parse_dues_keywords,
+    payments_settings_unavailable_message,
+)
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -282,16 +286,14 @@ def get_current_year_revenue(year):
             # Keyword filter and income account both come from settings; a figure built
             # without them would be silently wrong, so report the documented error shape (#4165).
             return _get_error_response(payments_settings_unavailable_message())
-        dues_keywords = [
-            kw.strip().lower() for kw in (payments_settings.dues_keywords or "contributie").split(",")
-        ]
+        dues_keywords = parse_dues_keywords(payments_settings.dues_keywords)
         dues_income_account = payments_settings.dues_income_account
 
         # Build direct payment query considering both keywords and GL account allocation
         # Case 1: Payment Entry with dues keywords in remarks
         # Case 2: Payment Entry with allocation to dues income account
         direct_payments_query = """
-            SELECT COALESCE(SUM(DISTINCT pe.paid_amount), 0) as total
+            SELECT COALESCE(SUM(pe.paid_amount), 0) as total
             FROM `tabPayment Entry` pe
             LEFT JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
             LEFT JOIN `tabMember` m ON pe.party = m.name
@@ -310,7 +312,12 @@ def get_current_year_revenue(year):
 
         # Build account condition if dues_income_account is configured
         account_condition = ""
-        params = [year_start, year_end]
+        # Placeholder order in the SQL: dates, keyword LIKEs, then the GL account.
+        # The keyword is a bound parameter, so it is NOT run through frappe.db.escape (that
+        # returns the value WITH quotes and the pattern then matched nothing); only the LIKE
+        # wildcards inside it are escaped so that "%" and "_" match literally.
+        keyword_params = [f"%{_escape_like_wildcards(kw)}%" for kw in dues_keywords]
+        params = [year_start, year_end, *keyword_params]
         if dues_income_account:
             account_condition = """OR EXISTS (
                 SELECT 1 FROM `tabGL Entry` gl
@@ -320,10 +327,6 @@ def get_current_year_revenue(year):
                     AND gl.is_cancelled = 0
             )"""
             params.append(dues_income_account)
-
-        # Add keyword parameters
-        keyword_params = [f"%{frappe.db.escape(kw)}%" for kw in dues_keywords]
-        params.extend(keyword_params)
 
         # Format the query with conditions
         direct_payments_query = direct_payments_query.format(
@@ -440,6 +443,11 @@ def get_current_year_revenue(year):
             "Membership Analytics Revenue Error",
         )
         return _get_error_response(str(e))
+
+
+def _escape_like_wildcards(keyword: str) -> str:
+    """Escape ``\\``, ``%`` and ``_`` so a keyword is matched literally by LIKE."""
+    return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _get_error_response(error_message):

@@ -102,6 +102,7 @@ describe('Retry Now (#4659)', () => {
 		['RETRY_NOT_SCHEDULED', 'blue'],
 		['RETRY_DEFERRED', 'orange'],
 		['RETRY_INVOICE_IN_OPEN_BATCH', 'orange'],
+		['RETRY_MEMBER_TERMINATED', 'red'],
 		['RETRY_NO_MANDATE', 'red'],
 		['RETRY_AMBIGUOUS_MANDATE', 'red'],
 		['RETRY_ERROR_NO_BATCH', 'red'],

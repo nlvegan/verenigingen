@@ -172,50 +172,6 @@ class MemberAddressService(StatelessService):
             self.logger.error(error_msg)
             return OperationResult.fail(error_msg)
 
-    def generate_address_display_html(self, member, save_to_db: bool = False) -> OperationResult[str]:
-        """
-        Generate HTML display of co-located members for UI components.
-
-        Creates formatted HTML showing other members at the same address with
-        status indicators, age information, and relationship data.
-
-        Args:
-            member: Member document instance
-            save_to_db: Whether to save the generated HTML to the member document
-
-        Returns:
-            OperationResult[str]: OperationResult with HTML content on success,
-                metadata includes member_count
-        """
-        try:
-            # Get co-located members
-            colocated_result = self.get_colocated_members(member)
-            if not colocated_result.success:
-                return colocated_result.chain("Failed to get co-located members")
-
-            other_members = colocated_result.data
-
-            if not other_members:
-                if save_to_db:
-                    member.other_members_at_address = ""
-                return OperationResult.ok("", member_count=0, empty=True)
-
-            # Generate HTML content
-            html_content = self._build_address_members_html(other_members)
-
-            if save_to_db:
-                member.other_members_at_address = html_content
-
-            self.logger.debug(
-                f"Generated address display HTML for {member.name} with {len(other_members)} members"
-            )
-            return OperationResult.ok(html_content, member_count=len(other_members))
-
-        except Exception as e:
-            error_msg = f"Error generating address display HTML for {member.name}: {str(e)}"
-            self.logger.error(error_msg)
-            return OperationResult.fail(error_msg)
-
     def _clear_address_fields(self, member, result: Dict[str, Any]) -> None:
         """Clear all computed address fields to maintain data consistency."""
         member.address_fingerprint = None
@@ -325,40 +281,6 @@ class MemberAddressService(StatelessService):
         except Exception as e:
             self.logger.error(f"Error enriching member data for {member_data}: {str(e)}")
             return None
-
-    def _build_address_members_html(self, members: List[Dict]) -> str:
-        """Build HTML content for address members display."""
-        html_content = '<div class="other-members-container">'
-        html_content += f'<h6 class="text-muted"><i class="fa fa-users"></i> Other Members at Same Address ({len(members)})</h6>'
-
-        for member in members:
-            member_name = member.get("name", "")
-            member_full_name = member.get("full_name", "")
-
-            status_color = {"Active": "success", "Pending": "warning", "Suspended": "danger"}.get(
-                member.get("status", ""), "secondary"
-            )
-
-            age_text = member.get("age_text", "")
-            relationship = member.get("relationship", "Unknown")
-
-            html_content += f"""
-            <div class="member-row" style="margin-bottom: 8px; padding: 6px; border-left: 3px solid var(--bs-{status_color}); background-color: #f8f9fa;">
-                <div class="d-flex justify-content-between align-items-center">
-                    <div>
-                        <a href="/app/member/{member_name}" class="fw-bold text-decoration-none">
-                            {member_full_name}
-                        </a>
-                        <span class="badge badge-{status_color} ms-2">{member.get("status", "")}</span>
-                    </div>
-                    <small class="text-muted">{age_text}</small>
-                </div>
-                {f'<small class="text-muted">Relationship: {relationship}</small>' if relationship != "Unknown" else ""}
-            </div>
-            """
-
-        html_content += "</div>"
-        return html_content
 
     def guess_relationship(self, member, other_member) -> str:
         """
