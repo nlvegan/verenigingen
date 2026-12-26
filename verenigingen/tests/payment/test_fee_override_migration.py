@@ -129,6 +129,7 @@ class TestFeeOverrideMigration(VereningingenTestCase):
             }
         )
         amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)  # #4708
         if amendment.status == "Pending Approval":
             amendment.approve_amendment("Approved for test")
         self.assertEqual(amendment.status, "Approved")
@@ -331,4 +332,5 @@ class TestFeeOverrideMigration(VereningingenTestCase):
         membership_type.role_profile = role_profile
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
+        self._track_membership_type_templates(membership_type)  # #4708
         return membership_type
