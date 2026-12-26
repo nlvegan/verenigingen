@@ -34,6 +34,10 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
     get_mapping_service,
 )
 from verenigingen.mijnrood_sync.utils import safe_int
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -674,6 +678,15 @@ class MijnRoodRelatedRecordsOrchestrator:
         Returns:
             Human-readable status message, or None if skipped.
         """
+        membership_type = frappe.db.get_value("Membership", membership_name, "membership_type")
+        if membership_type_has_no_dues_schedule(membership_type):
+            self.logger.info(
+                "Dues schedule backfill skipped for %s: %s",
+                member_doc.name,
+                no_dues_schedule_message(membership_type),
+            )
+            return None
+
         from verenigingen.utils.csv.data_transformers import (
             get_dues_schedule_template_from_payment_period,
         )
@@ -698,7 +711,6 @@ class MijnRoodRelatedRecordsOrchestrator:
         )
 
         try:
-            membership_type = frappe.db.get_value("Membership", membership_name, "membership_type")
             schedule_name = MembershipDuesSchedule.create_from_template(
                 member_doc.name,
                 template_name=template_name,

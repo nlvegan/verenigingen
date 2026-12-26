@@ -10,6 +10,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import membership_type_has_no_dues_schedule
 from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -209,6 +210,15 @@ class DuesScheduleHealthManager:
         if existing_schedule:
             return existing_schedule
 
+        # A Lifetime membership has no dues schedule (#4450): nothing to reconstruct, nothing to report.
+        active_types = frappe.get_all(
+            "Membership",
+            filters={"member": member_name, "status": "Active", "docstatus": 1},
+            pluck="membership_type",
+        )
+        if active_types and all(membership_type_has_no_dues_schedule(t) for t in active_types):
+            return None
+
         # Get dues rate from priority hierarchy
         dues_data = self.get_dues_rate_from_priority_hierarchy(member_name)
         if not dues_data["dues_rate"]:
@@ -229,6 +239,9 @@ class DuesScheduleHealthManager:
                 f"Cannot reconstruct dues schedule for {member_name}: membership has no type"
             )
             return None
+
+        if membership_type_has_no_dues_schedule(membership_type):
+            return None  # the membership just reconstructed is Lifetime (#4450)
 
         try:
             # Create dues schedule

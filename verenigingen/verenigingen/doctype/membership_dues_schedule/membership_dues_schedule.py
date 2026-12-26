@@ -48,6 +48,7 @@ class MembershipDuesSchedule(Document):
     def validate(self):
         self.validate_permissions()
         self.validate_template_or_instance()
+        self.validate_type_takes_a_schedule()
         self.validate_member_membership()
         self.validate_dates()
         self.validate_custom_frequency()
@@ -156,6 +157,33 @@ class MembershipDuesSchedule(Document):
                         f"Please edit the existing schedule or deactivate it before creating a new one.",
                         title="Duplicate Dues Schedule",
                     )
+
+    def validate_type_takes_a_schedule(self):
+        """A Lifetime membership type has no individual dues schedule (#4450, ruling on #4022).
+
+        Refuses a NEW live schedule, or an existing one moved onto a Lifetime type or
+        revived into a live status. A schedule that already sits on a Lifetime type and
+        is merely saved again (an invoice run, a date advance) is left alone: existing
+        rows are not touched. Templates are not schedules and keep their Lifetime type.
+        """
+        from verenigingen.services.billing.billing_period_calculator import (
+            membership_type_has_no_dues_schedule,
+            no_dues_schedule_message,
+        )
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
+
+        if self.is_template or self.status not in LIVE_SCHEDULE_STATUSES:
+            return
+        if not membership_type_has_no_dues_schedule(self.membership_type):
+            return
+        before = None if self.is_new() else self.get_doc_before_save()
+        if (
+            before
+            and before.membership_type == self.membership_type
+            and before.status in LIVE_SCHEDULE_STATUSES
+        ):
+            return
+        frappe.throw(no_dues_schedule_message(self.membership_type), title="No Dues Schedule")
 
     def validate_member_membership(self):
         """Ensure the member has an active membership"""

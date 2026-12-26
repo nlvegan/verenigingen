@@ -8,6 +8,11 @@ Scheduled task to auto-create missing dues schedules for members with assigned m
 import frappe
 from frappe.utils import add_days, add_months, add_years, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import (
+    NO_DUES_SCHEDULE_TYPES_SQL,
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
@@ -249,6 +254,7 @@ def preview_missing_dues_schedules():
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -324,6 +330,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -353,6 +360,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -734,6 +742,7 @@ def get_members_without_dues_schedules():
             WHERE
                 mb.status = 'Active'
                 AND mb.membership_type IS NOT NULL
+                AND mb.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND mb.membership_type != ''
                 AND mb.docstatus = 1
                 AND ds.name IS NULL
@@ -818,6 +827,7 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
         "created_count": 0,
         "error_count": 0,
         "created_schedules": [],
+        "skipped": [],
         "errors": [],
     }
 
@@ -834,6 +844,13 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             if not membership:
                 result["errors"].append(f"No active membership found for {member_name}")
                 result["error_count"] += 1
+                continue
+
+            if membership_type_has_no_dues_schedule(membership.membership_type):
+                # Not an error: a Lifetime membership has no schedule (#4450). Say so to the person.
+                result["skipped"].append(
+                    f"{member_name}: {no_dues_schedule_message(membership.membership_type)}"
+                )
                 continue
 
             # Get membership type details
