@@ -41,6 +41,7 @@ from rq.timeouts import JobTimeoutException
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.test_ponto_payment_entry_creation import _ensure_ponto_clearing_account
+from verenigingen.tests.payment.test_ponto_secure_cert_manager import _generate_cert_and_key
 from verenigingen.patches.v2_2.add_ponto_executed_on_cancelled_row_notification import (
     execute as register_alert_notification_type,
 )
@@ -108,6 +109,9 @@ class _PollBase(EnhancedTestCase):
         a MyPonto-credentials-only site, where only the Request client can start."""
         settings = frappe.get_single("Ponto Settings")
         settings.use_ibanity_mtls = 1 if mtls else 0
+        if mtls:
+            # A real throwaway pair: mTLS on without a usable certificate and key refuses (2026-12-22).
+            settings.ibanity_certificate, settings.ibanity_private_key = _generate_cert_and_key()
         settings.sandbox_mode = 1
         settings.sandbox_client_id = "poll-test-id" if configured else ""
         settings.sandbox_client_secret = "poll-test-secret" if configured else ""

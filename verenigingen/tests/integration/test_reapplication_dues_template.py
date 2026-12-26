@@ -127,7 +127,7 @@ class TestReapplicationDuesTemplate(ApprovalCase):
 
     # -- voluntary-Quit rejoiner (#1741, #1737) ----------------------------
 
-    def _quit(self, member, termination_date=None):
+    def _quit(self, member, termination_date=None, cancel_outstanding_invoices=None):
         """Run a REAL voluntary termination (status Executed) on an approved ``member``.
 
         PROBE SHORTCUT: only the Membership's commitment_end_date is backdated, so a
@@ -139,7 +139,9 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         termination_date = termination_date or add_days(today(), -30)
         old_membership = frappe.db.get_value("Member", member, "current_membership_plan")
         frappe.db.set_value("Membership", old_membership, "commitment_end_date", add_days(termination_date, -30))
-        request = execute_real_termination(self, member, termination_date)
+        request = execute_real_termination(
+            self, member, termination_date, cancel_outstanding_invoices=cancel_outstanding_invoices
+        )
         self.assertEqual(request.status, "Executed")
         self.assertEqual(frappe.db.get_value("Member", member, "status"), "Quit")
         return old_membership
@@ -240,14 +242,48 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         return flt(self.default_template.dues_rate or self.default_template.suggested_amount)
 
     def test_quit_rejoiner_is_billed_from_the_rejoin_not_for_the_months_away(self):
-        """The gap is never caught up (#1741 point 3).
+        """The gap is never caught up (#1741 point 3), with the earlier invoice still standing.
 
         Measured on develop (schedule forced Active by hand): the first invoice after the
         rejoin covered the month after the OLD coverage ended, 200 days earlier, because the
         coverage sequence chains onto the latest invoice, not onto next_invoice_date.
         The earlier membership, its invoice and the real termination happen 200 days in the
         past (freezegun); the reapplication and approval happen now.
+
+        The termination runs with "Cancel Outstanding Invoices" explicitly OFF: since #4648 the
+        box defaults to ON (maintainer ruling 2026-12-22, Q11: termination cancels open dues
+        invoices by default) and that would cancel this unpaid invoice, leaving nothing for the
+        coverage sequence to chain onto. The default is pinned by the next test.
         """
+        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago(
+            cancel_outstanding_invoices=0
+        )
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
+            1,
+            "precondition: the earlier invoice survives the termination",
+        )
+        self._assert_billed_from_the_rejoin(email, member, schedule_name, old_coverage_end)
+
+    def test_quit_rejoiner_whose_open_invoice_the_default_termination_cancelled_is_billed_from_the_rejoin(
+        self,
+    ):
+        """Maintainer ruling 2026-12-22 (Q11), #4648: termination cancels open dues invoices by default.
+
+        The box is NOT set here, so this takes the DocType default. The unpaid earlier invoice is
+        an open dues invoice and is cancelled; the rejoiner is still billed from the rejoin.
+        """
+        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago()
+        self.assertGreater(flt(first.outstanding_amount), 0, "precondition: the invoice was open (unpaid)")
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
+            2,
+            "the default termination cancels the member's open dues invoice",
+        )
+        self._assert_billed_from_the_rejoin(email, member, schedule_name, old_coverage_end)
+
+    def _quit_after_invoicing_long_ago(self, cancel_outstanding_invoices=None):
+        """Invoice an approved member 200 days ago and Quit them 10 days after that coverage ended."""
         email = self._fresh_email()
         with freeze_time(add_days(today(), -200)):
             member = self._approved_member(email, self.monthly_template, None)
@@ -255,14 +291,16 @@ class TestReapplicationDuesTemplate(ApprovalCase):
             first = frappe.get_doc("Membership Dues Schedule", schedule_name).generate_invoice()
         self.assertIsNotNone(first, "precondition: the first membership was invoiced")
         old_coverage_end = getdate(first.custom_coverage_end_date)
-        # Terminated 10 days after that coverage ended, so termination keeps the invoice
-        # (it cancels only invoices covering time after the termination date).
-        self._quit(member, termination_date=add_days(old_coverage_end, 10))
-        self.assertEqual(
-            frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
-            1,
-            "precondition: the earlier invoice survives the termination",
+        # Terminated 10 days after that coverage ended, so the "future invoices" operation
+        # (invoices covering time after the termination date) leaves it alone.
+        self._quit(
+            member,
+            termination_date=add_days(old_coverage_end, 10),
+            cancel_outstanding_invoices=cancel_outstanding_invoices,
         )
+        return email, member, schedule_name, first, old_coverage_end
+
+    def _assert_billed_from_the_rejoin(self, email, member, schedule_name, old_coverage_end):
         self._approve_for_schedule(self._apply_for_membership(email, self.monthly_template, None))
 
         schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
