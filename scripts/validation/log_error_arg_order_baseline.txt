@@ -638,7 +638,6 @@ verenigingen/verenigingen_payments/utils/sepa_config_manager.py::SEPAConfigManag
 verenigingen/verenigingen_payments/utils/sepa_input_validation.py::validate_sepa_batch_params::1
 verenigingen/verenigingen_payments/utils/sepa_input_validation.py::validate_single_sepa_invoice::1
 verenigingen/verenigingen_payments/utils/sepa_mandate_service.py::SEPAMandateService.get_sequence_types_batch::1
-verenigingen/verenigingen_payments/utils/sepa_notifications.py::check_and_send_expiry_notifications::1
 verenigingen/verenigingen_payments/utils/sepa_notifications.py::log_notification_comment::2
 verenigingen/verenigingen_payments/utils/sepa_notifications.py::log_notification_comments_batch::1
 verenigingen/verenigingen_payments/utils/sepa_return_parser.py::SEPAReturnParser._parse_transaction_status::1

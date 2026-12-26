@@ -503,7 +503,7 @@ class TestDDBatchAPI(EnhancedTestCase):
             customer=customer.name, member=member.name, status="Unpaid", submit=True
         )
         inv2 = self.sepa_factory.create_test_sales_invoice(
-            customer=customer.name, member=member.name, status="Unpaid", submit=True
+            customer=customer.name, member=member.name, status="Unpaid", grand_total=30.0, submit=True
         )
         self._track_test_document("Sales Invoice", inv1.name)
         self._track_test_document("Sales Invoice", inv2.name)

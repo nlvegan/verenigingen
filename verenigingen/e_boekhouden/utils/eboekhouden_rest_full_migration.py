@@ -22,42 +22,10 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import Incomplete
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
-    mysql_error_code,
+    is_connection_lost as _is_connection_lost,
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
-
-# CR_SERVER_GONE_ERROR / CR_SERVER_LOST -- MySQL client-side codes for a lost
-# connection (#731). Verified empirically against this bench's driver
-# (mysqlclient/MySQLdb) and confirmed identical on the pymysql backend: neither
-# is_deadlocked()/is_timedout() nor an InterfaceError check matches these, and
-# neither driver wraps them into QueryDeadlockError/QueryTimeoutError -- a lost
-# connection surfaces as a plain OperationalError, indistinguishable BY CLASS
-# from many unrelated conditions. So this is NOT added to the shared
-# NON_RESUMABLE_DB_ERRORS tuple (isinstance-matched by ~32 call sites outside
-# this module; widening it needs its own sweep of every one of those, per
-# #731's issue body) -- it is a code check, scoped to the mutation-processing
-# call sites in this module that already re-raise NON_RESUMABLE_DB_ERRORS
-# instead of folding a non-resumable error into an ordinary per-mutation
-# failure and continuing the batch on a connection the server may have
-# silently replaced mid-transaction.
-_CONNECTION_LOST_ERROR_CODES = (2006, 2013)
-
-
-def _is_connection_lost(exc):
-    """True for a lost MySQL connection (2006/2013) on either driver backend.
-
-    The isinstance check matters: matching on args[0] alone would also fire on
-    e.g. a KeyError(2006) from an id-keyed dict (mutation ids in this module
-    are ints) -- an unrelated bug that happens to share a first arg with the
-    driver code, not a connection loss. frappe.db.OperationalError resolves to
-    the configured backend's real class (MySQLdb.OperationalError or
-    pymysql.OperationalError), so this stays driver-agnostic.
-    """
-    return (
-        isinstance(exc, frappe.db.OperationalError) and mysql_error_code(exc) in _CONNECTION_LOST_ERROR_CODES
-    )
-
 
 # eBoekhouden mutation type labels (singular form — for individual transaction display)
 MUTATION_TYPE_SINGULAR = {

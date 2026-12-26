@@ -141,7 +141,13 @@ class SEPAMandateManager(StatelessService):
         # member", which the discrepancy check and the payment dashboard
         # legitimately want. Callers deciding something about ONE purpose pass it,
         # rather than taking [0] of an unscoped list (#605).
-        from verenigingen.verenigingen_payments.utils.mandate_candidates import resolve_purpose_flag
+        #
+        # A mandate past its end date is left out, also while its status is still Active (#4905): it must
+        # not hide the button for a new one, or make that one a duplicate.
+        from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+            mandate_past_end_date,
+            resolve_purpose_flag,
+        )
 
         purpose_flag = resolve_purpose_flag(purpose)
 
@@ -178,7 +184,11 @@ class SEPAMandateManager(StatelessService):
             order_by="creation desc",
         )
 
-        return [MandateInfo(**mandate) for mandate in mandate_records]
+        return [
+            MandateInfo(**mandate)
+            for mandate in mandate_records
+            if not mandate_past_end_date(mandate.expiry_date)
+        ]
 
     def get_default_mandate(
         self, member: str, purpose: str = "used_for_memberships"
@@ -266,6 +276,7 @@ class SEPAMandateManager(StatelessService):
             True
         """
         from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+            mandate_past_end_date,
             resolve_purpose_flag,
         )
 
@@ -283,7 +294,8 @@ class SEPAMandateManager(StatelessService):
         if purpose_flag is not None:
             filters[purpose_flag] = 1
 
-        return bool(frappe.db.exists("SEPA Mandate", filters))
+        end_dates = frappe.get_all("SEPA Mandate", filters=filters, pluck="expiry_date")
+        return any(not mandate_past_end_date(end_date) for end_date in end_dates)
 
     # ========== Mandate Validation Methods ==========
 
@@ -853,11 +865,25 @@ class SEPAMandateManager(StatelessService):
 
         # Every Active mandate: the IBAN/name comparison below is about whichever
         # accounts the member has registered, whatever each is used for.
-        active_mandates = frappe.get_all(
-            "SEPA Mandate",
-            filters={"member": member_name, "status": "Active", "is_active": 1},
-            fields=["name", "mandate_id", "iban", "account_holder_name", "used_for_memberships"],
-        )
+        # One past its end date is no longer in use, so it counts as missing (#4905).
+        from verenigingen.verenigingen_payments.utils.mandate_candidates import mandate_past_end_date
+
+        active_mandates = [
+            m
+            for m in frappe.get_all(
+                "SEPA Mandate",
+                filters={"member": member_name, "status": "Active", "is_active": 1},
+                fields=[
+                    "name",
+                    "mandate_id",
+                    "iban",
+                    "account_holder_name",
+                    "used_for_memberships",
+                    "expiry_date",
+                ],
+            )
+            if not mandate_past_end_date(m.expiry_date)
+        ]
 
         # "Missing", though, is a per-purpose question, and this bucket names the
         # members an operator then goes and creates a mandate for -- the same
@@ -1357,10 +1383,13 @@ def get_active_sepa_mandate_choice(
     when more than one Active mandate shares the purpose and none was chosen. A caller
     that shows the member something must use this: a refusal rendered as absence told a
     member who is being collected from that direct debit was "not configured".
+
+    A mandate past its end date is no candidate (#4905): the member is then asked for a new signature.
     """
     from verenigingen.verenigingen_payments.utils.mandate_candidates import (
         MandateChoice,
         log_ambiguous_mandate_refusal,
+        mandate_past_end_date,
         resolve_purpose_flag,
     )
 
@@ -1372,12 +1401,14 @@ def get_active_sepa_mandate_choice(
     mandates = frappe.get_all(
         "SEPA Mandate",
         filters=filters,
-        fields=["name", "mandate_id", "iban", "account_holder_name", "status"],
+        fields=["name", "mandate_id", "iban", "account_holder_name", "status", "expiry_date"],
         order_by="creation desc",
     )
+    ended = next((m for m in mandates if mandate_past_end_date(m.expiry_date)), None)
+    mandates = [m for m in mandates if not mandate_past_end_date(m.expiry_date)]
 
     if not mandates:
-        return MandateChoice(None, 0)
+        return MandateChoice(None, 0, ended)
     if len(mandates) > 1:
         log_ambiguous_mandate_refusal(member_name, mandates, purpose, "Ambiguous active SEPA mandate")
         return MandateChoice(None, len(mandates))

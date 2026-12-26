@@ -20,7 +20,8 @@ from verenigingen.utils.email_utils import get_association_name
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class BoundedLRUCache:
@@ -227,10 +228,13 @@ class EmailService(StatelessService):
         # half-applied the unit of work: returning a failure result lets the caller carry on and
         # commit it (#2996). The maintainer ruled on #3659 (2026-12-02) that 1205 propagates too,
         # the uniform #3002 rule. Every `except Exception` on the send path below carries the
-        # same clause.
+        # same clause. A lost connection and a job timeout follow the same rule (#4927): what the caller
+        # did before is gone, or the one signal to stop is.
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -312,6 +316,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -379,6 +385,8 @@ class EmailService(StatelessService):
                     except NON_RESUMABLE_DB_ERRORS:
                         raise
                     except Exception as e:
+                        reraise_if_job_timeout(e)
+                        reraise_if_connection_lost(e)
                         failed_count += 1
                         results.append({"success": False, "errors": [str(e)], "email_config": email_config})
 
@@ -399,6 +407,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -459,6 +469,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -641,6 +653,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             self.logger.error(
                 f"Email queueing failed: {str(e)}\n"
                 f"Recipients: {recipients}\n"
@@ -706,6 +720,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             self.logger.error(f"Communication record creation failed: {str(e)}")
             return None
 
@@ -721,7 +737,11 @@ class EmailService(StatelessService):
             )
 
             return get_email_configuration_service()
-        except Exception:
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             # Configuration service not available - continue without it
             return None
 
@@ -765,6 +785,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             self.logger.error(f"Frappe Notification delegation failed ({notification_name}): {str(e)}")
             return OperationResult.fail(f"Frappe Notification delegation failed: {str(e)}")
 
@@ -790,6 +812,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             self.logger.debug(f"Cooldown recording failed: {e}")
 
     def _validate_notification_key(self, notification_key: str) -> bool:
@@ -843,6 +867,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             self.logger.error(f"Template loading failed for {template_name}: {str(e)}")
             return None
 
@@ -884,7 +910,9 @@ class EmailService(StatelessService):
             }
         except NON_RESUMABLE_DB_ERRORS:
             raise
-        except Exception:
+        except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             return {
                 "organization_name": "",
                 "base_url": frappe.utils.get_url(),
@@ -903,7 +931,9 @@ class EmailService(StatelessService):
             }
         except NON_RESUMABLE_DB_ERRORS:
             raise
-        except Exception:
+        except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             return {
                 "organization_name": "",
                 "default_sender": "noreply@verenigingen.org",
@@ -920,6 +950,8 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             self.logger.error(f"Error checking email accounts: {str(e)}")
             return False
 

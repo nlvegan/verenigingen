@@ -30,6 +30,8 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 from .email_service import get_email_service
 
@@ -67,7 +69,8 @@ def send_sepa_email(
         OperationResult[Dict]: Email sending result
 
     Note:
-        - Never throws exceptions (returns failed OperationResult)
+        - Returns a failed OperationResult for an ordinary error. A lock error, a lost connection and a
+          job timeout are raised: the caller must not go on after them, nor report success (#4927)
         - Compatibility wrapper for gradual migration
     """
     try:
@@ -130,7 +133,11 @@ def send_sepa_email(
                 )
         return result  # Already OperationResult
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
+        reraise_if_connection_lost(e)
         logger.error(f"SEPA email compatibility failed: {str(e)}")
         return OperationResult.fail(f"SEPA email failed: {str(e)}", errors=[str(e)])
 

@@ -145,9 +145,11 @@ class TestSEPANotificationsCoverage(EnhancedTestCase):
         with patch(SEND_PATH, side_effect=RuntimeError("smtp down")):
             self.manager.send_mandate_cancelled_notification(self.mandate, reason="x")
 
-    def test_expiring_notification_swallows_send_exception(self):
+    def test_expiring_notification_leaves_an_exception_to_the_daily_job(self):
+        """The job logs it, undoes this mail with its note, and goes on with the next member (#4927)."""
         with patch(SEND_PATH, side_effect=RuntimeError("smtp down")):
-            self.manager.send_mandate_expiring_notification(self.mandate, days_until_expiry=5)
+            with self.assertRaisesRegex(RuntimeError, "smtp down"):
+                self.manager.send_mandate_expiring_notification(self.mandate, days_until_expiry=5)
 
     # ------------------------------------------------------------------
     # Bulk preload + per-type dispatch with REAL members

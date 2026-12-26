@@ -24,6 +24,7 @@ from verenigingen.utils.transaction_errors import rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
+from verenigingen.verenigingen_payments.utils.mandate_candidates import leave_out_ended_mandates
 from verenigingen.verenigingen_payments.utils.sepa_constants import stranded_batch_exclusion
 
 # Configuration constants
@@ -85,7 +86,7 @@ def create_optimal_batches(target_date=None, config=None):
 
     try:
         # Step 1: Get all eligible invoices
-        eligible_invoices = get_eligible_invoices_for_batching()
+        eligible_invoices = get_eligible_invoices_for_batching(target_date)
 
         if not eligible_invoices:
             return {
@@ -221,9 +222,9 @@ def _describe_what_was_lost(created, planned):
     return " Every planned batch was created; the failure is after batch creation."
 
 
-def get_eligible_invoices_for_batching():
+def get_eligible_invoices_for_batching(collection_date=None):
     """
-    Get all invoices eligible for SEPA Direct Debit batching
+    Get all invoices eligible for SEPA Direct Debit batching on `collection_date` (default: today)
     ⚠️ CRITICAL: Includes member status validation to prevent billing terminated members
     """
 
@@ -234,7 +235,7 @@ def get_eligible_invoices_for_batching():
         SELECT
             si.name as invoice,
             si.customer,
-            si.grand_total as amount,
+            si.outstanding_amount as amount,
             si.currency,
             si.posting_date,
             mds.membership as membership,
@@ -246,6 +247,7 @@ def get_eligible_invoices_for_batching():
             sm.iban as iban,
             mem.payment_method,
             sm.mandate_id as mandate_reference,
+            sm.expiry_date as mandate_end_date,
             mem.member_since,
             mem.status as member_status,
             mds.status as membership_status,
@@ -305,7 +307,7 @@ def get_eligible_invoices_for_batching():
             AND sm.used_for_memberships = 1
         WHERE
             si.docstatus = 1
-            AND si.status IN ('Unpaid', 'Overdue')
+            AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
             AND si.outstanding_amount > 0
             -- SEPA Core Direct Debit is EUR-only (#1218, #1286). This query
             -- selects `si.currency` into the result set but never filtered on
@@ -371,6 +373,11 @@ def get_eligible_invoices_for_batching():
     # be LOOSER than the WHERE above (it cannot see `mandate_id IS NOT NULL`) and so
     # could only over-refuse a member the query resolves cleanly. The monthly producer
     # is the opposite case and does need one; see `members_with_ambiguous_mandate`.
+    #
+    # A mandate past its end date is no second candidate, so its row goes first (#4905).
+    invoices = leave_out_ended_mandates(
+        invoices, collection_date, "invoice", "DD Batch Optimizer: mandate past its end date"
+    )
     invoices = refuse_invoices_with_more_than_one_row(
         invoices, "invoice", "DD Batch Optimizer: duplicated invoice row"
     )
@@ -510,7 +517,7 @@ def validate_all_pending_invoices():
             LEFT JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
             WHERE
                 si.docstatus = 1
-                AND si.status IN ('Unpaid', 'Overdue')
+                AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                 AND si.outstanding_amount > 0
         """,
             as_dict=True,

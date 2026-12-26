@@ -288,6 +288,7 @@ def _add_bank_details_context(context):
         get_active_sepa_mandate_choice,
         member_needs_mandate_signature,
     )
+    from verenigingen.verenigingen_payments.utils.mandate_candidates import mandate_ends_soon
     from verenigingen.verenigingen_payments.utils.mollie_data_validator import parse_mollie_customer_ids
 
     # Ensure CSRF token is available
@@ -311,6 +312,8 @@ def _add_bank_details_context(context):
     mandate_choice = get_active_sepa_mandate_choice(context.member)
     context.current_mandate = mandate_choice.mandate
     context.mandate_ambiguous = mandate_choice.is_ambiguous
+    # The "renew" link in the reminder mail leads here, while the mandate is still valid (#4905)
+    context.mandate_ends_soon = bool(mandate_choice) and mandate_ends_soon(mandate_choice.mandate.expiry_date)
     # Approved as a SEPA applicant who has not signed yet (#1836): the dashboard asks for the signature
     context.mandate_to_sign = member_needs_mandate_signature(context.member)
     # The text the member must agree to before a mandate is created (#2464). The hash goes
