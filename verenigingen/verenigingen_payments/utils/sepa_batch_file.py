@@ -119,6 +119,11 @@ def advice_for_a_draft_with_a_file(batch):
         raise
 
 
+def warning_about_an_old_file() -> str:
+    """Somebody can choose "not sent" by mistake. Then the bank collects the old file."""
+    return _("If the old file was sent to the bank, do not send the new one: members could be debited twice.")
+
+
 def refuse_a_date_in_the_past(batch) -> None:
     """For a batch without a file: the bank cannot collect on a day that is over."""
     if batch.batch_date and getdate(batch.batch_date) < getdate(today()):
@@ -128,7 +133,10 @@ def refuse_a_date_in_the_past(batch) -> None:
                 "for a past date -- set the batch date to today or a future date."
             ).format(batch.batch_date)
             + (
-                " " + _("Batch {0} is submitted: cancel it and make a new batch.").format(batch.name)
+                " "
+                + _("Batch {0} is submitted: cancel it and make a new batch.").format(batch.name)
+                + " "
+                + warning_about_an_old_file()
                 if frappe.db.get_value(BATCH, batch.name, "docstatus") == 1
                 else ""
             )

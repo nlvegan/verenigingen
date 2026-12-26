@@ -874,9 +874,11 @@ class DirectDebitBatch(Document):
             if not sepa_batch_file.lock_batch(self.name).sepa_file_generated:
                 frappe.throw(
                     _(
-                        "SEPA file must be generated before processing. Make the file of batch {0}, look at it "
-                        "and send it to the bank first."
+                        "SEPA file must be generated before processing. Use the button 'Generate SEPA File' of "
+                        "batch {0}, look at the file and send it to the bank first."
                     ).format(self.name)
+                    + " "
+                    + sepa_batch_file.warning_about_an_old_file()
                 )
 
             # #3797 (maintainer ruling): a shortfall status stays visible; the submission is

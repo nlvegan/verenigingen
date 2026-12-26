@@ -25,6 +25,7 @@ from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_en
 BATCH = "Direct Debit Batch"
 ROW = "Direct Debit Batch Invoice"
 BUTTON = "The file was not sent to the bank"
+WARNING = "If the old file was sent to the bank, do not send the new one"
 
 
 class BatchWithAFileBase4918(SecondDebitBase4741):
@@ -403,7 +404,7 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         _chains, draft, _asked = self._draft_and_file_4918("PastDraft")
         _chains, submitted, _asked = self._draft_and_file_4918("PastSubmitted")
         self._submit_4918(submitted)
-        for batch, advice in ((draft, "a future date"), (submitted, "cancel it and make a new batch")):
+        for batch, advice in ((draft, "a future date"), (submitted, f"cancel it and make a new batch. {WARNING}")):
             with self.subTest(docstatus=batch.name):
                 frappe.db.set_value(BATCH, batch.name, "batch_date", add_days(today(), -1))
                 # Until then it is about the existing file, and the date does not stop it.
@@ -421,7 +422,7 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         _chains, batch, _asked = self._draft_and_file_4918("OldPage")
         self._submit_4918(batch)
         sepa_file_was_not_sent(batch.name, confirmed=1)
-        self._refused_4918(batch, lambda: process_batch(batch.name), "Make the file", "send it to the bank")
+        self._refused_4918(batch, lambda: process_batch(batch.name), "Generate SEPA File", WARNING)
 
         asked = self._generate_4741(batch.name)
         self.assertEqual(asked[0], "25.00")
