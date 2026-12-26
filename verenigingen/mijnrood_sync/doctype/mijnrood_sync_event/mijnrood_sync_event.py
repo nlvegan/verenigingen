@@ -5,6 +5,7 @@ from frappe.utils import flt, now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
+from verenigingen.utils.stored_row import reload_from_stored_row
 
 
 class MijnRoodSyncEvent(Document):
@@ -12,6 +13,7 @@ class MijnRoodSyncEvent(Document):
     @high_security_api(operation_type=OperationType.ADMIN)
     def approve(self):
         """Approve this sync event for application."""
+        reload_from_stored_row(self)
         if self.status != "Pending":
             frappe.throw(_("Only Pending events can be approved"))
 
@@ -24,6 +26,7 @@ class MijnRoodSyncEvent(Document):
     @high_security_api(operation_type=OperationType.ADMIN)
     def reject(self):
         """Reject this sync event."""
+        reload_from_stored_row(self)
         if self.status != "Pending":
             frappe.throw(_("Only Pending events can be rejected"))
 
@@ -36,6 +39,7 @@ class MijnRoodSyncEvent(Document):
     @high_security_api(operation_type=OperationType.ADMIN)
     def ignore_event(self):
         """Ignore this sync event (acknowledged but not applied)."""
+        reload_from_stored_row(self)
         if self.status != "Pending":
             frappe.throw(_("Only Pending events can be ignored"))
 
@@ -50,6 +54,7 @@ class MijnRoodSyncEvent(Document):
     @high_security_api(operation_type=OperationType.ADMIN)
     def approve_and_apply(self):
         """Approve and immediately apply this sync event."""
+        reload_from_stored_row(self)
         if self.status != "Pending":
             frappe.throw(_("Only Pending events can be approved and applied"))
 
@@ -68,7 +73,10 @@ class MijnRoodSyncEvent(Document):
         )
 
         service = get_event_application_service()
-        return service.apply_event(self.name)
+        result = service.apply_event(self.name)
+        # The service applies through its own copy of the row: show the form what it stored.
+        self.reload()
+        return result
 
     # POST only: the failed-move staff alert is written after apply_event's own commit and relies on the
     # request-end commit, which Frappe skips for GET (#2199).

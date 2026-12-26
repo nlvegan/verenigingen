@@ -11,6 +11,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.single_writer_fields import keep_stored_single_fields
+from verenigingen.utils.stored_row import reload_from_stored_row
 
 # Fields the poller writes with ``db_set(..., update_modified=False)``. ``modified`` does not
 # move, so Frappe's timestamp check cannot refuse a stale save, and a Single save rewrites
@@ -561,8 +562,9 @@ class MijnRoodSyncSettings(Document):
 
         Fallback for when MijnRood is not reachable.
         Only populates if the table is empty to avoid overwriting
-        admin customizations.
+        admin customizations. Decides on the stored table, not the form's.
         """
+        reload_from_stored_row(self)
         if self.status_mapping:
             frappe.throw(_("Status mapping table is not empty. Clear it first to reload defaults."))
 
@@ -602,8 +604,9 @@ class MijnRoodSyncSettings(Document):
         automatically if absent, with the Verenigingen Administrator role
         profile). The ``Secretariaat`` team is also ensured for staff
         assignments but is not bound to any MijnRood role by default — admins
-        assign staff manually. Only populates if the table is empty.
+        assign staff manually. Only populates if the stored table is empty.
         """
+        reload_from_stored_row(self)
         if self.role_mapping:
             frappe.throw(_("Role mapping table is not empty. Clear it first to reload defaults."))
 
@@ -645,6 +648,7 @@ class MijnRoodSyncSettings(Document):
         populates status + role mapping defaults for any tables that are still
         empty. Safe to re-run — sections that already hold data are skipped.
         """
+        reload_from_stored_row(self)
         teams = self._ensure_default_teams()
 
         messages = []

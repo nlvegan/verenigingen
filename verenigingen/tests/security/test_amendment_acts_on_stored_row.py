@@ -13,15 +13,12 @@ the same member (the real conflict-cancellation flow). The one fixture write tha
 read ``DocShare`` that gives a second member read access to someone else's request.
 """
 
-import json
-
 import frappe
 from frappe.utils import add_days, today
-from werkzeug.test import EnvironBuilder
-from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
+from verenigingen.tests.fixtures.posted_form_mixin import PostedFormMixin
 from verenigingen.tests.support.sepa_test_company import ensure_sepa_payment_terms_template
 from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 
@@ -32,7 +29,9 @@ POSTED_AMOUNT = 777.0
 POSTED_USER = "posted.user@example.test"
 
 
-class TestAmendmentActsOnStoredRow(MemberOwnershipProbeMixin, EnhancedTestCase):
+class TestAmendmentActsOnStoredRow(PostedFormMixin, MemberOwnershipProbeMixin, EnhancedTestCase):
+    POSTED_DT = DT
+
     def setUp(self):
         super().setUp()
         ensure_sepa_payment_terms_template()
@@ -131,39 +130,6 @@ class TestAmendmentActsOnStoredRow(MemberOwnershipProbeMixin, EnhancedTestCase):
             float(frappe.db.get_value("Membership Dues Schedule", self._schedule_name(member_name), "dues_rate")),
             float(frappe.db.get_value("Member", member_name, "dues_rate")),
         )
-
-    # ----- the real entry point ------------------------------------------
-
-    def _payload(self, docname, **posted):
-        frappe.clear_document_cache(DT, docname)
-        with self.set_user("Administrator"):
-            payload = json.loads(frappe.as_json(frappe.get_doc(DT, docname).as_dict()))
-        payload.update(posted)
-        return payload
-
-    def _post(self, user, method, docs, args=None):
-        """frappe.handler.run_doc_method as a POSTed form; returns (result, exception)."""
-        form = frappe._dict(method=method, docs=json.dumps(docs))
-        if args is not None:
-            form["args"] = json.dumps(args)
-        previous = (
-            frappe.session.user,
-            getattr(frappe.local, "form_dict", None),
-            getattr(frappe.local, "request", None),
-        )
-        try:
-            frappe.set_user(user)
-            frappe.local.request = Request(EnvironBuilder(method="POST", path="/").get_environ())  # Mock justified: request plumbing, not the permission boundary
-            frappe.local.form_dict = form  # Mock justified: request plumbing, not the permission boundary
-            frappe.local.response = frappe._dict(docs=[])  # Mock justified: request plumbing, not the permission boundary
-            frappe.handler.execute_cmd("frappe.handler.run_doc_method")
-            return frappe.local.response.get("message"), None
-        except Exception as exc:
-            return None, exc
-        finally:
-            frappe.set_user(previous[0])
-            frappe.local.form_dict = previous[1]  # Mock justified: request plumbing, not the permission boundary
-            frappe.local.request = previous[2]  # Mock justified: request plumbing, not the permission boundary
 
     # ----- the stored status decides -------------------------------------
 
