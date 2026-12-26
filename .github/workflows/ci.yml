@@ -193,6 +193,9 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
+      with:
+        # The baseline steps below compare against the base branch.
+        fetch-depth: 0
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -202,15 +205,38 @@ jobs:
     - name: Run API Security Audit
       run: |
         echo "🔒 Running API Security Audit..."
-        echo "Checking for unprotected @frappe.whitelist() endpoints in financial modules..."
+        echo "Checking for @frappe.whitelist() endpoints without a security decorator..."
 
-        # Define high-risk patterns
-        HIGH_RISK_PATTERNS="payment|sepa|invoice|financial|settlement|batch|mandate|sync|audit"
-
-        # #1096: endpoints are found from the ast (a decorator on a function), not
-        # from line text, so decorator-shaped text inside a string literal is not
-        # counted. Scan roots (verenigingen/, scripts/) live in the script (#1076).
+        # #4643: every file under verenigingen/ and scripts/ is scanned, and decorators are
+        # matched by resolved name. Endpoints that already existed are in
+        # api_security_audit_baseline.txt (unreviewed); a new one fails here.
         python3 scripts/validation/api_security_audit.py audit
+
+    # Same two steps as the ratchet jobs in code-validation.yml, kept in THIS job because it is
+    # the required check: there, a new endpoint recorded in the baseline would not block a merge.
+    - name: Baseline is in sync with the tree
+      env:
+        # merge_group: push semantics, as in code-validation.yml's ratchets (#2184).
+        FAIL_ON_SHRINK: ${{ github.event_name != 'pull_request' && '--fail-on-shrink' || '' }}
+        # On a PR, fail only the shrink this PR itself caused (#1641).
+        BASE_SHA_ARG: ${{ github.event_name == 'pull_request' && format('--base-sha {0}', github.event.pull_request.base.sha) || '' }}
+      run: |
+        python3 scripts/validation/api_security_audit.py --update-baseline
+        python3 scripts/validation/baseline_shrink_gate.py \
+          scripts/validation/api_security_audit_baseline.txt \
+          "python3 scripts/validation/api_security_audit.py --update-baseline" \
+          --already-regenerated \
+          $FAIL_ON_SHRINK \
+          $BASE_SHA_ARG
+
+    - name: Baseline did not grow
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: |
+        python3 scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline scripts/validation/api_security_audit_baseline.txt \
+          --validator scripts/validation/api_security_audit.py
 
     - name: Generate Security Report
       if: always()
