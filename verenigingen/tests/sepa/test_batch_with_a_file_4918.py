@@ -262,12 +262,16 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
 
     def test_the_total_is_what_the_file_asks(self):
         left_out, _control, batch, asked = self._draft_with_a_row_left_out_4918("Total")
-        # Shortcut: no form stores this IBAN. The bank is not asked for this row, so it stops nothing.
+        # The bank is not asked for this row, so it stops nothing: not when a new batch has the invoice, and
+        # not when its mandate changes. Shortcut: no form stores this IBAN.
+        self._another_batch_4741(left_out, 15, submit=False)
         frappe.db.set_value("SEPA Mandate", left_out["mandate"].name, "iban", "NL00BANK0000000000")
         doc = self._stored_doc_4918(batch)
         doc.save()
         self.assertEqual(self._stored_4741(batch.name), asked)
-        self._submit_4918(batch)
+        # Nor when its mandate is cancelled, also not for staff in the form.
+        frappe.db.set_value("SEPA Mandate", left_out["mandate"].name, "status", "Cancelled")
+        frappe.get_doc(BATCH, batch.name).submit()
         self.assertEqual(self._stored_4741(batch.name), asked)
 
         process_batch(batch.name)
@@ -433,6 +437,10 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         def by_hand(chain, batch):
             self._booked_by_hand_4918(chain, batch)
 
+        def by_an_older_version(chain, batch):
+            """It wrote the batch only in the reference."""
+            self._bank_made_entry_4741(chain, 25, reference_no=batch.name)
+
         def deposit(chain, batch):
             """Shortcut: what the reconciliation page writes on a deposit that it holds for staff."""
             transaction = frappe.new_doc("Bank Transaction")
@@ -445,7 +453,7 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
             row = self._row_4741(batch.name, chain).name
             frappe.db.set_value(ROW, row, {"status": "Failed", "result_code": "AC04"})
 
-        for booked in (marked_as_paid, returned, by_hand, deposit, refused_by_the_bank):
+        for booked in (marked_as_paid, returned, by_hand, by_an_older_version, deposit, refused_by_the_bank):
             with self.subTest(booked=booked.__name__):
                 (chain,), batch, _asked = self._draft_and_file_4918("Booked" + booked.__name__.title())
                 self._submit_4918(batch)
