@@ -1,7 +1,8 @@
 import frappe
 from frappe.utils import flt
 
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 def on_payment_submit(doc, method):
@@ -28,6 +29,8 @@ def on_payment_submit(doc, method):
         # 1213/1205: the transaction is dead or half-applied; propagate (#4114)
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
+        reraise_if_connection_lost(e)
         # Log error but don't block payment submission
         frappe.log_error(f"Failed to send payment notification: {str(e)}", "Payment Notification Error")
 

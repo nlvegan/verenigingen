@@ -58,7 +58,6 @@ def send_sepa_email(
     template: str = None,
     context: Dict[str, Any] = None,
     member: str = None,
-    end_of_run_errors: bool = False,
     **kwargs,
 ) -> OperationResult[Dict[str, Any]]:
     """
@@ -66,14 +65,12 @@ def send_sepa_email(
 
     Replaces the various _send_email methods in SEPA modules.
 
-    `end_of_run_errors=True` is for a job that sends many mails: a lock error, a lost connection and a
-    job timeout are then raised, because the job must not go on after them (#4927).
-
     Returns:
         OperationResult[Dict]: Email sending result
 
     Note:
-        - Never throws exceptions (returns failed OperationResult), unless `end_of_run_errors`
+        - Returns a failed OperationResult for an ordinary error. A lock error, a lost connection and a
+          job timeout are raised: the caller must not go on after them, nor report success (#4927)
         - Compatibility wrapper for gradual migration
     """
     try:
@@ -136,12 +133,11 @@ def send_sepa_email(
                 )
         return result  # Already OperationResult
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
-        if end_of_run_errors:
-            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
-                raise
-            reraise_if_job_timeout(e)
-            reraise_if_connection_lost(e)
+        reraise_if_job_timeout(e)
+        reraise_if_connection_lost(e)
         logger.error(f"SEPA email compatibility failed: {str(e)}")
         return OperationResult.fail(f"SEPA email failed: {str(e)}", errors=[str(e)])
 

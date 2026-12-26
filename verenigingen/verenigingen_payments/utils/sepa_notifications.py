@@ -49,7 +49,7 @@ class SEPAMandateNotificationManager:
     def _deliver_single(self, failure_title, reference, **send_kwargs):
         """Single-path send that leaves a trace when the mail is refused (#4129).
 
-        send_sepa_email never raises; it returns a failed OperationResult, which the
+        send_sepa_email returns a failed OperationResult for an ordinary error, which the
         callers used to drop, so a refused mail (missing template, no outgoing account)
         was invisible.
         """
@@ -149,7 +149,11 @@ class SEPAMandateNotificationManager:
                 context=context,
                 member=member.name,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             frappe.log_error(
                 title="SEPA: mandate-created notification failed",
                 message=f"Mandate: {mandate.mandate_id}\nError: {e}",
@@ -197,7 +201,11 @@ class SEPAMandateNotificationManager:
                 context=context,
                 member=member.name,
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
+            reraise_if_connection_lost(e)
             frappe.log_error(
                 title="SEPA: mandate-cancelled notification failed",
                 message=f"Mandate: {mandate.mandate_id}\nError: {e}",
@@ -233,30 +241,19 @@ class SEPAMandateNotificationManager:
             "support_email": get_support_contact_email(allow_placeholder=False),
         }
 
-        # MIGRATED: Use unified EmailService instead of custom _send_email.
-        # A notification failure must NOT abort the caller (e.g. the expiry
-        # scheduler scanning many mandates); log and swallow so one bad address
-        # doesn't halt the batch. After a lock error, a lost connection or a job
-        # timeout there is nothing to go on with, so those are passed on (#4927).
-        try:
-            result = self._deliver_single(
-                "SEPA: mandate-expiring notification failed",
-                f"Mandate: {mandate.mandate_id}\nMember: {member.name}",
-                recipients=[member.email],
-                subject=_("SEPA Mandate Expiring Soon - Action Required"),
-                template="sepa_mandate_expiring",
-                context=context,
-                member=member.name,
-                end_of_run_errors=True,
-            )
-            if result.success and isinstance(result.data, dict) and result.data.get("queued"):
-                self._record_expiry_notice(mandate.name)
-        except NON_RESUMABLE_DB_ERRORS:
-            raise
-        except Exception as e:
-            reraise_if_job_timeout(e)
-            reraise_if_connection_lost(e)
-            self._log_expiry_mail_failure(mandate, e)
+        # A refused mail is logged. Every other error goes to the daily job, which undoes the mail
+        # together with its note: with only one of the two, the member gets it again or never (#4927).
+        result = self._deliver_single(
+            "SEPA: mandate-expiring notification failed",
+            f"Mandate: {mandate.mandate_id}\nMember: {member.name}",
+            recipients=[member.email],
+            subject=_("SEPA Mandate Expiring Soon - Action Required"),
+            template="sepa_mandate_expiring",
+            context=context,
+            member=member.name,
+        )
+        if result.success and isinstance(result.data, dict) and result.data.get("queued"):
+            self._record_expiry_notice(mandate.name)
 
     @staticmethod
     def _log_expiry_mail_failure(mandate, error):

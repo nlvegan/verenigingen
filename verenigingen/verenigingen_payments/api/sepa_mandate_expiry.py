@@ -3,6 +3,8 @@
 Used by the button on the SEPA Mandate list. Only for staff who may change mandates.
 """
 
+from datetime import date
+
 import frappe
 from frappe import _
 from frappe.utils import formatdate, getdate
@@ -85,10 +87,10 @@ def confirm_mandates_to_expire(mandates: str | list):
 def _dates_seen(mandates) -> dict:
     """`{name: end date}` of the request, or a refusal."""
     try:
-        # An empty date would become today in getdate().
-        seen = {row["name"]: row["expiry_date"] and getdate(row["expiry_date"]) for row in mandates}
-    except (TypeError, KeyError, ValueError, frappe.ValidationError):
+        # Not getdate(): it reads an empty date as today, and fails on a very long one.
+        seen = {row["name"]: date.fromisoformat(str(row["expiry_date"])) for row in mandates}
+    except (TypeError, KeyError, ValueError):
         seen = {None: None}
-    if not isinstance(mandates, list) or not all(isinstance(n, str) and date for n, date in seen.items()):
+    if not isinstance(mandates, list) or not all(isinstance(name, str) for name in seen):
         frappe.throw(_("Give a list of SEPA mandates, each with the end date that was shown"))
     return seen

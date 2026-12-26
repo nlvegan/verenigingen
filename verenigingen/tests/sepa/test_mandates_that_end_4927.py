@@ -3,10 +3,11 @@
 from unittest.mock import patch
 
 import frappe
+from frappe.email import sendmail
 from frappe.utils import add_days, formatdate, today
 from rq.timeouts import JobTimeoutException
 
-from verenigingen.services.communication.compatibility import send_sepa_email
+from verenigingen.services.communication.email_service import invalidate_template_cache
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.payment.sepa_batch_loader_test_helpers import free_batch_date_for_create
 from verenigingen.tests.sepa.test_expire_ended_mandates_4905 import DELIVERED, ExpiryJobBase4905
@@ -20,6 +21,7 @@ from verenigingen.verenigingen_payments.services.sepa_mandate_lifecycle_service 
     sepa_mandate_lifecycle_service,
 )
 from verenigingen.verenigingen_payments.utils import sepa_notifications
+from verenigingen.verenigingen_payments.utils.payment_notifications import on_payment_submit
 from verenigingen.verenigingen_payments.utils.sepa_race_condition_manager import (
     create_sepa_batch_with_race_protection,
 )
@@ -182,6 +184,32 @@ class TestConfirmWhatWasSeen4927(WaitingMandatesBase4927):
         self.assertEqual({row["reason"] for row in again["left_out"]}, {"it was already confirmed"})
         self.enqueue_4927.assert_not_called()
 
+    def test_every_mandate_needs_the_right_to_change_it(self):
+        """Staff who may see only the mandates of one member confirm only those."""
+        mandate, *_others = self._waiting_4927()
+        other = self._create_mandate_4905()
+        user = self._create_staff_user_4905("Verenigingen Staff")
+        user.reload()
+        user.set("role_profiles", [{"role_profile": "Verenigingen Staff"}])
+        user.save()
+        staff = user.name
+        frappe.get_doc(
+            {
+                "doctype": "User Permission",
+                "user": staff,
+                "allow": "Member",
+                "for_value": other.member,
+                "apply_to_all_doctypes": 1,
+            }
+        ).insert()
+        frappe.clear_cache(user=staff)
+        rows = {row["name"]: row for row in self._shown_4927()}
+        with self.set_user(staff):
+            self.assertEqual(expiry_api.confirm_mandates_to_expire([rows[other.name]])["confirmed"], 1)
+            with self.assertRaises(frappe.PermissionError):
+                expiry_api.confirm_mandates_to_expire([rows[mandate.name]])
+        self.assertFalse(service.ended_mandates([mandate.name])[0].confirmed)
+
     def test_a_date_that_changes_after_the_confirmation(self):
         """Between the confirmation and the job: one mandate is no reason for the brake, this one is."""
         mandates = self._waiting_4927()
@@ -209,6 +237,10 @@ class TestConfirmWhatWasSeen4927(WaitingMandatesBase4927):
             [{"name": mandate.name, "expiry_date": ""}],
             [{"name": mandate.name, "expiry_date": "x"}],
             [{"name": 1, "expiry_date": today()}],
+            [{"name": mandate.name, "expiry_date": "9" * 5000}],
+            [{"name": mandate.name, "expiry_date": "99999999999-01-01"}],
+            [{"name": mandate.name, "expiry_date": {"year": 2026}}],
+            [{"name": mandate.name, "expiry_date": None}],
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(frappe.ValidationError, "Give a list"):
                 expiry_api.confirm_mandates_to_expire(bad)
@@ -313,6 +345,7 @@ class TestErrorsInTheMailJob4927(ReminderMailBase4927):
         """`error` for the first member, in one step of the real mail route."""
         targets = {
             "read the mandate": ("frappe.get_doc", lambda args: args[:1] == ("SEPA Mandate",)),
+            "read the text": ("frappe.get_doc", lambda args: args[:1] == ("Email Template",)),
             "find the account": ("frappe.get_all", lambda args: args[:1] == ("Email Account",)),
             "queue the mail": ("frappe.sendmail", lambda args: True),
             "note the mail": (
@@ -338,8 +371,25 @@ class TestErrorsInTheMailJob4927(ReminderMailBase4927):
 
     def test_these_end_the_job(self):
         self._two_members_4927()
+        self._these_end_the_job_4927("read the mandate", "find the account", "queue the mail", "note the mail")
+
+    def test_these_end_the_job_also_when_staff_wrote_the_text(self):
+        """With an Email Template of this name the mail takes another way through the mail service."""
+        frappe.get_doc(
+            {
+                "doctype": "Email Template",
+                "name": "sepa_mandate_expiring",
+                "subject": "Ends soon",
+                "response": "Dear member",
+            }
+        ).insert()
+        self._two_members_4927()
+        self._these_end_the_job_4927("read the text", "find the account", "queue the mail", "note the mail")
+
+    def _these_end_the_job_4927(self, *places):
         for label, (make, expected) in self.ENDS_THE_JOB.items():
-            for place in ("read the mandate", "find the account", "queue the mail", "note the mail"):
+            for place in places:
+                invalidate_template_cache("sepa_mandate_expiring")
                 with self.subTest(label, place=place):
                     with self._failing_at_4927(place, make()), self.assertRaises(expected):
                         sepa_notifications.check_and_send_expiry_notifications()
@@ -395,14 +445,75 @@ class TestErrorsInTheMailJob4927(ReminderMailBase4927):
             )
         )
 
-    def test_control_a_lock_error_in_another_sepa_mail_is_handled_as_before(self):
-        self.expectErrorLog("SEPA: mandate-cancelled notification failed")
+    def test_a_mail_and_its_note_are_one_step(self):
+        """A note that cannot be stored undoes the mail, else the member gets it again the next day."""
+        self.expectErrorLog(NOT_MAILED_LOG)
+        failing, fine = self._two_members_4927()
+
+        def queued(mandate):
+            return frappe.db.count("Email Queue Recipient", {"recipient": self._address_4927(mandate)})
+
+        # Mock justified: the harness replaces the sending of mail. Here the real queue is what counts.
+        with patch("frappe.sendmail", sendmail):
+            with self._failing_at_4927("note the mail", ValueError("no note")):
+                sepa_notifications.check_and_send_expiry_notifications()
+            self.assertEqual((queued(failing), queued(fine)), (0, 1))
+            for _day in range(2):
+                sepa_notifications.check_and_send_expiry_notifications()
+                self.assertEqual((queued(failing), queued(fine)), (1, 1))
+
+    def _address_4927(self, mandate):
+        return frappe.db.get_value("Member", mandate.member, "email")
+
+    def test_they_are_raised_from_the_mails_about_a_new_or_cancelled_mandate_too(self):
+        """The mandate is then not stored either, so nobody may read that it was."""
         mandate = self._create_mandate_4905(None)
-        # Mock justified: Error injection - the error comes from the server.
-        with patch("frappe.sendmail", side_effect=deadlock()):
-            sepa_notifications.SEPAMandateNotificationManager().send_mandate_cancelled_notification(mandate)
-            result = send_sepa_email(["member@example.com"], "Subject", "sepa_mandate_cancelled", {})
-        self.assertFalse(result.success)
+        manager = sepa_notifications.SEPAMandateNotificationManager()
+        for send in (manager.send_mandate_created_notification, manager.send_mandate_cancelled_notification):
+            for label, (make, expected) in self.ENDS_THE_JOB.items():
+                # Mock justified: Error injection - the error comes from the server or the clock.
+                with self.subTest(send.__name__, error=label), patch("frappe.sendmail", side_effect=make()):
+                    with self.assertRaises(expected):
+                        send(mandate)
+
+    def test_control_another_error_in_these_mails_is_only_logged(self):
+        self.expectErrorLog("SEPA: mandate-created", "SEPA: mandate-cancelled")
+        mandate = self._create_mandate_4905(None)
+        manager = sepa_notifications.SEPAMandateNotificationManager()
+        # Mock justified: Error injection - an error of the mail itself.
+        with patch("frappe.sendmail", side_effect=ValueError("no mail")):
+            manager.send_mandate_created_notification(mandate)
+            manager.send_mandate_cancelled_notification(mandate)
+        logs = frappe.get_all(
+            "Error Log",
+            {"error": ["like", f"%{mandate.mandate_id}%"], "method": ["like", "SEPA: mandate-c%"]},
+            pluck="method",
+        )
+        self.assertEqual(
+            sorted(logs),
+            ["SEPA: mandate-cancelled notification failed", "SEPA: mandate-created notification failed"],
+        )
+
+    def test_a_payment_is_not_booked_on_after_these(self):
+        """The mail goes out in the middle of the booking: going on would store the second half of it."""
+        member = frappe.get_doc("Member", self._create_mandate_4905(None).member)
+        customer = member.customer or self.create_test_customer().name
+        frappe.db.set_value("Member", member.name, "customer", customer)
+        payment = frappe._dict(
+            name="PE-4927", party_type="Customer", party=customer, paid_amount=10, posting_date=today(),
+            paid_to_account_currency="EUR", references=[],
+        )  # fmt: skip
+        for label, (make, expected) in self.ENDS_THE_JOB.items():
+            # Mock justified: Error injection - the error comes from the server or the clock.
+            with self.subTest(label), patch("frappe.sendmail", side_effect=make()) as send:
+                with self.assertRaises(expected):
+                    on_payment_submit(payment, "on_submit")
+                send.assert_called_once()
+        self.expectErrorLog("SEPA: payment-success notification failed")
+        # Mock justified: Error injection - an error of the mail itself.
+        with patch("frappe.sendmail", side_effect=ValueError("no mail")) as send:
+            on_payment_submit(payment, "on_submit")
+        send.assert_called_once()
 
 
 class TestCreateBatchFromAList4927(EndedMandateBase4905):
