@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import flt, today
 from verenigingen.tests.support.sepa_test_company import ensure_sepa_payment_terms_template
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 
 
 class TestFeeOverrideMigration(VereningingenTestCase):
@@ -133,8 +134,8 @@ class TestFeeOverrideMigration(VereningingenTestCase):
             amendment.approve_amendment("Approved for test")
         self.assertEqual(amendment.status, "Approved")
 
-        amendment._force_apply = True
-        result = amendment.apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = amendment.apply_amendment()
         self.assertEqual(result["status"], "success", result.get("message"))
         self.assertEqual(amendment.status, "Applied")
 

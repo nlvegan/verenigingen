@@ -23,6 +23,7 @@ from werkzeug.wrappers import Request
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
 from verenigingen.tests.support.sepa_test_company import ensure_sepa_payment_terms_template
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 
 DT = "Contribution Amendment Request"
 BASE_RATE = 100.0
@@ -436,8 +437,8 @@ class TestAmendmentActsOnStoredRow(MemberOwnershipProbeMixin, EnhancedTestCase):
 
         name = self._approved(days=20)
         doc = frappe.get_doc(DT, name)
-        doc._force_apply = True
-        result = ContributionAmendmentApprovalService(doc).apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = ContributionAmendmentApprovalService(doc).apply_amendment()
         self.assertEqual(result["status"], "success", result)
         self.assertEqual(self._state(name)["row"]["status"], "Applied")
 

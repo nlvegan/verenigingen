@@ -226,7 +226,6 @@ class TestDuesScheduleValidationService(EnhancedTestCase):
             "minimum_amount": None,
             "base_multiplier": 1.0,
             "contribution_mode": "Fixed",
-            "_skip_minimum_validation": False,
         }
         defaults.update(kwargs)
         stub = SimpleNamespace(**defaults)

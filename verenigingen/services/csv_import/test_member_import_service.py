@@ -13,6 +13,8 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBER_SYSTEM_UPDATE, server_context
+
 
 class TestMemberImportService(FrappeTestCase):
     """Test MemberImportService functionality."""
@@ -62,8 +64,8 @@ class TestMemberImportService(FrappeTestCase):
         for field, value in fields.items():
             setattr(member, field, value)
         member.flags.ignore_workflow = True
-        member._system_update = True
-        member.insert(ignore_permissions=True)
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            member.insert(ignore_permissions=True)
         frappe.db.commit()
         self.created_members.append(member.name)
         return member
@@ -217,23 +219,44 @@ class TestMemberImportService(FrappeTestCase):
         self.assertEqual(member.status, "Active")
 
     def test_update_member_fields_sets_system_flags(self):
-        """Test that system flags are set for CSV import."""
+        """The import prepares the member for a save that runs inside the member's import context.
+
+        The shortcuts (fee checks, application-status default) are server contexts entered around the
+        save, never attributes of the document; the save of an update names the member it is for.
+        """
         from verenigingen.services.csv_import.member_import_service import get_member_import_service
+        from verenigingen.utils import status_transition_guard as guard
+        from verenigingen.utils.status_transition_guard import MEMBER_CSV_IMPORT
+        from verenigingen.verenigingen.doctype.member.member import Member
 
         service = get_member_import_service()
         member = frappe.new_doc("Member")
-
-        row_data = {
-            "first_name": "Test",
-            "last_name": "Member",
-            "membership_type": "lid",
-        }
-
-        service.update_member_fields(member, row_data, "TEST-IMPORT-001")
-
+        service.update_member_fields(
+            member, {"first_name": "Test", "last_name": "Member", "membership_type": "lid"}, "TEST-IMPORT-001"
+        )
         self.assertTrue(member.flags.ignore_workflow)
-        self.assertTrue(getattr(member, "_system_update", False))
-        self.assertTrue(getattr(member, "_csv_import", False))
+        self.assertFalse(hasattr(member, "_system_update"))
+        self.assertFalse(hasattr(member, "_csv_import"))
+
+        stored = self._create_member(
+            first_name="Flags", last_name="Member", member_id="TEST-FLAGS-001", email="flags@example.com"
+        )
+        active = []
+        real_validate = Member.validate
+
+        def _recording_validate(doc, *args, **kwargs):
+            active.extend(
+                (name, subject)
+                for name, subject, _value in (frappe.flags.get(guard._CONTEXT_KEY) or ())
+                if name == MEMBER_CSV_IMPORT
+            )
+            return real_validate(doc, *args, **kwargs)
+
+        row_data = {"row_number": 1, "member_id": "TEST-FLAGS-001", "membership_type": "lid"}
+        with patch.object(Member, "validate", _recording_validate):
+            status, _name = service.create_or_update_member(row_data, "TEST-IMPORT-001")
+        self.assertEqual(status, "updated")
+        self.assertEqual(active, [(MEMBER_CSV_IMPORT, stored.name)])
 
     def test_update_member_fields_with_iban_sets_payment_method(self):
         """Test that IBAN sets payment method to Bank Transfer."""

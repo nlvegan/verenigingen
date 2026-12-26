@@ -103,7 +103,6 @@ class TestValidatePermissionsWithRealUsers(EnhancedTestCase):
 
         # Create a mock schedule to test permissions against
         mock_schedule = MagicMock()
-        mock_schedule._ignore_permissions = False
         mock_schedule.is_new.return_value = True
         mock_schedule.has_value_changed.return_value = False
 
@@ -115,7 +114,6 @@ class TestValidatePermissionsWithRealUsers(EnhancedTestCase):
     def test_verenigingen_administrator_has_access(self):
         """Test that Verenigingen Administrator role grants full access."""
         mock_schedule = MagicMock()
-        mock_schedule._ignore_permissions = False
         mock_schedule.is_new.return_value = True
         mock_schedule.has_value_changed.return_value = False
 
@@ -127,7 +125,6 @@ class TestValidatePermissionsWithRealUsers(EnhancedTestCase):
     def test_template_edit_requires_admin(self):
         """Test that template editing requires Verenigingen Administrator."""
         mock_schedule = MagicMock()
-        mock_schedule._ignore_permissions = False
         mock_schedule.is_new.return_value = False
         mock_schedule.has_value_changed.return_value = False
         mock_schedule.is_template = True

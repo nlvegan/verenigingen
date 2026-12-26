@@ -19,9 +19,11 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.status_transition_guard import (
     AMENDMENT_FLOW,
+    AMENDMENT_FORCE_APPLY,
     AMENDMENT_PROTECTED,
     mark_doc_in_status_flow,
     refuse_unowned_status_change,
+    server_context,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator, DocumentExistenceValidator
@@ -802,9 +804,9 @@ def process_pending_amendments():
                     continue
 
                 # Force apply even if effective date is future
-                amendment._force_apply = True
                 approval_service = ContributionAmendmentApprovalService(amendment)
-                result = approval_service.apply_amendment()
+                with server_context(AMENDMENT_FORCE_APPLY):
+                    result = approval_service.apply_amendment()
 
                 if result.get("status") == "success":
                     processed_count += 1

@@ -21,6 +21,7 @@ import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
     ERROR_MESSAGE_MAX_LENGTH,
     create_fee_change_amendment,
@@ -237,8 +238,8 @@ class TestContributionAmendmentRequest(VereningingenTestCase):
         amendment.db_set("status", "Approved")
         amendment.db_set("effective_date", today())
         amendment.reload()
-        amendment._force_apply = True
-        result = amendment.apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = amendment.apply_amendment()
         self.assertEqual(result["status"], "success")
         amendment.reload()
         self.assertEqual(amendment.status, "Applied")

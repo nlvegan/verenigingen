@@ -1,0 +1,46 @@
+# Reads of a non-field attribute of a Document in a validation/permission decision (request data can set
+# such an attribute). Each line carries the reason it is not a gate. A NEW entry fails the ratchet.
+# Regenerate: python scripts/validation/validation_context_gate_validator.py --update-baseline
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration._get_account_migration_service::getattr(_account_group_mappings)  # private cache of the migration controller
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration._get_account_migration_service::getattr(_group_accounts)  # private cache of the migration controller
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration._get_account_migration_service::hasattr(_account_migration_service)  # private cache of the migration controller
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration._get_data_quality_service::hasattr(_data_quality_service)  # private cache of the migration controller
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration._get_error_logger::hasattr(_error_logger)  # private cache of the migration controller
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::EBoekhoudenMigration.get_account_code_from_ledger_id::hasattr(_ledger_id_mapping)  # private cache of the migration controller
+verenigingen/services/member/display/member_chapter_display_service.py::MemberChapterDisplayService.force_update_chapter_display::hasattr(_chapter_assignment_in_progress)  # forces a recompute of a display field only; set and deleted by the same method
+verenigingen/services/member/display/member_chapter_display_service.py::MemberChapterDisplayService.should_update_chapter_display::hasattr(_chapter_assignment_in_progress)  # forces a recompute of a display field only; set and deleted by the same method
+verenigingen/services/member/utils/member_duration_service.py::MemberDurationService.force_update_duration::hasattr(_force_duration_update)  # forces a recalculation of a display string; not a skip
+verenigingen/services/member/validation/member_validation_service.py::MemberValidationService._update_duration_if_needed::getattr(_force_duration_update)  # forces a recalculation of a display string; not a skip
+verenigingen/utils/csv/base_csv_import.py::BaseCSVImport._parser::hasattr(_parser_instance)  # private cache of the import helper
+verenigingen/utils/csv/base_csv_import.py::BaseCSVImport.before_submit::getattr(_BACKGROUND_METHOD)  # class constant naming the background method, not per-document data
+verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._apply_metadata_caching::hasattr(_meta_queries_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
+verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_child_tables::hasattr(_child_tables_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
+verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_fetch_fields::hasattr(_fetch_fields_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
+verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_link_fields::hasattr(_link_fields_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
+verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager._defer_board_access_recalculation::hasattr(_pending_board_profile_syncs)  # per-controller work list written by the board manager itself
+verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager._defer_board_access_recalculation::hasattr(_pending_financial_departures)  # per-controller work list written by the board manager itself
+verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager.flush_pending_board_profile_syncs::getattr(_pending_board_profile_syncs)  # per-controller work list written by the board manager itself
+verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager.flush_pending_board_profile_syncs::getattr(_pending_financial_departures)  # per-controller work list written by the board manager itself
+verenigingen/verenigingen/doctype/donor/donor.py::Donor.sync_with_customer::getattr(_last_sync_hash)  # skips a redundant mirror sync; no validation or permission outcome
+verenigingen/verenigingen/doctype/donor/donor.py::Donor.sync_with_customer::hasattr(_sync_already_done)  # skips a redundant mirror sync; no validation or permission outcome
+verenigingen/verenigingen/doctype/member/member.py::Member.create_customer::getattr(_suppress_customer_messages)  # suppresses a msgprint only
+verenigingen/verenigingen/doctype/member_import/member_import.py::MemberImport._validator::hasattr(_validator_instance)  # private cache of the import controller
+verenigingen/verenigingen/doctype/membership/membership.py::Membership._get_membership_type_doc::getattr(_membership_type_doc)  # per-document cache of a looked-up row (set by the controller itself)
+verenigingen/verenigingen/doctype/membership/membership.py::Membership.set_renewal_date::getattr(_lifetime_message_shown)  # suppresses a repeated msgprint only
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._aggregate_validation_warnings::getattr(_dues_rate_warnings)  # warning list of the import controller, written by the import itself
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_volunteer_for_member::hasattr(_pending_volunteer_members)  # work list of the import controller, written by the import itself
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._parser::hasattr(_MijnroodCSVImport__parser)  # private name-mangled cache of the import controller
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._process_bulk_volunteer_creation::getattr(_pending_volunteer_members)  # work list of the import controller, written by the import itself
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._process_bulk_volunteer_creation::hasattr(_pending_volunteer_members)  # work list of the import controller, written by the import itself
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._record_dues_rate_warning::hasattr(_dues_rate_warnings)  # warning list of the import controller, written by the import itself
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._validator::hasattr(_MijnroodCSVImport__validator)  # private name-mangled cache of the import controller
+verenigingen/verenigingen/doctype/performance_optimization_setup/performance_optimization_setup.py::PerformanceOptimizationSetup._rollback_changes::hasattr(_created_indexes)  # private list of the setup controller
+verenigingen/verenigingen/doctype/performance_optimization_setup/performance_optimization_setup.py::PerformanceOptimizationSetup.create_index_if_not_exists::hasattr(_created_indexes)  # private list of the setup controller
+verenigingen/verenigingen/doctype/performance_optimization_setup/performance_optimization_setup.py::PerformanceOptimizationSetup.log_optimization_completion::getattr(_cache_verified)  # private flag of the setup controller
+verenigingen/verenigingen/doctype/performance_optimization_setup/performance_optimization_setup.py::PerformanceOptimizationSetup.log_optimization_completion::getattr(_indexes_created)  # private flag of the setup controller
+verenigingen/verenigingen/doctype/procurios_membership_import/procurios_membership_import.py::ProcuriosMembershipImport._validator::hasattr(_validator_instance)  # private cache of the import controller
+verenigingen/verenigingen/doctype/team/team.py::Team.on_update::hasattr(_team_member_changes_processed)  # re-entrancy marker set by the team controller's own on_update
+verenigingen/verenigingen/doctype/volunteer/volunteer.py::Volunteer.on_update::getattr(_old_status)  # assigned unconditionally in before_save before it is read, so a supplied value is overwritten
+verenigingen/verenigingen_payments/doctype/procurios_mandate_import/procurios_mandate_import.py::ProcuriosMandateImport._validator::hasattr(_validator_instance)  # private cache of the import controller
+verenigingen/verenigingen_payments/doctype/sepa_retry_batch/sepa_retry_batch.py::SEPARetryBatch.add_to_batch_log::hasattr(_batch_log)  # append-only log of the retry-batch controller
+verenigingen/verenigingen_payments/doctype/sepa_return_file_log/sepa_return_file_log.py::SEPAReturnFileLog.before_insert::hasattr(_file_content)  # private cache of the log controller

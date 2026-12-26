@@ -6,7 +6,7 @@ Integration test for api.member.financial_api.sync_member_dues_rate.
 
 Member.dues_rate is a denormalized mirror of the authoritative Membership Dues
 Schedule rate. sync_member_dues_rate re-copies the active schedule's rate onto
-the member and flags the save as a system update (_system_update=True) so Member
+the member and runs the save in the member_system_update server context so Member
 validate skips fee-override permission/validation handling — the write is a
 denormalization mirror, not a user fee override.
 """

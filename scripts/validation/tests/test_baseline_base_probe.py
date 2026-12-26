@@ -98,7 +98,7 @@ class TestBaselineBaseProbe(unittest.TestCase):
 
 
 class TestWorkflowSyncStepsUseTheProbe(unittest.TestCase):
-    """The four "Baseline is in sync" steps: extracted probe block, run for real."""
+    """The five "Baseline is in sync" steps: extracted probe block, run for real."""
 
     WORKFLOW = Path(__file__).resolve().parents[3] / ".github/workflows/code-validation.yml"
 
@@ -110,7 +110,7 @@ class TestWorkflowSyncStepsUseTheProbe(unittest.TestCase):
             r'( *# #4504: one canonical probe: 0 present.*?elif \[ "\$rc" != 0 \]; then\n *exit 1\n *fi\n)',
             text, re.S,
         )
-        self.assertEqual(len(full), 4)
+        self.assertEqual(len(full), 5)
         self.assertNotIn("cat-file", text)
         self.assertNotIn("ls-tree", text)
         import textwrap

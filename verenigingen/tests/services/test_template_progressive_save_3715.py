@@ -30,7 +30,6 @@ class TestTemplateProgressiveSave3715(VereningingenTestCase):
         template.contribution_mode = "Income-Based"
         template.income_calculation_type = "Progressive"
         template.suggested_amount = 30
-        template._skip_template_validation = True
         return template
 
     def test_template_with_threshold_above_reference_is_refused(self):

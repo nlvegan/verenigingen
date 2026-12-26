@@ -42,6 +42,11 @@ from frappe.utils import add_months, date_diff, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_SYSTEM_UPDATE,
+    MEMBERSHIP_CSV_IMPORT,
+    server_context,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -396,9 +401,14 @@ class MembershipCreationService(StatelessService):
             }
         )
 
-        # Set CSV import flag for proper renewal_date calculation
-        if is_csv_import:
-            membership._is_csv_import = True
+        # CSV import: a back-dated start date still gives a renewal date in the future (proper
+        # renewal_date calculation). A server context entered around insert and submit below,
+        # never an attribute of the document.
+        csv_import_context = (
+            server_context(MEMBERSHIP_CSV_IMPORT, subject=member_doc.name)
+            if is_csv_import
+            else contextlib.nullcontext()
+        )
 
         # Skip the on_submit hook's dues schedule creation — the service layer
         # handles it in _ensure_dues_schedule_exists with proper template resolution
@@ -409,8 +419,11 @@ class MembershipCreationService(StatelessService):
         # We'll consolidate all updates into one save later for performance
         from verenigingen.utils.document_coordination import skip_child_document_updates
 
-        with skip_child_document_updates(
-            member_doc, "Membership", "Consolidating member updates for approval"
+        with (
+            csv_import_context,
+            skip_child_document_updates(
+                member_doc, "Membership", "Consolidating member updates for approval"
+            ),
         ):
             membership.insert()
             # reload() guards against #609 (whole-second creation/modified
@@ -864,10 +877,12 @@ class MembershipCreationService(StatelessService):
 
         Uses save_with_rollback utility to cancel membership if member save fails.
 
-        SECURITY PATTERN: _system_update Flag Usage
-        ============================================
-        This method uses `member_doc._system_update = True` to bypass the fee override
+        SECURITY PATTERN: member_system_update server context
+        =====================================================
+        This method saves inside ``server_context(MEMBER_SYSTEM_UPDATE)`` to bypass the fee override
         business rule validation. This is an APPROVED pattern for system-initiated workflows.
+        The shortcut is a server-side context, never an attribute of the document: a request can
+        put any attribute on a document it saves.
 
         Why This Is Appropriate:
         - Context: System-initiated approval workflow (not user-initiated change)
@@ -882,11 +897,6 @@ class MembershipCreationService(StatelessService):
         - Combining both would require architectural changes affecting all callers
         - Current pattern: Permission validation at API → Business logic uses rollback coordination
 
-        Alternative Considered: Modify Member.validate() to check workflow context
-        - Would require passing context through entire call chain
-        - Would complicate Member DocType with approval-specific logic
-        - Current approach isolates workflow logic to service layer
-
         See: docs/patterns/SYSTEM_UPDATE_PATTERN.md for guidelines
 
         Args:
@@ -896,14 +906,13 @@ class MembershipCreationService(StatelessService):
             invoice: Invoice document or None
             approval_fields: Approval fields dict
         """
-        # Mark as system update to bypass fee override validation during approval workflow
-        # This is a business rule bypass, not a permission bypass
-        member_doc._system_update = True
+        # The save below runs in the system-update context to bypass fee override validation during
+        # the approval workflow. This is a business rule bypass, not a permission bypass.
 
         # SECURITY_AUDIT: Comprehensive logging compensates for business rule bypass
         if member_doc.dues_rate:
             self.logger.warning(
-                f"SECURITY_AUDIT: Fee override validation bypassed via _system_update "
+                f"SECURITY_AUDIT: Fee override validation bypassed via member_system_update "
                 f"for member {member_doc.name}, dues_rate={member_doc.dues_rate}, "
                 f"user={frappe.session.user}, context=MembershipCreationService.approval_workflow"
             )
@@ -931,12 +940,10 @@ class MembershipCreationService(StatelessService):
                 for field, value in approval_fields.items():
                     setattr(doc, field, value)
 
-            doc._system_update = True
-
             # Security audit log
             if doc.dues_rate:
                 self.logger.warning(
-                    f"SECURITY_AUDIT: Fee override validation bypassed via _system_update "
+                    f"SECURITY_AUDIT: Fee override validation bypassed via member_system_update "
                     f"for member {doc.name}, dues_rate={doc.dues_rate}, "
                     f"user={frappe.session.user}, context=MembershipCreationService (retry)"
                 )
@@ -947,12 +954,13 @@ class MembershipCreationService(StatelessService):
         self.logger.info(
             f"MembershipCreationService: Saving member {member_doc.name} with rollback protection"
         )
-        save_with_rollback(
-            member_doc,
-            rollback_docs=[membership],  # Cancel membership if member save fails
-            max_retries=1,
-            field_restore_callback=restore_member_fields,
-        )
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=member_doc.name):
+            save_with_rollback(
+                member_doc,
+                rollback_docs=[membership],  # Cancel membership if member save fails
+                max_retries=1,
+                field_restore_callback=restore_member_fields,
+            )
 
 
 def get_membership_creation_service() -> MembershipCreationService:

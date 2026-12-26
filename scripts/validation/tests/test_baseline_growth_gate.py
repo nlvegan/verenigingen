@@ -350,6 +350,7 @@ STEP_KINDS = {
     "harness_factory_shadow_baseline.txt": ("nocount", True),
     "teardown_delete_loop_baseline.txt": ("nocount", True),
     "admin_label_tier_baseline.txt": ("nocount", True),
+    "validation_context_gate_baseline.txt": ("nocount", True),
 }
 
 
