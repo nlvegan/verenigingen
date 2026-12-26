@@ -171,7 +171,8 @@ class TestWebhookUserWaitsForTheFixtures(_RolledBackCase):
         self.assertIn(WEBHOOK_PROFILE, str(ctx.exception))
 
     def test_after_install_then_after_sync_configures_the_webhook_user(self):
-        # The whole fresh-install sequence: after_install step (profile absent), fixtures sync
+        # The install sequence on a site that has a Company (without one the user waits for the
+        # setup wizard, #4730): after_install step (profile absent), fixtures sync
         # (profile appears), after_sync hook. The user must end up enabled, with the role, and
         # named in Verenigingen Payments Settings.
         frappe.flags.in_install = "verenigingen"

@@ -44,6 +44,7 @@ from verenigingen.hooks.lifecycle import (
     on_login,
     on_logout,
     on_startup,
+    setup_wizard_success,
 )
 from verenigingen.hooks.permissions import has_permission, permission_query_conditions
 from verenigingen.hooks.portal import page_renderer, update_website_context, website_route_rules
