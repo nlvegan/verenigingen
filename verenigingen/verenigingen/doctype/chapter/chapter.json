@@ -81,8 +81,6 @@
   },
   {
    "description": "Linked ERPNext Department (auto-synced with chapter name)",
-   "fetch_from": "name",
-   "fetch_if_empty": 1,
    "fieldname": "department",
    "fieldtype": "Link",
    "label": "Department",
@@ -259,7 +257,7 @@
   }
  ],
  "links": [],
- "modified": "2026-02-08 12:00:00.000000",
+ "modified": "2026-12-24 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Chapter",

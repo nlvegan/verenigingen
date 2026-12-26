@@ -78,6 +78,8 @@ PATH_GUARDS = [
     ("verenigingen/patches.txt", ["verenigingen.tests.patches.test_patch_fragments_2407"]),
     ("verenigingen/patches.d/", ["verenigingen.tests.patches.test_patch_fragments_2407"]),
     ("verenigingen/hooks/", ["verenigingen.tests.test_hooks_modules", "verenigingen.tests.test_fixture_export"]),
+    # Reads every *.json in fixtures/ (#3754, #4655).
+    ("verenigingen/fixtures/", ["verenigingen.tests.test_fixture_link_doctypes_3754"]),
     ("verenigingen/fixtures/role_profile.json", ["verenigingen.tests.test_fixture_export"]),
     ("verenigingen/fixtures/expense_claim_custom_fields.json", ["verenigingen.tests.test_fixture_export"]),
     ("verenigingen/fixtures/custom_field.json", [
