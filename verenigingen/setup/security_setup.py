@@ -356,8 +356,7 @@ def setup_password_policy():
         )
 
         if not result.success:
-            _log_password_policy_failure("; ".join(result.errors))
-            return False
+            raise RuntimeError("; ".join(result.errors))
         print("   ✅ Password policy configured")
         return True
 
@@ -366,15 +365,11 @@ def setup_password_policy():
         # to a broken transaction, so let the migrate's owner abandon the unit of work.
         raise
     except Exception as e:
-        _log_password_policy_failure(str(e))
+        # A failed save must not abort `bench migrate`, and must not pass unseen.
+        print(f"   ⚠️  Could not configure password policy: {e}")
+        security_logger.error(f"Password policy setup failed: {e}")
+        frappe.log_error(title="Password Policy Setup Failed", message=str(e))
         return False
-
-
-def _log_password_policy_failure(reason):
-    """A failed password-policy save must not abort `bench migrate`, and must not pass unseen."""
-    print(f"   ⚠️  Could not configure password policy: {reason}")
-    security_logger.error(f"Password policy setup failed: {reason}")
-    frappe.log_error(title="Password Policy Setup Failed", message=reason)
 
 
 def setup_verenigingen_security_policies():
