@@ -112,19 +112,16 @@ class TestTerminationExecutionServiceReportsTheClass(VereningingenTestCase):
         from verenigingen.services.termination.termination_execution_service import (
             TerminationExecutionService,
         )
-        from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (  # noqa: E501
-            MembershipTerminationRequest,
-        )
 
-        real_add_audit_entry = MembershipTerminationRequest.add_audit_entry
+        status_at_failure = []
 
-        def explode_on_the_success_entry(doc, action, *args, **kwargs):
-            # Only the success entry: _record_failure_for_retry writes its own "Execution
-            # Failed" entry through this same method, and exploding on that too would break
-            # the recovery rather than test it.
-            if action == "Termination Executed":
-                raise _deadlock()
-            return real_add_audit_entry(doc, action, *args, **kwargs)
+        def explode_after_the_save(service, name):
+            # The step right after the save. Exploding before it would leave the status
+            # unwritten, and then there is nothing for the recovery to revert.
+            status_at_failure.append(
+                frappe.db.get_value("Membership Termination Request", self.request.name, "status")
+            )
+            raise _deadlock()
 
         service = TerminationExecutionService()
         with patch.object(
@@ -134,10 +131,12 @@ class TestTerminationExecutionServiceReportsTheClass(VereningingenTestCase):
         ), patch.object(
             TerminationExecutionService, "_rollback_savepoint", lambda self, name: None
         ), patch.object(
-            MembershipTerminationRequest, "add_audit_entry", explode_on_the_success_entry
+            TerminationExecutionService, "_release_savepoint_safe", explode_after_the_save
         ):
             with self.assertRaises(frappe.QueryDeadlockError):
                 service.execute(self.request)
+
+        self.assertEqual(status_at_failure, ["Executed"], "precondition: the status was written")
 
         self.assertEqual(
             frappe.db.get_value("Membership Termination Request", self.request.name, "status"),
@@ -153,6 +152,14 @@ class TestTerminationExecutionServiceReportsTheClass(VereningingenTestCase):
                 {"parent": self.request.name, "action": "Execution Failed"},
             ),
             "the failure was never audited, so the reverted request carries no reason",
+        )
+        # The success entry was stored by the save that the lost savepoint could not undo (#4781).
+        self.assertFalse(
+            frappe.db.exists(
+                "Termination Audit Entry",
+                {"parent": self.request.name, "action": "Termination Executed"},
+            ),
+            "the audit trail says the failed termination was executed",
         )
 
 
