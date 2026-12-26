@@ -28,9 +28,13 @@ class TestCancelMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Vereningin
         super().setUp()
         self.member = self._create_schedule_test_member("CancelSched")
 
-    def _cs_submit_membership(self, billing_period, skip_schedule=False):
+    def _cs_submit_membership(self, billing_period, skip_schedule=False, membership_type=None):
         return self._submit_membership_via_template(
-            self.member, billing_period, billing_period, skip_schedule=skip_schedule
+            self.member,
+            billing_period,
+            billing_period,
+            skip_schedule=skip_schedule,
+            membership_type=membership_type,
         )
 
     def _cs_schedules(self, **filters):
@@ -55,12 +59,13 @@ class TestCancelMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Vereningin
         first = self._cs_submit_membership("Monthly")
         cancel_membership(first.name, cancellation_reason="staff", cancellation_type="Immediate")
 
-        second = self._cs_submit_membership("Annual")
+        # Of the same type: another one makes no schedule, because nobody agreed on an amount for it (#4908)
+        second = self._cs_submit_membership("Monthly", membership_type=first.membership_type)
 
         active = self._cs_schedules(status="Active")
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0].membership, second.name)
-        self.assertEqual(active[0].billing_frequency, "Annual")
+        self.assertEqual(active[0].billing_frequency, "Monthly")
         self.assertEqual(
             frappe.db.get_value("Member", self.member.name, "current_dues_schedule"), active[0].name
         )
@@ -88,7 +93,8 @@ class TestCancelMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Vereningin
         self.assertTrue(cancel_membership_safe(first.name, cancellation_type="Immediate"))
         self.assertEqual([s.status for s in self._cs_schedules(membership=first.name)], ["Cancelled"])
 
-        second = self._cs_submit_membership("Annual")
+        # Of the same type: another one makes no schedule, because nobody agreed on an amount for it (#4908)
+        second = self._cs_submit_membership("Monthly", membership_type=first.membership_type)
 
         active = self._cs_schedules(status="Active")
         self.assertEqual([s.membership for s in active], [second.name])

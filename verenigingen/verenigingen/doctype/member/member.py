@@ -395,6 +395,7 @@ class Member(
         is_csv_import=False,
         approval_fields=None,
         system_follow_on=False,
+        agreed_amount=None,
     ):
         """
         Create membership record when application is approved.
@@ -415,6 +416,7 @@ class Member(
             is_csv_import=is_csv_import,
             approval_fields=approval_fields,
             system_follow_on=system_follow_on,
+            agreed_amount=agreed_amount,
         )
 
     # Member.reject_application removed in T4.1, same reasoning as

@@ -572,7 +572,10 @@ class TestDisabledDefaultMembershipType(MijnRoodApplicationCase):
         self.assertEqual(self._alerts(), [])
 
     def test_a_board_member_can_approve_the_staged_application_into_another_valid_type(self):
-        """Least-privileged real caller; the staged row's own type is the disabled one."""
+        """Least-privileged real caller; the staged row's own type is the disabled one.
+
+        The applicant chose 30 at MijnRood, so for another type the approver gives the agreed amount (#4908).
+        """
         other_type = self.factory.ensure_membership_type(
             f"Approval Type B {frappe.generate_hash(length=6)}", {"amount": 25.00, "billing_period": "Monthly"}
         )
@@ -581,7 +584,7 @@ class TestDisabledDefaultMembershipType(MijnRoodApplicationCase):
         _application, name = self._stage()
         board = self.create_test_board_member(self.chapter.name, permissions_level="Admin")
 
-        result = self._approve_as(name, user=board.user, membership_type=other_type.name)
+        result = self._approve_as(name, user=board.user, membership_type=other_type.name, agreed_amount=30)
 
         self.assertTrue(result["success"], result)
         self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Approved")

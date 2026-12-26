@@ -22,13 +22,22 @@ class ScheduleFrequencyFixtureMixin:
         return member
 
     def _submit_membership_via_template(
-        self, member, type_period, template_frequency, start_date=None, skip_schedule=False
+        self,
+        member,
+        type_period,
+        template_frequency,
+        start_date=None,
+        skip_schedule=False,
+        membership_type=None,
     ):
-        """Submit a Membership for `member` under a new Membership Type whose billing_period is
+        """Submit a Membership for `member` under a new Membership Type (or `membership_type`) whose billing_period is
         `type_period`, after saving the Type's auto-created template with `template_frequency`.
         Submitting creates the member's schedule from that template (not when `skip_schedule`).
         `start_date` defaults to 120 days ago."""
-        membership_type = self.create_test_membership_type(billing_period=type_period)
+        if membership_type:
+            membership_type = frappe.get_doc("Membership Type", membership_type)
+        else:
+            membership_type = self.create_test_membership_type(billing_period=type_period)
         template = frappe.db.get_value(
             "Membership Dues Schedule", {"is_template": 1, "membership_type": membership_type.name}
         )
