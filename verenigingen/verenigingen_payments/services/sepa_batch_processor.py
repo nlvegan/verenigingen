@@ -167,7 +167,9 @@ class SEPABatchProcessor:
 
         # Use performance optimizer to process batch invoices efficiently
         try:
-            processed_invoices = self.performance_optimizer.process_batch_invoices_optimized(invoice_names)
+            processed_invoices = self.performance_optimizer.process_batch_invoices_optimized(
+                invoice_names, collection_date=batch.batch_date
+            )
 
             # Prepare mandate-invoice pairs for batch sequence type lookup
             mandate_invoice_pairs = []
@@ -390,7 +392,7 @@ class SEPABatchProcessor:
                 ),
                 "member": member_data["name"],
                 "member_name": member_data["full_name"],
-                "amount": invoice_data["grand_total"],
+                "amount": invoice_data["outstanding_amount"],
                 "currency": invoice_data["currency"],
                 "iban": mandate_data["iban"],
                 "mandate_reference": mandate_data["mandate_id"],
@@ -406,7 +408,7 @@ class SEPABatchProcessor:
             self._create_mandate_usage_record(
                 mandate_data["name"],
                 invoice_data["name"],
-                invoice_data["grand_total"],
+                invoice_data["outstanding_amount"],
                 sequence_type,
             )
         except Exception as e:
@@ -427,7 +429,7 @@ class SEPABatchProcessor:
     def add_invoice_to_batch(self, batch, invoice, schedule):
         """Add invoice to SEPA batch with proper sequence type determination"""
         # Get SEPA mandate details
-        mandate = self.get_active_mandate(schedule)
+        mandate = self.get_active_mandate(schedule, batch.batch_date)
         if not mandate:
             frappe.log_error(
                 title="SEPA Mandate Missing",
@@ -456,7 +458,7 @@ class SEPABatchProcessor:
                 "membership": schedule.membership,
                 "member": schedule.member,
                 "member_name": member.full_name,
-                "amount": invoice.grand_total,
+                "amount": invoice.outstanding_amount,
                 "currency": invoice.currency,
                 "bank_account": mandate.name,
                 "iban": mandate.iban,
@@ -471,7 +473,7 @@ class SEPABatchProcessor:
         self._create_mandate_usage_record(
             mandate.name,
             invoice.name,
-            invoice.grand_total,
+            invoice.outstanding_amount,
             correct_sequence_type,
         )
 
@@ -894,8 +896,8 @@ class SEPABatchProcessor:
             frappe.log_error(f"Error checking SEPA status for schedule {schedule.name}: {str(e)}")
             return False
 
-    def get_active_mandate(self, schedule):
-        """Get the active SEPA mandate for the schedule's member.
+    def get_active_mandate(self, schedule, collection_date=None):
+        """Get the active SEPA mandate for the schedule's member, valid on the collection date (or today).
 
         Membership Dues Schedule has no ``active_mandate`` field, so the mandate is
         resolved from the member. A prior version read ``schedule.active_mandate``
@@ -926,7 +928,7 @@ class SEPABatchProcessor:
         )
 
         choice = unambiguous_active_mandate(
-            schedule.member, "Ambiguous SEPA mandate for dues collection batch"
+            schedule.member, "Ambiguous SEPA mandate for dues collection batch", on_date=collection_date
         )
         if choice:
             return frappe.get_doc("SEPA Mandate", choice.mandate["name"])

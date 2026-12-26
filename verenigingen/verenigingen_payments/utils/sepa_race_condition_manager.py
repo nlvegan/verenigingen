@@ -26,6 +26,7 @@ from verenigingen.utils.security.api_security_framework import OperationType, cr
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
     batch_is_submitted,
     non_locking_batch_sql_condition,
 )
@@ -667,7 +668,7 @@ class SEPABatchRaceConditionManager:
                 continue
 
             # Validate invoice status
-            if db_invoice["status"] not in ["Unpaid", "Overdue"]:
+            if db_invoice["status"] not in COLLECTABLE_INVOICE_STATUSES:
                 result["errors"].append(
                     f"Invoice {invoice_name} is not unpaid (status: {db_invoice['status']})"
                 )

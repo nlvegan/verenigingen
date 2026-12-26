@@ -15,14 +15,17 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+    blank_ended_mandates,
     log_ambiguous_mandate_refusal,
     unambiguous_active_mandate,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTABLE_INVOICE_STATUSES,
     ROW_NOT_IN_FILE_CODE,
-    batch_status_locks_invoices,
     non_locking_batch_sql_condition,
+    row_returned_by_bank,
     stranded_batch_exclusion,
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
@@ -50,7 +53,7 @@ def open_for_batching_filters():
     #1218 (SEPA Direct Debit is EUR-only); the "not already in an open batch" half lives
     in `get_open_batch_invoice_names`.
     """
-    return {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1, "currency": "EUR"}
+    return {"status": ["in", COLLECTABLE_INVOICE_STATUSES], "docstatus": 1, "currency": "EUR"}
 
 
 def open_for_batching_or_filters():
@@ -97,7 +100,11 @@ def require_invoice_mandate_access(invoice, batch_name=None):
         )
     )
     # Targeted: one indexed lookup for THIS invoice, not the whole open-batch set per call.
-    spoken_for = bool(get_open_batch_invoice_names(invoice=invoice))
+    # Not the pickers' rule: a returned debit can be collected again by hand (#4741).
+    holders = get_open_batch_holders(invoices=[invoice])
+    # An invoice that no batch holds is judged with an empty row, for the same queries as a held one.
+    empty = frappe._dict(invoice=invoice, parent="", amount=0, status="", result_code="")
+    spoken_for = bool(_still_asking(holders or [empty])) and bool(holders)
     if not (in_batch or (is_open and not spoken_for)):
         frappe.throw(_("This invoice is not available for batching."), frappe.PermissionError)
 
@@ -116,10 +123,6 @@ def get_open_batch_invoice_names(invoice=None):
     2026-12-01): a submitted Failed batch's file already went to the bank, so re-offering the
     invoice could collect it twice. Only a cancelled (docstatus 2) Failed batch releases.
 
-    This is the same predicate `create_sepa_batch_validated` (below) already
-    applies per-invoice; expressed here as one set query so both bulk loaders
-    can exclude many candidates without an N+1 round trip per invoice.
-
     ALSO excludes a batch that is "stranded" -- Draft, with no SEPA file
     generated, dated before today -- from counting as "open", via the
     canonical `sepa_constants.stranded_batch_exclusion()` predicate (already
@@ -137,12 +140,8 @@ def get_open_batch_invoice_names(invoice=None):
 
     Used by `load_unpaid_invoices` and `load_unpaid_invoices_secure`
     (sepa_batch_ui_secure.py) so "already spoken for" is defined once for the
-    "what can still be offered for batching" endpoints. `create_sepa_batch_validated`
-    keeps its own per-invoice check below rather than sharing this bulk form --
-    it also loads the specific batch name to report in its refusal message, which
-    a bulk name-only query would still need a second lookup for. That per-invoice
-    check does NOT apply the stranded-batch carve-out; see #1222, which tracks
-    unifying the multiple divergent copies of this predicate across the codebase.
+    "what can still be offered for batching" endpoints. What staff put in a batch by hand
+    is judged by `get_batches_asking_for`, which lets a returned debit through (#4741).
 
     Callers must not swallow an error from this call: a caller that fell back to
     "no exclusions" on failure would silently re-offer invoices this predicate
@@ -160,7 +159,7 @@ def get_open_batch_invoice_names(invoice=None):
 
 
 def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
-    """(invoice, parent) rows of the open batches that hold `invoices` (#1222).
+    """(invoice, parent, amount, status, result_code) rows of the open batches that hold `invoices` (#1222).
 
     THE predicate for "is this invoice already in an open Direct Debit Batch". One SQL
     text, used by `get_open_batch_invoice_names` (the pickers' bulk exclusion) and by
@@ -170,8 +169,9 @@ def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
 
     A row stops holding its invoice when it is cancelled (docstatus 2) or left out of the
     file (Failed + NOT_IN_FILE). A row the bank RETURNED (Failed + RETURNED) still holds it:
-    releasing it is the #4005 unlock slice, which must flip every reader at once
-    (optimizer, monthly flow, retry, the pickers, `require_invoice_mandate_access`). A batch
+    for the pickers, the optimizer, the monthly flow and retry that is the #4005 unlock slice.
+    `get_batches_asking_for` drops such a row, and one that is booked in full, so staff can put the
+    invoice in a new batch by hand (#4741). A batch
     stops holding its invoices when it is cancelled (docstatus 2 or status), Rolled Back or a
     stranded draft (see `get_open_batch_invoice_names`). A Failed batch still holds them
     (#2946 ruling 2026-12-01).
@@ -184,7 +184,7 @@ def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
         return []
     rows = frappe.db.sql(
         f"""
-        SELECT ddi.invoice, ddi.parent
+        SELECT ddi.invoice, ddi.parent, ddi.amount, ddi.status, ddi.result_code
         FROM `tabDirect Debit Batch Invoice` ddi
         JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
         WHERE ddi.docstatus != 2
@@ -207,6 +207,26 @@ def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
     # optimizer pick the `parent` index on a small table, and a locking read then locks the
     # rows of EVERY other batch (measured: an unrelated batch's UPDATE died with 1205).
     return [row for row in rows if row.parent != exclude_batch] if exclude_batch else rows
+
+
+def get_batches_asking_for(invoices, exclude_batch=None, for_share=False):
+    """The rows of `get_open_batch_holders` that stop the invoice from going in a new batch by hand (#4741).
+
+    Without the rows the bank returned, and those whose Payment Entries stand for the whole row: what the
+    invoice still owes is then not asked by that batch. The same two exceptions as
+    `SEPAXMLAdapter._other_files_asking`, so a batch that can be saved can also get its file. Used by the
+    check on save, by the mandate endpoints of the form and by both `create_sepa_batch_validated`.
+    """
+    return _still_asking(get_open_batch_holders(invoices, exclude_batch, for_share))
+
+
+def _still_asking(holders):
+    return [
+        holder
+        for holder in holders
+        if not row_returned_by_bank(holder.status, holder.result_code)
+        and not batch_processing_service.row_is_booked_in_full(holder)
+    ]
 
 
 def set_membership_or_reason(row, membership):
@@ -379,7 +399,8 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
                     sm.iban,
                     sm.bic,
                     sm.mandate_id,
-                    sm.sign_date
+                    sm.sign_date,
+                    sm.expiry_date
                 FROM `tabMembership Dues Schedule` mds
                 JOIN `tabMember` mem ON mds.member = mem.name
                 -- Purpose filter, not a refinement: a member may legitimately hold an
@@ -415,7 +436,7 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
             # against a guess. Mirrors `unambiguous_active_mandate` (#584).
             member_data_lookup = {}
             ambiguous = {}
-            for row in member_mandate_data:
+            for row in blank_ended_mandates(member_mandate_data, "dues_schedule"):
                 existing = member_data_lookup.get(row.dues_schedule)
                 if existing is None:
                     member_data_lookup[row.dues_schedule] = row
@@ -456,6 +477,7 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
                         }
                     )
                     set_membership_or_reason(invoice, data.membership)
+                    invoice.unbatchable_reason = invoice.unbatchable_reason or data.mandate_problem or ""
                 else:
                     # No membership or member data found
                     invoice.update(
@@ -489,18 +511,19 @@ def load_unpaid_invoices(date_range="overdue", membership_type: str | None = Non
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def get_invoice_mandate_info(invoice: str, batch_name: str | None = None):
+def get_invoice_mandate_info(invoice: str, batch_name: str | None = None, batch_date: str | None = None):
     """Get mandate information for an invoice (whitelisted wrapper).
 
     Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090);
-    `batch_name` is the saved batch the form is editing, omitted for an unsaved one.
+    `batch_name` is the saved batch the form is editing, omitted for an unsaved one. `batch_date` is
+    the date on the form: a mandate that ended before it is not used (#4905).
     """
     require_invoice_mandate_access(invoice, batch_name)
-    return resolve_invoice_mandate_info(invoice)
+    return resolve_invoice_mandate_info(invoice, batch_date)
 
 
-def resolve_invoice_mandate_info(invoice: str):
-    """Get mandate information for an invoice.
+def resolve_invoice_mandate_info(invoice: str, on_date=None):
+    """Get mandate information for an invoice, collected on `on_date` (default: today).
 
     The invoice/member half is one query; the mandate is resolved separately so an
     ambiguous pick can be REFUSED rather than ordered by recency (#584).
@@ -546,7 +569,9 @@ def resolve_invoice_mandate_info(invoice: str):
     # given by name, so the old `ORDER BY sm.creation DESC LIMIT 1` was picking among
     # Active mandates, not among invoices, and its result is written straight into the
     # Direct Debit Batch row the SEPA XML is generated from (#584).
-    choice = unambiguous_active_mandate(data.member, "SEPA Batch UI: ambiguous mandate (invoice row)")
+    choice = unambiguous_active_mandate(
+        data.member, "SEPA Batch UI: ambiguous mandate (invoice row)", on_date=on_date or None
+    )
 
     if choice.is_ambiguous:
         return {
@@ -566,10 +591,10 @@ def resolve_invoice_mandate_info(invoice: str):
             "valid": True,
         }
 
-    return {"valid": False, "error": _("No active SEPA mandate found")}
+    return {"valid": False, "error": choice.ended_reason or _("No active SEPA mandate found")}
 
 
-def resolve_batch_row_bank_data(member: str, invoice_row: dict):
+def resolve_batch_row_bank_data(member: str, invoice_row: dict, on_date=None):
     """Bank data for one batch row, from the member's mandate -- never the payload (#2813).
 
     The row's IBAN / BIC / mandate id / name end up verbatim in the SEPA XML, and
@@ -579,13 +604,17 @@ def resolve_batch_row_bank_data(member: str, invoice_row: dict):
     row is refused. A stale picker row (mandate changed since it was loaded) is refused
     for the same reason a forged one is. Returns `(data, None)` or `(None, error)`.
     """
-    choice = unambiguous_active_mandate(member, "SEPA Batch creation: ambiguous mandate (batch row)")
+    choice = unambiguous_active_mandate(
+        member, "SEPA Batch creation: ambiguous mandate (batch row)", on_date=on_date
+    )
     invoice = invoice_row["invoice"]
     if choice.is_ambiguous:
         return None, (
             f"Invoice {invoice}: member {member} has {choice.candidates} active SEPA mandates; "
             "refusing to guess which IBAN to debit"
         )
+    if choice.ended_reason:
+        return None, f"Invoice {invoice}: {choice.ended_reason}"
     mandate = choice.mandate
     if not mandate or not mandate.iban or not mandate.mandate_id:
         return None, f"Invoice {invoice}: No active SEPA mandate found for member {member}"
@@ -609,7 +638,9 @@ def resolve_batch_row_bank_data(member: str, invoice_row: dict):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def validate_invoice_mandate(invoice: str, member: str | None = None, batch_name: str | None = None):
+def validate_invoice_mandate(
+    invoice: str, member: str | None = None, batch_name: str | None = None, batch_date: str | None = None
+):
     """Validate the mandate of the member an invoice belongs to.
 
     Requires Direct Debit Batch READ and an invoice bound to the batch flow (#1090). The
@@ -640,7 +671,9 @@ def validate_invoice_mandate(invoice: str, member: str | None = None, batch_name
         # more -- `direct_debit_batch.js:578` calls it in a loop over every invoice
         # in the batch and writes iban/bic/mandate_reference/mandate_date into each
         # child row, which is what the SEPA XML is generated from.
-        choice = unambiguous_active_mandate(member, "SEPA Batch UI: ambiguous mandate (batch validation)")
+        choice = unambiguous_active_mandate(
+            member, "SEPA Batch UI: ambiguous mandate (batch validation)", on_date=batch_date or None
+        )
 
         if choice.is_ambiguous:
             return {
@@ -652,7 +685,7 @@ def validate_invoice_mandate(invoice: str, member: str | None = None, batch_name
             }
 
         if not choice:
-            return {"valid": False, "error": _("No active SEPA mandate")}
+            return {"valid": False, "error": choice.ended_reason or _("No active SEPA mandate")}
 
         data = choice.mandate
 
@@ -666,10 +699,6 @@ def validate_invoice_mandate(invoice: str, member: str | None = None, batch_name
 
         if not iban_validation["valid"]:
             return {"valid": False, "error": iban_validation["message"]}
-
-        # Check mandate expiry
-        if data.expiry_date and getdate(data.expiry_date) < getdate(today()):
-            return {"valid": False, "error": _("Mandate has expired")}
 
         return {
             "valid": True,
@@ -892,7 +921,7 @@ def create_sepa_batch_validated(**params):
                 invoice_validation_errors.append(f"Invoice not submitted: {invoice['invoice']}")
                 continue
 
-            if invoice_doc.status not in ["Unpaid", "Overdue"]:
+            if invoice_doc.status not in COLLECTABLE_INVOICE_STATUSES:
                 invoice_validation_errors.append(
                     f"Invoice not unpaid: {invoice['invoice']} (status: {invoice_doc.status})"
                 )
@@ -919,20 +948,12 @@ def create_sepa_batch_validated(**params):
                 continue
 
             # Check if invoice is already in another active batch
-            existing_batch_invoice = frappe.db.get_value(
-                "Direct Debit Batch Invoice",
-                {"invoice": invoice["invoice"], "docstatus": ["!=", 2]},
-                ["parent"],
-                as_dict=True,
-            )
-
-            if existing_batch_invoice:
-                batch_doc = frappe.get_doc("Direct Debit Batch", existing_batch_invoice.parent)
-                if batch_status_locks_invoices(batch_doc.status, batch_doc.docstatus):
-                    invoice_validation_errors.append(
-                        f"Invoice {invoice['invoice']} already in batch {existing_batch_invoice.parent}"
-                    )
-                    continue
+            asking = get_batches_asking_for([invoice["invoice"]])
+            if asking:
+                invoice_validation_errors.append(
+                    f"Invoice {invoice['invoice']} already in batch {asking[0].parent}"
+                )
+                continue
 
             # Resolve the membership from the AUTHORITATIVE link: the invoice's dues
             # schedule (membership_dues_schedule_display -> Membership Dues Schedule)
@@ -962,7 +983,9 @@ def create_sepa_batch_validated(**params):
                 )
                 continue
 
-            bank_data, bank_error = resolve_batch_row_bank_data(member_name, invoice)
+            bank_data, bank_error = resolve_batch_row_bank_data(
+                member_name, invoice, cleaned_params["batch_date"]
+            )
             if bank_error:
                 invoice_validation_errors.append(bank_error)
                 continue

@@ -98,6 +98,8 @@ scheduler_events = {
         # queue: the first run clears the whole backlog through full Chapter saves, and a timeout
         # would roll all of them back every day.
         "verenigingen.services.chapter.board_seat_expiry_service.end_lapsed_board_seats",
+        # SEPA mandates past their end date (#4905). Long queue: the first run can find many, one save each.
+        "verenigingen.verenigingen_payments.services.sepa_mandate_expiry_service.expire_ended_mandates",
     ],
     # =========================================================================
     # HOURLY TASKS
