@@ -1,3 +1,4 @@
+/* global strip_html */
 /**
  * @fileoverview Members Without Dues Schedule Report - JavaScript Configuration
  *
@@ -174,6 +175,18 @@ frappe.query_reports['Members Without Dues Schedule'] = {
 											.map((entry) => `<li>${frappe.utils.escape_html(entry.message)}</li>`)
 											.join('')}</ul>`
 									: '';
+								// No schedule made: say for whom, why, and what staff must fill in (#4975).
+								const failed = (result.results || []).filter(
+									(entry) => !entry.success && !entry.skipped
+								);
+								const failed_html = failed.length
+									? `<ul>${failed
+											.map(
+												(entry) =>
+													`<li>${frappe.utils.escape_html(entry.member)}: ${frappe.utils.escape_html(strip_html(entry.message))}</li>`
+											)
+											.join('')}</ul>`
+									: '';
 								// Fixed, but the schedule needs a human look (e.g. #4450 frequency mismatch).
 								const warned = (result.results || []).filter((entry) => entry.warning);
 								const warned_html = warned.length
@@ -188,6 +201,7 @@ frappe.query_reports['Members Without Dues Schedule'] = {
 											<p><strong>Processed:</strong> ${result.total_processed} members</p>
 											<p><strong>Fixed:</strong> <span style="color: green;">${result.success_count}</span></p>
 											<p><strong>Failed:</strong> <span style="color: red;">${result.total_processed - result.success_count - (result.skipped_count || 0)}</span></p>
+											${failed_html}
 											${skipped_html}
 											${warned_html}
 										</div>

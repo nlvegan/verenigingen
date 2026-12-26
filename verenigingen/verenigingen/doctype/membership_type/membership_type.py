@@ -237,31 +237,34 @@ class MembershipType(Document):
         frappe.msgprint(_("Item {0} created for membership type").format(item.name))
         return item.name
 
+    def _contribution_options_without_template(self):
+        """No plan (or one that cannot be read): the only amount that is known is the minimum (#4975)."""
+        minimum = flt(self.minimum_amount)
+        return {
+            "mode": "Calculator",
+            "minimum": minimum,
+            "suggested": minimum,
+            "maximum": minimum * 10,
+            "calculator": {
+                "enabled": True,
+                "percentage": 0.75,
+                "description": "We suggest 0.75% of your monthly net income",
+            },
+            "tiers": [],
+            "quick_amounts": [],
+        }
+
     def get_contribution_options(self):
         """Get contribution options from the dues schedule template"""
         if not self.dues_schedule_template:
-            # Return basic defaults if no template
-            return {
-                "mode": "Calculator",
-                "minimum": self.minimum_amount or 5.0,
-                "suggested": 15.0,
-                "maximum": 15.0 * 10,
-                "calculator": {
-                    "enabled": True,
-                    "percentage": 0.75,
-                    "description": "We suggest 0.75% of your monthly net income",
-                },
-                "tiers": [],
-                "quick_amounts": [],
-            }
+            return self._contribution_options_without_template()
 
         try:
             template = frappe.get_doc("Membership Dues Schedule", self.dues_schedule_template)
 
             # Get all configuration from the template
-            # Use explicit None checks to allow 0 as a valid amount (e.g., for trial memberships)
-            suggested = template.suggested_amount if template.suggested_amount is not None else 15.0
-            minimum = template.minimum_amount if template.minimum_amount is not None else 5.0
+            suggested = flt(template.suggested_amount)
+            minimum = flt(template.minimum_amount)
             options = {
                 "mode": template.contribution_mode or "Income-Based",
                 "minimum": minimum,
@@ -341,20 +344,7 @@ class MembershipType(Document):
 
         except Exception as e:
             frappe.log_error(f"Error getting contribution options: {str(e)}", "Membership Type")
-            # Return defaults on error
-            return {
-                "mode": "Calculator",
-                "minimum": self.minimum_amount or 5.0,
-                "suggested": 15.0,
-                "maximum": 15.0 * 10,
-                "calculator": {
-                    "enabled": True,
-                    "percentage": 0.75,
-                    "description": "We suggest 0.75% of your monthly net income",
-                },
-                "tiers": [],
-                "quick_amounts": [],
-            }
+            return self._contribution_options_without_template()
 
     def after_insert(self):
         """Create dues schedule template after membership type creation"""

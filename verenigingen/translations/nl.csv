@@ -669,3 +669,5 @@ Can't find the email? Check your spam folder.,Geen e-mail gevonden? Kijk in je s
 Check your email,Controleer je inbox,
 Check your email to confirm your application.,Controleer je inbox om je aanmelding te bevestigen.,
 "The dues schedule template {0} starts with an amount of {1}. Check it, also for a free type.","Het contributiesjabloon {0} begint met een bedrag van {1}. Controleer dat, ook voor een gratis type.",
+"There is no membership type to use. Mark one active membership type as 'Default for New Members' and check its dues schedule template.","Er is geen lidmaatschapstype om te gebruiken. Markeer één actief lidmaatschapstype als 'Standaard voor Nieuwe Leden' en controleer het contributiesjabloon daarvan.",
+"No amount is known for membership type {0}. Fill in the Dues Rate or the suggested amount in its dues schedule template. For a free type: contribution mode Fixed and Dues Rate 0.","Voor lidmaatschapstype {0} is geen bedrag bekend. Vul in het contributiesjabloon daarvan het contributiebedrag (Dues Rate) of het voorgestelde bedrag in. Voor een gratis type: contributiewijze Fixed en contributiebedrag 0.",
