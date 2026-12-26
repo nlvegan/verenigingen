@@ -11,7 +11,7 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, now_datetime, nowdate, validate_email_address
 
 from verenigingen.services.member.application.door_plans import check_amount, find_plan
-from verenigingen.utils.validation.iban_validator import validate_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_sepa_iban
 
 CONSENT_TEXT_VERSION = "2026-10-30"
 
@@ -272,14 +272,14 @@ def _parse_amount(raw) -> float:
 
 
 def _clean_iban(data, frequency, require_iban=0) -> str:
-    iban = _text(data, "iban").replace(" ", "").upper()
+    iban = normalize_iban(_text(data, "iban"))
     if not iban:
         if require_iban:
             frappe.throw(_("An IBAN is required for direct debit."))
         if frequency == "Monthly":
             frappe.throw(_("Monthly payment requires an IBAN for direct debit."))
         return ""
-    result = validate_iban(iban)
+    result = validate_sepa_iban(iban)
     if not result["valid"]:
         frappe.throw(result["message"])
     return iban

@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.email_utils import get_association_name, get_support_contact_email
 from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
@@ -270,7 +271,8 @@ class SEPAMandateNotificationManager:
         invoice = frappe.get_doc("Sales Invoice", retry_record.invoice)
         member = frappe.get_doc("Member", retry_record.member)
 
-        if not member.email:
+        # A collection submitted before the termination can still bounce after it (#4648)
+        if not member.email or is_terminated_member_status(member.status):
             return
 
         context = {

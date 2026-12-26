@@ -105,12 +105,17 @@ class BatchWithAFileBase4918(SecondDebitBase4741):
 
     def _refused_any_4918(self, action, text):
         frappe.db.savepoint("refused_any_4918")
-        with self.assertRaisesRegex(frappe.ValidationError, text):
+        with self.assertRaisesRegex(frappe.ValidationError, text) as refused:
             action()
         frappe.db.rollback(save_point="refused_any_4918")
+        return str(refused.exception)
 
     def _booked_by_hand_4918(self, chain, batch):
         return self._bank_made_entry_4741(chain, 25, custom_sepa_batch=batch.name)
+
+    def _member_left_4918(self, chain):
+        """Shortcut: of a termination, only the status is of interest here."""
+        frappe.db.set_value("Member", chain["member"].name, "status", "Quit")
 
 
 class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
@@ -202,7 +207,7 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
         def mandate_ended(chain):
             frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Cancelled")
 
-        for change in (cancelled_invoice, mandate_ended):
+        for change in (cancelled_invoice, mandate_ended, self._member_left_4918):
             for others in ((), ("AndAnother",)):
                 name = change.__name__.title().replace("_", "")
                 with self.subTest(change=name, others=len(others)):
@@ -314,6 +319,8 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
         self.assertEqual(self._stored_4741(batch.name), asked)
         # Nor when its mandate is cancelled, also not for staff in the form.
         frappe.db.set_value("SEPA Mandate", left_out["mandate"].name, "status", "Cancelled")
+        # Nor when the member leaves (#4648).
+        self._member_left_4918(left_out)
         frappe.get_doc(BATCH, batch.name).submit()
         self.assertEqual(self._stored_4741(batch.name), asked)
 
@@ -379,6 +386,33 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         self.assertNotEqual(new.sepa_message_id, batch.sepa_message_id)
         self.assertNotEqual(new.sepa_payment_info_id, batch.sepa_payment_info_id)
         self.assertNotEqual(new.sepa_file, batch.sepa_file)
+
+    def test_a_member_left_after_the_file_was_made(self):
+        """The row cannot be removed from the draft while it has the file, and can after the button."""
+        (left, stays), batch, _asked = self._draft_and_file_4918("LeftA", "LeftB")
+        self._member_left_4918(left)
+        self._refused_4918(batch, self._stored_doc_4918(batch).submit, left["invoice"].name, "Quit", BUTTON)
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+
+        message = self._refused_any_4918(self._stored_doc_4918(batch).save, "remove the row from the batch")
+        self.assertNotIn(BUTTON, message)
+        doc = self._stored_doc_4918(batch)
+        doc.remove(doc.invoices[0])
+        doc.save()
+        asked = self._generate_4741(batch.name)
+        self.assertEqual(asked, ("25.00", {build_end_to_end_id(stays["invoice"].name): "25.00"}))
+        self._submit_4918(batch)
+        self.assertEqual(self._stored_4741(batch.name), asked)
+
+    def test_a_member_left_after_the_batch_was_submitted(self):
+        """A submitted batch goes on: "not sent", the same rows again, to the bank, and booked."""
+        (chain,), batch, asked = self._draft_and_file_4918("LeftSubmitted")
+        self._submit_4918(batch)
+        self._member_left_4918(chain)
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertEqual(self._generate_4741(batch.name), asked)
+        process_batch(batch.name)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
 
     def test_another_attachment_stays_with_the_batch(self):
         _chains, batch, _asked = self._draft_and_file_4918("OtherFile")

@@ -45,7 +45,7 @@ class TestSEPANotificationBusinessLogic(EnhancedTestCase):
         test_cases = [
             ("NL39RABO0300065264", "Rabobank"),
             ("NL91ABNA0417164300", "ABN AMRO"),
-            ("NL69INGB0123456789", "ING"),
+            ("NL69INGB0123456789", "ING Bank"),
             ("DE89370400440532013000", "Unknown Bank"),  # Non-Dutch
             ("INVALID", "Unknown Bank"),  # Invalid IBAN
         ]

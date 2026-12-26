@@ -13,6 +13,7 @@ Real Member and Address documents are used (no mocks).
 """
 
 import frappe
+from frappe.utils import escape_html
 
 from verenigingen.services.member.display.member_address_display_service import (
     MemberAddressDisplayService,
@@ -159,6 +160,89 @@ class TestMemberAddressDisplayService(EnhancedTestCase):
             html = self.service.update_address_display(member)
 
         self.assertIn("Error loading address information", html)
+
+    # ----- applicant-typed text is shown as text -----
+    # PROBE SHORTCUT: values are written with frappe.db.set_value after the insert so the exact
+    # stored shape is under test (raw markup, or the entity-encoded form self-service writes
+    # leave); the document sanitiser would otherwise decide what reaches the table.
+
+    MARKUP = '<b id="typed-markup">bold</b>'
+
+    def _store_address_text(self, address, **values):
+        for fieldname, value in values.items():
+            frappe.db.set_value("Address", address.name, fieldname, value, update_modified=False)
+
+    def _stored_address_card(self, **values):
+        member, address = self._member_with_address()
+        self._store_address_text(address, **values)
+        return self.service.update_address_display(member)
+
+    def test_address_card_shows_markup_in_every_text_field_as_text(self):
+        """Markup typed into any address text field renders as text, not as elements."""
+        card = self._stored_address_card(
+            address_line1=self.MARKUP,
+            address_line2=self.MARKUP,
+            city=self.MARKUP,
+            pincode=self.MARKUP,
+            state=self.MARKUP,
+        )
+        self.assertNotIn("<b ", card)
+        self.assertNotIn("</b>", card)
+        self.assertEqual(card.count("&lt;b id=&quot;typed-markup&quot;&gt;bold&lt;/b&gt;"), 5)
+
+    def test_address_card_reads_apostrophe_and_ampersand_once_escaped(self):
+        """Control: raw and already-encoded stored values both read as the typed text."""
+        raw = self._stored_address_card(address_line1="Sint Jan's Straat & Co", city="'s-Hertogenbosch")
+        typed = "Sint Jan's Straat & Co"
+        self.assertIn(f"<strong>{escape_html(typed)}</strong>", raw)
+        self.assertIn(escape_html("'s-Hertogenbosch"), raw)
+        encoded = self._stored_address_card(address_line1="Sint Jan&#x27;s Straat &amp; Co")
+        self.assertIn(f"<strong>{escape_html(typed)}</strong>", encoded)
+        self.assertNotIn("&amp;amp;", encoded)
+        self.assertNotIn("&amp;#", encoded)
+
+    def test_address_card_keeps_its_own_markup_and_country(self):
+        """Control: the card's own tags are untouched; only the stored text is escaped."""
+        card = self._stored_address_card(address_line1="Damrak 1")
+        self.assertIn("<strong>Damrak 1</strong><br>", card)
+        self.assertIn('<small class="text-muted">Netherlands</small>', card)
+
+    def test_housemate_card_shows_stored_text_as_text(self):
+        """Text on a co-resident's card (name, email) renders as text; plain values are unchanged."""
+        primary, other = self._colocated_pair()
+        frappe.db.set_value(
+            "Member",
+            other.name,
+            {"full_name": self.MARKUP, "email": f"x{self.MARKUP}@example.org"},
+            update_modified=False,
+        )
+        html = self.service.get_address_members_html(primary)
+        self.assertNotIn("<b ", html)
+        self.assertIn("&lt;b id=&quot;typed-markup&quot;&gt;bold&lt;/b&gt;", html)
+        self.assertIn(other.name, html)
+        self.assertIn("fa fa-users", html)
+
+    def test_address_card_decodes_only_what_escape_html_emits(self):
+        """Typed text that merely looks like an entity (or is one escape_html never emits) is kept."""
+        typed = "AT&T &copy; &nbsp; &lt x"
+        card = self._stored_address_card(address_line1=typed)
+        self.assertIn(f"<strong>{escape_html(typed)}</strong>", card)
+        encoded = "Jan&apos;s &#39;x&#39; &quot;y&quot; &#x60;z&#x60; &#x27;w&#x27;"
+        card = self._stored_address_card(address_line1=encoded)
+        decoded = "Jan's 'x' \"y\" `z` 'w'"
+        self.assertIn(f"<strong>{escape_html(decoded)}</strong>", card)
+
+    def test_both_member_cards_render_the_same_name_the_same_way(self):
+        """The housemate card and the household list show one stored name identically."""
+        primary, other = self._colocated_pair()
+        frappe.db.set_value(
+            "Member", other.name, "full_name", "O&#x27;Brien & Sons", update_modified=False
+        )
+        typed = "O'Brien & Sons"
+        self.assertIn(escape_html(typed), self.service.get_address_members_html(primary))
+        household = self.service.update_other_members_at_address_display(primary)
+        self.assertIn(escape_html(typed), household)
+        self.assertNotIn("&amp;#", household)
 
     # ----- update_other_members_at_address_display -----
 
