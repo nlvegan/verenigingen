@@ -255,7 +255,9 @@ class ReconBase(EnhancedTestCase):
             gl_account = frappe.db.get_value("Bank Account", bank_account, "account")
             if gl_account:
                 bt.currency = frappe.db.get_value("Account", gl_account, "account_currency")
-        bt.insert()
+        # A name of its own: the next number of the series can be in use, by a payment that another module
+        # left behind (#4922).
+        bt.insert(set_name=f"ACC-BTN-{frappe.generate_hash(length=10)}")
         if submit:
             bt.submit()
         self._made_bank_transactions.append(bt.name)

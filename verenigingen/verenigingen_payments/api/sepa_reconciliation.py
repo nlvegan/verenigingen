@@ -494,16 +494,53 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
         return {"success": False, "error": staff_text(e)}
 
 
+def _payments_that_name(names) -> list:
+    """The submitted and cancelled Payment Entries that name one of these deposits as theirs (#4922).
+
+    A deposit that was deleted by force can leave a payment behind, and the next deposit can get its name. A
+    payment that was last changed before the deposit was made is not its booking. The time alone is not enough,
+    because a clock can go back: a payment with the same reference, or one that can not be told apart by its
+    reference (Mollie writes its own), still counts.
+    """
+    deposits = {
+        row.name: row
+        for row in frappe.get_all(
+            "Bank Transaction", {"name": ["in", names or [""]]}, ["name", "creation", "reference_number"]
+        )
+    }
+    if not deposits:
+        return []  # an empty filter would find the payments that name no deposit
+    payments = frappe.get_all(
+        "Payment Entry",
+        {"custom_bank_transaction": ["in", list(deposits)], "docstatus": ["in", [1, 2]]},
+        [
+            "name",
+            "custom_bank_transaction",
+            "docstatus",
+            "modified",
+            "reference_no",
+            "custom_mollie_payment_id",
+        ],
+    )
+
+    def is_of_an_older_deposit(payment):
+        deposit = deposits[payment.custom_bank_transaction]
+        return (
+            payment.modified < deposit.creation
+            and deposit.reference_number
+            and payment.reference_no != deposit.reference_number
+            and not payment.custom_mollie_payment_id
+        )
+
+    return [payment for payment in payments if not is_of_an_older_deposit(payment)]
+
+
 def _deposits_with_cancelled_payments(names) -> set:
     """Of these deposits, the ones that were booked and whose payments staff all cancelled (#4922).
 
     Only read, not written on the deposit: without its status, the daily job would book it again by itself.
     """
-    payments = frappe.get_all(
-        "Payment Entry",
-        {"custom_bank_transaction": ["in", names or [""]], "docstatus": ["in", [1, 2]]},
-        ["custom_bank_transaction", "docstatus"],
-    )
+    payments = _payments_that_name(names)
     linked = frappe.get_all("Bank Transaction Payments", {"parent": ["in", names or [""]]}, pluck="parent")
     return {p.custom_bank_transaction for p in payments} - {
         *linked,
@@ -516,9 +553,8 @@ def _why_deposit_is_taken(bank_transaction, batch_name) -> str | None:
 
     The status alone does not say it: that stays "Fully Reconciled" after staff cancelled the payments.
     """
-    named = {"custom_bank_transaction": bank_transaction.name}
     booked = {row.payment_entry for row in bank_transaction.payment_entries}
-    booked.update(frappe.get_all("Payment Entry", {**named, "docstatus": 1}, pluck="name"))
+    booked.update(p.name for p in _payments_that_name([bank_transaction.name]) if p.docstatus == 1)
     if booked:
         return _(
             "Nothing was booked for batch {0}: Bank Transaction {1} is already booked, with {2}. If that is "

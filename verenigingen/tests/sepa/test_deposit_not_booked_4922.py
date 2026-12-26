@@ -783,6 +783,60 @@ class TestTwoStaff4922(DepositBase4922):
             self.assertIn(entry, response["error"])
         self.assertEqual(self._entries_4922(third), [])
 
+    def _older_payment_4922(self, key, **changes):
+        """(chain, batch, deposit, payment): the payment names the deposit, and is older than it.
+
+        Shortcut: the name is written afterwards. In real life a deposit was deleted by force, and the next
+        one got its name.
+        """
+        paid, _other = self._sent_4922(f"{key}Paid")
+        payment = self._pay_4741(paid["invoice"].name, 25).name
+        chain, name = self._sent_4922(f"{key}Open")
+        line = self._line_4922(name)
+        frappe.db.set_value(
+            "Payment Entry",
+            payment,
+            {"custom_bank_transaction": line.name, **changes},
+            update_modified=False,
+        )
+        self._create_stored_state_4922()
+        return chain, name, line, payment
+
+    def test_a_payment_that_is_older_than_the_deposit(self):
+        chain, name, line, _payment = self._older_payment_4922("Older")
+        self.assertTrue(self._found_4900(line, name))
+        self._assert_booked_once_4922(name, line, chain)
+        self.assertIn(line.name, self._reconciled_tab_4922())
+        self._cancel_4922(*self._entries_4922(chain))
+        self.assertTrue(self._found_4900(line, name))
+        self._assert_booked_once_4922(name, line, chain)
+
+    def test_an_older_payment_that_can_still_be_the_booking(self):
+        """In doubt the deposit is refused: the clock can go back, and staff can write the name on a payment."""
+        future = frappe.utils.add_to_date(None, hours=1)
+        for key, changes, of_deposit in (
+            ("Touched", {"modified": future}, {}),
+            ("SameReference", {"reference_no": "SAME-4922"}, {"reference_number": "SAME-4922"}),
+            ("NoReference", {}, {"reference_number": None}),
+            ("Mollie", {"custom_mollie_payment_id": "tr_4922"}, {}),
+        ):
+            with self.subTest(key):
+                chain, name, line, payment = self._older_payment_4922(key, **changes)
+                if of_deposit:
+                    frappe.db.set_value("Bank Transaction", line.name, of_deposit)
+                    self._create_stored_state_4922()
+                self.assertIn(f"already booked, with {payment}.", self._refused_4922(name, line, chain))
+
+    def test_an_older_payment_that_was_cancelled_does_not_free_a_deposit(self):
+        """It was never the booking of this deposit, so how that was booked is still not known."""
+        chain, name, line, payment = self._older_payment_4922("OlderCancelled")
+        modified = frappe.db.get_value("Payment Entry", payment, "modified")
+        self._cancel_4922(payment)
+        frappe.db.set_value("Payment Entry", payment, "modified", modified, update_modified=False)
+        frappe.db.set_value("Bank Transaction", line.name, "custom_processing_status", "Fully Reconciled")
+        self._create_stored_state_4922()
+        self.assertIn("by hand", self._refused_4922(name, line, chain))
+
     def test_the_same_deposit_twice(self):
         chain, name = self._sent_4922("Twice")
         line = self._line_4922(name)

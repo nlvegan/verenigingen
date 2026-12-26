@@ -202,7 +202,9 @@ class RowInFileBase4900(SecondDebitBase4741):
                 "reference_number": f"BANK-{name}",
                 "description": f"SEPA {name}",
             }
-        ).insert()
+            # A name of its own: the next number of the series can be in use, by a payment that another module
+            # left behind (#4922).
+        ).insert(set_name=f"ACC-BTN-{frappe.generate_hash(length=10)}")
 
     def _found_4900(self, line, name):
         """Is this deposit on the list of the page, to be matched with this batch?"""
