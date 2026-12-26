@@ -15,7 +15,7 @@ Extracted from membership_termination_request.py:
 - add_audit_entry() - Lines 236-254 (19 LOC)
 - handle_status_change() - Lines 68-90 (23 LOC)
 - before_save() audit call - Line 53
-- after_insert() audit call - Line 56
+- before_insert() audit call (was after_insert, #4781)
 Total extraction: ~50 LOC
 
 QCE HIGH PRIORITY FIXES (2025-11-24):
@@ -181,9 +181,9 @@ class TerminationAuditService(StatelessService):
         self.add_entry(doc, "Document Updated", f"Status: {doc.status}")
 
     def log_request_created(self, doc: "Document") -> None:
-        """Log request creation (after_insert event).
+        """Log request creation (before_insert event).
 
-        Called after a new termination request is created.
+        Called before a new termination request is inserted, so that the entry is stored with it.
 
         Args:
             doc: MembershipTerminationRequest document

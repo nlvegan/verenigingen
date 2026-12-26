@@ -126,6 +126,9 @@ class TerminationApprovalService(StatefulService):
         # Calculate termination date
         self.request.calculate_termination_date()
 
+        # Before the save: an entry added after it is never stored (#4781)
+        self.request.add_audit_entry("Submitted for Approval", f"Status changed to {self.request.status}")
+
         # Save the document. The caller's role and chapter scope were checked above, so tell
         # validate_permissions this is the approval transition and not a plain edit.
         self.request.flags.approval_service_transition = True
@@ -133,9 +136,6 @@ class TerminationApprovalService(StatefulService):
             self.request.save()
         finally:
             self.request.flags.approval_service_transition = False
-
-        # Add audit entry
-        self.request.add_audit_entry("Submitted for Approval", f"Status changed to {self.request.status}")
 
         # Send notifications if needed
         if self.request.status == "Pending" and self.request.secondary_approver:
