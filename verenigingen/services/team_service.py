@@ -7,7 +7,7 @@ extracted from the Team DocType controller to maintain clean architecture.
 
 import frappe
 from frappe import _
-from frappe.utils import getdate
+from frappe.utils import cint, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 
@@ -476,6 +476,7 @@ class TeamValidationService(StatelessService):
         nor anything else, checked a per-row date range or is_active/status
         consistency, so this is what's left to port.
         """
+        stored_rows = self._stored_rows(team_doc, "team_members")
         for member in team_doc.team_members or []:
             # getdate(), not a raw `<`: Frappe Date fields are not reliably typed --
             # frappe.utils.today() (the idiomatic way to set one, used throughout this
@@ -487,10 +488,123 @@ class TeamValidationService(StatelessService):
             if member.to_date and member.from_date and getdate(member.to_date) < getdate(member.from_date):
                 frappe.throw(_("Row {0}: End date cannot be before start date").format(member.idx))
 
-            if not member.is_active and member.status == "Active":
-                member.status = "Inactive"
-            elif member.is_active and member.status != "Active":
-                member.is_active = 0
+            stored = stored_rows.get(member.name)
+            self._settle_active_flag_and_status(member, stored)
+            self._hint_active_after_end_date(member, stored)
+
+        return True
+
+    @staticmethod
+    def _stored_rows(team_doc, table):
+        """The rows of ``table`` as this team has them stored, by name. A new team has none."""
+        stored_team = team_doc.get_doc_before_save()
+        return {row.name: row for row in (stored_team.get(table) if stored_team else None) or []}
+
+    @staticmethod
+    def _settle_active_flag_and_status(member, stored):
+        """Make ``is_active`` and ``status`` agree; permission checks read both (#4812).
+
+        The field that was changed decides. Without exactly one changed field (a new row, both
+        changed, or a contradiction that was already stored) the row is inactive: becoming
+        active gives access, so only a clear change may do that.
+        """
+        member.is_active = cint(member.is_active)
+        if bool(member.is_active) == (member.status == "Active"):
+            return
+
+        active = False
+        if stored:
+            flag_changed = member.is_active != cint(stored.is_active)
+            status_changed = (member.status or "") != (stored.status or "")
+            if flag_changed != status_changed:
+                active = bool(member.is_active) if flag_changed else member.status == "Active"
+
+        member.is_active = int(active)
+        if active:
+            member.status = "Active"
+        elif member.status == "Active":
+            member.status = "Inactive"
+
+    @staticmethod
+    def _hint_active_after_end_date(member, stored):
+        """Say so once when this save makes a row active with an end date of today or earlier."""
+        if not member.is_active or not member.to_date or getdate(member.to_date) > getdate(today()):
+            return
+        already_so = stored and stored.is_active and stored.to_date
+        if already_so and getdate(stored.to_date) == getdate(member.to_date):
+            return
+        frappe.msgprint(
+            _("Row {0}: this team member is active, but the end date is {1}.").format(
+                member.idx, frappe.format(member.to_date, "Date")
+            )
+        )
+
+    def release_assignments_to_gone_rows(self, team_doc):
+        """Clear stored assignments to a member row that this save removes, or that was already
+        gone (#4833). Otherwise Frappe refuses every later save of the team.
+
+        A row of another team stays (#4812), and a new assignment to a row that does not exist is
+        left for the link check to refuse. When a client sends the member rows without names, the
+        same membership gets a new row; its assignments are returned as (responsibility, new row)
+        for the caller to set after the link check.
+        """
+        stored_team = team_doc.get_doc_before_save()
+        if not stored_team:
+            return []
+        own_rows = {member.name for member in team_doc.team_members or []}
+        gone = {row.assigned_to for row in stored_team.key_responsibilities or [] if row.assigned_to}
+        gone -= own_rows
+        if gone:
+            gone -= set(
+                frappe.get_all(
+                    "Team Member",
+                    filters={"name": ["in", list(gone)], "parent": ["!=", team_doc.name]},
+                    pluck="name",
+                )
+            )
+        if not gone:
+            return []
+
+        new_row_of = {old.name: new.name for old, new in team_doc._pair_member_rows(stored_team)[0]}
+        moved, released = [], []
+        for row in team_doc.key_responsibilities or []:
+            if row.assigned_to not in gone:
+                continue
+            if row.assigned_to in new_row_of:
+                moved.append((row, new_row_of[row.assigned_to]))
+            else:
+                released.append(row.responsibility or str(row.idx))
+            row.assigned_to = None
+        if released:
+            team_doc.flags.released_responsibilities = released
+            # Nobody sees the message in a sync. Lines below error level are not written by default.
+            self.logger.error(
+                f"Team {team_doc.name}: cleared assignments to removed member rows: {', '.join(released)}"
+            )
+        return moved
+
+    def validate_responsibility_assignments(self, team_doc):
+        """A responsibility can only be assigned to a member row of this team (#4812).
+
+        Only new and changed assignments are checked: one that was wrong before this check
+        existed must not block saving the team.
+        """
+        own_rows = {member.name for member in team_doc.team_members or []}
+        stored_rows = self._stored_rows(team_doc, "key_responsibilities")
+        refused = []
+        for row in team_doc.key_responsibilities or []:
+            stored = stored_rows.get(row.name)
+            unchanged = stored and stored.assigned_to == row.assigned_to
+            if row.assigned_to and row.assigned_to not in own_rows and not unchanged:
+                refused.append(str(row.idx))
+
+        if refused:
+            frappe.throw(
+                _(
+                    "Responsibilities, row {0}: the assigned person is not a member of this team. "
+                    "Choose a member of this team or leave the field empty."
+                ).format(", ".join(refused))
+            )
 
         return True
 
