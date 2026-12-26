@@ -481,7 +481,7 @@ class MollieSecurityManager:
 
 **Integration Security:**
 
-- **API Key Rotation**: Automated API key rotation procedures
+- **API Key Rotation**: Done by hand; see "API Key Rotation" in `docs/DEPLOYMENT_GUIDE.md`
 - **Webhook Signature Validation**: HMAC-SHA256 signature verification
 - **IP Whitelisting**: Restrict API access to known IP addresses
 - **TLS Certificate Pinning**: Prevent man-in-the-middle attacks
