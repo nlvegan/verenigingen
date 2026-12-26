@@ -9,6 +9,7 @@ import frappe
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
@@ -304,6 +305,7 @@ def _volunteers_fed_by_chapter(chapter_name, stale_users):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def refresh_all_expense_approvers():
     """Refresh expense approvers for all volunteers with employee records"""
     updated_count = 0

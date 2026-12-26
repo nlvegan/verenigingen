@@ -18,6 +18,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 
@@ -698,6 +699,7 @@ def _skip_member_after_lock_error(
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
+@staff_only_global_operation
 def comprehensive_dues_health_maintenance():
     """
     Main scheduled job for comprehensive dues health maintenance

@@ -117,7 +117,7 @@ class PaymentValidationService(StatelessService):
             >>> result.data["formatted_iban"]
             'NL91 ABNA 0417 1643 00'
         """
-        from verenigingen.utils.validation.iban_validator import format_iban, validate_iban
+        from verenigingen.utils.validation.iban_validator import format_iban, normalize_iban, validate_iban
 
         if not iban or not iban.strip():
             return ValidationResult.failure(_("IBAN is required for {0}").format(context))
@@ -138,7 +138,7 @@ class PaymentValidationService(StatelessService):
         if auto_format:
             try:
                 data["formatted_iban"] = format_iban(iban)
-                data["iban_clean"] = iban.replace(" ", "").upper()
+                data["iban_clean"] = normalize_iban(iban)
             except Exception as e:
                 self.logger.warning(f"IBAN formatting failed for {iban}: {e}")
                 data["formatted_iban"] = iban

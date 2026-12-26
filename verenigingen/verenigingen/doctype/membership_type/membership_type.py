@@ -5,6 +5,7 @@ from frappe.utils import flt
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 # Role Profile applied to members of a type when none is explicitly configured.
@@ -195,12 +196,7 @@ class MembershipType(Document):
         # Removed: item.is_legacy_item = 1  # Not needed with dues schedule system
 
         # Get company from Verenigingen Settings instead of global defaults
-        settings = frappe.get_single("Verenigingen Settings")
-        company = (
-            settings.company
-            if settings and settings.company
-            else frappe.defaults.get_global_default("company")
-        )
+        company = resolve_company(required=False)
 
         # Set item defaults. default_warehouse is "" rather than None on purpose:
         # _set_defaults() fills child rows too and only skips a value that is not

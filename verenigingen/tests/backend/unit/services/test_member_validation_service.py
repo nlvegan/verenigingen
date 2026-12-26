@@ -138,6 +138,30 @@ class TestMemberValidationServicePayment(unittest.TestCase):
         mock_member.set_payment_reference.assert_called_once()
         mock_member.validate_bank_details.assert_called_once()
 
+    def test_skips_payment_validations_during_a_termination_status_write(self):
+        """The termination's own status write is not a payment edit (#4681)."""
+        from verenigingen.utils.status_transition_guard import status_flow
+
+        mock_member = MagicMock()
+        mock_member.name = "MEM-001"
+
+        with status_flow("member_termination"):
+            result = self.service._validate_payment_fields(mock_member)
+
+        self.assertTrue(result["skipped"])
+        mock_member.validate_bank_details.assert_not_called()
+
+    def test_a_document_attribute_does_not_skip_payment_validations(self):
+        """The skip is not driven by anything on the document, which a request can fill (#4681)."""
+        mock_member = MagicMock()
+        mock_member.name = "MEM-001"
+        mock_member._termination_in_progress = True
+
+        result = self.service._validate_payment_fields(mock_member)
+
+        self.assertNotIn("skipped", result)
+        mock_member.validate_bank_details.assert_called_once()
+
 
 class TestMemberValidationServiceStatusSync(unittest.TestCase):
     """Test _sync_status_fields_if_needed() method"""

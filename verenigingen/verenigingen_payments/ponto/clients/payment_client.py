@@ -40,7 +40,7 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe import _
 
-from verenigingen.utils.validation.iban_validator import validate_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient
 from verenigingen.verenigingen_payments.ponto.exceptions import PontoAPIError, PontoIntegrationError
 
@@ -178,7 +178,8 @@ class PontoPaymentClient:
                 details={"amount": amount},
             )
 
-        # Validate creditor IBAN
+        # Validate creditor IBAN; the clean form is what is validated, logged and sent
+        creditor_iban = normalize_iban(creditor_iban)
         iban_validation = validate_iban(creditor_iban)
         if not iban_validation.get("valid"):
             raise PontoIntegrationError(
