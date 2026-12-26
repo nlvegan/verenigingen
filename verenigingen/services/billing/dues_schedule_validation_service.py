@@ -248,7 +248,8 @@ class DuesScheduleValidationService(StatelessService):
             if hasattr(schedule_doc, "minimum_amount") and schedule_doc.minimum_amount:
                 if float(schedule_doc.dues_rate) < float(schedule_doc.minimum_amount):
                     frappe.throw(
-                        f"Dues rate (€{schedule_doc.dues_rate:.2f}) cannot be less than minimum amount (€{schedule_doc.minimum_amount:.2f})",
+                        f"Dues rate (€{schedule_doc.dues_rate:.2f}) cannot be less than minimum amount (€{schedule_doc.minimum_amount:.2f}). "
+                        f"Enter a dues rate of at least €{schedule_doc.minimum_amount:.2f}.",
                         frappe.ValidationError,
                     )
 

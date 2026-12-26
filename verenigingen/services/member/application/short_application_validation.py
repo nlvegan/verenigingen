@@ -254,6 +254,7 @@ def _clean_regular(door, data, cleaned, postal):
         plan=plan["id"],
         frequency=frequency,
         amount=amount,
+        amount_picked=int(plan["mode"] != "Fixed"),  # a Fixed plan only shows its amount (#4908)
         selected_dues_schedule=plan["template"],
         consent_given_at=str(now_datetime()),
         consent_text_version=CONSENT_TEXT_VERSION,

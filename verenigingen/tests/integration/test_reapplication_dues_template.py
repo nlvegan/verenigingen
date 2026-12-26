@@ -399,6 +399,7 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         membership = frappe.get_doc("Membership", member_doc.current_membership_plan)
         member_doc.application_dues_schedule = self.annual_template.name
         member_doc.dues_rate = chosen
+        member_doc.application_custom_fee = chosen  # the application writes both (#4908)
         member_doc.fee_override_reason = "Custom amount selected during application: test"
         MembershipCreationService()._ensure_dues_schedule_exists(member_doc, membership, self.membership_type)
         schedule = frappe.get_doc("Membership Dues Schedule", self._schedules(member)[0])

@@ -540,20 +540,22 @@ class CancelFutureInvoicesOperation(TerminationOperation):
 
 
 class CancelDuesSchedulesOperation(TerminationOperation):
-    """Cancel all active membership dues schedules"""
+    """Cancel every live dues schedule: one that is paused or suspended can start again (#4965)"""
 
     @property
     def operation_name(self) -> str:
         return "Cancel Dues Schedules"
 
     def execute(self, results: TerminationResults) -> None:
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
         from verenigingen.services.termination.termination_integration import cancel_dues_schedule_safe
 
         active_dues_schedules = frappe.get_all(
             "Membership Dues Schedule",
             filters={
                 "member": self.member_name,
-                "status": ["in", ["Active", "Past Due"]],
+                "is_template": 0,
+                "status": ["in", LIVE_SCHEDULE_STATUSES],
             },
             fields=["name"],
         )

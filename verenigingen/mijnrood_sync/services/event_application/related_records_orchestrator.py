@@ -24,7 +24,7 @@ from typing import Callable, Optional
 
 import frappe
 from frappe import _
-from frappe.utils import today
+from frappe.utils import flt, fmt_money, today
 
 from verenigingen.mijnrood_sync.services.event_application import (
     config_fault_alerts,
@@ -34,6 +34,11 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
     get_mapping_service,
 )
 from verenigingen.mijnrood_sync.utils import safe_int
+from verenigingen.services.billing.agreed_dues import period_label, template_terms
+from verenigingen.utils.csv.data_transformers import (
+    determine_membership_type_for_csv_import,
+    map_payment_period_to_billing_frequency,
+)
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -632,7 +637,7 @@ class MijnRoodRelatedRecordsOrchestrator:
                 # Check if dues rate changed — update existing schedule if so
                 new_rate = row_data.get("dues_rate")
                 if new_rate is not None:
-                    return self._update_existing_dues_schedule(member_name, new_rate)
+                    return self._update_existing_dues_schedule(member_name, new_rate, row_data)
                 return None
             # Membership exists without a dues schedule — backfill it
             return self._backfill_dues_schedule(member_doc, existing_membership, row_data, event)
@@ -731,7 +736,32 @@ class MijnRoodRelatedRecordsOrchestrator:
             self.alert_step_failed("dues_backfill", member_doc.name, str(e)[:200])
             return _("Dues schedule backfill failed: {0}").format(str(e)[:200])
 
-    def _update_existing_dues_schedule(self, member_name: str, new_rate: float) -> Optional[str]:
+    def _rate_of_another_agreement(self, schedule_name, new_rate, row_data) -> Optional[str]:
+        """Why MijnRood's amount may not go on this schedule: it is for another type or frequency (#4908)."""
+        period, rate = template_terms(schedule_name)
+        if flt(new_rate, 2) == flt(rate, 2):
+            return None
+        schedule_type = frappe.db.get_value("Membership Dues Schedule", schedule_name, "membership_type")
+        frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
+        try:
+            row_type = determine_membership_type_for_csv_import(row_data) if row_data else schedule_type
+        except frappe.ValidationError:
+            row_type = schedule_type  # MijnRood names no type and the site has no default
+        if row_type == schedule_type and frequency in (None, period[0]):
+            return None
+        return _("MijnRood: {0} ({1}), {2}. Dues schedule {3}: {4} ({5}), {6}. Not changed").format(
+            fmt_money(new_rate),
+            _(frequency) if frequency else _("frequency not known"),
+            row_type,
+            schedule_name,
+            fmt_money(rate),
+            period_label(period),
+            schedule_type,
+        )
+
+    def _update_existing_dues_schedule(
+        self, member_name: str, new_rate: float, row_data: dict | None = None
+    ) -> Optional[str]:
         """Update an existing dues schedule's rate if it differs from the incoming MijnRood rate.
 
         Delegates to DuesScheduleRepository.update_schedule_rate() for the
@@ -746,6 +776,11 @@ class MijnRoodRelatedRecordsOrchestrator:
         schedule = repo.get_active_or_paused_schedule(member_name)
         if not schedule:
             return None
+
+        refusal = self._rate_of_another_agreement(schedule.name, new_rate, row_data or {})
+        if refusal:
+            self.alert_step_failed("dues_update", member_name, refusal)
+            return refusal
 
         result = repo.update_schedule_rate(
             schedule_name=schedule.name,

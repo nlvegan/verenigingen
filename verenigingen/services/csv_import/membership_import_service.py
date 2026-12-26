@@ -14,11 +14,15 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import flt, fmt_money
 
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, period_label, template_terms
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.services.member.approval.approval_amount import plan_template
 from verenigingen.utils.csv.data_transformers import (
     determine_membership_type_for_csv_import,
     get_dues_schedule_template_from_payment_period,
+    map_payment_period_to_billing_frequency,
 )
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -176,6 +180,8 @@ class MembershipImportService(StatelessService):
                     f"Falling back to membership type default template."
                 )
 
+        self._refuse_amount_of_another_period(member_doc, membership_type, row_data)
+
         # Use normal approval workflow with CSV-specific parameters
         membership_doc = member_doc.create_membership_on_approval(
             start_date=row_data.get("member_since"),
@@ -190,6 +196,33 @@ class MembershipImportService(StatelessService):
             return membership_doc.name
 
         return None
+
+    def _refuse_amount_of_another_period(self, member_doc, membership_type, row_data):
+        """The amount of the row belongs to its payment period; the type can be billed on another one (#4908)."""
+        frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
+        if not (flt(row_data.get("dues_rate")) and frequency):
+            return
+        template = plan_template(membership_type, member_doc.application_dues_schedule)
+        if not template:
+            return  # the approval pipeline refuses this type itself
+        period, standard_rate = template_terms(template)
+        if period[0] == frequency:
+            return
+        frappe.throw(
+            _(
+                "{0} pays {1} ({2}), but {3} is billed {4} with standard amount {5}. No membership was made. "
+                "Set a dues schedule template of {3} for this payment period in Verenigingen Settings, or make "
+                "the membership and its dues schedule by hand."
+            ).format(
+                member_doc.full_name or member_doc.name,
+                fmt_money(row_data["dues_rate"]),
+                _(frequency),
+                membership_type,
+                period_label(period),
+                fmt_money(standard_rate),
+            ),
+            AgreedDuesUnclear,
+        )
 
     def determine_membership_type(self, row_data: Dict[str, Any]) -> str:
         """Determine membership type from CSV row data.
