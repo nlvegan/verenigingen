@@ -129,7 +129,13 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             {"Lidmaatschapstype": new_type, "Contributiebedrag": "10", "Betaalperiode": "Maandelijks"}
         )
         self.assert_attention_4934(
-            doc, "Row 2", self.number, sanitize_error_for_audit(schedule), "Type mismatch", "make the membership by hand"
+            doc,
+            "Row 2",
+            self.number,
+            sanitize_error_for_audit(schedule),
+            "Type mismatch",
+            "Make the membership by hand",
+            "for type B",
         )
         self.assertEqual(self._active_memberships_4934(), 0)
 
@@ -176,7 +182,7 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         schedule = self._expired_member_4934(mtype)
         frappe.db.set_value(SCHEDULE, schedule, "status", "Cancelled")
         row = {"Lidmaatschapstype": mtype, "Contributiebedrag": "10", "Betaalperiode": "Maandelijks"}
-        self.assert_attention_4934(self._import_4934(row), "no dues schedule", "and its dues schedule by hand")
+        self.assert_attention_4934(self._import_4934(row), "never be invoiced", "and its dues schedule by hand")
         self.assertEqual(self._active_memberships_4934(), 0)
 
         # A Lifetime membership has no schedule: nothing is due, in the first import and in a later one.
@@ -203,7 +209,7 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         doc = self._import_4934(
             {"Lidmaatschapstype": self._type_4934("A"), "Contributiebedrag": "0", "Betaalperiode": "Maandelijks"}
         )
-        self.assert_attention_4934(doc, "0.00 (Monthly)", "10.00 (Monthly)")
+        self.assert_attention_4934(doc, "0.00 (Monthly)", "10.00 (Monthly)", "Correct this and import again")
         self.assertEqual(self._active_memberships_4934(), 0)
 
     def test_importing_the_same_file_again_after_the_invoice_is_a_success(self):
@@ -223,6 +229,15 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             return_value=EligibilityResult(False, "already invoiced", "duplicate"),
         ):
             self.assert_success_4934(self._import_4934(row))
+
+    def test_an_amount_in_the_member_record_is_named_as_the_cause(self):
+        mtype = self._type_4934("A")
+        self._import_4934({})
+        frappe.db.set_value("Member", self._member_4934(), "dues_rate", 31)
+        row = {"Lidmaatschapstype": mtype, "Contributiebedrag": "10", "Betaalperiode": "Maandelijks"}
+        self.assert_attention_4934(self._import_4934(row), "31.00 (Monthly)", "member record")
+        self.assert_success_4934(self._import_4934({**row, "Contributiebedrag": "31"}))
+        self.assertEqual(self._next_invoice_4934(), (31.0, 1))
 
     def test_an_active_member_whose_schedule_is_paused_needs_attention(self):
         mtype = self._type_4934("A")
