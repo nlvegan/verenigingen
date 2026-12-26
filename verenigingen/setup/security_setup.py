@@ -11,10 +11,12 @@ from functools import wraps
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
+from frappe.utils import cint
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # Import and initialize the security logger configuration
 try:
@@ -270,6 +272,10 @@ def setup_security_headers():
     return security_recommendations
 
 
+# Hardcoded target: one number, no settings doctype for it. The policy is only ever raised to it.
+MINIMUM_PASSWORD_SCORE = 3
+
+
 def _system_settings_save_ready(system_settings):
     """Return (ready, missing_fields) for Frappe's System Settings Single.
 
@@ -330,42 +336,39 @@ def setup_password_policy():
                 security_logger.warning(f"Password Policy Setup Skipped (Error Log unavailable: {log_exc})")
             return False
 
-        # Set recommended password policy (enhanced based on security review)
-        password_policy = {
-            "minimum_password_score": 3,  # 0-4 scale, 3 is strong (increased from 2)
-            "enable_password_policy": 1,
-            "force_user_to_reset_password": 90,  # Days
-        }
+        if not cint(system_settings.enable_password_policy):
+            # Frappe ships the policy ON, so an OFF policy is an administrator's choice.
+            print("   ✅ Password policy is switched off by an administrator; left unchanged")
+            return True
 
-        updated = False
-        for field, value in password_policy.items():
-            if hasattr(system_settings, field):
-                current_value = getattr(system_settings, field)
-                if current_value != value:
-                    setattr(system_settings, field, value)
-                    updated = True
-
-        if updated:
-            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-            result = secure_document_operation(
-                operation="save",
-                doc=system_settings,
-                justification="Configure system security settings during Verenigingen installation - security infrastructure setup",
-                required_permissions=["System Settings:write"],
-            )
-
-            if not result.success:
-                frappe.log_error(f"Failed to update system settings: {'; '.join(result.errors)}")
-                security_logger.error(f"Security setup failed - system settings: {'; '.join(result.errors)}")
-                return False
-            print("   ✅ Password policy configured")
-        else:
+        if cint(system_settings.minimum_password_score) >= MINIMUM_PASSWORD_SCORE:
             print("   ✅ Password policy already configured")
+            return True
 
+        # Only the minimum score is raised, never lowered. The periodic-reset interval
+        # (force_user_to_reset_password) is deliberately not touched: it is an administrator's choice.
+        system_settings.minimum_password_score = str(MINIMUM_PASSWORD_SCORE)
+        result = secure_document_operation(
+            operation="save",
+            doc=system_settings,
+            justification="Configure system security settings - Verenigingen password policy",
+            required_permissions=["System Settings:write"],
+        )
+
+        if not result.success:
+            raise RuntimeError("; ".join(result.errors))
+        print("   ✅ Password policy configured")
         return True
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # A 1213/1205 leaves the transaction dead or half-applied: logging on it would write
+        # to a broken transaction, so let the migrate's owner abandon the unit of work.
+        raise
     except Exception as e:
-        print(f"   ⚠️  Could not configure password policy: {str(e)}")
+        # A failed save must not abort `bench migrate`, and must not pass unseen.
+        print(f"   ⚠️  Could not configure password policy: {e}")
+        security_logger.error(f"Password policy setup failed: {e}")
+        frappe.log_error(title="Password Policy Setup Failed", message=str(e))
         return False
 
 
