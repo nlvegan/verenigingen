@@ -26,6 +26,7 @@ from verenigingen.services.member.approval.membership_creation_service import Me
 from verenigingen.tests.integration.test_rejoin_keeps_price_per_period_4908 import SCHEDULE, SUBMISSION, Rejoin4908
 from verenigingen.tests.support.termination_request import execute_real_termination
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
+from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 
 
 class Rejoin4966(Rejoin4908):
@@ -101,6 +102,21 @@ class Rejoin4966(Rejoin4908):
         ).insert()
         entry.submit()
         return entry
+
+    def _mollie_invoice_4966(self, member, old, membership_type):
+        """As the Mollie dues route makes it, without a link to the membership, in place of ``old``."""
+        doc = frappe.get_doc("Sales Invoice", old)
+        doc.cancel()
+        name = DuesPaymentProcessor()._create_simple_invoice(
+            frappe.get_doc("Member", member),
+            membership_type.name,
+            getdate(doc.custom_coverage_start_date),
+            getdate(doc.custom_coverage_end_date),
+            15,
+            getdate(today()),
+        )
+        self.assertFalse(frappe.db.get_value("Sales Invoice", name, "membership"), "fixture")
+        return name
 
     def _daily_job_4966(self, member):
         """The job for this member's schedules only."""
@@ -245,6 +261,14 @@ class TestEachPeriodOnce4966(Rejoin4966):
                 self.assertEqual([row.name for row in self._invoices_4966(member)], [invoice])
                 self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount"), still_open)
 
+    def test_an_invoice_that_mollie_made_without_a_link_to_the_membership(self):
+        member, old = self._left_4966(10)
+        invoice = self._mollie_invoice_4966(member, old, self.monthly)
+        self._pay_4966(invoice)
+        self.application(member)
+        self.assertEqual([row.name for row in self._invoices_4966(member)], [invoice])
+        self.assert_each_day_once_4966(member, add_days(today(), -10))
+
     def test_the_retry_says_that_the_invoice_already_existed(self):
         """The approval could not make an invoice, for example because the company was not set."""
         ensure_outgoing_email_account(self)
@@ -326,6 +350,11 @@ class TestNothingIsMissed4966(Rejoin4966):
                 self.assertNotEqual(result["invoice"], old)
                 self.assertIn(f"Invoice sent to applicant. Note: invoice {old} from before", result["message"])
                 self.assertEqual(len(self._invoices_4966(member)), 2)
+
+    def test_an_invoice_of_mollie_for_another_type(self):
+        other = self._type_4908("Other 4966", "Monthly", 15, minimum=5)
+        member, old = self._left_4966()
+        self._new_invoice_4966(member, self._mollie_invoice_4966(member, old, other))
 
     def test_an_invoice_for_a_later_period_does_not_cover_today(self):
         """Shortcut: written directly, as for a period that was invoiced in advance."""

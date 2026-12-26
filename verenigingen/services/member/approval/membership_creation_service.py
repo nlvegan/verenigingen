@@ -826,7 +826,7 @@ class MembershipCreationService(StatelessService):
         ):
             start, end = row.custom_coverage_start_date, row.custom_coverage_end_date
             if (
-                frappe.db.get_value("Membership", row.membership, "membership_type") == membership_type.name
+                self._bills_type(row, membership_type.name)
                 and flt(row.total, 2) == flt(amount, 2)
                 and getdate(_first_coverage_period(member_doc, membership_type, start)[1]) == end
                 and not self._closed_without_payment(row.name)
@@ -834,6 +834,16 @@ class MembershipCreationService(StatelessService):
                 return row, True
             other = other or row
         return other, False
+
+    @staticmethod
+    def _bills_type(invoice, membership_type):
+        if invoice.membership:
+            return frappe.db.get_value("Membership", invoice.membership, "membership_type") == membership_type
+        # The Mollie dues route and the SEPA batch name the type in the item only
+        return frappe.db.exists(
+            "Sales Invoice Item",
+            {"parent": invoice.name, "item_name": f"Membership Dues - {membership_type}"},
+        )
 
     @staticmethod
     def _closed_without_payment(invoice):
