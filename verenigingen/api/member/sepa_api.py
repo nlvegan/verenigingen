@@ -34,6 +34,7 @@ from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service i
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     cancel_active_mandates,
     carry_forward_purposes,
+    mandate_ends_soon,
 )
 
 
@@ -427,6 +428,8 @@ def setup_sepa_direct_debit(
             # drops it: `status` is the field this guard and the batch query both
             # read, and a row with status Active but is_active 0 would otherwise
             # slip past this guard and get superseded and re-minted.
+            #
+            # A mandate that ended, or that ends soon, is replaced: the reminder mail asks for this (#4905).
             active_membership_mandates = frappe.get_all(
                 "SEPA Mandate",
                 filters={
@@ -434,10 +437,15 @@ def setup_sepa_direct_debit(
                     "status": "Active",
                     "used_for_memberships": 1,
                 },
-                fields=["name", "mandate_id", "iban"],
+                fields=["name", "mandate_id", "iban", "expiry_date"],
             )
             existing_mandate = next(
-                (m for m in active_membership_mandates if (m.iban or "").replace(" ", "").upper() == iban),
+                (
+                    m
+                    for m in active_membership_mandates
+                    if (m.iban or "").replace(" ", "").upper() == iban
+                    and not mandate_ends_soon(m.expiry_date)
+                ),
                 None,
             )
 

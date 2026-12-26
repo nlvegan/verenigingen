@@ -6,6 +6,7 @@ from verenigingen.utils.email_utils import get_association_name, get_support_con
 from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
+from verenigingen.verenigingen_payments.utils.mandate_candidates import RENEWAL_DAYS
 
 EXPIRY_NOTICE_MARKER = "SEPA mandate expiring-soon notice sent"
 
@@ -349,12 +350,11 @@ class SEPAMandateNotificationManager:
         """Check for expiring mandates and send notifications
         Called by scheduler"""
 
-        # Get mandates expiring in 30 days
-        thirty_days_ahead = add_days(today(), 30)
+        last_day = add_days(today(), RENEWAL_DAYS)
 
         expiring_mandates = frappe.get_all(
             "SEPA Mandate",
-            filters={"status": "Active", "expiry_date": ["between", [today(), thirty_days_ahead]]},
+            filters={"status": "Active", "expiry_date": ["between", [today(), last_day]]},
             fields=["name", "member", "expiry_date", "mandate_id", "iban"],
         )
 

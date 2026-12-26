@@ -14,6 +14,8 @@ from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+    leave_out_ended_mandates,
+    mandate_past_end_date,
     members_with_ambiguous_mandate,
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import stranded_batch_exclusion
@@ -213,7 +215,7 @@ class SEPAMandateService:
             SELECT
                 si.name,
                 si.customer,
-                si.grand_total as amount,
+                si.outstanding_amount as amount,
                 si.currency,
                 si.posting_date,
                 si.due_date,
@@ -227,7 +229,8 @@ class SEPAMandateService:
                 sm.name as mandate_name,
                 sm.iban,
                 sm.bic,
-                sm.mandate_id as mandate_reference
+                sm.mandate_id as mandate_reference,
+                sm.expiry_date as mandate_end_date
             FROM
                 -- No forced index hint: idx_sepa_invoice_lookup is created by the
                 -- v15_0 SEPA-performance patch, which fresh installs mark applied
@@ -252,7 +255,7 @@ class SEPAMandateService:
                 AND sm.used_for_memberships = 1
             WHERE
                 si.docstatus = 1
-                AND si.status IN ('Unpaid', 'Overdue')
+                AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                 AND si.outstanding_amount > 0
                 AND si.posting_date >= %(lookback_date)s
                 -- Selected by the MEMBER's payment method plus the Active mandate
@@ -289,6 +292,10 @@ class SEPAMandateService:
             as_dict=True,
         )
 
+        invoices = leave_out_ended_mandates(
+            invoices, collection_date, "name", "Monthly SEPA collection: mandate past its end date"
+        )
+
         # The mandate join above is purpose-filtered (#597) but still unbounded: two
         # Active mandates SHARING `used_for_memberships` make it one-to-many, so one
         # invoice comes back once per mandate -- same `name`, different `mandate_name`,
@@ -307,6 +314,7 @@ class SEPAMandateService:
         ambiguous_members = members_with_ambiguous_mandate(
             [invoice.get("member") for invoice in invoices],
             "Monthly SEPA collection: ambiguous membership mandate",
+            on_date=collection_date,
         )
         if ambiguous_members:
             invoices = [invoice for invoice in invoices if invoice.get("member") not in ambiguous_members]
@@ -366,7 +374,7 @@ class SEPAMandateService:
                 validation_result["valid"] = False
                 validation_result["issues"].append("Mandate not yet valid")
 
-            if mandate.expiry_date and getdate(mandate.expiry_date) < today_date:
+            if mandate_past_end_date(mandate.expiry_date):
                 validation_result["valid"] = False
                 validation_result["issues"].append("Mandate has expired")
 

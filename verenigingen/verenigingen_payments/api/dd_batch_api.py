@@ -83,7 +83,10 @@ from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
-from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
+from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+    leave_out_ended_mandates,
+    unambiguous_active_mandate,
+)
 from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_sql_condition
 
 
@@ -462,7 +465,8 @@ def get_eligible_invoices(filters: dict | None = None):
             mem.full_name as member_name,
             sm.mandate_id as mandate_reference,
             sm.iban,
-            sm.status as mandate_status
+            sm.status as mandate_status,
+            sm.expiry_date as mandate_end_date
         FROM `tabSales Invoice` si
         -- `mem.customer = si.customer` alone is one-to-many: `Member.customer`
         -- carries no unique constraint, so two Members sharing one Customer fan
@@ -512,7 +516,12 @@ def get_eligible_invoices(filters: dict | None = None):
         LIMIT 500
     """
 
-    eligible_invoices = frappe.db.sql(query, values, as_dict=True)
+    eligible_invoices = leave_out_ended_mandates(
+        frappe.db.sql(query, values, as_dict=True),
+        today(),
+        "name",
+        "DD Batch eligible invoices: mandate past its end date",
+    )
 
     # The THIRD copy of the join #627 bounded in the two automated producers, and the
     # one #662 explicitly cleared -- it examined `mem.customer` (non-unique) and
@@ -792,10 +801,13 @@ def _refill_row_from_active_mandate(entry):
     a row, and silently deleting a debt from a batch is the worse surprise. Several Active
     mandates, or none, are refusals too: we never guess which account to debit.
     """
-    choice = unambiguous_active_mandate(entry.member, "SEPA Batch conflict resolution: ambiguous mandate")
+    choice = unambiguous_active_mandate(
+        entry.member,
+        "SEPA Batch conflict resolution: ambiguous mandate",
+        on_date=frappe.db.get_value("Direct Debit Batch", entry.parent, "batch_date"),
+    )
     mandate = choice.mandate
-    expired = bool(mandate and mandate.expiry_date and getdate(mandate.expiry_date) < getdate(today()))
-    if choice.is_ambiguous or not mandate or expired or not mandate.iban or not mandate.mandate_id:
+    if not mandate or not mandate.iban or not mandate.mandate_id:
         raise ValidationError(
             _(
                 "Invoice {0}: the row's member has no single active SEPA mandate that has not "

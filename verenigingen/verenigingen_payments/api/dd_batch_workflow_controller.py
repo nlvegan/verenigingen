@@ -21,6 +21,8 @@ from verenigingen.utils.security.authorization import (
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
+from verenigingen.verenigingen_payments.utils.mandate_candidates import unusable_mandate_of_row
 
 
 @high_security_api(operation_type=OperationType.FINANCIAL)
@@ -62,6 +64,16 @@ def validate_batch_for_approval(batch_name: str):
         mandate_issues = validate_sepa_mandates(batch)
         if mandate_issues:
             validation_result["issues"].extend(mandate_issues)
+            validation_result["valid"] = False
+
+        # A row whose mandate may not be used is left out of the file; the others are collected (#3943).
+        left_out = rows_with_unusable_mandate(batch)
+        validation_result["warnings"].extend(
+            _("Invoice {0} will not be collected: {1}").format(invoice, reason)
+            for invoice, reason in left_out.items()
+        )
+        if left_out and len(left_out) == len(batch.invoices):
+            validation_result["issues"].append(_("No invoice in this batch has a usable SEPA mandate"))
             validation_result["valid"] = False
 
         # 4. Bank details validation
@@ -117,17 +129,23 @@ def validate_batch_for_approval(batch_name: str):
         return {"valid": False, "error": str(e), "issues": [f"Validation error: {str(e)}"]}
 
 
+def rows_with_unusable_mandate(batch) -> dict:
+    """{invoice: reason} for the rows that the SEPA file leaves out because of their mandate."""
+    reasons = {
+        row.invoice: unusable_mandate_of_row(row.mandate_reference, batch.batch_date)
+        for row in batch.invoices
+        if not batch_processing_service.row_in_existing_file(batch, row)
+    }
+    return {invoice: reason for invoice, reason in reasons.items() if reason}
+
+
 def validate_sepa_mandates(batch):
-    """Validate SEPA mandates for all invoices in batch"""
+    """Problems with the mandates that stop the batch; the others are in `rows_with_unusable_mandate`."""
     issues = []
 
     for invoice_item in batch.invoices:
-        # Check mandate reference exists
         if not invoice_item.mandate_reference:
-            issues.append(f"Missing mandate reference for invoice {invoice_item.invoice}")
             continue
-
-        # Check if mandate exists and is active
         mandate = frappe.db.get_value(
             "SEPA Mandate",
             {"mandate_id": invoice_item.mandate_reference},
@@ -136,10 +154,8 @@ def validate_sepa_mandates(batch):
         )
 
         if not mandate:
-            issues.append(
-                f"SEPA mandate {invoice_item.mandate_reference} not found for invoice {invoice_item.invoice}"
-            )
-        elif mandate.status != "Active" or not mandate.is_active:
+            continue
+        if mandate.status == "Active" and not mandate.is_active:
             issues.append(
                 f"SEPA mandate {invoice_item.mandate_reference} is not active for invoice {invoice_item.invoice}"
             )

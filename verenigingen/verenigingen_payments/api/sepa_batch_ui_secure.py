@@ -11,7 +11,7 @@ This module provides secure API endpoints for SEPA batch operations with:
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, today
+from frappe.utils import add_days, today
 
 # Existing imports
 from verenigingen.utils.error_handling import SEPAError, handle_api_error, validate_required_fields
@@ -37,6 +37,7 @@ from verenigingen.utils.security.authorization import (
 # Security imports
 from verenigingen.utils.security.csrf_protection import require_csrf_token
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
+    get_batches_asking_for,
     get_open_batch_invoice_names,
     preview_message_id,
     require_batch_read_permission,
@@ -45,10 +46,11 @@ from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
     set_membership_or_reason,
 )
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+    blank_ended_mandates,
     log_ambiguous_mandate_refusal,
     unambiguous_active_mandate,
 )
-from verenigingen.verenigingen_payments.utils.sepa_constants import batch_status_locks_invoices
+from verenigingen.verenigingen_payments.utils.sepa_constants import COLLECTABLE_INVOICE_STATUSES
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
@@ -81,7 +83,7 @@ def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | Non
         details={"date_range": date_range, "membership_type": membership_type, "limit": limit},
     )
 
-    filters = {"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1}
+    filters = {"status": ["in", COLLECTABLE_INVOICE_STATUSES], "docstatus": 1}
 
     # SEPA Direct Debit is EUR-only (#1218) -- the same rule
     # `create_sepa_batch_validated` already enforces per-invoice. Kept identical
@@ -202,7 +204,8 @@ def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | Non
                     sm.iban,
                     sm.bic,
                     sm.mandate_id,
-                    sm.sign_date
+                    sm.sign_date,
+                    sm.expiry_date
                 FROM `tabMembership Dues Schedule` mds
                 JOIN `tabMember` mem ON mds.member = mem.name
                 -- Purpose filter, not a refinement: a member may legitimately hold an
@@ -238,7 +241,7 @@ def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | Non
             # against a guess. Mirrors `unambiguous_active_mandate` (#584).
             member_data_lookup = {}
             ambiguous = {}
-            for row in member_mandate_data:
+            for row in blank_ended_mandates(member_mandate_data, "dues_schedule"):
                 existing = member_data_lookup.get(row.dues_schedule)
                 if existing is None:
                     member_data_lookup[row.dues_schedule] = row
@@ -279,6 +282,7 @@ def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | Non
                         }
                     )
                     set_membership_or_reason(invoice, data.membership)
+                    invoice.unbatchable_reason = invoice.unbatchable_reason or data.mandate_problem or ""
                 else:
                     # No membership or member data found
                     invoice.update(
@@ -389,7 +393,7 @@ def get_invoice_mandate_info_secure(invoice: str):
             "valid": True,
         }
 
-    return {"valid": False, "error": _("No active SEPA mandate found")}
+    return {"valid": False, "error": choice.ended_reason or _("No active SEPA mandate found")}
 
 
 @frappe.whitelist()
@@ -443,7 +447,7 @@ def validate_invoice_mandate_secure(invoice: str, member: str):
             }
 
         if not choice:
-            return {"valid": False, "error": _("No active SEPA mandate")}
+            return {"valid": False, "error": choice.ended_reason or _("No active SEPA mandate")}
 
         data = choice.mandate
 
@@ -457,10 +461,6 @@ def validate_invoice_mandate_secure(invoice: str, member: str):
 
         if not iban_validation["valid"]:
             return {"valid": False, "error": iban_validation["message"]}
-
-        # Check mandate expiry
-        if data.expiry_date and getdate(data.expiry_date) < getdate(today()):
-            return {"valid": False, "error": _("Mandate has expired")}
 
         return {
             "valid": True,
@@ -711,7 +711,7 @@ def create_sepa_batch_validated_secure(**params):
                 invoice_validation_errors.append(f"Invoice not submitted: {invoice['invoice']}")
                 continue
 
-            if invoice_doc.status not in ["Unpaid", "Overdue"]:
+            if invoice_doc.status not in COLLECTABLE_INVOICE_STATUSES:
                 invoice_validation_errors.append(
                     f"Invoice not unpaid: {invoice['invoice']} (status: {invoice_doc.status})"
                 )
@@ -738,20 +738,12 @@ def create_sepa_batch_validated_secure(**params):
                 continue
 
             # Check if invoice is already in another active batch
-            existing_batch_invoice = frappe.db.get_value(
-                "Direct Debit Batch Invoice",
-                {"invoice": invoice["invoice"], "docstatus": ["!=", 2]},
-                ["parent"],
-                as_dict=True,
-            )
-
-            if existing_batch_invoice:
-                batch_doc = frappe.get_doc("Direct Debit Batch", existing_batch_invoice.parent)
-                if batch_status_locks_invoices(batch_doc.status, batch_doc.docstatus):
-                    invoice_validation_errors.append(
-                        f"Invoice {invoice['invoice']} already in batch {existing_batch_invoice.parent}"
-                    )
-                    continue
+            asking = get_batches_asking_for([invoice["invoice"]])
+            if asking:
+                invoice_validation_errors.append(
+                    f"Invoice {invoice['invoice']} already in batch {asking[0].parent}"
+                )
+                continue
 
             # Resolve the membership from the AUTHORITATIVE link: the invoice's dues
             # schedule (membership_dues_schedule_display -> Membership Dues Schedule)
@@ -781,7 +773,9 @@ def create_sepa_batch_validated_secure(**params):
                 )
                 continue
 
-            bank_data, bank_error = resolve_batch_row_bank_data(member_name, invoice)
+            bank_data, bank_error = resolve_batch_row_bank_data(
+                member_name, invoice, cleaned_params["batch_date"]
+            )
             if bank_error:
                 invoice_validation_errors.append(bank_error)
                 continue

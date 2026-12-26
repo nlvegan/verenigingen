@@ -496,6 +496,8 @@ class TestStaffAlertEvent(FrappeTestCase):
                 "system_alert",
                 # "department_approver_sync_skipped" (#2663): literal key, staff_alert=True.
                 "department_approver_sync_skipped",
+                # "sepa_monitoring_alert" (#4905): literal key, staff_alert=True (mandates past their end date).
+                "sepa_monitoring_alert",
             },
             "control: every literal-key call site was found",
         )

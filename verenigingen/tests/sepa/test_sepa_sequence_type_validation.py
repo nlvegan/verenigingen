@@ -79,7 +79,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -133,7 +133,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -176,7 +176,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -212,7 +212,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -258,7 +258,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -338,7 +338,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": "NONEXISTENT-MANDATE",  # This mandate doesn't exist
@@ -357,7 +357,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         self.assertEqual(len(errors), 1)
         error = errors[0]
         self.assertEqual(error["invoice"], self.invoice.name)
-        self.assertIn("No active mandate found", error["issue"])
+        self.assertIn("NONEXISTENT-MANDATE does not exist", error["issue"])
         self.assertEqual(error["mandate_reference"], "NONEXISTENT-MANDATE")
 
     def test_error_handler_integration(self):
