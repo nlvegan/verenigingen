@@ -22,10 +22,13 @@ Run with:
 """
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, today
 
+from verenigingen.services.mollie_debug_service import MollieDebugService
+from verenigingen.templates.pages.mollie_bulk_payment_creation import validate_csv_members
 from verenigingen.tests.payment.test_mollie_classification_ambiguous_party_1497 import (
     AmbiguousPartyBase,
     _purge,
@@ -51,6 +54,13 @@ SUB_LOG_TITLE = "Mollie subscription id shared by several Members"
 
 
 class SharedIdBase(AmbiguousPartyBase):
+    def _validate_csv_row(self, customer_id):
+        """One row through the bulk payment page; the mandate lookup at Mollie is stubbed (#4753)."""
+        self._act_as_admin()
+        csv_content = f"customer_id,amount,charge_date\n{customer_id},10.00,{add_days(today(), 5)}\n"
+        with patch.object(MollieDebugService, "debug_customer", return_value={"error": "stubbed"}):
+            return validate_csv_members(csv_content)
+
     def setUp(self):
         super().setUp()
         # The dues processor and validate_csv_members build a MollieClient / MollieDebugService, which
@@ -261,16 +271,9 @@ class TestSubscriptionHelperRefusesASharedId(SharedIdBase):
 
 
 class TestBulkPaymentCsvValidation(SharedIdBase):
-    def _validate(self, customer_id):
-        from verenigingen.templates.pages.mollie_bulk_payment_creation import validate_csv_members
-
-        self._act_as_admin()
-        csv_content = f"customer_id,amount,charge_date\n{customer_id},10.00,{add_days(today(), 5)}\n"
-        return validate_csv_members(csv_content)
-
     def test_a_shared_customer_id_row_is_an_error_naming_no_member_status(self):
         cust = self._share("Member", "mollie_customer_id", self.members)
-        result = self._validate(cust)
+        result = self._validate_csv_row(cust)
         (row,) = result["results"]
         self.assertEqual(row["status"], "error")
         self.assertIsNone(row["member_id"], "the row was validated against one of the Members")
@@ -279,7 +282,7 @@ class TestBulkPaymentCsvValidation(SharedIdBase):
     def test_a_unique_customer_id_row_still_resolves_beside_a_shared_one(self):
         self._share("Member", "mollie_customer_id", self.members)
         third, unique = self._third_member("mollie_customer_id", "cst")
-        result = self._validate(unique)
+        result = self._validate_csv_row(unique)
         (row,) = result["results"]
         self.assertEqual(row["member_id"], third.name)
         self.assertFalse(any("more than one member" in issue for issue in row["issues"]), row["issues"])

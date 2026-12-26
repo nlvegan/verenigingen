@@ -38,10 +38,10 @@ accepted deliberately rather than hidden. Runs cannot collide -- each creates it
 own customer and tears down only its own ids.
 
 The suite skips entirely without ``mollie_test_secret_key``, so CI never reaches
-the network. Note this bench DOES carry that key in common_site_config.json, so a
-local ``bench run-tests --app verenigingen`` charges the shared account too -- use
-``scripts/testing/run_without_credentials.sh`` to see what CI sees. With a key
-present but no network, this module ERRORS rather than skipping.
+the network. With the key it also needs ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1``,
+because the test process refuses outside connections (#4753); without that variable it
+skips, so an ordinary local run no longer charges the shared account. With both but no
+network, this module ERRORS rather than skipping.
 """
 
 import re

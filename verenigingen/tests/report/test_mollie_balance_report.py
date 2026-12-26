@@ -15,10 +15,13 @@ Tests run as Administrator (who passes the ``Mollie Settings`` read-permission
 check), and restore the original ``enable_backend_api`` flag afterwards.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.report.mollie_balance_report import mollie_balance_report as report
+from verenigingen.verenigingen_payments.doctype.mollie_settings.mollie_settings import MollieSettings
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
     MollieConfigurationService,
 )
@@ -68,17 +71,12 @@ class TestMollieBalanceReport(VereningingenTestCase):
     def test_backend_api_enabled_without_token_returns_empty(self):
         # Enabling the backend API but leaving the Organization Access Token unset
         # reaches the "token not configured" guard, which returns [] without
-        # touching the live Mollie API. (If a token happens to be configured in
-        # this environment the call would proceed to the dashboard; we assert the
-        # report still degrades gracefully to a list either way.)
+        # touching the live Mollie API.
         self._set_backend_api(1)
-        settings = frappe.get_single("Mollie Settings")
-        token = settings.get_password("organization_access_token", raise_exception=False)
-
-        data = report.get_data()
-        self.assertIsInstance(data, list)
-        if not token:
-            self.assertEqual(data, [], "no token configured -> empty result")
+        with patch.object(MollieSettings, "get_password", return_value=None) as get_password:
+            data = report.get_data()
+        get_password.assert_called_once_with("organization_access_token", raise_exception=False)
+        self.assertEqual(data, [], "no token configured -> empty result")
 
     def test_execute_returns_columns_and_list_data(self):
         # execute() must always return a (columns, data) pair with list data,

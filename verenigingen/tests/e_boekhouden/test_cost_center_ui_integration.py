@@ -32,6 +32,7 @@ from frappe.utils import random_string
 
 from verenigingen.tests.e_boekhouden.fixtures.cost_center_test_factory import CostCenterTestDataFactory
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.eboekhouden_settings import restore_eboekhouden_settings
 
 
 class TestCostCenterUIIntegration(EnhancedTestCase):
@@ -49,6 +50,7 @@ class TestCostCenterUIIntegration(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        restore_eboekhouden_settings(cls)
         cls.factory = CostCenterTestDataFactory(seed=12345, use_faker=False)
 
     def setUp(self):
@@ -500,6 +502,7 @@ class TestCostCenterUIWorkflows(EnhancedTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        restore_eboekhouden_settings(cls)
         cls.factory = CostCenterTestDataFactory(seed=12345, use_faker=False)
 
     def setUp(self):

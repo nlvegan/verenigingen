@@ -13,10 +13,15 @@ module stays green.
 
 import frappe
 
+from verenigingen.tests.support.outside_network_guard import skip_unless_outside_network_allowed
+
 
 def ensure_ing_checkout_test_credentials() -> bool:
     """Populate this site's ING Checkout Settings from the sandbox credentials in
     site config, so integration tests can hit Pay.nl's real sandbox API.
+
+    With credentials but without ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1`` it raises
+    SkipTest and stores nothing (#4753).
 
     Returns:
         True if sandbox credentials are configured and ING Checkout Settings is
@@ -27,6 +32,7 @@ def ensure_ing_checkout_test_credentials() -> bool:
     api_token = frappe.conf.get("paynl_test_api_token")
     if not (service_id and token_code and api_token):
         return False
+    skip_unless_outside_network_allowed()
 
     settings = frappe.get_single("ING Checkout Settings")
     settings.enabled = 1

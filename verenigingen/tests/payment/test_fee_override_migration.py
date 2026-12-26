@@ -129,6 +129,7 @@ class TestFeeOverrideMigration(VereningingenTestCase):
             }
         )
         amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)
         if amendment.status == "Pending Approval":
             amendment.approve_amendment("Approved for test")
         self.assertEqual(amendment.status, "Approved")
@@ -228,6 +229,9 @@ class TestFeeOverrideMigration(VereningingenTestCase):
         # resolves to this member.
         staff_email = f"feecalc.staff.{frappe.generate_hash(length=6)}@example.com"
         staff_user = self.create_test_user(staff_email, roles=["Verenigingen Staff"])
+        # Frappe makes a Contact for every new User and keeps it when the User goes; the commit below
+        # would leave one behind per run (#4753).
+        self.track_doc("Contact", frappe.db.get_value("Contact", {"user": staff_user.name}, "name"))
         frappe.db.set_value("Member", self.test_member.name, "user", staff_user.name)
         frappe.db.commit()
 
@@ -331,4 +335,11 @@ class TestFeeOverrideMigration(VereningingenTestCase):
         membership_type.role_profile = role_profile
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
+        # Made with the type; tracked after it, so removed before it (#4753).
+        for template in frappe.get_all(
+            "Membership Dues Schedule",
+            {"membership_type": membership_type.name, "is_template": 1},
+            pluck="name",
+        ):
+            self.track_doc("Membership Dues Schedule", template)
         return membership_type

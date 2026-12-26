@@ -35,6 +35,7 @@ from frappe.utils import add_days, add_months, flt, today
 from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_settings import clear_mollie_config_cache, pin_mollie_settings
 
 
 class TestMollieCoreIntegration(EnhancedTestCase):
@@ -365,10 +366,11 @@ class TestMollieCoreIntegration(EnhancedTestCase):
             get_dashboard_data,
         )
 
-        # Drive the real endpoint. No business-logic mocks: the only external
-        # boundary (the Mollie HTTP API) is reached only when an Organization
-        # Access Token is configured; without one the endpoint returns a graceful
-        # "not configured" result, which is the expected path in a test site.
+        # Drive the real endpoint. No business-logic mocks: with the backend API off it returns a graceful
+        # "not enabled" result. Where it was on, this read the real account (#4753).
+        self.addCleanup(clear_mollie_config_cache)
+        pin_mollie_settings(self, enable_backend_api=0)
+        clear_mollie_config_cache()
         result = get_dashboard_data()
 
         self.assertIsInstance(result, dict)

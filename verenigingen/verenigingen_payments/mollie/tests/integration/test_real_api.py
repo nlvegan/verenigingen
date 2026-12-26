@@ -15,6 +15,7 @@ These tests exercise the PRODUCTION Mollie path:
 They are LIVE integration tests: they require a configured Mollie test key and
 network access, and skip cleanly when either is unavailable (so CI, which has no
 key, skips the whole suite).
+Also needs ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1``: the test process refuses outside connections (#4753).
 
 Test Categories:
 1. Customer creation and linkage to the Member record
@@ -30,6 +31,7 @@ import unittest
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.outside_network_guard import skip_unless_outside_network_allowed
 from verenigingen.verenigingen_payments.mollie.exceptions import MollieIntegrationError
 from verenigingen.verenigingen_payments.mollie.services.subscription_service import SubscriptionService
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import mollie_signature_date
@@ -60,6 +62,7 @@ class TestMollieSubscriptionRealAPI(EnhancedTestCase):
         # Verify API credentials are configured
         if not settings.get_active_api_key():
             raise unittest.SkipTest("Mollie API key not configured for testing")
+        skip_unless_outside_network_allowed()
 
         cls.gateway = PaymentGatewayFactory.get_gateway("Mollie", "Default")
         # Production service that reads/writes the Member.mollie_* fields and talks

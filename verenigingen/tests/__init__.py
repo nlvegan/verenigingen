@@ -23,4 +23,9 @@ from verenigingen.tests.utils.email_factory_binders import preload_email_factory
 
 _flags = getattr(frappe.local, "flags", None)
 if _flags and _flags.get("in_test") and getattr(frappe.local, "db", None) is not None:
+    # Importing this package is the one step every runner shares: `before_tests` does not run for a module
+    # Frappe files as "unspecified". In test mode only, for the reason above (#4753).
+    from verenigingen.tests.support.outside_network_guard import install_outside_network_guard
+
+    install_outside_network_guard()
     preload_email_factory_binders()
