@@ -1464,18 +1464,19 @@ TOLERATED_WITHDRAWALS_FLAG = "tolerated_withdrawal_failures"
 
 
 @contextmanager
-def tolerate_failed_withdrawal():
-    """A termination removes the person from the team whatever happens to their rights.
+def tolerate_failed_withdrawal(user):
+    """A termination removes ``user`` from the team whatever happens to their rights.
 
-    Inside the block ``refuse_withdrawal`` does not refuse: it records ``(user, error)`` in the list
-    this yields and the save goes on. The caller decides afterwards what a failure means (it is the
-    termination, once the account is final). The marker lives in ``frappe.flags`` of the running
+    Inside the block ``refuse_withdrawal`` does not refuse for THIS user: it records
+    ``(user, error, team)`` in the list this yields and the save goes on. Anybody else's failed
+    withdrawal in the same save still refuses. The caller decides afterwards what a failure means
+    (the termination, once the account is final). The marker lives in ``frappe.flags`` of the running
     process: only server code that enters this block sets it, and it is restored on exit, so an
     ordinary Team change outside the block is still refused.
     """
     had_flag = TOLERATED_WITHDRAWALS_FLAG in frappe.flags
     previous = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
-    frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = failed = []
+    frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = (user, failed := [])
     try:
         yield failed
     finally:
@@ -1483,6 +1484,15 @@ def tolerate_failed_withdrawal():
             frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = previous
         else:
             frappe.flags.pop(TOLERATED_WITHDRAWALS_FLAG, None)
+
+
+def _tolerated_failures_of(user):
+    """The list a failed withdrawal of ``user`` is recorded in, or None when it must refuse."""
+    tolerated = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
+    return tolerated[1] if tolerated and tolerated[0] == user else None
+
+
+_TOLERATED_SYNC_SAVEPOINT = "tolerated_withdrawal_sync"
 
 
 def withdraw_access_sync(user: str, team: str = None) -> dict:
@@ -1494,12 +1504,21 @@ def withdraw_access_sync(user: str, team: str = None) -> dict:
     re-enabling the account does not bring the old rights back. A 1213/1205 still propagates
     untouched (#1888). The refusal is built in ``refuse_withdrawal``.
     """
+    tolerated = _tolerated_failures_of(user) is not None
+    if tolerated:
+        # A failure is not refused here, so what the recalculation wrote before it failed would stay
+        frappe.db.savepoint(_TOLERATED_SYNC_SAVEPOINT)
     try:
         result = sync_user_role_profile(user, dry_run=False, allow_disabled=True)
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
         result = _sync_failed(user, e)
+    if tolerated:
+        if result.get("failed"):
+            rollback_to_savepoint(_TOLERATED_SYNC_SAVEPOINT)
+        else:
+            frappe.db.release_savepoint(_TOLERATED_SYNC_SAVEPOINT)
     if result.get("failed"):
         refuse_withdrawal(user, result.get("error"), team)
     return result
@@ -1508,10 +1527,11 @@ def withdraw_access_sync(user: str, team: str = None) -> dict:
 def refuse_withdrawal(user: str, error, team: str = None) -> None:
     """The ONE place that refuses a save because a seat could not be taken away: alert staff, then throw.
 
-    Inside ``tolerate_failed_withdrawal`` (a termination) it only records the failure and returns."""
-    tolerated = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
+    Inside ``tolerate_failed_withdrawal(user)`` (a termination) it only records the failure of that
+    user and returns."""
+    tolerated = _tolerated_failures_of(user)
     if tolerated is not None:
-        tolerated.append((user, str(error)))
+        tolerated.append((user, str(error), team))
         frappe.log_error(
             title="Role profile withdrawal failed during a termination",
             message=f"User {user}: {error}",
@@ -1528,7 +1548,7 @@ def refuse_withdrawal(user: str, error, team: str = None) -> None:
     frappe.throw(message, RoleProfileWithdrawalError)
 
 
-def _alert_staff_of_failed_withdrawal(user: str, error, after_termination: bool = False) -> None:
+def _alert_staff_of_failed_withdrawal(user: str, error) -> None:
     """Queue the staff alert on a worker, which has its own transaction.
 
     Written in the caller's transaction it would be lost whenever the caller rolls back, and a
@@ -1544,24 +1564,17 @@ def _alert_staff_of_failed_withdrawal(user: str, error, after_termination: bool 
             deduplicate=True,
             user=user,
             error=str(error)[:500],
-            **({"after_termination": True} if after_termination else {}),
         )
     except Exception:
         frappe.log_error(title="Role profile withdrawal alert not queued", message=frappe.get_traceback())
 
 
-def record_withdrawal_failure_alert(user: str, error: str = "", after_termination: bool = False) -> None:
+def record_withdrawal_failure_alert(user: str, error: str = "") -> None:
     """Worker side: one System Alert per user. create_alert re-fires the unresolved alert of the same
     type instead of adding a row, so repeated failures do not repeat the alert."""
     from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
 
-    if after_termination:
-        message = _(
-            "{0} was terminated and removed from a team, but the roles of the account could not be "
-            "recalculated and the account is still enabled. Repair the account, or remove its roles by hand."
-        ).format(user)
-    else:
-        message = _("The roles of {0} could not be recalculated after a seat was removed.").format(user)
+    message = _("The roles of {0} could not be recalculated after a seat was removed.").format(user)
     SystemAlert.create_alert(
         f"role_profile_withdrawal_failed:{user}",
         "HIGH",

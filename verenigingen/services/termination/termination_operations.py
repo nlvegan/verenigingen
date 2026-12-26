@@ -323,6 +323,7 @@ class DeactivateUserAccountOperation(TerminationOperation):
             self.termination_request.termination_type,
             termination_reason,
             failures=failures,
+            unwithdrawn=results.unwithdrawn_access,
         ):
             results.user_deactivated = True
             results.record_action("Deactivated user account")
@@ -663,12 +664,11 @@ class TerminationExecutor:
 
         return results.to_dict()
 
-    @staticmethod
-    def _judge_unwithdrawn_access(results: TerminationResults) -> None:
+    def _judge_unwithdrawn_access(self, results: TerminationResults) -> None:
         """Once every step has run: the final state of each account decides whether staff are alerted."""
         from verenigingen.services.termination.termination_integration import report_unwithdrawn_access
 
-        errors, notes = report_unwithdrawn_access(results.unwithdrawn_access)
+        errors, notes = report_unwithdrawn_access(results.unwithdrawn_access, self.operations[0].member_name)
         for error in errors:
             results.record_error(error)
         for note in notes:

@@ -20,9 +20,12 @@ from verenigingen.services.member.account.user_role_profile_calculator import (
     get_user_role_profiles,
     record_withdrawal_failure_alert,
     refuse_withdrawal,
+    tolerate_failed_withdrawal,
+    withdraw_access_sync,
 )
 from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.services.termination.termination_integration import (
+    _staff_alert_recipients,
     reactivate_user_account_safe,
     suspend_member_safe,
     suspend_team_memberships_safe,
@@ -434,6 +437,27 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
     def _audit_details(self, request):
         return " | ".join(str(row.details) for row in request.audit_trail)
 
+    def _todos_of(self, user):
+        member = self._member_of_seat_user(user)
+        return frappe.get_all(
+            "ToDo",
+            filters={"reference_type": "Member", "reference_name": member},
+            fields=["name", "allocated_to", "description"],
+        )
+
+    def _assert_one_todo_per_recipient(self, user, team, both):
+        """ONE ToDo per staff recipient; it names the person, the team, that the account is still active.
+
+        ``both``: a staff account also gets the refusal of the deactivation, in the SAME ToDo."""
+        todos = self._todos_of(user)
+        recipients = _staff_alert_recipients(user) or ["Administrator"]
+        self.assertEqual(sorted(t.allocated_to for t in todos), sorted(recipients), todos)
+        for todo in todos:
+            self.assertIn(user, todo.description)
+            self.assertIn(team.name, todo.description)
+            self.assertIn("still active", todo.description)
+            self.assertEqual("staff account" in todo.description, both, todo.description)
+
     def _lead_team(self):
         profile = self._seat_profile()
         team, [(user, volunteer)] = self._team_with_seats(lead=True, profile=profile)
@@ -464,9 +488,9 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         request, alerts = self._terminate_under_fault(user)
         self._assert_taken_off_the_team(team, volunteer)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
-        self.assertEqual([job.kwargs["user"] for job in alerts], [user])
-        self.assertTrue(alerts[0].kwargs["after_termination"])
-        self.assertIn("still enabled", self._audit_details(request))
+        self.assertEqual(alerts, [], "the ToDo replaces the System Alert")
+        self._assert_one_todo_per_recipient(user, team, both=True)
+        self.assertIn("left untouched (see ToDo)", self._audit_details(request))
 
     def test_an_account_whose_save_fails_stays_enabled_so_staff_are_alerted(self):
         team, user, volunteer, _profile = self._lead_team()
@@ -482,7 +506,8 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertTrue(recalculation_fired and save_fired, "a fault never fired")
         self._assert_taken_off_the_team(team, volunteer)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
-        self.assertEqual([job.kwargs["user"] for job in self._alert_jobs(queued)], [user])
+        self.assertEqual(self._alert_jobs(queued), [], "the ToDo replaces the System Alert")
+        self._assert_one_todo_per_recipient(user, team, both=False)
 
     def test_the_direct_termination_endpoint_judges_the_final_account_state_too(self):
         from verenigingen.api.termination_api import execute_safe_termination
@@ -552,3 +577,121 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertEqual(result["errors"], [])
         self.assertEqual(frappe.db.get_value("Team Member", {"parent": team.name, "volunteer": volunteer}, "is_active"), 1)
         self.assertFalse(frappe.db.get_value("Team", team.name, "team_lead"), "the lead came back with the seat")
+
+    # --------------------------------------- the ToDo exists only when the termination is committed
+
+    def _flaky_tracking(self, failure):
+        """``_update_tracking`` (runs after the report) fails once with ``failure``, then works."""
+        real = TerminationExecutionService._update_tracking
+        calls = []
+
+        def flaky(service, *args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise failure
+            return real(service, *args, **kwargs)
+
+        return patch.object(TerminationExecutionService, "_update_tracking", flaky)
+
+    def _account_save_fails(self):
+        return driver_fault(
+            ORDINARY_DRIVER_ERROR,
+            frames={"deactivate_user_account_safe"},
+            write_only=True,
+            persistent=True,  # the retry must fail the same way
+            error_class=MySQLdb.ProgrammingError,
+        )
+
+    def test_a_termination_that_rolls_back_after_the_report_leaves_no_todo(self):
+        team, user, volunteer, _profile = self._lead_team()
+        request = self._terminate_seat_user_member(user)
+        with patch("frappe.enqueue"), patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation_of(user), self._account_save_fails(), self._flaky_tracking(
+                ValueError("tracking failed")
+            ):
+                with self.assertRaises(Exception):
+                    TerminationExecutionService().execute(request)
+        self.assertEqual(self._todos_of(user), [], "a message for a termination that did not happen")
+        self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user)
+
+    def test_a_retry_after_a_deadlock_leaves_exactly_one_todo(self):
+        team, user, volunteer, _profile = self._lead_team()
+        request = self._terminate_seat_user_member(user)
+        with patch("frappe.enqueue"), patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation_of(user), self._account_save_fails(), self._flaky_tracking(
+                frappe.QueryDeadlockError("deadlock")
+            ):
+                with self.assertRaises(frappe.QueryDeadlockError):
+                    TerminationExecutionService().execute(request)
+                self.assertEqual(self._todos_of(user), [])
+                request.reload()
+                TerminationExecutionService().execute(request)
+        self._assert_one_todo_per_recipient(user, team, both=False)
+
+    # ------------------------------------------------ only the terminated person's failure is tolerated
+
+    def test_the_tolerance_covers_only_the_named_person(self):
+        team, people = self._team_with_seats(count=2)
+        (user_a, _va), (user_b, _vb) = people
+        with patch("frappe.enqueue"), tolerate_failed_withdrawal(user_a):
+            self._refused_removal(team, of_user=user_b)  # the other person's failure still refuses the save
+
+    def test_the_tolerance_does_cover_the_named_person_in_the_same_save(self):
+        team, people = self._team_with_seats(count=2)
+        (user_a, _va), (user_b, _vb) = people
+        with tolerate_failed_withdrawal(user_b) as failed, _fault_in_recalculation_of(user_b) as fired:
+            self._empty_the_team(team)
+        self.assertTrue(fired)
+        self.assertEqual([user for user, _error, _team in failed], [user_b])
+
+    # ------------------------------------------ a tolerated failure leaves nothing half-written
+
+    def test_a_tolerated_failure_halfway_through_the_recalculation_is_rolled_back(self):
+        """Probe: the recalculation is replaced by a function that WRITES to the user and then reports
+        failure, the shape of a failure after some of its writes (a real one could not be made to land
+        there: the driver fault was swallowed inside the sync). The write must not stay."""
+        user, _volunteer = self._person_with_user_account("Half")
+        before = frappe.db.get_value("User", user, "bio")
+
+        def writes_then_fails(who, **_kwargs):
+            frappe.db.set_value("User", who, "bio", "half written", update_modified=False)
+            return {"success": False, "failed": True, "error": "boom", "user": who}
+
+        with patch(
+            "verenigingen.services.member.account.user_role_profile_calculator.sync_user_role_profile",
+            writes_then_fails,
+        ), tolerate_failed_withdrawal(user) as failed:
+            withdraw_access_sync(user, team="T")
+        self.assertEqual([entry[0] for entry in failed], [user])
+        self.assertEqual(frappe.db.get_value("User", user, "bio"), before)
+
+    def test_a_successful_tolerated_recalculation_keeps_its_writes(self):
+        user, _volunteer = self._person_with_user_account("Whole")
+
+        def writes_and_works(who, **_kwargs):
+            frappe.db.set_value("User", who, "bio", "written", update_modified=False)
+            return {"success": True, "user": who}
+
+        with patch(
+            "verenigingen.services.member.account.user_role_profile_calculator.sync_user_role_profile",
+            writes_and_works,
+        ), tolerate_failed_withdrawal(user) as failed:
+            withdraw_access_sync(user, team="T")
+        self.assertEqual(failed, [])
+        self.assertEqual(frappe.db.get_value("User", user, "bio"), "written")
+
+    # --------------------------------------- an account that is enabled again after a failed withdrawal
+
+    def test_enabling_the_account_by_hand_after_a_failed_withdrawal(self):
+        """MEASURED, nothing built for it: an administrator who ticks "Enabled" on the User form gets
+        back the profile the failed recalculation left (``reactivate_user_account_safe`` recalculates
+        and removes it; the form does not)."""
+        team, user, volunteer, profile = self._lead_team()
+        self._terminate_under_fault(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertIn(profile, get_user_role_profiles(user), "the failed recalculation left no profile")
+        account = frappe.get_doc("User", user)
+        account.enabled = 1
+        account.save()
+        self.assertIn(profile, get_user_role_profiles(user))
+        self.assertIn(self.seat_role, frappe.get_roles(user))

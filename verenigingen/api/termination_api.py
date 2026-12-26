@@ -147,7 +147,11 @@ def execute_safe_termination(
 
             user_failures = []
             if deactivate_user_account_safe(
-                member_name, termination_type, termination_reason, failures=user_failures
+                member_name,
+                termination_type,
+                termination_reason,
+                failures=user_failures,
+                unwithdrawn=unwithdrawn_access,
             ):
                 results["actions_taken"].append("Deactivated user account")
             else:
@@ -174,7 +178,7 @@ def execute_safe_termination(
                 results["errors"].append("Failed to update customer record")
 
         # The teams are handled before the account is disabled: judge the rights that stayed on the final state
-        errors, notes = report_unwithdrawn_access(unwithdrawn_access)
+        errors, notes = report_unwithdrawn_access(unwithdrawn_access, member_name)
         results["errors"].extend(errors)
         results["actions_taken"].extend(notes)
 
