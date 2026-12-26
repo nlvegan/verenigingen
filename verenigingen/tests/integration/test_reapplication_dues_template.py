@@ -56,6 +56,7 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         overrides = {"email": email}
         if template:
             overrides["selected_dues_schedule"] = template.name
+            self._let_applicant_choose(template.name, own_amount=amount is not None)
         if amount is not None:
             overrides["custom_contribution_fee"] = amount
             overrides["uses_custom_amount"] = 1

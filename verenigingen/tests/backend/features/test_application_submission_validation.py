@@ -339,6 +339,7 @@ class TestApplicationSubmissionValidation(ApprovalCase):
         """
         standard = self._standard_amount()
         custom_fee = standard + 5.0
+        self._let_applicant_choose(self.membership_type.dues_schedule_template)
         test_data = {
             "first_name": "Valid",
             "last_name": "CustomAmount",

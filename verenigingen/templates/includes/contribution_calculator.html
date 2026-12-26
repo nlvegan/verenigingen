@@ -13,7 +13,8 @@
 
         <div class="input-group">
             <label for="calc-payment-interval" class="input-label">{{ _("Payment Interval") }}</label>
-            <select class="form-input text-sm" id="calc-payment-interval">
+            {# Shows the period of the chosen plan. Another one would put, say, a yearly amount on a monthly plan (#4961). #}
+            <select class="form-input text-sm" id="calc-payment-interval" disabled>
                 <option value="monthly">{{ _("Monthly") }}</option>
                 <option value="quarterly">{{ _("Quarterly") }}</option>
                 <option value="semiannually">{{ _("Every 6 months") }}</option>

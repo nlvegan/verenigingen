@@ -20,7 +20,7 @@ RATE = 80.0  # the type of ApprovalCase costs 25, so half of the plan's rate is 
 
 
 class TestApplicationAmount4961(ApprovalCase):
-    def _plan(self, mode, rate=RATE, membership_type=None):
+    def _plan(self, mode, rate=RATE, membership_type=None, **fields):
         membership_type = membership_type or self.membership_type
         template = self.ensure_dues_schedule_template(
             f"Amount {mode} {frappe.generate_hash(length=6)}",
@@ -34,6 +34,8 @@ class TestApplicationAmount4961(ApprovalCase):
             },
         )
         self.assertEqual((template.contribution_mode, template.dues_rate), (mode, rate))
+        if fields:
+            frappe.db.set_value("Membership Dues Schedule", template.name, fields)
         return template.name
 
     def _free_type(self):
@@ -168,6 +170,62 @@ class TestApplicationAmount4961(ApprovalCase):
                     self._assert_accepted(
                         plan, selected_membership_type=chosen_type, custom_contribution_fee=amount
                     )
+
+    def _assert_not_of_the_plan(self, plan, amount):
+        response, stored = self._submit(plan, custom_contribution_fee=amount)
+        self.assertFalse(response["success"], response)
+        self.assertEqual(
+            response["error"]["message"],
+            "This amount does not belong to this payment plan. The prices may have changed: reload the page "
+            "and choose again.",
+        )
+        self.assertIsNone(stored)
+
+    def test_the_server_checks_the_same_choices_as_the_page_shows_for_a_fixed_plan(self):
+        plan = self._plan("Fixed", rate=33.33)
+        for amount in (33.33, "33.33", None):
+            with self.subTest(amount=amount):
+                self._assert_accepted(plan, custom_contribution_fee=amount)
+        for amount in (33.32, 33.34, 16.67, 66.66):
+            with self.subTest(amount=amount):
+                self._assert_not_of_the_plan(plan, amount)
+
+    def test_the_server_checks_the_same_choices_as_the_page_shows_without_an_own_amount(self):
+        """The page rounds what it shows to cents: 33.33 x 1.25 is 41.6625."""
+        choices = {"suggestion_multipliers": "1,1.25,2", "allow_custom_amount": 0}
+        plan = self._plan("Flexible", rate=33.33, **choices)
+        for amount in (33.33, 41.66, 66.66):
+            with self.subTest(amount=amount):
+                self._assert_accepted(plan, custom_contribution_fee=amount)
+        for amount in (33.34, 41.68, 50):
+            with self.subTest(amount=amount):
+                self._assert_not_of_the_plan(plan, amount)
+
+    def test_half_a_cent_is_accepted_whichever_way_the_page_rounds_it(self):
+        choices = {"suggestion_multipliers": "1,1.5", "allow_custom_amount": 0}
+        plan = self._plan("Flexible", rate=40.01, **choices)  # 60.015
+        for amount in (60.01, 60.02):
+            with self.subTest(amount=amount):
+                self._assert_accepted(plan, custom_contribution_fee=amount)
+
+    def test_a_price_that_changed_while_the_page_was_open_asks_to_reload(self):
+        plan = self._plan("Fixed")
+        frappe.db.set_value("Membership Dues Schedule", plan, "dues_rate", RATE + 5)
+        self._assert_not_of_the_plan(plan, RATE)
+        self._assert_accepted(plan, custom_contribution_fee=RATE + 5)
+
+    def test_an_own_amount_is_accepted_where_the_plan_allows_it(self):
+        for mode in ("Flexible", "Income-Based"):
+            with self.subTest(mode=mode):
+                self._assert_accepted(self._plan(mode), custom_contribution_fee=51.23)
+
+    def test_a_fixed_plan_without_a_rate_accepts_what_approval_bills(self):
+        """The page shows 0 for it and sends that; the suggested amount is what the approval takes."""
+        plan = self._plan("Fixed")
+        frappe.db.set_value("Membership Dues Schedule", plan, {"dues_rate": 0, "suggested_amount": 30})
+        for amount in (0, 30):
+            with self.subTest(amount=amount):
+                self._assert_accepted(plan, custom_contribution_fee=amount)
 
     def test_an_income_plan_without_a_rate_is_not_free(self):
         plan = self._plan("Income-Based", rate=0.0, membership_type=(free := self._free_type()))

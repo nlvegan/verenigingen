@@ -242,10 +242,8 @@
 
 	function bindCalculator(state) {
 		const income = byId('calc-monthly-income');
-		const interval = byId('calc-payment-interval');
 		const update = () => updateCalculator(state);
 		income.addEventListener('input', update);
-		interval.addEventListener('change', update);
 		// Enter in the income box would submit the application.
 		income.addEventListener('keydown', (event) => {
 			if (event.key === 'Enter') {

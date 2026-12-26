@@ -38,6 +38,7 @@ class TestApprovalInvoicePeriod(ApprovalCase):
         overrides = {"selected_dues_schedule": template.name}
         if amount is not None:
             overrides.update(custom_contribution_fee=amount, uses_custom_amount=1)
+        self._let_applicant_choose(template.name, own_amount=amount is not None)
         if email:
             overrides["email"] = email
         return self._stage_and_confirm(**overrides)

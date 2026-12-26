@@ -3,7 +3,7 @@
 
 """Which amount an applicant may send for the payment plan they picked on /apply_for_membership (#4961).
 
-The page shows the same minimum (``lowest_amount``) that the server enforces here.
+The server checks the same choices as the page shows: the same amounts and the same minimum.
 """
 
 import math
@@ -13,8 +13,12 @@ from frappe import _
 from frappe.utils import flt, fmt_money
 
 from verenigingen.services.billing.template_configuration_service import TemplateConfigurationService
+from verenigingen.services.member.application.membership_application_service import (
+    get_membership_application_service,
+)
 
-CENT = 0.005
+# The page rounds an amount to cents, and half a cent can go either way
+CENT = 0.005 + 1e-6
 # Nobody may choose less than this part of the plan's own rate (#428)
 LOWEST_PART_OF_RATE = 0.5
 
@@ -44,6 +48,11 @@ def amount_refusal(membership_type: str, dues_schedule, amount) -> str | None:
         if plan.mode == "Fixed" or (plan.mode == "Flexible" and lowest == 0):
             return None
         return _("Please choose an amount for this payment plan. The minimum amount is {0}.").format(minimum)
+    if plan.offered is not None and not any(abs(number - offered) < CENT for offered in plan.offered):
+        return _(
+            "This amount does not belong to this payment plan. The prices may have changed: reload the page "
+            "and choose again."
+        )
     if number < lowest - CENT:
         return _("This amount is too low. The minimum amount is {0}.").format(minimum)
     return None
@@ -67,6 +76,8 @@ def _applied_plan(membership_type, dues_schedule) -> frappe._dict:
         "contribution_mode",
         "dues_rate",
         "suggested_amount",
+        "suggestion_multipliers",
+        "allow_custom_amount",
         "currency",
         "is_template",
         "membership_type",
@@ -80,8 +91,18 @@ def _applied_plan(membership_type, dues_schedule) -> frappe._dict:
         default = frappe.db.get_value("Membership Type", membership_type, "dues_schedule_template")
         row = default and frappe.db.get_value("Membership Dues Schedule", default, fields, as_dict=True)
     row = row or frappe._dict()
+    mode = row.contribution_mode or "Fixed"
+    rate = flt(row.dues_rate) or flt(row.suggested_amount)
     return frappe._dict(
-        mode=row.contribution_mode or "Fixed",
-        rate=flt(row.dues_rate) or flt(row.suggested_amount),
-        currency=row.currency,
+        mode=mode, rate=rate, currency=row.currency, offered=_offered_amounts(mode, rate, row)
     )
+
+
+def _offered_amounts(mode, rate, row) -> list[float] | None:
+    """The only amounts the page offers for this plan, or None when the applicant can choose their own."""
+    if mode == "Fixed":
+        return [rate]
+    settings = get_membership_application_service()._build_contribution_settings(mode, row)
+    if mode == "Flexible" and not settings["allow_custom"]:
+        return [suggestion["amount"] for suggestion in settings["suggestions"]]
+    return None

@@ -58,7 +58,13 @@ const INCOME = {
 	name: 'Income plan',
 	contribution_settings: { mode: 'Income-Based', lowest_amount: 10, calculation_type: 'Percentage', percentage: 0.5 }
 };
-const PLANS = { One: [FLEX], Several: [FLEX, INCOME, FIXED], Free: [FREE] };
+const MONTHLY = { ...INCOME, name: 'Monthly plan', billing_frequency: 'Monthly' };
+const PLANS = {
+	Month: [MONTHLY],
+	One: [FLEX],
+	Several: [FLEX, INCOME, FIXED],
+	Free: [FREE]
+};
 
 const $id = (id) => document.getElementById(id);
 const fire = (element, name) => element.dispatchEvent(new Event(name, { bubbles: true }));
@@ -187,13 +193,30 @@ describe('what is typed is what is sent', () => {
 	test('the amount calculated from the income, after the button', () => {
 		chooseType('Several');
 		choosePlan('Income plan');
-		$id('calc-payment-interval').innerHTML = '<option value="annually" selected></option>';
 		calculate('3000');
 		expect(sent()[2]).toBe(0);
 		window.applyCalculatedAmount();
 		expect(sent()).toEqual(['Several', 'Income plan', 180, true]);
 		expect(stoppedBy()).toBeNull();
 	});
+});
+
+test.each([
+	['Month', 'Monthly plan', 'monthly', 15],
+	['Several', 'Income plan', 'annually', 180]
+])('the income is calculated for the period of the plan: %s', (membershipType, plan, period, amount) => {
+	chooseType(membershipType);
+	jest.runAllTimers();
+	if (membershipType === 'Several') {
+		choosePlan(plan);
+	}
+	const interval = $id('calc-payment-interval');
+	expect(interval.value).toBe(period);
+	// The applicant sees the period but cannot take another one: the plan is billed per its own period
+	expect(interval.disabled).toBe(true);
+	calculate('3000');
+	window.applyCalculatedAmount();
+	expect(sent()[2]).toBe(amount);
 });
 
 describe('no going on without a usable amount', () => {

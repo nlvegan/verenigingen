@@ -1167,7 +1167,7 @@ function initializeCalculator(mode, billingFrequency) {
     const suggestedAmountSpan = document.getElementById('calc-suggested-amount');
     const paymentFrequencySpan = document.getElementById('calc-payment-frequency');
 
-    // Set the payment interval dropdown to match the billing frequency
+    // The period of the plan; the applicant cannot change it
     if (intervalSelect) {
         intervalSelect.value = ContributionCalculator.intervalFor(billingFrequency);
     }
@@ -1177,13 +1177,6 @@ function initializeCalculator(mode, billingFrequency) {
         const newIncomeInput = incomeInput.cloneNode(true);
         incomeInput.parentNode.replaceChild(newIncomeInput, incomeInput);
         newIncomeInput.addEventListener('input', calculateContribution);
-    }
-    if (intervalSelect) {
-        const newIntervalSelect = intervalSelect.cloneNode(true);
-        intervalSelect.parentNode.replaceChild(newIntervalSelect, intervalSelect);
-        // Re-set the value after cloning
-        newIntervalSelect.value = ContributionCalculator.intervalFor(billingFrequency);
-        newIntervalSelect.addEventListener('change', calculateContribution);
     }
     if (applyButton) {
         const newApplyButton = applyButton.cloneNode(true);
