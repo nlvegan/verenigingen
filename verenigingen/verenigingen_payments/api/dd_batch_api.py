@@ -84,7 +84,11 @@ from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
-from verenigingen.verenigingen_payments.utils.sepa_constants import non_locking_batch_sql_condition
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    non_locking_batch_sql_condition,
+    row_left_out_of_file,
+)
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import NOT_IN_FILE, check_rows_against_file
 
 
 @frappe.whitelist()
@@ -308,7 +312,17 @@ def get_batch_conflicts(batch_id):
     failed_entries = frappe.get_all(
         "Direct Debit Batch Invoice",
         filters={"parent": batch_id, "status": "Failed"},
-        fields=["name", "member", "member_name", "amount", "result_message", "mandate_reference", "iban"],
+        fields=[
+            "name",
+            "member",
+            "member_name",
+            "amount",
+            "result_message",
+            "mandate_reference",
+            "iban",
+            "status",
+            "result_code",
+        ],
     )
 
     for entry in failed_entries:
@@ -323,7 +337,12 @@ def get_batch_conflicts(batch_id):
         }
 
         # Suggest resolution options based on error type
-        if "mandate" in (entry.result_message or "").lower():
+        if row_left_out_of_file(entry.status, entry.result_code):
+            # Not a refill: see _refuse_refill_of_row_not_in_file.
+            conflict["resolution_options"].append(
+                {"action": "exclude_entry", "label": "Exclude from batch"},
+            )
+        elif "mandate" in (entry.result_message or "").lower():
             conflict["resolution_options"].extend(
                 [
                     {"action": "update_mandate", "label": "Refill from the member's active SEPA mandate"},
@@ -744,6 +763,7 @@ def _resolution_outcome(batch_id, resolution):
         # The wrong IBAN is fixed on the member's mandate (or by a new mandate) and
         # this resolution then REFILLS the row from the member's Active mandate.
         entry = _batch_child_row(batch_id, resolution["entry_id"])
+        _refuse_refill_of_row_not_in_file(entry)
         _refill_row_from_active_mandate(entry)
         entry.status = "Pending"
         entry.result_message = ""
@@ -782,6 +802,44 @@ def _resolution_outcome(batch_id, resolution):
     # empty message inside an overall {"success": True} response, so an operator
     # choosing an advertised remedy got a no-op that read as applied (#615).
     return {"success": False, "message": _("Unknown resolution action: {0}").format(action)}
+
+
+def _refuse_refill_of_row_not_in_file(entry):
+    """A refill makes the row Pending, as if the bank was asked for it (#4900).
+
+    The advice for a draft is to take the row out: with it, the batch cannot be submitted once the mandate has
+    another IBAN or a new batch has the invoice. In a submitted batch the row can stay, but one that is
+    not marked as left out keeps the invoice out of a new batch until the batch is marked as processed.
+    """
+    batch = frappe.db.get_value(
+        "Direct Debit Batch",
+        entry.parent,
+        ["name", "docstatus", "sepa_file_generated", "sepa_file", "sepa_message_id"],
+        as_dict=True,
+    )
+    if not batch.sepa_file_generated or check_rows_against_file(batch, [entry])[entry.name] != NOT_IN_FILE:
+        return
+    message = _(
+        "The SEPA file of batch {0} does not ask the bank for invoice {1}, and a refill does not change that."
+    )
+    if entry.result_message:
+        message += " {2}"
+    if batch.docstatus == 0:
+        message += " " + _(
+            "Take the row out of this batch ('Exclude from batch'), solve the reason, for example by "
+            "correcting the member's mandate, and collect the invoice in a new batch."
+        )
+    elif row_left_out_of_file(entry.status, entry.result_code):
+        message += " " + _(
+            "Solve the reason, for example by correcting the member's mandate, and collect the invoice in a "
+            "new batch. The row can stay in this batch."
+        )
+    else:
+        message += " " + _(
+            "When the bank has collected the file, mark this batch as processed: that does not book this "
+            "invoice. After that, collect it in a new batch."
+        )
+    raise ValidationError(message.format(batch.name, entry.invoice, entry.result_message))
 
 
 def _refill_row_from_active_mandate(entry):

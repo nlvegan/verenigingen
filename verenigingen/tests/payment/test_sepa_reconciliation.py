@@ -16,9 +16,8 @@ PRODUCT BUGS exposed (xfailed / documented below and in the orchestrator report)
   * process_sepa_transaction_conservative used to refuse every batch (validate_batch_mandates
     read a "customer" field the batch rows lack). Fixed in 20ea387f5; the endpoint works now.
 
-  * handle_partial_sepa_batch / _process_..._internal set
-    bank_transaction.custom_manual_review_task, a field that does NOT exist on
-    Bank Transaction -> silently dropped (data loss, not a crash).
+  * handle_partial_sepa_batch used to set bank_transaction.custom_manual_review_task, a field
+    that does not exist. Removed in #4922: the task (a ToDo) names the Bank Transaction itself.
 
   * _create_payment_entry_atomic / create_manual_payment_entry set Payment Entry
     fields that do not exist (custom_sepa_batch_item, custom_manual_reconciliation,
@@ -256,7 +255,9 @@ class ReconBase(EnhancedTestCase):
             gl_account = frappe.db.get_value("Bank Account", bank_account, "account")
             if gl_account:
                 bt.currency = frappe.db.get_value("Account", gl_account, "account_currency")
-        bt.insert()
+        # A name of its own: the next number of the series can be in use, by a payment that another module
+        # left behind (#4922).
+        bt.insert(set_name=f"ACC-BTN-{frappe.generate_hash(length=10)}")
         if submit:
             bt.submit()
         self._made_bank_transactions.append(bt.name)
@@ -1259,8 +1260,8 @@ class TestProcessConservativeInternal(ReconBase):
         bt = self._make_bank_transaction(deposit=batch.total_amount - 10, date=today(),
                                          description="SEPA DD")
         result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
-        self.assertTrue(result["success"], msg=result)
-        self.assertEqual(result["status"], "Partial - Manual Review Required")
+        self.assertIs(result["success"], False, msg=result)  # #4922: nothing is booked
+        self.assertIn("Nothing was booked", result["error"])
         self.assertEqual(result["processing_result"]["type"], "partial_success_review")
         review_task = result["processing_result"]["review_task"]
         self.assertTrue(frappe.db.exists("ToDo", review_task))
@@ -1274,8 +1275,8 @@ class TestProcessConservativeInternal(ReconBase):
         bt = self._make_bank_transaction(deposit=batch.total_amount + 40, date=today(),
                                          description="SEPA DD")
         result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
-        self.assertTrue(result["success"], msg=result)
-        self.assertEqual(result["status"], "Excess - Manual Review Required")
+        self.assertIs(result["success"], False, msg=result)  # #4922: nothing is booked
+        self.assertIn("Nothing was booked", result["error"])
         self.assertEqual(result["processing_result"]["type"], "excess_payment_investigation")
         self.assertTrue(frappe.db.exists("ToDo", result["processing_result"]["investigation_task"]))
 
@@ -2085,17 +2086,22 @@ class TestManualReconciliation(ReconBase):
         self.assertEqual(bt.custom_processing_status, "Manually Reconciled")
 
     def test_manual_reconciliation_skips_unflagged_items(self):
-        it = self._make_member_with_invoice(first_name="ManSkip", grand_total=25.0)
-        batch = self._make_batch([it])
+        """Without any flagged item it is a failure, see test_deposit_not_booked_4922."""
+        flagged = self._make_member_with_invoice(first_name="ManTake", grand_total=25.0)
+        skipped = self._make_member_with_invoice(first_name="ManSkip", grand_total=25.0)
+        batch = self._make_batch([flagged, skipped])
         bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(),
                                          description="SEPA DD")
         batch_items_json = json.dumps([
-            {"reconcile": False, "member": it["member"].name,
+            {"reconcile": it is flagged, "member": it["member"].name,
              "invoice": it["invoice"].name, "amount": 25.0}
+            for it in (flagged, skipped)
         ])
         result = recon.manual_sepa_reconciliation(bt.name, batch_items_json)
-        self.assertTrue(result["success"])
-        self.assertEqual(result["total_reconciled"], 0)
+        self.assertTrue(result["success"], msg=result)
+        self.assertEqual([r["invoice"] for r in result["reconciled_items"]], [flagged["invoice"].name])
+        skipped["invoice"].reload()
+        self.assertEqual(flt(skipped["invoice"].outstanding_amount), 25.0)
 
     def test_manual_reconciliation_bad_transaction_returns_error(self):
         batch_items_json = json.dumps([])
@@ -2273,31 +2279,31 @@ class TestNonResumableErrorsEscapeTheBatchReconciliation681(ReconBase):
 
         self._assert_escapes(call, _deadlock, frappe.QueryDeadlockError)
 
-    def test_a_deadlock_saving_the_bank_transaction_escapes_the_conservative_internal(self):
-        """Partial path: the swallowing frame under test is _internal's own, with no
+    def test_a_deadlock_making_the_task_escapes_the_conservative_internal(self):
+        """Partial path, which writes only a task (#4922): the swallowing frame under test is _internal's own, with no
         reconcile_full_sepa_batch above the failing call."""
         _, batch, bt = self._batch("R681IntSave", grand_total=50.0, deposit_delta=-10.0)
-        real_save = frappe.model.document.Document.save
+        real_insert = frappe.model.document.Document.insert
 
-        def save(doc, *args, **kwargs):
-            if doc.doctype == "Bank Transaction":
+        def insert(doc, *args, **kwargs):
+            if doc.doctype == "ToDo":
                 raise _deadlock()
-            return real_save(doc, *args, **kwargs)
+            return real_insert(doc, *args, **kwargs)
 
-        with patch.object(frappe.model.document.Document, "save", save):
+        with patch.object(frappe.model.document.Document, "insert", insert):
             with self.assertRaises(frappe.QueryDeadlockError):
                 recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
 
-    def test_a_timeout_saving_the_bank_transaction_escapes_the_conservative_internal(self):
+    def test_a_timeout_making_the_task_escapes_the_conservative_internal(self):
         _, batch, bt = self._batch("R681IntSaveTo", grand_total=50.0, deposit_delta=-10.0)
-        real_save = frappe.model.document.Document.save
+        real_insert = frappe.model.document.Document.insert
 
-        def save(doc, *args, **kwargs):
-            if doc.doctype == "Bank Transaction":
+        def insert(doc, *args, **kwargs):
+            if doc.doctype == "ToDo":
                 raise _timeout()
-            return real_save(doc, *args, **kwargs)
+            return real_insert(doc, *args, **kwargs)
 
-        with patch.object(frappe.model.document.Document, "save", save):
+        with patch.object(frappe.model.document.Document, "insert", insert):
             with self.assertRaises(frappe.QueryTimeoutError):
                 recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
 
@@ -2390,17 +2396,17 @@ class TestNonResumableErrorsEscapeTheBatchReconciliation681(ReconBase):
         self.assertEqual(errors[0]["invoice"], it["invoice"].name)
         self.assertIn("ordinary lookup failure", errors[0]["error"])
 
-    def test_control_an_ordinary_bank_transaction_save_failure_is_still_a_status_dict(self):
+    def test_control_an_ordinary_task_failure_is_still_a_status_dict(self):
         _, batch, bt = self._batch("R681CtlInt", grand_total=50.0, deposit_delta=-10.0)
-        real_save = frappe.model.document.Document.save
+        real_insert = frappe.model.document.Document.insert
 
-        def save(doc, *args, **kwargs):
-            if doc.doctype == "Bank Transaction":
+        def insert(doc, *args, **kwargs):
+            if doc.doctype == "ToDo":
                 raise ValueError("ordinary save failure")
-            return real_save(doc, *args, **kwargs)
+            return real_insert(doc, *args, **kwargs)
 
         self.expectErrorLog("Error processing SEPA transaction")
-        with patch.object(frappe.model.document.Document, "save", save):
+        with patch.object(frappe.model.document.Document, "insert", insert):
             result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
         self.assertFalse(result["success"])
         self.assertIn("ordinary save failure", result["error"])
