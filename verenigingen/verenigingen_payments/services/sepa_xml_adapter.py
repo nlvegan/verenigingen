@@ -386,7 +386,11 @@ class SEPAXMLAdapter:
 
     @staticmethod
     def _way_out_of_a_refused_rebuild(batch_doc) -> str:
-        """A second file asks every member again, so all advice to make one is under a condition."""
+        """A second file asks every member again, so all advice to make one is under a condition.
+
+        A file that was submitted to the bank or booked is not made again at all: see
+        `sepa_batch_file.refuse_if_file_is_final`. The rulebook check still comes here for such a batch.
+        """
         rows = batch_doc.invoices
         returned = any(row_returned_by_bank(row.status, row.result_code) for row in rows)
         booked = any(row.status in COLLECTED_ROW_STATUSES for row in rows)
@@ -401,9 +405,7 @@ class SEPAXMLAdapter:
             # A draft cannot be cancelled, and is only submitted while each mandate has the IBAN of its row.
             advice += " " + _(
                 "Batch {0} is a draft. Solve the reasons above so that each mandate has the IBAN on its row "
-                "in this batch, and submit the batch first. After its collection date it cannot be submitted: "
-                "then book the payments that the bank collected by hand, each with {0} in the field "
-                "'SEPA Batch' before it is submitted."
+                "in this batch, and submit the batch first."
             )
         if returned:
             # Marking as paid books a returned row again, although the bank gave the money back (#4717).
@@ -416,20 +418,18 @@ class SEPAXMLAdapter:
             advice += " " + _(
                 "Mark batch {0} as paid, or process the returns on it, when the bank has answered."
             )
-            advice += " " + _(
-                "Only if the bank confirms that the existing file was not used: solve the reasons above and "
-                "make the file again"
-            )
-            if submitted and not booked:
-                advice += _(", or cancel batch {0} and collect its invoices in a new batch")
-            advice += ". " + _(
-                "If the new file is refused as a duplicate, it is the same one: the file that exists can be "
-                "used."
-            )
             if booked:
                 advice += " " + _(
                     "Do not cancel batch {0} for this: the invoices that are marked as paid would stay paid."
                 )
+            else:
+                advice += " " + _(
+                    "Only if the existing file was not sent to the bank: choose 'The file was not sent to the "
+                    "bank' on the batch, solve the reasons above and make a new file"
+                )
+                if submitted:
+                    advice += _(", or cancel batch {0} and collect its invoices in a new batch")
+                advice += "."
         return advice.format(batch_doc.name)
 
     @staticmethod

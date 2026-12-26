@@ -309,14 +309,11 @@ class TestRowIsRefused4847(MandatePurposeBase4847):
 
         self._refused_4847(swap_the_mandate, gift, "for donations")
 
-        # A row that is added cannot be in the file that the draft already has.
         added = self._with_donation_mandate_4847(self._chain_4741("Added"))
 
         def add_a_row():
             self._add_row_4847(batch.name, added)
 
-        self._refused_4847(add_a_row, added, "Row 2")
-        batch.generate_sepa_xml()
         self._refused_4847(add_a_row, added, "Row 2")
 
     def test_the_screen_that_makes_a_batch_gives_the_reason(self):
@@ -455,7 +452,7 @@ class TestExistingBatch4847(MandatePurposeBase4847):
 
 
 class TestBatchWithAFile4847(MandatePurposeBase4847):
-    """Rows of an existing file are repeated without this check, so a change after the file is checked."""
+    """Rows of an existing file are repeated without this check. A row that changes on its own is checked."""
 
     def _draft_with_a_file_4847(self, chain):
         batch = self._draft_4847(chain)
@@ -468,7 +465,7 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
     def test_a_row_that_is_saved_on_its_own(self):
         good = self._chain_4741("OwnSave")
         gift = self._with_donation_mandate_4847(good)
-        batch = self._draft_with_a_file_4847(good)
+        batch = self._draft_4847(good)
 
         def save_the_row(mandate):
             row = frappe.get_doc("Direct Debit Batch Invoice", batch.invoices[0].name)
@@ -486,7 +483,7 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
     def test_a_field_of_a_row_that_is_set_through_the_api(self):
         good = self._chain_4741("SetValue")
         gift = self._with_donation_mandate_4847(good)
-        batch = self._draft_with_a_file_4847(good)
+        batch = self._draft_4847(good)
         self._refused_4847(
             lambda: frappe.client.set_value(
                 "Direct Debit Batch Invoice",
@@ -505,13 +502,13 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
         """The refill takes the mandate for memberships, which a donation invoice does not need."""
         chain = self._chain_4741("Refill")
         gift = self._with_donation_mandate_4847(self._donation_invoice_4847(chain))
-        batch = self._draft_with_a_file_4847(gift)
+        batch = self._draft_4847(gift)
         result = self._refill_4847(batch.name, batch.invoices[0].name)
         self.assertIs(result["success"], False)
         self.assertIn("this invoice is for donations", result["message"])
         self.assertEqual(self._stored_mandate_4847(batch.name), gift["mandate"].mandate_id)
 
-        dues = self._draft_with_a_file_4847(chain)
+        dues = self._draft_4847(chain)
         self.assertIs(self._refill_4847(dues.name, dues.invoices[0].name)["success"], True)
 
     def _draft_whose_file_left_a_row_out_4847(self):
@@ -526,19 +523,21 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
         return bad, frappe.get_doc("Direct Debit Batch", batch.name)
 
     def test_a_row_that_was_left_out_stays_out(self):
-        bad, batch = self._draft_whose_file_left_a_row_out_4847()
+        _bad, batch = self._draft_whose_file_left_a_row_out_4847()
         self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
 
-        # The refill finds the same mandate again: that does not put the row in the file.
+        # Nothing in a batch with a file changes (#4918), so the refill does not put the row in the file.
         result = self._refill_4847(batch.name, batch.invoices[0].name)
-        self.assertIn("this invoice is for donations", result["message"])
+        self.assertIs(result["success"], False)
+        self.assertIn(f"Batch {batch.name} has a SEPA file", result["message"])
 
         def make_pending():
             doc = frappe.get_doc("Direct Debit Batch", batch.name)
             doc.invoices[0].status = "Pending"
             doc.save()
 
-        self._refused_4847(make_pending, bad, "Row 1")
+        with self.assertRaisesRegex(frappe.ValidationError, "row 1: Status"):
+            make_pending()
         self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
 
     def test_a_row_from_another_batch(self):

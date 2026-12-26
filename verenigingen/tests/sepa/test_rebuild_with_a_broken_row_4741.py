@@ -18,7 +18,7 @@ from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENER
 from verenigingen.tests.test_mail_body_escaping_2307 import MailBodyEscapingBase
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
-    process_batch,
+    sepa_file_was_not_sent,
 )
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import BatchValidationSummary, SEPAXMLAdapter
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
@@ -33,11 +33,13 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self.expectErrorLog("SEPA Direct Debit Batch Error")
 
     def _sent_with_two_rows_4741(self):
-        """(the row that breaks, a control, their batch): submitted with a real file, then processed."""
+        """(the row that breaks, a control, their batch): submitted with a real file.
+
+        Not marked as submitted to the bank: after that the file is never made again (#4809).
+        """
         broken, control = self._chain_4741("BreaksLater"), self._chain_4741("StaysGood")
         (name,) = self._optimizer_batches_4741()
         frappe.get_doc("Direct Debit Batch", name).submit()
-        process_batch(name)
         return broken, control, name
 
     def _state_4741(self, batch_name):
@@ -94,21 +96,21 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
             self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
         # Collected rows are repeated too, so they stop the rebuild as well.
         before = self._state_4741(name)
-        with self.assertRaises(frappe.ValidationError):
-            self._rebuilt_4741(name)
+        with self.assertRaisesRegex(frappe.ValidationError, "was used by the bank"):
+            frappe.get_doc("Direct Debit Batch", name).generate_sepa_xml()
         self.assertEqual(self._state_4741(name), before)
 
         result = self._return_4741(broken, 25.0)
         self.assertEqual(result["status"], "processed", result)
         self.assertEqual(self._invoice_state_4741(broken)[1], 25.0)
 
-    def _refusal_4741(self, batch_name):
+    def _refusal_4741(self, batch_name, action=None):
         with self.assertRaises(frappe.ValidationError) as refused:
-            frappe.get_doc("Direct Debit Batch", batch_name).generate_sepa_xml()
+            (action or frappe.get_doc("Direct Debit Batch", batch_name).generate_sepa_xml)()
         message = str(refused.exception)
         # Nothing about another file or batch comes before its condition.
-        may_be_used, _sep, not_used = message.partition("Only if the bank confirms")
-        for advice in ("make the file again", "new batch", "cancel batch"):
+        may_be_used, _sep, not_used = message.partition("Only if the existing file was not sent")
+        for advice in ("make a new file", "new batch", "or cancel batch"):
             self.assertNotIn(advice, may_be_used)
         return may_be_used, not_used
 
@@ -117,16 +119,11 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self._break_mandate_4741(broken)
         may_be_used, not_used = self._refusal_4741(name)
 
-        # The same mandate gives the same file, and the message says what to do then.
-        self.assertIn("the file that exists can be used", not_used)
         frappe.db.savepoint("way_out_4741")
+        self.assertIn("choose 'The file was not sent to the bank' on the batch", not_used)
+        sepa_file_was_not_sent(name, confirmed=1)
+        self.assertIn("solve the reasons above and make a new file", not_used)
         frappe.db.set_value("SEPA Mandate", broken["mandate"].name, "iban", broken["mandate"].iban)
-        with self.assertRaisesRegex(frappe.ValidationError, "(?i)duplicate"):
-            frappe.get_doc("Direct Debit Batch", name).generate_sepa_xml()
-
-        # Another account: a new file.
-        frappe.db.set_value("SEPA Mandate", broken["mandate"].name, "iban", "NL91ABNA0417164300")
-        self.assertIn("solve the reasons above and make the file again", not_used)
         self.assertEqual(self._generate_4741(name)[0], "50.00")
 
         # Or a new batch.
@@ -148,11 +145,9 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self._break_mandate_4741(chain)
         may_be_used, not_used = self._refusal_4741(batch.name)
         self.assertNotIn("cancel", not_used.lower())
-        self.assertIn("solve the reasons above and make the file again", not_used)
+        self.assertIn("solve the reasons above and make a new file", not_used)
 
         self.assertIn("the IBAN on its row in this batch, and submit the batch first", may_be_used)
-        self.assertIn("After its collection date it cannot be submitted", may_be_used)
-        self.assertIn(BOOK_BY_HAND_4741.format(batch.name), may_be_used)
         frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", chain["mandate"].iban)
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
         batch._automated_processing = True  # as in _another_batch_4741
@@ -160,17 +155,21 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
 
     def test_the_way_out_when_rows_are_booked_or_returned(self):
+        """The file is not made again then (#4809), but the rulebook check still says what to do."""
         broken, _control, name = self._sent_with_two_rows_4741()
         self._break_mandate_4741(broken)
         self.assertEqual(mark_invoices_as_paid(name), 2)
-        _may_be_used, not_used = self._refusal_4741(name)
-        self.assertIn("make the file again", not_used)
-        self.assertIn(f"Do not cancel batch {name}", not_used)
-        self.assertNotIn("new batch", not_used)
+
+        def check():
+            self._instructed_4741(frappe.get_doc("Direct Debit Batch", name))
+
+        may_be_used, not_used = self._refusal_4741(name, check)
+        self.assertEqual(not_used, "")
+        self.assertIn(f"Do not cancel batch {name}", may_be_used)
 
         # A returned debit proves that the bank used the file.
         self.assertEqual(self._return_4741(broken, 25.0)["status"], "processed")
-        may_be_used, not_used = self._refusal_4741(name)
+        may_be_used, not_used = self._refusal_4741(name, check)
         self.assertEqual(not_used, "")
         self.assertIn("The bank returned a debit of this file, so it was used", may_be_used)
 

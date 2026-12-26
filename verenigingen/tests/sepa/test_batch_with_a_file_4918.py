@@ -1,0 +1,527 @@
+"""A Direct Debit Batch that has a file is fixed, because the bank may have that file (#4918, #4809).
+
+The files are made by the real generator. Amounts: every invoice is 25.00.
+"""
+
+import threading
+
+import frappe
+from frappe.utils import add_days, getdate, today
+
+from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
+from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui, sepa_batch_ui_secure
+from verenigingen.verenigingen_payments.api.dd_batch_api import apply_conflict_resolutions
+from verenigingen.verenigingen_payments.api.sepa_reconciliation import find_matching_sepa_batches
+from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
+    mark_invoices_as_paid,
+    process_batch,
+    sepa_file_was_not_sent,
+)
+from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
+
+BATCH = "Direct Debit Batch"
+ROW = "Direct Debit Batch Invoice"
+BUTTON = "The file was not sent to the bank"
+
+
+class BatchWithAFileBase4918(SecondDebitBase4741):
+    def setUp(self):
+        super().setUp()
+        self.expectErrorLog("SEPA Direct Debit Batch Error")
+
+    def _row_for_4918(self, chain):
+        return {
+            "invoice": chain["invoice"].name,
+            "member": chain["member"].name,
+            "member_name": chain["member"].full_name,
+            "membership": chain["membership"].name,
+            "amount": 25,
+            "currency": "EUR",
+            "iban": chain["mandate"].iban,
+            "mandate_reference": chain["mandate"].mandate_id,
+            "sequence_type": "FRST",
+        }
+
+    def _draft_4918(self, *names):
+        """A draft by hand with one invoice per name. Returns (the chains, the batch)."""
+        chains = [self._chain_4741(name) for name in names]
+        batch = self._another_batch_4741(chains[0], 25, submit=False)
+        for chain in chains[1:]:
+            batch.append("invoices", self._row_for_4918(chain))
+        batch.save()
+        return chains, batch
+
+    def _draft_and_file_4918(self, *names):
+        """(chains, batch, what its file asks the bank)."""
+        chains, batch = self._draft_4918(*names)
+        asked = self._generate_4741(batch.name)
+        self.assertEqual(len(asked[1]), len(chains))
+        return chains, self._stored_doc_4918(batch), asked
+
+    def _draft_with_a_row_left_out_4918(self, first_name):
+        """(the chain that the file left out, the chain in the file, the batch, what the file asks)."""
+        (left_out, control), batch = self._draft_4918(first_name, first_name + "Control")
+        self._pay_4741(left_out["invoice"].name, 10)
+        asked = self._generate_4741(batch.name)
+        self.assertEqual(asked, ("25.00", {build_end_to_end_id(control["invoice"].name): "25.00"}))
+        return left_out, control, self._stored_doc_4918(batch), asked
+
+    def _stored_doc_4918(self, batch):
+        doc = frappe.get_doc(BATCH, batch.name)
+        doc._automated_processing = True  # as in _another_batch_4741
+        return doc
+
+    def _submit_4918(self, batch):
+        doc = self._stored_doc_4918(batch)
+        doc.submit()
+        return doc
+
+    def _in_database_4918(self, batch):
+        """The batch and its rows as stored, without who saved it last."""
+        parent = frappe.db.get_value(BATCH, batch.name, "*", as_dict=True)
+        rows = frappe.get_all(ROW, {"parent": batch.name}, ["*"], order_by="idx asc")
+        return [
+            {k: v for k, v in row.items() if k not in ("modified", "modified_by")} for row in (parent, *rows)
+        ]
+
+    def _refused_4918(self, batch, action, *facts):
+        """``action`` is refused, nothing in the batch changes, and the message has these facts."""
+        before = self._in_database_4918(batch)
+        frappe.db.savepoint("refused_4918")
+        try:
+            with self.assertRaises(frappe.ValidationError) as refused:
+                action()
+        finally:
+            frappe.db.rollback(save_point="refused_4918")
+        self.assertEqual(self._in_database_4918(batch), before)
+        message = str(refused.exception)
+        for fact in (batch.name, *facts):
+            self.assertIn(fact, message)
+        return message
+
+    def _booked_by_hand_4918(self, chain, batch):
+        return self._bank_made_entry_4741(chain, 25, custom_sepa_batch=batch.name)
+
+
+class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
+    def test_a_save_that_changes_what_the_file_asks(self):
+        (first, _second), batch, _asked = self._draft_and_file_4918("FixedA", "FixedB")
+        added = self._chain_4741("FixedNew")
+        self._pay_4741(first["invoice"].name, 10)
+
+        def change(field, value):
+            return lambda doc: doc.invoices[0].set(field, value)
+
+        cases = {
+            "Amount": change("amount", 15),
+            "Invoice": change("invoice", added["invoice"].name),
+            "IBAN": change("iban", added["mandate"].iban),
+            "Mandate Reference": change("mandate_reference", added["mandate"].mandate_id),
+            "Member Name": change("member_name", "Somebody Else"),
+            "Sequence Type": change("sequence_type", "RCUR"),
+            "Status": change("status", "Failed"),
+            "Batch Date": lambda doc: doc.set("batch_date", add_days(today(), 9)),
+            "Scheme": lambda doc: doc.set("batch_type", "B2B"),
+            "row 3 is new": lambda doc: doc.append("invoices", self._row_for_4918(added)),
+            "row 1 was removed": lambda doc: doc.remove(doc.invoices[0]),
+        }
+        for changed, apply in cases.items():
+            for then in ("save", "submit"):
+                with self.subTest(changed=changed, then=then):
+                    doc = self._stored_doc_4918(batch)
+                    apply(doc)
+                    message = self._refused_4918(batch, getattr(doc, then), changed, BUTTON)
+                    self.assertIn("debited twice", message)
+
+    def test_a_save_that_changes_nothing_in_the_file(self):
+        _chains, batch, _asked = self._draft_and_file_4918("SameA")
+        doc = self._stored_doc_4918(batch)
+        doc.batch_description = "Another description"
+        # As the form sends them: text, and empty instead of not filled in.
+        doc.batch_date = str(doc.batch_date)
+        doc.invoices[0].update({"amount": "25.00", "bank_account": "", "result_message": ""})
+        doc.save()
+        self.assertEqual(frappe.db.get_value(BATCH, batch.name, "batch_description"), "Another description")
+        self._submit_4918(batch)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+
+    def test_a_row_on_its_own(self):
+        """REST on the row itself does not save the batch."""
+        _chains, batch, _asked = self._draft_and_file_4918("OwnA", "OwnB")
+        name = batch.invoices[0].name
+
+        def change():
+            row = frappe.get_doc(ROW, name)
+            row.amount = 15
+            row.save()
+
+        self._refused_4918(batch, change, BUTTON)
+        self._refused_4918(batch, lambda: frappe.delete_doc(ROW, name), BUTTON)
+
+    def test_the_list_of_conflicts(self):
+        left_out, control, batch, _asked = self._draft_with_a_row_left_out_4918("Conflict")
+        before = self._in_database_4918(batch)
+        for action, chain in (
+            ("exclude_entry", control),
+            ("exclude_entry", left_out),
+            ("update_mandate", left_out),
+        ):
+            with self.subTest(action=action, row=chain["invoice"].name):
+                entry = self._row_4741(batch.name, chain).name
+                answer = apply_conflict_resolutions(
+                    batch_id=batch.name, resolutions=[{"action": action, "entry_id": entry}]
+                )
+                (result,) = answer["resolution_results"]
+                self.assertIs(result["success"], False)
+                self.assertIn(BUTTON, result["message"])
+                self.assertEqual(self._in_database_4918(batch), before)
+
+    def test_discard_and_delete(self):
+        _chains, batch, _asked = self._draft_and_file_4918("Discard")
+        self._refused_4918(batch, lambda: frappe.get_doc(BATCH, batch.name).discard(), BUTTON)
+        self._refused_4918(batch, lambda: frappe.delete_doc(BATCH, batch.name), BUTTON)
+
+    def test_a_draft_without_a_file_can_be_changed(self):
+        (first, _second), batch = self._draft_4918("FreeA", "FreeB")
+        self._pay_4741(first["invoice"].name, 10)
+        doc = self._stored_doc_4918(batch)
+        doc.invoices[0].amount = 15
+        doc.batch_date = add_days(today(), 9)
+        doc.save()
+        entry = self._row_4741(batch.name, first).name
+        apply_conflict_resolutions(
+            batch_id=batch.name, resolutions=[{"action": "exclude_entry", "entry_id": entry}]
+        )
+        self.assertIsNone(self._row_4741(batch.name, first))
+        frappe.get_doc(BATCH, batch.name).discard()
+        self.assertEqual(frappe.db.get_value(BATCH, batch.name, "docstatus"), 2)
+        frappe.delete_doc(BATCH, batch.name)
+
+    def test_no_other_batch_takes_the_invoice(self):
+        (chain,), batch, _asked = self._draft_and_file_4918("Elsewhere")
+        # Past its date, a draft without a file would let its invoices go.
+        frappe.db.set_value(BATCH, batch.name, "batch_date", add_days(today(), -1))
+
+        with self.assertRaisesRegex(frappe.ValidationError, batch.name):
+            self._another_batch_4741(chain, 25, submit=False)
+        for screen in (
+            sepa_batch_ui.create_sepa_batch_validated,
+            sepa_batch_ui_secure.create_sepa_batch_validated_secure,
+        ):
+            answer = frappe.as_json(screen(**self._create_payload_4741(chain, 25.0)))
+            self.assertIn(batch.name, answer)
+        dd_batch_optimizer.create_optimal_batches(target_date=today(), config={"min_invoices_per_batch": 1})
+
+        retry = frappe.get_doc(
+            {
+                "doctype": "SEPA Payment Retry",
+                "invoice": chain["invoice"].name,
+                "membership": chain["membership"].name,
+                "member": chain["member"].name,
+                "original_amount": 25,
+                "retry_count": 1,
+                "status": "Scheduled",
+                "next_retry_date": today(),
+            }
+        ).insert()
+        execute_payment_retry(retry.name)
+        self.assertEqual(frappe.get_all(ROW, {"invoice": chain["invoice"].name}, pluck="parent"), [batch.name])
+
+    def test_the_total_is_what_the_file_asks(self):
+        _left_out, _control, batch, asked = self._draft_with_a_row_left_out_4918("Total")
+        doc = self._stored_doc_4918(batch)
+        doc.save()
+        self.assertEqual(self._stored_4741(batch.name), asked)
+        self._submit_4918(batch)
+        self.assertEqual(self._stored_4741(batch.name), asked)
+
+        process_batch(batch.name)
+        deposit = frappe._dict(date=getdate(batch.batch_date), deposit=25.0)
+        matches = {m["batch_name"]: m["match_type"] for m in find_matching_sepa_batches(deposit)}
+        self.assertEqual(matches.get(batch.name), "exact_amount")
+
+    def test_a_draft_with_a_file_can_be_submitted_after_its_date(self):
+        """The date is fixed now, and the bank may have collected the money."""
+        (_chain,), batch, _asked = self._draft_and_file_4918("PastDate")
+        _chains, without_file = self._draft_4918("PastDateNoFile")
+        for doc in (batch, without_file):
+            frappe.db.set_value(BATCH, doc.name, "batch_date", add_days(today(), -1))
+        self._submit_4918(batch)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        with self.assertRaisesRegex(frappe.ValidationError, "is in the past"):
+            self._submit_4918(without_file)
+
+
+class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
+    def test_the_batch_can_be_changed_and_gets_a_new_file(self):
+        (first, second), batch, (_total, _asked) = self._draft_and_file_4918("NotSentA", "NotSentB")
+        with self.as_role("Verenigingen Treasurer"):
+            user = frappe.session.user
+            sepa_file_was_not_sent(batch.name, confirmed=1)
+
+        doc = self._stored_doc_4918(batch)
+        self.assertEqual((doc.docstatus, doc.status, doc.sepa_file_generated), (0, "Draft", 0))
+        for field in ("sepa_file", "sepa_message_id", "sepa_payment_info_id", "sepa_generation_date"):
+            self.assertFalse(doc.get(field), field)
+        (line,) = [text for text in doc.batch_log.splitlines() if batch.sepa_message_id in text]
+        self.assertIn(user, line)
+        self.assertIn("not sent to the bank", line)
+
+        # The file is no longer with the batch. It is kept with the log of the files, not deleted.
+        self.assertEqual(frappe.get_all("File", {"attached_to_name": batch.name}), [])
+        kept = frappe.db.get_value(
+            "File", {"file_url": batch.sepa_file}, ["attached_to_doctype", "attached_to_name"]
+        )
+        log = frappe.db.get_value("SEPA Batch Upload Log", {"batch_name": batch.name})
+        self.assertEqual(kept, ("SEPA Batch Upload Log", log))
+
+        doc.remove(doc.invoices[0])
+        doc.batch_date = add_days(today(), 9)
+        doc.save()
+        self._another_batch_4741(first, 25, submit=False)
+        self._pay_4741(second["invoice"].name, 10)
+
+        # All checks again: the row is not repeated from the old file.
+        with self.assertRaisesRegex(frappe.ValidationError, "only 15.00 is still owed"):
+            self._generate_4741(batch.name)
+        doc = self._stored_doc_4918(batch)
+        doc.invoices[0].amount = 15
+        doc.save()
+        self.assertEqual(
+            self._generate_4741(batch.name),
+            ("15.00", {build_end_to_end_id(second["invoice"].name): "15.00"}),
+        )
+        new = self._stored_doc_4918(batch)
+        self.assertTrue(new.sepa_message_id)
+        self.assertNotEqual(new.sepa_message_id, batch.sepa_message_id)
+        self.assertNotEqual(new.sepa_payment_info_id, batch.sepa_payment_info_id)
+        self.assertNotEqual(new.sepa_file, batch.sepa_file)
+
+    def test_the_same_rows_get_another_message_number(self):
+        _chains, batch, asked = self._draft_and_file_4918("SameRows")
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertEqual(self._generate_4741(batch.name), asked)
+        self.assertNotEqual(self._stored_doc_4918(batch).sepa_message_id, batch.sepa_message_id)
+
+    def test_the_draft_can_be_discarded(self):
+        (chain,), batch, _asked = self._draft_and_file_4918("NotSentDiscard")
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        frappe.get_doc(BATCH, batch.name).discard()
+        other = self._another_batch_4741(chain, 25, submit=False)
+        self.assertEqual(self._generate_4741(other.name)[0], "25.00")
+
+    def test_a_submitted_batch(self):
+        _chains, batch, asked = self._draft_and_file_4918("NotSentSubmitted")
+        self._submit_4918(batch)
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        doc = self._stored_doc_4918(batch)
+        self.assertEqual((doc.docstatus, doc.status, doc.sepa_file_generated), (1, "Draft", 0))
+        with self.assertRaisesRegex(frappe.ValidationError, "SEPA file must be generated"):
+            mark_invoices_as_paid(batch.name)
+        self.assertEqual(self._generate_4741(batch.name), asked)
+
+    def test_a_row_that_was_left_out_stays_marked(self):
+        """Another batch may have taken its invoice."""
+        left_out, _control, batch, asked = self._draft_with_a_row_left_out_4918("StaysOut")
+        other = self._another_batch_4741(left_out, 15, submit=False)
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertEqual(self._row_4741(batch.name, left_out).status, "Failed")
+        self.assertEqual(self._generate_4741(batch.name), asked)
+        self.assertEqual(self._generate_4741(other.name)[0], "15.00")
+
+    def test_it_asks_for_a_confirmation(self):
+        _chains, batch, _asked = self._draft_and_file_4918("Confirm")
+        self._refused_4918(batch, lambda: sepa_file_was_not_sent(batch.name), "confirm")
+        self._refused_4918(batch, lambda: sepa_file_was_not_sent(batch.name, confirmed="0"), "confirm")
+
+    def test_who_may_say_it(self):
+        _chains, batch, _asked = self._draft_and_file_4918("Who")
+        before = self._in_database_4918(batch)
+        for role in ("Verenigingen Staff", "Verenigingen Member"):
+            with self.subTest(role=role), self.as_role(role):
+                with self.assertRaises(frappe.PermissionError):
+                    sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertEqual(self._in_database_4918(batch), before)
+
+    def test_not_for_a_batch_without_a_file(self):
+        _chains, batch = self._draft_4918("NoFile")
+        self._refused_4918(batch, lambda: sepa_file_was_not_sent(batch.name, confirmed=1), "has no SEPA file")
+
+    def test_not_after_it_was_submitted_to_the_bank(self):
+        _chains, batch, _asked = self._draft_and_file_4918("Sent")
+        self._submit_4918(batch)
+        process_batch(batch.name)
+        self._refused_4918(
+            batch,
+            lambda: sepa_file_was_not_sent(batch.name, confirmed=1),
+            frappe.format(today(), "Date"),
+        )
+
+    def test_not_after_a_payment_was_booked(self):
+        def marked_as_paid(chain, batch):
+            self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+
+        def returned(chain, batch):
+            marked_as_paid(chain, batch)
+            self.assertEqual(self._return_4741(chain, 25.0)["status"], "processed")
+
+        def by_hand(chain, batch):
+            self._booked_by_hand_4918(chain, batch)
+
+        def deposit(chain, batch):
+            """Shortcut: what the reconciliation page writes on a deposit that it holds for staff."""
+            transaction = frappe.new_doc("Bank Transaction")
+            transaction.update({"date": today(), "deposit": 20, "currency": "EUR", "description": "4918"})
+            transaction.insert()
+            transaction.db_set("custom_sepa_batch", batch.name)
+
+        for booked in (marked_as_paid, returned, by_hand, deposit):
+            with self.subTest(booked=booked.__name__):
+                (chain,), batch, _asked = self._draft_and_file_4918("Booked" + booked.__name__.title())
+                self._submit_4918(batch)
+                booked(chain, batch)
+                self._refused_4918(
+                    batch, lambda b=batch: sepa_file_was_not_sent(b.name, confirmed=1), "was used by the bank"
+                )
+
+
+class TestAFileIsNotMadeAgain4809(BatchWithAFileBase4918):
+    def test_not_after_it_was_submitted_to_the_bank(self):
+        """The invoice that was left out would fit now. The second file also repeated the first one."""
+        left_out, _control, batch, _asked = self._draft_with_a_row_left_out_4918("Again")
+        self._submit_4918(batch)
+        process_batch(batch.name)
+        (entry,) = frappe.get_all("Payment Entry", {"party": left_out["invoice"].customer, "docstatus": 1})
+        frappe.get_doc("Payment Entry", entry.name).cancel()
+
+        message = self._refused_4918(
+            batch, frappe.get_doc(BATCH, batch.name).generate_sepa_xml, frappe.format(today(), "Date")
+        )
+        self.assertIn("new batch", message)
+        self.assertEqual(frappe.db.count("SEPA Batch Upload Log", {"batch_name": batch.name}), 1)
+
+        # The way that the message names.
+        for screen in (
+            sepa_batch_ui_secure.create_sepa_batch_validated_secure,
+            sepa_batch_ui.create_sepa_batch_validated,
+        ):
+            frappe.db.savepoint("screen_4918")
+            answer = screen(**self._create_payload_4741(left_out, 25.0))
+            answer = answer.get("data") or answer
+            self.assertEqual(
+                self._generate_4741(answer["batch_name"]),
+                ("25.00", {build_end_to_end_id(left_out["invoice"].name): "25.00"}),
+            )
+            frappe.db.rollback(save_point="screen_4918")
+
+    def test_not_after_a_payment_was_booked_or_returned(self):
+        (chain, _other), batch, _asked = self._draft_and_file_4918("PaidA", "PaidB")
+        self._submit_4918(batch)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 2)
+        # Another sign date makes another file, which the check on identical files lets through.
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "sign_date", add_days(today(), -40))
+        self._refused_4918(batch, frappe.get_doc(BATCH, batch.name).generate_sepa_xml, "was used by the bank")
+        self.assertEqual(self._return_4741(chain, 25.0)["status"], "processed")
+        self._refused_4918(batch, frappe.get_doc(BATCH, batch.name).generate_sepa_xml, "was used by the bank")
+
+    def test_before_that_it_can_be_made_again(self):
+        (chain,), batch, asked = self._draft_and_file_4918("MayAgain")
+        self._submit_4918(batch)
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "sign_date", add_days(today(), -40))
+        self.assertEqual(self._generate_4741(batch.name), asked)
+
+
+class TestTwoPeopleAtTheSameMoment4918(BatchWithAFileBase4918):
+    """What another session committed after this one started to read.
+
+    COMMIT is raw SQL on purpose, as in TestTwoSessions4741: the other session must see the batch, and the
+    committed release of these classes deletes it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # As MariaDB 10.6. Newer versions stop the second session themselves, with error 1020.
+        if frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"):
+            before = frappe.db.sql("SELECT @@innodb_snapshot_isolation")[0][0]
+            frappe.db.sql("SET SESSION innodb_snapshot_isolation = OFF")
+            self.addCleanup(frappe.db.sql, f"SET SESSION innodb_snapshot_isolation = {int(before)}")
+
+    def _meanwhile_4918(self, batch, values):
+        """This session has its snapshot; then another one commits ``values`` on the batch."""
+        frappe.db.sql("COMMIT")
+        frappe.db.get_value(BATCH, batch.name, "submitted_on")
+        site = frappe.local.site
+        self._in_another_session_4918(site, batch.name, values)
+
+    @staticmethod
+    def _in_another_session_4918(site, name, values):
+        def write():
+            frappe.init(site=site)
+            frappe.connect()
+            try:
+                frappe.db.set_value(BATCH, name, values)
+                frappe.db.sql("COMMIT")
+            finally:
+                frappe.destroy()
+
+        thread = threading.Thread(target=write)
+        thread.start()
+        thread.join(timeout=60)
+
+    def _submitted_4918(self, name):
+        _chains, batch, _asked = self._draft_and_file_4918(name)
+        return self._submit_4918(batch)
+
+    def test_one_submits_it_to_the_bank_and_the_other_says_not_sent(self):
+        batch = self._submitted_4918("RaceSent")
+        self._meanwhile_4918(batch, {"submitted_on": frappe.utils.now()})
+        with self.assertRaisesRegex(frappe.ValidationError, "was submitted to the bank"):
+            sepa_file_was_not_sent(batch.name, confirmed=1)
+
+    def test_one_submits_it_to_the_bank_and_the_other_makes_it_again(self):
+        batch = self._submitted_4918("RaceSentAgain")
+        doc = frappe.get_doc(BATCH, batch.name)
+        self._meanwhile_4918(batch, {"submitted_on": frappe.utils.now()})
+        with self.assertRaisesRegex(frappe.ValidationError, "was submitted to the bank"):
+            doc.generate_sepa_xml()
+
+    def test_one_says_not_sent_and_the_other_goes_on(self):
+        released = {"sepa_file_generated": 0, "sepa_file": None, "sepa_message_id": None, "status": "Draft"}
+        self.expectErrorLog("SEPA Direct Debit Batch Processing Error")
+        self.expectErrorLog("SEPA Direct Debit Payment Error")
+
+        def to_the_bank(doc):
+            doc.process_batch()
+
+        def booked(doc):
+            doc.mark_invoices_as_paid()
+
+        for go_on in (to_the_bank, booked):
+            with self.subTest(go_on=go_on.__name__):
+                batch = self._submitted_4918("Race" + go_on.__name__.title().replace("_", ""))
+                doc = frappe.get_doc(BATCH, batch.name)
+                self._meanwhile_4918(batch, released)
+                with self.assertRaisesRegex(frappe.ValidationError, "SEPA file must be generated"):
+                    go_on(doc)
+                frappe.db.rollback()
+                self.assertIsNone(frappe.db.get_value(BATCH, batch.name, "submitted_on"))
+
+    def test_one_says_not_sent_and_the_other_makes_the_file_again(self):
+        batch = self._submitted_4918("RaceAgain")
+        doc = frappe.get_doc(BATCH, batch.name)
+        self._meanwhile_4918(
+            batch,
+            {
+                "sepa_file_generated": 0,
+                "sepa_file": None,
+                "sepa_message_id": None,
+                "sepa_payment_info_id": None,
+                "sepa_generation_date": None,
+                "status": "Draft",
+            },
+        )
+        doc.generate_sepa_xml()
+        self.assertNotEqual(
+            frappe.db.get_value(BATCH, batch.name, "sepa_message_id"), batch.sepa_message_id
+        )

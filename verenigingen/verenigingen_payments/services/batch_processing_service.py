@@ -14,6 +14,7 @@ from frappe.utils import flt
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import lock_batch
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
     ROW_RETURNED_CODE,
@@ -83,8 +84,8 @@ class BatchProcessingService:
         # generate_sepa_xml() requires (#1231's Staff-submit path). Marking such
         # a batch's invoices "paid" would record a collection that never
         # happened, so require the file explicitly rather than inferring it
-        # from docstatus/status.
-        if not batch_doc.sepa_file_generated:
+        # from docstatus/status. As stored now: somebody can say at this moment that the file was not sent.
+        if not (lock_batch(batch_doc.name) or batch_doc).sepa_file_generated:
             frappe.throw(_("SEPA file must be generated before marking invoices as paid"))
 
         success_count = 0
@@ -508,7 +509,7 @@ class BatchProcessingService:
             )
             self._calculate_totals_python_fallback(batch_doc)
 
-    def validate_batch_invoices_optimized(self, batch_doc) -> Dict[str, Any]:
+    def validate_batch_invoices_optimized(self, batch_doc, rows=None) -> Dict[str, Any]:
         """
         Validate all invoices in batch for direct debit eligibility using performance optimization.
 
@@ -531,7 +532,8 @@ class BatchProcessingService:
             )
 
             performance_optimizer = get_batch_performance_optimizer()
-            invoice_names = [invoice.invoice for invoice in batch_doc.invoices]
+            rows = batch_doc.invoices if rows is None else rows
+            invoice_names = [invoice.invoice for invoice in rows]
 
             # Get invoice details in bulk to avoid N+1 queries
             invoice_details = performance_optimizer.get_invoices_with_details_bulk(invoice_names)
@@ -547,7 +549,7 @@ class BatchProcessingService:
             error_invoice_names = []
             valid_count = 0
 
-            for invoice_item in batch_doc.invoices:
+            for invoice_item in rows:
                 invoice_name = invoice_item.invoice
                 invoice_data = invoice_details.get(invoice_name)
 

@@ -23,6 +23,7 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollb
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
+from verenigingen.verenigingen_payments.utils import sepa_batch_file
 from verenigingen.verenigingen_payments.utils.sepa_utilities import FileManagementUtilities, SEPAXMLValidator
 
 # Statuses a batch may be advanced to 'Generated' from. The doctype's status Select has only
@@ -68,6 +69,13 @@ class SEPAXMLGenerationService:
         # #3074: this ends in db_set("status", "Generated"), which would reopen a Rolled Back batch.
         # Outside the try: a refusal is not a generation failure to log or re-wrap.
         batch_processing_service.refuse_if_rolled_back(batch_doc.name, _("regenerated"))
+        stored = sepa_batch_file.lock_batch(batch_doc.name)
+        if stored:
+            sepa_batch_file.refuse_if_file_is_final(
+                stored, _("So it is not made again: every member in it could be debited twice.")
+            )
+            # The document can be older than what another session did with the file.
+            batch_doc.update({field: stored[field] for field in sepa_batch_file.NOT_SENT})
 
         try:
             frappe.logger().info(f"Starting SEPA XML generation for batch {batch_doc.name} (pain.008.001.08)")

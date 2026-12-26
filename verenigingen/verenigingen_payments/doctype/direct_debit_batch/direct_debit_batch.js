@@ -114,8 +114,8 @@ frappe.ui.form.on('Direct Debit Batch', {
 		add_batch_summary(frm);
 
 		// Add action buttons based on status
-		if (frm.doc.docstatus === 0) {
-			// Draft state
+		if (frm.doc.docstatus === 0 && !frm.doc.sepa_file_generated) {
+			// Draft state. With a file, the rows cannot be changed (#4918).
 			//
 			// "Load Unpaid Invoices" calls `load_unpaid_invoices`, gated at the
 			// CRITICAL security level -- only reachable via an assigned Role
@@ -168,6 +168,16 @@ frappe.ui.form.on('Direct Debit Batch', {
 			frm.add_custom_button(__('Download SEPA File'), () => {
 				window.open(frm.doc.sepa_file);
 			});
+		}
+
+		if (frm.doc.docstatus < 2 && frm.doc.sepa_file_generated && !frm.doc.submitted_on) {
+			frm.add_custom_button(
+				__('The file was not sent to the bank'),
+				() => {
+					confirm_file_not_sent(frm);
+				},
+				__('Actions')
+			);
 		}
 
 		const sent_shortfall = frm.doc.status === 'Partially Collected' && frm.doc.submitted_on;
@@ -816,6 +826,26 @@ function submit_to_bank_dialog(frm) {
 	});
 }
 
+// The way back for a batch with a file (#4918). The server checks who may do it, and whether it still can.
+function confirm_file_not_sent(frm) {
+	frappe.confirm(
+		__(
+			'Are you sure that the SEPA file of {0} was not sent to the bank? The file is taken from the batch, and a new file can be made. If the bank does have the old file, members can be debited twice.',
+			[frm.doc.name]
+		),
+		() => {
+			frappe.call({
+				method: 'verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch.sepa_file_was_not_sent',
+				args: { batch_name: frm.doc.name, confirmed: 1 },
+				freeze: true,
+				callback() {
+					frm.reload_doc();
+				}
+			});
+		}
+	);
+}
+
 function process_returns_dialog(frm) {
 	const dialog = new frappe.ui.Dialog({
 		title: __('Process Return File'),
@@ -1004,6 +1034,7 @@ function format_currency(amount) {
 function set_field_properties(frm) {
 	// Disable editing fields after generation or submission
 	const is_generated =
+		frm.doc.sepa_file_generated ||
 		frm.doc.status === 'Generated' ||
 		frm.doc.status === 'Submitted' ||
 		frm.doc.status === 'Processed' ||
