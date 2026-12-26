@@ -454,7 +454,6 @@ class MembershipAnalytics {
 		return Boolean(chapter || region || membership_type || age_group);
 	}
 
-	/** Say with each part which choice does not apply to it. */
 	/** The groups that the server names, not a name that someone typed in. */
 	group_name(name) {
 		return ['Unknown', 'No Chapter', 'No Membership Type'].includes(name) ? __(name) : name;
@@ -470,6 +469,7 @@ class MembershipAnalytics {
 			});
 	}
 
+	/** Say with each part which choice does not apply to it. */
 	update_filter_notes() {
 		$('.filter-note[data-note="age"]').toggle(!!this.filters.age_group);
 		$('.filter-note[data-note="members"]').toggle(this.has_member_filter());

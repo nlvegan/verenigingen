@@ -120,37 +120,43 @@ def get_dashboard_data(
 
 
 def _counting_notes(year, filters, data):
-    """Per part of the page: why its members added up are not the number on the card"""
+    """Per part of the page: why its members added up are not the number on the card, and the difference"""
     members = data["summary"]["total_members"]
     segmentation = data["segmentation"]
     left_since = _count_members(*left_later_sql(_card_day(year)), filters)
     lines = segmentation["chapter_growth_over_time"]["time_series"].values()
-    chapters = _(
-        "A member of more than one chapter counts in each. Added up, this is {0} more than the number of members."
-    )
-    types = _(
-        "A member with more than one type counts in each. Added up, this is {0} more than the number of members."
-    )
+    volunteers = segmentation["volunteer_participation_by_chapter"]
+    chapters = _("A member of more than one chapter counts in each.")
+    types = _("A member with more than one type counts in each.")
 
     notes = {}
-    for part, text, total in (
-        ("by_chapter", chapters, sum(row.total_members for row in segmentation["by_chapter"])),
-        ("chapter_growth_over_time", chapters, sum(line[-1]["member_count"] for line in lines)),
+    for part, counted_twice, total, missing in (
+        ("by_chapter", chapters, sum(row.total_members for row in segmentation["by_chapter"]), 0),
+        ("chapter_growth_over_time", chapters, sum(line[-1]["member_count"] for line in lines), 0),
         (
             "volunteer_participation_by_chapter",
             chapters,
-            sum(row.total_members for row in segmentation["volunteer_participation_by_chapter"]) + left_since,
+            sum(row.total_members for row in volunteers),
+            left_since,
         ),
-        ("membership_breakdown", types, sum(row["count"] for row in data["membership_breakdown"])),
+        ("membership_breakdown", types, sum(row["count"] for row in data["membership_breakdown"]), 0),
     ):
+        note = []
+        if missing:
+            note.append(
+                _(
+                    "Not in this part: {0} who left since. Nothing records whether they were volunteers."
+                ).format(missing)
+            )
+        if total + missing > members:
+            note.append(counted_twice)
+        # The difference that one sees: both reasons together.
         if total > members:
-            notes[part] = text.format(total - members)
-    if left_since:
-        missing = _(
-            "Not in this part: {0} who left since. Nothing records whether they were volunteers."
-        ).format(left_since)
-        part = "volunteer_participation_by_chapter"
-        notes[part] = " ".join(filter(None, (missing, notes.get(part))))
+            note.append(_("Added up, this is {0} more than the card.").format(total - members))
+        elif total < members:
+            note.append(_("Added up, this is {0} fewer than the card.").format(members - total))
+        if note:
+            notes[part] = " ".join(note)
     return notes
 
 

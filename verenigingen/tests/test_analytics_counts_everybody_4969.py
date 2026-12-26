@@ -5,12 +5,13 @@ Probe shortcut (declared): as in the tests of #4914, dates and statuses are set 
 """
 
 import json
+import re
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, getdate
 
 from verenigingen.services.member.utils.member_age_service import calculate_plausible_age
-from verenigingen.services.member.utils.membership_counts import count_members, left_later_sql
 from verenigingen.tests.test_analytics_one_calculation_4956 import OneCalculation4956
 from verenigingen.verenigingen.page.membership_analytics import membership_analytics as analytics
 
@@ -104,15 +105,53 @@ class TestEverybodyCounts4969(OneCalculation4956):
                 expected["volunteers"] -= left_since
                 self.assertEqual(added, expected)
                 self.assertEqual((after["by_age"], after["by_join_year"]), (0, 0))
-                left = count_members(*left_later_sql(f"{year}-12-31"))
-                notes = data["segmentation"]["notes"]
-                for part, more in (
-                    ("by_chapter", after["by_chapter"]),
-                    ("chapter_growth_over_time", after["growth"]),
-                    ("volunteer_participation_by_chapter", after["volunteers"] + left),
-                    ("membership_breakdown", after["types"]),
-                ):
-                    self.assertIn(f"{more} more than the number of members", notes[part], part)
+                self._check_differences_4969(data, after)
+
+    def _check_differences_4969(self, data, differences):
+        """What a note says about the sum is what the page shows: its bars, compared with the card."""
+        notes = data["segmentation"]["notes"]
+        for part, name in (
+            ("by_chapter", "by_chapter"),
+            ("chapter_growth_over_time", "growth"),
+            ("volunteer_participation_by_chapter", "volunteers"),
+            ("membership_breakdown", "types"),
+        ):
+            said = re.findall(r"Added up, this is (\d+) (more|fewer) than the card", notes.get(part, ""))
+            more = differences[name]
+            self.assertEqual(said, [(str(abs(more)), "more" if more > 0 else "fewer")] if more else [], part)
+
+    def test_a_part_with_two_reasons_gives_the_difference_that_you_see(self):
+        """Who left makes the sum of the volunteers lower, who has more chapters makes it higher."""
+        others = [self._chapter_4914(f"Other {number}") for number in range(4)]
+        year = self.year - 1
+        for _ in range(2):
+            self._left_4956(f"{self.year}-01-01")
+        self._person_4969()
+        counted_twice = "A member of more than one chapter counts in each."
+        # Before: one member, two who left. Then members of two, two and three chapters.
+        for chapters, card, bars, reason in (
+            ([], 3, 1, False),
+            (others[:1], 4, 3, True),
+            (others[:1], 5, 5, True),
+            (others[:2], 6, 8, True),
+        ):
+            if chapters:
+                self._person_4969(chapters=[self.chapter, *chapters])
+            with self.subTest(card=card):
+                names = self._site_members_4969()
+                with patch.object(analytics, "build_filter_conditions", return_value=names):
+                    data, parts = self._parts_4969(year, {})
+                self.assertEqual((data["summary"]["total_members"], parts["volunteers"]), (card, bars))
+                self._check_differences_4969(data, {name: count - card for name, count in parts.items()})
+                note = data["segmentation"]["notes"]["volunteer_participation_by_chapter"]
+                self.assertIn("Not in this part: 2 who left since.", note)
+                self.assertEqual(counted_twice in note, reason)
+
+    def _site_members_4969(self):
+        """Only the members of this test, whatever is on the site: all of them are in its chapter"""
+        return " AND EXISTS (SELECT 1 FROM `tabChapter Member` own WHERE own.member = m.name AND own.parent = %s)", [
+            self.chapter
+        ]
 
     def test_a_member_without_a_type_is_a_group_without_an_amount(self):
         membership_type = self.create_test_membership_type().name
