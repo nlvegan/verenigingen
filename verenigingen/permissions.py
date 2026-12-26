@@ -2761,15 +2761,11 @@ def has_application_permission(doc, user=None, ptype=None):
 # The grant is `read` and `report` on the board role (CORE_GRANTS); this pair narrows it. It binds a
 # user whose Sales Invoice read comes from the board role alone, also when that user holds Staff (a
 # national seat): Staff has no Sales Invoice row of its own. Fail closed: only another role whose
-# row gives UNRESTRICTED read lifts the limit (accounts, treasurer, webhook, administrators). A row
+# row gives UNRESTRICTED read lifts the limit (accounts, treasurer, webhook, administrators), or a live
+# Financial or Admin seat on the national board chapter (Chapter Role.permissions_level). A row
 # restricted to the owner, and a row for a role every seat holds anyway, do not.
 BOARD_PROFILE = "Verenigingen Chapter Board Member"
 _ROLES_EVERY_USER_HOLDS = frozenset({"All", "Guest", "Desk User"})
-
-
-# Roles that lift the own-chapters limit of a board seat, besides an unrestricted Sales Invoice row. The
-# list, the document check, the dues charts and the Overdue Member Payments report all read it.
-BOARD_SCOPE_LIFTED_BY = set()
 
 
 def _sales_invoice_unrestricted_readers():
@@ -2798,13 +2794,36 @@ def _unrestricted_reader_roles(permission_rows, every_seat_holds):
     }
 
 
-def _sales_invoice_access_is_board_scoped(user):
+def _sales_invoice_board_scope(user):
+    """None: not a reader limited to the board grant. "own": limited to the user's own seats' chapters.
+    "all": board-grant reader whose national Financial or Admin seat lifts the limit (read only)."""
     if user == "Administrator":  # holds every role, the board role included
-        return False
+        return None
     roles = set(frappe.get_roles(user))
     if Roles.CHAPTER_BOARD_MEMBER not in roles:
+        return None
+    if roles & _sales_invoice_unrestricted_readers():
+        return None
+    return "all" if _holds_national_financial_or_admin_seat(user) else "own"
+
+
+def _sales_invoice_access_is_board_scoped(user):
+    return _sales_invoice_board_scope(user) == "own"
+
+
+def _holds_national_financial_or_admin_seat(user):
+    """Whether `user` holds an active seat on the national board chapter whose Chapter Role has
+    permissions_level Financial or Admin. Only those seats see the invoices of all chapters; a role cannot
+    say so, the seat does. The level is read from the seat on the NATIONAL chapter only (the expense approval
+    helper), so an Admin seat elsewhere counts for nothing. Basic, an empty or unknown level, and a seat on a
+    deactivated Chapter Role do not lift. Fails closed: no national chapter answers False, and a database
+    error is not caught (the read is refused)."""
+    from verenigingen.services.volunteer.expense_approval_limits import get_seat_permission_levels
+
+    national_chapter = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+    if not national_chapter:
         return False
-    return not roles & (_sales_invoice_unrestricted_readers() | BOARD_SCOPE_LIFTED_BY)
+    return bool(get_seat_permission_levels(user, national_chapter) & {"Financial", "Admin"})
 
 
 def _board_invoice_member_condition(user, member_column):
@@ -2843,12 +2862,15 @@ def has_sales_invoice_permission(doc, user=None, ptype=None):
     row, never from the document the client sent."""
     if not user:
         user = frappe.session.user
-    if not _sales_invoice_access_is_board_scoped(user):
+    scope = _sales_invoice_board_scope(user)
+    if scope is None:
         return True
     if not doc.get("name") or doc.is_new():
         return True  # nothing stored yet: the doctype's own create rule decides
     if ptype not in ("read", "select", "report"):
-        return False
+        return False  # the board grant is read only, also where the national seat lifts the chapter limit
+    if scope == "all":
+        return True
     sql, params = _board_invoice_member_condition(user, "si.`member`")
     return bool(
         frappe.db.sql(

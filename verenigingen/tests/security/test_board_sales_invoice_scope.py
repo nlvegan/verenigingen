@@ -383,20 +383,159 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         with mock.patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
             yield hits
 
-    # -- who widens a national seat's view: one switch --------------------------------------------
+    # -- a Financial or Admin seat on the national chapter sees every chapter; no other seat does ----
 
-    def test_one_switch_decides_whether_staff_widens_a_national_seats_view(self):
-        from verenigingen.utils.constants import Roles
+    def _set_national_chapter_si(self, chapter_name):
+        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", chapter_name)
+        frappe.clear_cache(doctype="Verenigingen Settings")
 
-        user = self._national_seat()
-        everything = {self.inv_a, self.inv_b, self.inv_unlinked}
-        from verenigingen import permissions
+    def _national_chapter_si(self):
+        national = self.create_test_chapter()
+        self._set_national_chapter_si(national.name)
+        return national
 
-        permissions.BOARD_SCOPE_LIFTED_BY.add(Roles.VERENIGINGEN_STAFF)
-        try:
-            self.assertEqual(self._listed(user) & everything, everything)
-            self.assertTrue(self._can_read(user, self.inv_b))
-            self.assertIn(self.member_b.name, self._report_member_names(user))
-        finally:
-            permissions.BOARD_SCOPE_LIFTED_BY.discard(Roles.VERENIGINGEN_STAFF)
-        self.assertEqual(self._listed(user) & everything, {self.inv_a}, "control: the shipped rule narrows")
+    def _seat_si(self, chapter_name, level):
+        """A seat of the given Chapter Role level, profiled by the app's own sync, plus a Basic seat on
+        chapter A so the own-chapter figures are not empty."""
+        from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
+
+        seat = self.create_test_board_member(chapter_name, permissions_level=level)
+        if chapter_name != self.chapter_a.name:
+            self._add_seat_si(seat, self.chapter_a.name, "Test Board Approver Basic")
+        sync_user_role_profile(seat.user)
+        self._without_erpnext_roles(seat.user)
+        return seat
+
+    def _add_seat_si(self, board, chapter_name, role_name):
+        self._get_or_create_board_role(role_name, role_name.rsplit(" ", 1)[-1])
+        chapter = frappe.get_doc("Chapter", chapter_name)
+        chapter.append(
+            "board_members",
+            {"volunteer": board.volunteer, "chapter_role": role_name, "from_date": frappe.utils.today(), "is_active": 1},
+        )
+        chapter.save()
+        frappe.clear_cache(user=board.user)
+
+    def _view_si(self, user):
+        """What `user` reaches of the OTHER chapter's invoice, through the list, a single read, the report
+        and a chart: (listed, readable, in report, chart total)."""
+        listed = self.inv_b in self._listed(user)
+        readable = self._can_read(user, self.inv_b)
+        in_report = self.member_b.name in self._report_member_names(user)
+        return listed, readable, in_report, self._chart_total(user, "Dues Revenue by Payment Status")
+
+    def _assert_sees_all_si(self, user):
+        listed, readable, in_report, chart = self._view_si(user)
+        self.assertEqual((listed, readable, in_report), (True, True, True))
+        self.assertGreaterEqual(chart, self._grand_total(self.inv_a) + self._grand_total(self.inv_b))
+
+    def _assert_sees_own_only_si(self, user):
+        listed, readable, in_report, chart = self._view_si(user)
+        self.assertEqual((listed, readable, in_report), (False, False, False))
+        self.assertEqual(chart, self._grand_total(self.inv_a))
+        self.assertIn(self.inv_a, self._listed(user), "control: the own chapter is still read")
+
+    def test_a_national_financial_seat_sees_every_chapter_through_list_read_report_and_charts(self):
+        self._assert_sees_all_si(self._seat_si(self._national_chapter_si().name, "Financial").user)
+
+    def test_a_national_admin_seat_sees_every_chapter_through_list_read_report_and_charts(self):
+        self._assert_sees_all_si(self._seat_si(self._national_chapter_si().name, "Admin").user)
+
+    def test_a_national_basic_seat_stays_limited_to_its_own_seats_chapters(self):
+        self._assert_sees_own_only_si(self._seat_si(self._national_chapter_si().name, "Basic").user)
+
+    def test_an_ordinary_chapters_admin_seat_stays_limited(self):
+        self._national_chapter_si()
+        self._assert_sees_own_only_si(self.seats["Admin"])
+
+    def test_an_admin_seat_elsewhere_plus_a_basic_national_seat_is_limited_to_those_two_chapters(self):
+        national = self._national_chapter_si()
+        seat = self._seat_si(self.chapter_a.name, "Admin")  # Admin on chapter A
+        self._add_seat_si(seat, national.name, "Test Board Approver Basic")  # Basic on the national one
+        listed, readable, in_report, chart = self._view_si(seat.user)
+        self.assertEqual((listed, readable, in_report), (False, False, False), "chapter B is not reached")
+        self.assertIn(self.inv_a, self._listed(seat.user), "control: the ordinary chapter is read")
+
+    def test_the_national_seats_read_stays_read_only(self):
+        user = self._seat_si(self._national_chapter_si().name, "Admin").user
+        for ptype in ("write", "create", "delete", "submit", "cancel", "print", "export", "email"):
+            for invoice in (self.inv_a, self.inv_b):
+                with self.subTest(ptype=ptype, invoice=invoice):
+                    self.assertFalse(self._can_ptype(user, invoice, ptype))
+        self.assertTrue(self._can_ptype(user, self.inv_b, "read"), "control: read is lifted")
+
+    def test_an_ended_national_financial_seat_lifts_nothing(self):
+        national = self._national_chapter_si()
+        seat = self._seat_si(national.name, "Financial")
+        self._assert_sees_all_si(seat.user)  # control: the live seat lifts
+        chapter = frappe.get_doc("Chapter", national.name)
+        for row in chapter.board_members:
+            if row.volunteer == seat.volunteer:
+                row.is_active = 0
+                row.to_date = frappe.utils.today()
+        chapter.save()
+        frappe.clear_cache(user=seat.user)
+        self._assert_sees_own_only_si(seat.user)
+
+    def test_a_national_seat_on_a_deactivated_chapter_role_lifts_nothing(self):
+        seat = self._seat_si(self._national_chapter_si().name, "Financial")
+        self._assert_sees_all_si(seat.user)  # control
+        # Probe shortcut: the role row is switched off directly; the rollback at teardown restores it.
+        frappe.db.set_value("Chapter Role", seat.chapter_role, "is_active", 0)
+        self._assert_sees_own_only_si(seat.user)
+
+    def test_a_national_seat_with_an_empty_level_counts_as_basic(self):
+        seat = self._seat_si(self._national_chapter_si().name, "Financial")
+        self._assert_sees_all_si(seat.user)  # control
+        # Probe shortcut: the level is blanked directly (the Select cannot be saved empty from the form).
+        frappe.db.set_value("Chapter Role", seat.chapter_role, "permissions_level", "")
+        self._assert_sees_own_only_si(seat.user)
+
+    def test_with_no_national_chapter_set_a_financial_seat_lifts_nothing(self):
+        seat = self._seat_si(self._national_chapter_si().name, "Financial")
+        self._assert_sees_all_si(seat.user)  # control
+        self._set_national_chapter_si(None)
+        self._assert_sees_own_only_si(seat.user)
+
+    def test_an_unreadable_national_chapter_setting_does_not_lift_the_limit(self):
+        seat = self._seat_si(self._national_chapter_si().name, "Financial")
+        real_execute = MySQLdb.cursors.BaseCursor.execute
+        hits = []
+
+        def execute(cursor, query, args=None):
+            if "tabSingles" in str(query) and "national_board_chapter" in f"{query} {args!r}":
+                hits.append(1)
+                raise MySQLdb.OperationalError(1205, "Lock wait timeout exceeded")
+            return real_execute(cursor, query, args)
+
+        frappe.db.value_cache.clear()
+        with mock.patch.object(MySQLdb.cursors.BaseCursor, "execute", execute):
+            for read in (lambda: self.inv_b in self._listed(seat.user), lambda: self._can_read(seat.user, self.inv_b)):
+                try:
+                    answer = read()
+                except Exception:  # noqa: BLE001 - any error refuses the read, which is what is asserted
+                    continue
+                self.assertFalse(answer, "the limit was lifted")
+            self.assertTrue(hits, "control: the injected fault never fired, so nothing was shown")
+
+    def test_the_national_seat_check_costs_few_queries_and_only_a_limited_user_pays(self):
+        from verenigingen.permissions import _sales_invoice_access_is_board_scoped
+
+        self._national_chapter_si()
+        user = self.seats["Basic"]
+        _sales_invoice_access_is_board_scoped(user)  # warm the caches
+        with count_queries() as with_setting:
+            _sales_invoice_access_is_board_scoped(user)
+        self._set_national_chapter_si(None)
+        _sales_invoice_access_is_board_scoped(user)
+        with count_queries() as without_setting:
+            _sales_invoice_access_is_board_scoped(user)
+        self.assertLessEqual(len(with_setting.queries) - len(without_setting.queries), 4)
+        staff = self._staff_user("SiStaff", role="Verenigingen Staff")
+        self._national_chapter_si()
+        frappe.get_roles(staff)
+        _sales_invoice_access_is_board_scoped(staff)
+        with count_queries() as unlimited:
+            _sales_invoice_access_is_board_scoped("Administrator")
+            _sales_invoice_access_is_board_scoped(staff)
+        self.assertEqual(len(unlimited.queries), 0, "a user who is not board-only never pays for the check")
