@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Verenigingen and contributors
 # For license information, please see license.txt
 
-"""Which amount an approval may bill if the reviewer changes what was applied for (#4908).
+"""Which amount an approval may bill: what the applicant saw or typed, or what the reviewer fills in (#4908).
 
 An amount that the applicant chose belongs to the membership type and the frequency they applied for. If the
 reviewer approves another one, the reviewer has to say which amount was agreed for it. The rules for the
@@ -12,7 +12,7 @@ import math
 
 import frappe
 from frappe import _
-from frappe.utils import escape_html, flt, fmt_money
+from frappe.utils import cint, escape_html, flt, fmt_money
 
 from verenigingen.services.billing.agreed_dues import (
     AgreedDuesUnclear,
@@ -48,8 +48,8 @@ def amount_for_approval(application, data, membership_type, agreed_amount):
     Runs before anything is written.
 
     Raises:
-        AgreedDuesUnclear: the applicant chose an amount for another type or frequency, and the reviewer did
-            not fill in one.
+        AgreedDuesUnclear: the reviewer did not fill in an amount, and the applicant chose one for another
+            type or frequency, sent 0 for a paid type, or has an earlier agreement for another amount.
     """
     agreed_amount = parse_agreed_amount(agreed_amount)
     applied_type = data.get("selected_membership_type")
@@ -59,20 +59,22 @@ def amount_for_approval(application, data, membership_type, agreed_amount):
         return agreed_amount  # the approval refuses this type itself, with its own message
 
     chosen = chosen_amount(data)
+    applicant = escape_html(application.applicant_name)  # typed by a guest; the message is shown as HTML
+    period, standard_rate = template_terms(template)
+    earlier = _earlier_agreement(application, data, approved_type, period, standard_rate)
     if chosen is not None:
-        applicant = escape_html(application.applicant_name)  # typed by a guest; the message is shown as HTML
-        period, standard_rate = template_terms(template)
         applied_period = _applied_period(data)
         # Nobody gets a paid type for nothing on the word of a guest: a chosen 0 is for the reviewer to confirm
         if chosen and (applied_type, applied_period) == (approved_type, period):
-            if agreed_amount is not None and agreed_amount != flt(chosen, 2):
+            if agreed_amount is not None and agreed_amount != flt(chosen, 2) and not earlier:
                 frappe.throw(
                     _(
                         "{0} chose {1} ({2}) for {3}, and that is what you approve. Leave the amount empty."
                     ).format(applicant, fmt_money(chosen), period_label(period), approved_type)
                 )
-            return None
-        if agreed_amount is None:
+            if not earlier:
+                return None
+        elif agreed_amount is None:
             frappe.throw(
                 _(
                     "{0} chose {1} ({2}) for {3}. The approval is for {4} ({5}), standard amount {6}. Nothing "
@@ -92,7 +94,36 @@ def amount_for_approval(application, data, membership_type, agreed_amount):
             )
     if agreed_amount is not None:
         require_minimum(agreed_amount, approved_type)
+    elif earlier and _continues_earlier_amount(application, data, earlier):
+        return earlier.earlier_amount
+    elif earlier:
+        frappe.throw(_("{0}: {1}. Nothing was changed.").format(applicant, earlier), AgreedDuesUnclear)
     return agreed_amount
+
+
+def _earlier_agreement(application, data, membership_type, period, standard_rate):
+    """Why an earlier agreement with the member does not fit this application, or None. Writes nothing."""
+    from verenigingen.services.member.application.application_materialiser import _set_dues_choice
+
+    name = frappe.db.get_value("Member", {"email": application.email})
+    if not name:
+        return None
+    member = frappe.get_doc("Member", name)
+    _set_dues_choice(member, data, quiet=True)
+    try:
+        application_rate(member, membership_type, period, standard_rate, last_ended_schedule(name))
+    except AgreedDuesUnclear as unclear:
+        return unclear
+    return None
+
+
+def _continues_earlier_amount(application, data, unclear):
+    """MijnRood sent no amount, so nobody saw another one: the earlier agreement goes on."""
+    return (
+        application.source == "MijnRood"
+        and _sent_amount(data) is None
+        and getattr(unclear, "earlier_amount", None) is not None
+    )
 
 
 def agreed_amount_fields(member, membership_type, agreed_amount):
@@ -106,8 +137,8 @@ def agreed_amount_fields(member, membership_type, agreed_amount):
     }
 
 
-def dues_change(member):
-    """(has an earlier schedule, preview row or None) for a former member whose application is applied in memory."""
+def dues_change(member, application, data):
+    """(has an earlier schedule, preview row or None) for a former member; ``member`` has the application applied."""
     last = last_ended_schedule(member.name)
     template = plan_template(member.selected_membership_type, member.application_dues_schedule)
     if not (last and template):
@@ -119,6 +150,8 @@ def dues_change(member):
         proposed = _terms_label(rate, period, member.selected_membership_type)
     except AgreedDuesUnclear as unclear:
         proposed = str(unclear)
+        if _continues_earlier_amount(application, data, unclear):
+            proposed = _terms_label(unclear.earlier_amount, period, member.selected_membership_type)
     if current == proposed:
         return True, None
     return True, {"field": "dues", "label": _("Dues"), "current": current, "proposed": proposed}
@@ -132,22 +165,33 @@ def chosen_amount(data):
     """The amount the applicant chose, also 0; None if they chose none.
 
     /apply_for_membership always sends the amount it shows as ``custom_contribution_fee``. So the standard
-    amount of the type and frequency applied for is no choice.
+    amount is no choice, unless the form says that the applicant picked it (``uses_custom_amount``).
     """
-    sent = data.get("custom_contribution_fee")
-    try:
-        amount = max(flt(float(sent), 2), 0) if sent not in (None, "") else None
-    except (TypeError, ValueError):
-        return None  # as the approval reads it
-    template = _applied_template(data)
-    if amount is None or not template:
-        return amount or None
-    period, standard_rate = template_terms(template)
-    # The form shows the rate also where it is 0 and approval takes the suggested amount
-    shown_rate = frappe.db.get_value("Membership Dues Schedule", template, "dues_rate")
-    if _applied_period(data) == period and amount in (flt(standard_rate, 2), flt(shown_rate, 2)):
+    amount = _sent_amount(data)
+    if sent_the_standard(data) and not (amount and cint(data.get("uses_custom_amount"))):
         return None
     return amount
+
+
+def _sent_amount(data):
+    sent = data.get("custom_contribution_fee")
+    try:
+        return max(flt(float(sent), 2), 0) if sent not in (None, "") else None
+    except (TypeError, ValueError):
+        return None  # as the approval reads it
+
+
+def sent_the_standard(data):
+    """Whether the application has no amount, or the standard one of the type and frequency applied for."""
+    amount = _sent_amount(data)
+    template = _applied_template(data)
+    if amount is None or not template:
+        return not amount
+    plan_type = frappe.db.get_value("Membership Dues Schedule", template, "membership_type")
+    if plan_type and plan_type != data.get("selected_membership_type"):
+        return False  # the amount of a plan that approval will not use
+    period, standard_rate = template_terms(template)
+    return _applied_period(data) == period and amount == flt(standard_rate, 2)
 
 
 def plan_template(membership_type, selected_template):

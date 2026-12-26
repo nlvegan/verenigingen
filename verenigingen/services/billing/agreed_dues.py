@@ -128,28 +128,41 @@ def rejoin_rate(member, membership_type, period, standard_rate):
 
 
 def application_rate(member, membership_type, period, standard_rate, last=None):
-    """A new application: the amount chosen in it, else the standard amount of what was applied for (#1741).
+    """A new application: the amount chosen in it, else the standard amount, which the form showed (#1741).
 
-    ``Member.dues_rate`` can also be the copy of the amount of the ``last`` schedule, which is no choice. An
-    amount that staff set on the member stays (#1730), but only for the type and period it was set for.
+    ``Member.dues_rate`` can also be the copy of the amount of the ``last`` schedule, which is no choice. If
+    staff or an amendment agreed another amount for this type and period, the applicant did not see it: the
+    reviewer decides. An agreement for another type or period has ended.
+
+    Raises:
+        AgreedDuesUnclear: an earlier agreement differs from the standard amount.
     """
     from verenigingen.services.member.approval.application_helpers import fee_came_from_application
 
     amount = flt(member.dues_rate)
     if amount and fee_came_from_application(member):
         return amount
-    if not amount or member.fee_override_reason in (None, "", APPROVAL_REASON):
-        return standard_rate
-    if _same_amount(amount, standard_rate):
+    if member.fee_override_reason in (None, "", APPROVAL_REASON) or _same_amount(amount, standard_rate):
         return standard_rate
     if last and _same_amount(amount, last.dues_rate):
-        same = (last.membership_type, billing_period(last)) == (membership_type, period)
-        return amount if same else standard_rate
+        if (last.membership_type, billing_period(last)) != (membership_type, period):
+            return standard_rate
+        unclear = AgreedDuesUnclear(
+            _(
+                "{0} ({1}) for {2} was agreed with the member earlier, but this application leads to {3}. Fill "
+                'in the right amount under "Amount for this approval" on the page Membership Application '
+                "Review and approve again"
+            ).format(fmt_money(amount), period_label(period), membership_type, fmt_money(standard_rate))
+        )
+        unclear.earlier_amount = amount
+        raise unclear
+    if not amount:
+        return standard_rate
     raise AgreedDuesUnclear(
         _(
             "staff set the amount {0} on the member, but it is not known for which membership type and "
-            "frequency. Fill in the amount for {1} ({2}) on the page Membership Application Review and "
-            "approve again"
+            'frequency. Fill in the amount for {1} ({2}) under "Amount for this approval" on the page '
+            "Membership Application Review and approve again"
         ).format(fmt_money(amount), membership_type, period_label(period))
     )
 

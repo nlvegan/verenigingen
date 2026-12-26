@@ -216,7 +216,7 @@ def application_changes(application) -> list[dict]:
     # What will be billed. Member.dues_rate alone shows no frequency, and is blank for a standard amount (#4908).
     from verenigingen.services.member.approval.approval_amount import dues_change
 
-    rejoins, dues = dues_change(member)
+    rejoins, dues = dues_change(member, application, data)
     if rejoins:
         rows = [row for row in rows if row["field"] != "dues_rate"]
     address = _address_change(member, data)

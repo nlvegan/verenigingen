@@ -83,12 +83,59 @@ class Rejoin4908(ApprovalCase):
         )
         return self._stage_and_confirm(**values)
 
+    def _short_4908(self, amount, mode="Flexible"):
+        """/word-lid with the monthly type and its own plan."""
+        plan = self.monthly.dues_schedule_template
+        frappe.db.set_value(SCHEDULE, plan, {"contribution_mode": mode, "allow_custom_amount": 1})
+        door_fields = {"membership_type": self.monthly.name, "plans": [{"dues_template": plan, "is_default": 1}]}
+        return self._stage_short_and_confirm(door_fields=door_fields, amount=amount)
+
     def _former_member_4908(self, membership_type, amount=None, template=None):
         """Applied, approved, and left by a real voluntary termination."""
         name = self._apply_4908(membership_type, amount, template)
         member = self._approve_as(name)["member"]
         self._leave_4908(member)
         return member
+
+    def _staff_amount_4908(self, member, amount):
+        with self.as_user(self.admin_user.email):
+            doc = frappe.get_doc("Member", member)
+            doc.dues_rate = amount
+            doc.fee_override_reason = "agreed by phone"
+            doc.save()
+
+    def _agreed_earlier_4908(self, amount, by="amendment"):
+        """A former member of the monthly type with their own amount: an approved amendment, or staff."""
+        member = self._approve_as(self._apply_4908(self.monthly))["member"]
+        if by == "amendment":
+            self._amend_4908(member, amount)
+        self._leave_4908(member)
+        schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
+        if by == "staff":
+            # Shortcut: written after leaving, because a schedule below its minimum cannot be cancelled
+            frappe.db.set_value(SCHEDULE, schedule, "dues_rate", amount)
+            self._staff_amount_4908(member, amount)
+        self.assertEqual(flt(frappe.db.get_value(SCHEDULE, schedule, "dues_rate")), amount)
+        return member
+
+    def _amend_4908(self, member, amount):
+        amendment = frappe.get_doc(
+            {
+                "doctype": "Contribution Amendment Request",
+                "membership": frappe.db.get_value("Membership", {"member": member, "docstatus": 1}),
+                "member": member,
+                "amendment_type": "Fee Change",
+                "requested_amount": amount,
+                "reason": "I want to pay more",
+                "effective_date": today(),
+            }
+        ).insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)
+        if amendment.status == "Pending Approval":
+            amendment.approve_amendment("approved in test")
+            amendment.reload()
+        amendment._force_apply = True
+        self.assertEqual(amendment.apply_amendment()["status"], "success")
 
     def _leave_4908(self, member):
         membership = frappe.db.get_value("Membership", {"member": member, "docstatus": 1, "status": "Active"})
@@ -207,24 +254,83 @@ class TestApplicationIsTheAgreement4908(Rejoin4908):
         self._approve_as(self._apply_4908(self.monthly))
         self.assert_bills_4908(member, 15, "Monthly", self.monthly)
 
-    def test_a_staff_amount_stays_only_for_the_same_type_and_frequency(self):
-        for applied_for, amount, frequency in ((self.monthly, 9, "Monthly"), (self.yearly, 120, "Annual")):
-            with self.subTest(frequency=frequency):
+    def assert_asks_the_reviewer_4908(self, name, member, old, sent=15):
+        """Stopped before anything changed; the message and the line "Dues" have both amounts."""
+        membership_count = frappe.db.count("Membership", {"member": member})
+        with self.as_user(self.admin_user.email):
+            dues = {row["field"]: row for row in get_application_changes(name)}["dues"]
+        with self.assertRaises(AgreedDuesUnclear) as stopped:
+            self._approve_as(name)
+        for text in (str(stopped.exception), dues["proposed"]):
+            for words in (f"{old}.00", f"{sent}.00", "Monthly", "Amount for this approval"):
+                self.assertIn(words, text)
+        self.assertEqual(self._live_4908(member), [])
+        self.assertEqual(frappe.db.count("Membership", {"member": member}), membership_count)
+        self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Pending Review")
+
+    def test_another_amount_than_the_form_showed_is_never_billed(self):
+        for old, by, reviewed in ((40, "amendment", 40), (9, "staff", 15), (0, "staff", 15)):
+            with self.subTest(old=old):
                 self.email = self._fresh_applicant_email()
-                member = self._former_member_4908(self.monthly)
-                schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
-                frappe.db.set_value(SCHEDULE, schedule, "dues_rate", 9)  # shortcut: agreed earlier
-                self._staff_amount_4908(member, 9)
-                self._approve_as(self._apply_4908(applied_for))
-                self.assert_bills_4908(member, amount, frequency, applied_for)
+                member = self._agreed_earlier_4908(old, by)
+                name = self._apply_4908(self.monthly)
+                self.assert_asks_the_reviewer_4908(name, member, old)
+                self._approve_as(name, agreed_amount=reviewed)
+                self.assert_bills_4908(member, reviewed, "Monthly", self.monthly)
+
+    def test_the_standard_picked_on_the_short_form_asks_too(self):
+        member = self._agreed_earlier_4908(40)
+        name = self._short_4908(amount="15")
+        self.assert_asks_the_reviewer_4908(name, member, 40)
+        self._approve_as(name, agreed_amount=40)
+        self.assert_bills_4908(member, 40, "Monthly", self.monthly)
+
+    def test_an_amount_that_was_typed_replaces_the_earlier_agreement(self):
+        for typed in (22, 40):
+            with self.subTest(typed=typed):
+                self.email = self._fresh_applicant_email()
+                member = self._agreed_earlier_4908(40)
+                self._approve_as(self._apply_4908(self.monthly, typed))
+                self.assert_bills_4908(member, typed, "Monthly", self.monthly)
+
+    def test_an_earlier_agreement_that_is_the_standard_does_not_stop(self):
+        member = self._agreed_earlier_4908(40)
+        template = frappe.get_doc(SCHEDULE, self.monthly.dues_schedule_template)
+        template.update({"dues_rate": 40, "suggested_amount": 40})
+        template.save()
+        self._approve_as(self._apply_4908(self.monthly))
+        self.assert_bills_4908(member, 40, "Monthly", self.monthly)
+
+    def test_mijnrood_without_an_amount_continues_the_earlier_agreement(self):
+        """Nobody saw another amount. With an amount that differs, the reviewer decides."""
+        for source, sent, billed in (("MijnRood", None, 40), ("MijnRood", 15, None), ("Full Form", None, None)):
+            with self.subTest(source=source, sent=sent):
+                self.email = self._fresh_applicant_email()
+                member = self._agreed_earlier_4908(40)
+                name = self._apply_4908(self.monthly, sent)
+                payload = frappe.parse_json(frappe.db.get_value(SUBMISSION, name, "payload"))
+                payload.update(custom_contribution_fee=sent, uses_custom_amount=1)
+                # Shortcut: as MijnRood stages it (_application_payload)
+                frappe.db.set_value(SUBMISSION, name, {"source": source, "payload": frappe.as_json(payload)})
+                if billed is None:
+                    self.assert_asks_the_reviewer_4908(name, member, 40)
+                    continue
+                with self.as_user(self.admin_user.email):
+                    self.assertNotIn("dues", [row["field"] for row in get_application_changes(name)])
+                self._approve_as(name)
+                self.assert_bills_4908(member, billed, "Monthly", self.monthly)
+
+    def test_an_earlier_agreement_for_another_type_has_ended(self):
+        member = self._agreed_earlier_4908(40)
+        self._approve_as(self._apply_4908(self.yearly))
+        self.assert_bills_4908(member, 120, "Annual", self.yearly)
 
     def test_a_staff_amount_for_an_unknown_period_asks_the_reviewer(self):
         """Staff wrote another amount on the Member after the member had left."""
         member = self._former_member_4908(self.monthly)
         self._staff_amount_4908(member, 9)
         name = self._apply_4908(self.yearly)
-        self.expectErrorLog("")
-        with self.assertRaisesRegex(frappe.ValidationError, "it is not known for which"):
+        with self.assertRaisesRegex(AgreedDuesUnclear, "it is not known for which"):
             self._approve_as(name)
         self.assertEqual(self._live_4908(member), [])
         self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Pending Review")
@@ -243,13 +349,6 @@ class TestApplicationIsTheAgreement4908(Rejoin4908):
                 frappe.db.set_value("Member", member, leftover)
                 self._approve_as(self._apply_4908(self.yearly))
                 self.assert_bills_4908(member, 120, "Annual", self.yearly)
-
-    def _staff_amount_4908(self, member, amount):
-        with self.as_user(self.admin_user.email):
-            doc = frappe.get_doc("Member", member)
-            doc.dues_rate = amount
-            doc.fee_override_reason = "agreed by phone"
-            doc.save()
 
 
 class TestReviewerApprovesSomethingElse4908(Rejoin4908):
@@ -405,12 +504,10 @@ class TestReviewerApprovesSomethingElse4908(Rejoin4908):
             approve_application(name, membership_type=self.yearly.name, agreed_amount=1)
         self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Pending Review")
 
-    def test_the_dashboard_names_the_applicant_and_the_reason(self):
-        """An application whose plan does not fit its type: the dashboard has no field for an amount."""
+    def _dashboard_4908(self, name):
+        """The answer of the chapter dashboard, which has no field for an amount."""
         from verenigingen.api.chapter_dashboard_api import quick_approve_application
 
-        template = self._template_4908(self.yearly, "Annual", 100)
-        name = self._apply_4908(self.monthly, 60, template)
         board = {"permissions": {"can_approve_members": True}}
         with (
             self.as_user(self.admin_user.email),
@@ -418,12 +515,20 @@ class TestReviewerApprovesSomethingElse4908(Rejoin4908):
             patch("frappe.sendmail"),  # Mock justified: External Service - SMTP delivery
         ):
             try:
-                text = str(quick_approve_application(name))
+                return str(quick_approve_application(name))
             except frappe.ValidationError as refused:
-                text = str(refused)
-        self.assertIn("Appr", text)
-        self.assertIn("Amount for this approval", text)
-        self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Pending Review")
+                return str(refused)
+
+    def test_the_dashboard_names_the_applicant_and_the_reason(self):
+        """An application whose plan does not fit its type, and one with another amount than agreed earlier."""
+        name = self._apply_4908(self.monthly, 60, self._template_4908(self.yearly, "Annual", 100))
+        self.email = self._fresh_applicant_email()
+        self._agreed_earlier_4908(40)
+        for application, amount in ((name, "60.00"), (self._apply_4908(self.monthly), "40.00")):
+            text = self._dashboard_4908(application)
+            for words in ("Appr", amount, "Amount for this approval"):
+                self.assertIn(words, text)
+            self.assertEqual(frappe.db.get_value(SUBMISSION, application, "status"), "Pending Review")
 
 
 class TestStaffForm4908(Rejoin4908):
@@ -546,11 +651,34 @@ class TestWhatTheFormsSend4908(Rejoin4908):
         result = self._approve_as(name, agreed_amount=15)
         self.assert_bills_4908(result["member"], 15, "Monthly", self.monthly)
 
-    def test_a_plan_without_a_rate_shows_zero_and_that_is_no_choice(self):
-        """Approval then takes the suggested amount, which the form does not show."""
+    def test_a_plan_without_a_rate_shows_zero_and_the_reviewer_must_confirm(self):
+        """Approval would take the suggested amount, which the form does not show."""
         frappe.db.set_value(SCHEDULE, self.monthly.dues_schedule_template, {"dues_rate": 0, "suggested_amount": 11})
         name = self._apply_4908(self.monthly)
-        self.assert_bills_4908(self._approve_as(name)["member"], 11, "Monthly", self.monthly)
+        with self.assertRaises(AgreedDuesUnclear):
+            self._approve_as(name)
+        self.assert_bills_4908(self._approve_as(name, agreed_amount=11)["member"], 11, "Monthly", self.monthly)
+
+    def test_the_plan_of_another_type_does_not_make_its_amount_a_standard(self):
+        """A request that was made by hand: a paid type with the plan of a free one."""
+        plan = frappe.get_doc(SCHEDULE, self.free.dues_schedule_template)
+        name = self._apply_4908(self.monthly, 0, plan)
+        with self.assertRaises(AgreedDuesUnclear):
+            self._approve_as(name)
+
+    def test_what_was_picked_on_the_short_form_is_a_choice(self):
+        """/word-lid preselects no amount. Only a Fixed plan shows its amount without a choice."""
+        name = self._short_4908(amount="15")
+        with self.assertRaises(AgreedDuesUnclear):
+            self._approve_as(name, membership_type=self.yearly.name)
+        with self.assertRaisesRegex(frappe.ValidationError, "Leave the amount empty"):
+            self._approve_as(name, agreed_amount=20)
+        self.assert_bills_4908(self._approve_as(name)["member"], 15, "Monthly", self.monthly)
+
+        self.email = self._fresh_applicant_email()
+        name = self._short_4908(amount="15", mode="Fixed")
+        result = self._approve_as(name, membership_type=self.yearly.name)
+        self.assert_bills_4908(result["member"], 120, "Annual", self.yearly)
 
     def test_a_free_type_on_the_full_form(self):
         result = self._approve_as(self._apply_4908(self.free))
