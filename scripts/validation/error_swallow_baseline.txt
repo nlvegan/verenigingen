@@ -394,7 +394,6 @@ verenigingen/verenigingen_payments/utils/sepa_config_manager.py::SEPAConfigManag
 verenigingen/verenigingen_payments/utils/sepa_memory_optimizer.py::SEPAStreamProcessor.stream_process_invoices::1
 verenigingen/verenigingen_payments/utils/sepa_race_condition_manager.py::SEPADistributedLock.force_release_lock::1
 verenigingen/verenigingen_payments/utils/sepa_return_parser.py::SEPAReturnParser._parse_transaction_status::1
-verenigingen/verenigingen_payments/utils/sepa_rollback_manager.py::SEPARollbackManager._create_compensation_transaction::1
 verenigingen/verenigingen_payments/utils/sepa_rollback_manager.py::SEPARollbackManager._get_batch_info::1
 verenigingen/verenigingen_payments/utils/sepa_rollback_manager.py::SEPARollbackManager._get_notification_recipients::1
 verenigingen/verenigingen_payments/utils/sepa_zabbix_enhanced.py::SEPAZabbixIntegration._calculate_daily_batch_amount_python::1
