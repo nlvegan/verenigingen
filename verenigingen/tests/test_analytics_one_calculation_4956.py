@@ -356,6 +356,16 @@ class TestForecast4956(OneCalculation4956):
         result = frappe.call(forecast.get_predictive_analytics, months_ahead="6")
         self.assertEqual(len(result["member_growth_forecast"]["forecast"]["values"]), 6)
 
+    def test_the_number_of_months_is_from_1_to_36(self):
+        self._joined_each_month_4956(12)
+        for months in (1, "36"):
+            result = frappe.call(forecast.get_predictive_analytics, months_ahead=months)
+            self.assertEqual(len(result["member_growth_forecast"]["forecast"]["values"]), int(months))
+        for months in (0, -1, 37, "0", "37", "100000", "", "six", "1.5"):
+            with self.subTest(months=months):
+                with self.assertRaisesRegex(frappe.ValidationError, "must be from 1 to 36"):
+                    frappe.call(forecast.get_predictive_analytics, months_ahead=months)
+
 
 class TestAlertsAndGoals4956(OneCalculation4956):
     def _metric_4956(self, metric, frequency="Daily"):

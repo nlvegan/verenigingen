@@ -8,6 +8,7 @@ from datetime import datetime
 import frappe
 import numpy as np
 import pandas as pd
+from frappe import _
 from frappe.utils import add_months, add_years, flt, get_last_day, getdate, now_datetime
 from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import PolynomialFeatures
@@ -22,11 +23,21 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.verenigingen.page.membership_analytics.membership_analytics import get_membership_types_on
 
+MAX_MONTHS_AHEAD = 36
+
 
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
-def get_predictive_analytics(months_ahead: int = 12):
+def get_predictive_analytics(months_ahead: int | str = 12):
     """Get predictive analytics for membership trends"""
+    # The browser sends the number as text.
+    try:
+        months_ahead = int(str(months_ahead))
+    except ValueError:
+        months_ahead = 0
+    if not 1 <= months_ahead <= MAX_MONTHS_AHEAD:
+        frappe.throw(_("The number of months must be from 1 to {0}.").format(MAX_MONTHS_AHEAD))
+
     predictions = {
         "member_growth_forecast": forecast_member_growth(months_ahead),
         "revenue_forecast": forecast_revenue(months_ahead),
