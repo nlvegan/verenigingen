@@ -36,6 +36,17 @@ class Rejoin4908(ApprovalCase):
 
     # ---------------------------------------------------------------- fixtures
 
+    def _track_membership_4908(self, membership):
+        """The drain takes a higher priority first. Cancelling a Membership saves its dues schedule, which is
+        refused when the Membership Type (priority 1) is already gone; the Membership then stays behind."""
+        self.factory.track_document("Membership", membership, priority=5)
+
+    def _approve_as(self, name, *args, **kwargs):
+        result = super()._approve_as(name, *args, **kwargs)
+        for membership in frappe.get_all("Membership", {"member": result["member"]}, pluck="name"):
+            self._track_membership_4908(membership)
+        return result
+
     def _type_4908(self, name, frequency, standard, minimum=0, **template_values):
         membership_type = self.create_test_membership_type(name, amount=standard or 1, minimum_amount=minimum)
         self._item_4908(membership_type)
@@ -156,7 +167,7 @@ class Rejoin4908(ApprovalCase):
                     "status": "Active",
                 }
             ).insert()
-            self.track_doc("Membership", membership.name)
+            self._track_membership_4908(membership.name)
             membership.reload()
             membership.submit()
         return membership, [call.kwargs for call in alert.call_args_list]
