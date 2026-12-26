@@ -415,3 +415,72 @@ class TestRowChanged4939(FileDecidesBase4939):
         with self.assertRaisesRegex(frappe.ValidationError, one["invoice"].name):
             PaymentReconciliationManager().create_payment_entries_from_batch(self._line_4922(name), name)
         self._assert_open_4939(one, two)
+
+
+class TestIdsFromTheFile4939(FileDecidesBase4939):
+    """IDs from the file are shown as other staff texts."""
+
+    ID = "NL91ABNA0417164300"
+
+    def _replace_in_file_4939(self, name, old):
+        content = self._file_4900(name).get_content()
+        content = content.decode() if isinstance(content, bytes) else content
+        self.assertIn(f">{old}<", content, "premise")
+        self._write_4900(self._file_4900(name), content.replace(f">{old}<", f">{self.ID}<"))
+
+    def _assert_shown_4939(self, name, line, booked):
+        before = frappe.get_all("Error Log", pluck="name")
+        response = self._process_deposit_4900(name, line)
+        self.assertIs(response["success"], booked, response)
+        logs = frappe.get_all("Error Log", {"name": ["not in", before]}, pluck="error")
+        for text in (frappe.as_json(response), *self._comments_4900(line), *logs):
+            self.assertNotIn(self.ID, text)
+        return response
+
+    def _daily_job_4939(self, name):
+        line = self._line_as_bank_4939(name)
+        done = self._run_daily_job_4939(line)
+        comments = self._comments_4900(line)
+        self.assertTrue(comments)
+        self.assertNotIn(self.ID, " ".join(comments))
+        return done
+
+    def test_an_id_that_differs(self):
+        for how in ("mandate", "invoice", "mandate on the row", "mandate of another member"):
+            with self.subTest(how):
+                chain, name = self._collected_4922("OtherId")
+                mandate, row = chain["mandate"], self._row_4741(name, chain).name
+                if how == "invoice":
+                    self._replace_in_file_4939(name, f"INV-{chain['invoice'].name}")
+                elif how != "mandate on the row":
+                    self._replace_in_file_4939(name, mandate.mandate_id)
+                if how.startswith("mandate o"):
+                    frappe.db.set_value(ROW_4900, row, "mandate_reference", self.ID)
+                if how == "mandate of another member":
+                    other = self._chain_4741("OwnerOfId")["member"].name
+                    changes = {"mandate_id": self.ID, "member": other}
+                    frappe.db.set_value(MANDATE_4939, mandate.name, changes)
+                self.assertIs(self._daily_job_4939(name), False)
+                response = self._assert_shown_4939(name, self._line_4922(name), booked=False)
+                self.assertIn("4300", response["error"])
+                with self.assertRaises(frappe.ValidationError) as raised:
+                    PaymentReconciliationManager().create_payment_entries_from_batch(
+                        self._line_4922(name), name
+                    )
+                self.assertNotIn(self.ID, str(raised.exception))
+                self._assert_open_4939(chain)
+
+    def test_the_id_of_a_stopped_mandate(self):
+        for route in ("page", "daily job"):
+            with self.subTest(route):
+                chain, name = self._collected_4922("StoppedId")
+                self._replace_in_file_4939(name, chain["mandate"].mandate_id)
+                row = self._row_4741(name, chain).name
+                frappe.db.set_value(ROW_4900, row, "mandate_reference", self.ID)
+                frappe.db.delete(MANDATE_4939, {"name": chain["mandate"].name})
+                if route == "page":
+                    response = self._assert_shown_4939(name, self._line_4922(name), booked=True)
+                    self.assertIn("4300", response["warning"])
+                else:
+                    self.assertIs(self._daily_job_4939(name), True)
+                self._assert_paid_4939(chain)

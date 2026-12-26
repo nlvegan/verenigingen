@@ -19,6 +19,7 @@ from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import (
     build_end_to_end_id,
     invoice_name_from_end_to_end_id,
 )
+from verenigingen.verenigingen_payments.utils.staff_text import staff_text
 
 IN_FILE = "in the file"
 NOT_IN_FILE = "not in the file"
@@ -117,7 +118,9 @@ def rows_for_a_deposit(batch) -> DepositRows:
             seen.remove(transaction)
         else:
             invoice = invoice_name_from_end_to_end_id(transaction.end_to_end_id) or transaction.end_to_end_id
-            differences.append(f"{invoice}: " + _("the file asks for it, but the batch has no row for it."))
+            differences.append(
+                f"{staff_text(invoice)}: " + _("the file asks for it, but the batch has no row for it.")
+            )
     problem = None
     if differences:
         problem = _(
@@ -155,7 +158,10 @@ def stopped_mandates_message(batch_name, rows) -> str | None:
         "any more: {1}. Check whether it had stopped before the collection: then the member can get the money "
         "back from the bank."
     ).format(
-        batch_name, ", ".join(_("{0} (mandate {1})").format(r.invoice, r.mandate_reference) for r in stopped)
+        batch_name,
+        ", ".join(
+            _("{0} (mandate {1})").format(r.invoice, staff_text(r.mandate_reference) or "-") for r in stopped
+        ),
     )
 
 
@@ -180,7 +186,7 @@ def _difference_with_file(row, asked, asked_twice) -> str | None:
         return _("its row says that it is not in the SEPA file, but the file asks the bank for it.")
     if (row.mandate_reference or "").strip() != asked.mandate_id:
         return _("the row has mandate {0}, and the file has mandate {1}.").format(
-            row.mandate_reference, asked.mandate_id
+            staff_text(row.mandate_reference) or "-", staff_text(asked.mandate_id) or "-"
         )
     if flt(row.amount, 2) != asked.amount:
         return _("the row has the amount {0}, and the file has {1}.").format(flt(row.amount, 2), asked.amount)
@@ -191,7 +197,9 @@ def _difference_with_file(row, asked, asked_twice) -> str | None:
         return _("it is not an invoice of member {0}, who is on the row.").format(row.member)
     owner = frappe.db.get_value("SEPA Mandate", {"mandate_id": asked.mandate_id}, "member")
     if owner and owner != row.member:
-        return _("mandate {0} is not of member {1}, who is on the row.").format(asked.mandate_id, row.member)
+        return _("mandate {0} is not of member {1}, who is on the row.").format(
+            staff_text(asked.mandate_id), row.member
+        )
     return None
 
 
