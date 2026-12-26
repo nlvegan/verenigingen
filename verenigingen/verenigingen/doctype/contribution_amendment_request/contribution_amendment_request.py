@@ -60,16 +60,29 @@ class ContributionAmendmentRequest(Document):
     def validate(self):
         """Validate amendment request"""
         refuse_unowned_status_change(self, "status", AMENDMENT_PROTECTED, AMENDMENT_FLOW)
+        self._refuse_change_after_applied()
         self.validate_replacement_billing_frequency()
         # For existing documents, only run essential validations
         # New documents get full validation in before_insert()
-        if not self.is_new():
+        # A request that is closed asks for nothing any more, also when its membership has ended (#4855)
+        if not self.is_new() and self.status not in ("Rejected", "Cancelled"):
             self.validate_membership_exists()
-            self.validate_effective_date()
+            if self.status != "Applied":  # the hourly job also applies what an earlier day left behind
+                self.validate_effective_date()
             self.validate_amount_changes()
             self.set_current_details()
             self.set_default_effective_date()
             self.set_requested_by()
+
+    def _refuse_change_after_applied(self):
+        """An Applied request records what was applied, and that it was: an older one must not undo it (#4855)."""
+        before = self.get_doc_before_save()
+        if not before or before.status != "Applied":
+            return
+        applied = ["status", "amendment_type", "requested_amount", "requested_membership_type"]
+        dates = ["effective_date", "approved_date", "applied_date"]
+        if any(self.has_value_changed(field) for field in applied + dates):
+            frappe.throw(_("This request is already applied. Enter a new request to change it"))
 
     def validate_replacement_billing_frequency(self):
         """A requested frequency only applies where the schedule is replaced or re-typed.
@@ -788,6 +801,7 @@ def process_pending_amendments():
 
         processed_count = 0
         error_count = 0
+        closed = []
 
         for amendment_data in amendments_to_process:
             try:
@@ -811,6 +825,9 @@ def process_pending_amendments():
                     frappe.logger().info(
                         "Applied amendment %s for member %s", amendment.name, amendment.member
                     )
+                elif result.get("status") == "cancelled":
+                    closed.append(amendment.name)
+                    frappe.logger().info(f"Amendment {amendment.name}: {result['message']}")
                 else:
                     error_count += 1
                     mark_doc_in_status_flow(amendment, AMENDMENT_FLOW)
@@ -825,6 +842,15 @@ def process_pending_amendments():
                         f"Daily processing of amendment {amendment.name}",
                     )
                     frappe.logger().error(f"Failed to apply amendment {amendment.name}", extra=error_info)
+
+            except NON_RESUMABLE_DB_ERRORS as lock_error:
+                # A 1205 leaves the rate written while the request stays Approved: undo it, retry next hour.
+                frappe.db.rollback()
+                error_count += 1
+                frappe.log_error(
+                    title="Amendment Processing Lock Error",
+                    message=f"Amendment {amendment_data.name} is retried next hour: {lock_error}",
+                )
 
             except Exception as e:
                 error_count += 1
@@ -846,16 +872,20 @@ def process_pending_amendments():
                 )
                 frappe.logger().error(f"Error processing amendment {amendment_data.name}", extra=error_info)
 
-        if processed_count > 0 or error_count > 0:
-            frappe.logger().info(
-                f"Amendment processing complete: {processed_count} applied, {error_count} errors"
-            )
+            frappe.db.commit()  # per request, so that a rollback above undoes only its own request
+
+        message = f"Processed {processed_count} amendments with {error_count} errors"
+        if closed:
+            message += f"; closed as Cancelled: {', '.join(closed)}"
+        if processed_count > 0 or error_count > 0 or closed:
+            frappe.logger().info(message)
 
         return {
             "success": True,
             "processed": processed_count,
             "errors": error_count,
-            "message": f"Processed {processed_count} amendments with {error_count} errors",
+            "closed": closed,
+            "message": message,
         }
 
     except Exception as e:
