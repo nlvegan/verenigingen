@@ -153,15 +153,13 @@ class TestMemberUtilsEndpoints(VereningingenTestCase):
     def test_check_and_handle_sepa_mandate_use_existing_then_none_needed(self):
         mandate = self.create_test_sepa_mandate(member=self.member.name, iban=IBAN_TEST)
         # The SEPA Mandate after_insert hook links the mandate as current. Flip the
-        # existing link to not-current so check_and_handle has to promote it.
-        member_doc = frappe.get_doc("Member", self.member.name)
-        linked = False
-        for link in member_doc.sepa_mandates:
-            if link.sepa_mandate == mandate.name:
-                link.is_current = 0
-                linked = True
-        self.assertTrue(linked, "factory after_insert should have linked the mandate to the member")
-        member_doc.save()
+        # existing link to not-current so check_and_handle has to promote it. In the
+        # database: a save of the Member would repair the mark itself (#4813).
+        link = frappe.db.get_value(
+            "Member SEPA Mandate Link", {"parent": self.member.name, "sepa_mandate": mandate.name}
+        )
+        self.assertTrue(link, "factory after_insert should have linked the mandate to the member")
+        frappe.db.set_value("Member SEPA Mandate Link", link, "is_current", 0)
 
         result = mu.check_and_handle_sepa_mandate(self.member.name, IBAN_TEST)
         self.assertEqual(result["action"], "use_existing")

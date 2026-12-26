@@ -95,28 +95,14 @@ def _make_outdated_child_table_data_member(test, first_name):
 
 
 def _make_multiple_current_mandates_member(test, first_name):
-    """Two Member SEPA Mandate Link rows both flagged is_current=1 for the same
-    member -> 'multiple_current_mandates'. Same construction as
-    test_sepa_mandate_retry_report_coverage.py's
-    test_detects_multiple_current_mandates (#584: two Active mandates for
-    different purposes is legitimate; both flagged current is what this
-    diagnostic is about)."""
+    """Two current mandates for the SAME purpose -> 'multiple_current_mandates'.
+    One per purpose is normal (#584, #4813). save() refuses the second one, so it is
+    activated in the database, like a row from before that rule."""
     member = test.create_test_member(first_name=first_name)
-    m1 = test.create_test_sepa_mandate(member=member.name)
-    m2 = test.create_test_sepa_mandate(member=member.name, used_for_memberships=0, used_for_donations=1)
+    test.create_test_sepa_mandate(member=member.name)
+    second = test.create_test_sepa_mandate(member=member.name, status="Draft")
+    frappe.db.set_value("SEPA Mandate", second.name, {"status": "Active", "is_active": 1})
     member.reload()
-    for mandate_ref in (m1, m2):
-        member.append(
-            "sepa_mandates",
-            {
-                "sepa_mandate": mandate_ref.name,
-                "sepa_mandate_doctype": "SEPA Mandate",
-                "mandate_reference": mandate_ref.mandate_id,
-                "is_current": 1,
-                "status": "Active",
-                "valid_from": frappe.utils.today(),
-            },
-        )
     member.save()
     return member
 
