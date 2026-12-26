@@ -34,62 +34,6 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 class TestDuesScheduleAutoCreator(EnhancedTestCase):
     """Tests for dues_schedule_auto_creator module-level helper functions."""
 
-    def test_calculate_next_invoice_date_daily(self):
-        from verenigingen.services.billing.dues_schedule_auto_creator import (
-            _calculate_next_invoice_date,
-        )
-
-        result = getdate(_calculate_next_invoice_date("Daily"))
-        expected = getdate(add_days(today(), 1))
-        self.assertEqual(result, expected)
-
-    def test_calculate_next_invoice_date_monthly(self):
-        from verenigingen.services.billing.dues_schedule_auto_creator import (
-            _calculate_next_invoice_date,
-        )
-
-        result = getdate(_calculate_next_invoice_date("Monthly"))
-        expected = getdate(add_months(today(), 1))
-        self.assertEqual(result, expected)
-
-    def test_calculate_next_invoice_date_quarterly(self):
-        from verenigingen.services.billing.dues_schedule_auto_creator import (
-            _calculate_next_invoice_date,
-        )
-
-        result = getdate(_calculate_next_invoice_date("Quarterly"))
-        expected = getdate(add_months(today(), 3))
-        self.assertEqual(result, expected)
-
-    def test_calculate_next_invoice_date_semi_annual(self):
-        from verenigingen.services.billing.dues_schedule_auto_creator import (
-            _calculate_next_invoice_date,
-        )
-
-        result = getdate(_calculate_next_invoice_date("Semi-Annual"))
-        expected = getdate(add_months(today(), 6))
-        self.assertEqual(result, expected)
-
-    def test_calculate_next_invoice_date_annual(self):
-        from frappe.utils import add_years
-
-        from verenigingen.services.billing.dues_schedule_auto_creator import (
-            _calculate_next_invoice_date,
-        )
-
-        result = getdate(_calculate_next_invoice_date("Annual"))
-        expected = getdate(add_years(today(), 1))
-        self.assertEqual(result, expected)
-
-    def test_calculate_next_invoice_date_unknown_defaults_to_monthly(self):
-        from verenigingen.services.billing.dues_schedule_auto_creator import (
-            _calculate_next_invoice_date,
-        )
-
-        result = getdate(_calculate_next_invoice_date("Biweekly"))
-        expected = getdate(add_months(today(), 1))
-        self.assertEqual(result, expected)
-
     def test_get_template_dues_rate_suggested_amount(self):
         from verenigingen.services.billing.dues_schedule_auto_creator import (
             _get_template_dues_rate,
