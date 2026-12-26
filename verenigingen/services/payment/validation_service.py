@@ -44,6 +44,7 @@ import frappe
 from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, public_api
 
@@ -140,7 +141,7 @@ class PaymentValidationService(StatelessService):
                 data["formatted_iban"] = format_iban(iban)
                 data["iban_clean"] = normalize_iban(iban)
             except Exception as e:
-                self.logger.warning(f"IBAN formatting failed for {iban}: {e}")
+                self.logger.warning(f"IBAN formatting failed for {mask_iban(iban)}: {e}")
                 data["formatted_iban"] = iban
                 data["iban_clean"] = iban
 
@@ -251,7 +252,7 @@ class PaymentValidationService(StatelessService):
                     elif require_bic:
                         errors.append(_("BIC is required and could not be automatically derived from IBAN"))
                 except Exception as e:
-                    self.logger.warning(f"BIC derivation failed for {iban}: {e}")
+                    self.logger.warning(f"BIC derivation failed for {mask_iban(iban)}: {e}")
                     if require_bic:
                         errors.append(_("BIC is required"))
             elif bic:

@@ -14,6 +14,7 @@ from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import (
     get_default_cost_center,
 )
 from verenigingen.e_boekhouden.utils.consolidated.ledger_utils import _raise_ledger_fetch_failed
+from verenigingen.e_boekhouden.utils.data_integrity import redact_error_text, withhold_free_text
 from verenigingen.e_boekhouden.utils.eboekhouden_payment_naming import (
     enhance_journal_entry_fields,
     get_journal_entry_title,
@@ -2327,7 +2328,10 @@ def _run_parallel_credit_note_validation(
     except Exception as classifier_error:
         frappe.log_error(
             title=f"New Classifier Failed - Mutation {mutation_id}",
-            message=f"Error running new classifier:\n{str(classifier_error)}\n\n{frappe.get_traceback()}",
+            message=redact_error_text(
+                f"Error running new classifier:\n{str(classifier_error)}\n\n{frappe.get_traceback()}",
+                mutation_detail,
+            ),
         )
         debug_info.append(f"New classifier failed: {str(classifier_error)}. Using old logic.")
 
@@ -2472,7 +2476,7 @@ def _create_import_log_entry(mutation, company, debug_info):
 Mutation ID: {mutation_id}
 Type: {type_name} ({mutation_type})
 Date: {posting_date}
-Description: {description}
+Description: {withhold_free_text(description)}
 Main Ledger ID: {ledger_id}
 
 This transaction had zero financial impact and was logged for audit purposes only.
@@ -2483,7 +2487,7 @@ Row Details:"""
     for i, row in enumerate(rows):
         row_amount = frappe.utils.flt(row.get("amount", 0), 2)
         row_ledger = row.get("ledgerId")
-        row_desc = row.get("description", "")
+        row_desc = withhold_free_text(row.get("description", ""))
         log_content += f"\n  Row {i + 1}: Amount €{row_amount}, Ledger {row_ledger}, {row_desc}"
 
     try:
@@ -3237,7 +3241,9 @@ def start_full_rest_import(migration_name, mutation_types=None):
                         if batch_result["errors"]:
                             detailed_error_content = "DETAILED ERROR REPORT for Opening Balances:\n\n"
                             for i, error in enumerate(batch_result["errors"], 1):
-                                detailed_error_content += f"{i}. {error}\n\n"
+                                detailed_error_content += (
+                                    f"{i}. {redact_error_text(error, {'rows': mutations})}\n\n"
+                                )
 
                             detailed_title = "eBoekhouden REST Import - Opening Balances - Detailed Errors"
                             frappe.log_error(title=detailed_title, message=detailed_error_content)
@@ -3427,8 +3433,12 @@ def _process_mutation_with_coordinator(
                             debug_info.extend(processor_debug)
                         frappe.log_error(
                             title=f"New Processor Returned None - Mutation {mutation_id} (Type {mutation_type})",
-                            message=f"Mutation ID: {mutation_id}\nType: {mutation_type}\nDescription: {mutation.get('description', 'N/A')}\n\nDebug Info:\n"
-                            + "\n".join(processor_debug if processor_debug else ["No debug info"]),
+                            message=redact_error_text(
+                                f"Mutation ID: {mutation_id}\nType: {mutation_type}\n"
+                                f"Description: {withhold_free_text(mutation.get('description', 'N/A'))}\n\nDebug Info:\n"
+                                + "\n".join(processor_debug if processor_debug else ["No debug info"]),
+                                mutation,
+                            ),
                         )
             except NON_RESUMABLE_DB_ERRORS:
                 # A 1213/1205 here means falling back to legacy would run
@@ -3491,7 +3501,7 @@ def _process_mutation_with_coordinator(
         return {
             "action": "error",
             "is_stock_error": is_stock,
-            "error_msg": f"{'Skipped' if is_stock else 'Error processing'} mutation {mutation_id}: {error_str}",
+            "error_msg": f"{'Skipped' if is_stock else 'Error processing'} mutation {mutation_id}: {redact_error_text(error_str, mutation)}",
         }
 
 
@@ -4008,7 +4018,10 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                     # replaced mid-transaction.
                     raise
                 failed += 1
-                error_msg = f"Error in batch processing loop for mutation {i}: {str(e)}"
+                number = mutation.get("id", i) if isinstance(mutation, dict) else i
+                error_msg = (
+                    f"Error in batch processing loop for mutation {number}: {redact_error_text(e, mutation)}"
+                )
                 errors.append(error_msg)
                 debug_info.append(f"LOOP ERROR - {error_msg}")
             finally:

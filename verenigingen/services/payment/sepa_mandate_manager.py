@@ -46,6 +46,7 @@ from frappe.utils import today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.payment.validation_service import ValidationResult, get_payment_validation_service
+from verenigingen.utils.error_handling import mask_iban, sanitize_error_for_audit
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
@@ -851,8 +852,8 @@ class SEPAMandateManager(StatelessService):
         if not member_iban:
             return
 
-        # Every Active mandate: the IBAN/name comparison below is about whichever
-        # accounts the member has registered, whatever each is used for.
+        # Every Active mandate: the account holder comparison below is for all of them, whatever
+        # each is used for. The IBAN comparison is not (see there).
         active_mandates = frappe.get_all(
             "SEPA Mandate",
             filters={"member": member_name, "status": "Active", "is_active": 1},
@@ -860,9 +861,8 @@ class SEPAMandateManager(StatelessService):
         )
 
         # "Missing", though, is a per-purpose question, and this bucket names the
-        # members an operator then goes and creates a mandate for -- the same
-        # population `members_without_payment_info` reports and
-        # `create_missing_sepa_mandates` acts on, both membership-scoped (#605).
+        # members an operator then asks for a mandate. It is membership-scoped, like
+        # `members_without_payment_info` (#605).
         # Unscoped, a member holding only a donation mandate was reported as an
         # IBAN mismatch rather than as missing the mandate their dues need.
         if not any(m.used_for_memberships for m in active_mandates):
@@ -878,8 +878,9 @@ class SEPAMandateManager(StatelessService):
             mandate_iban = normalize_iban(mandate.iban)
             current_iban = normalize_iban(member_iban)
 
-            # Check IBAN mismatch
-            if mandate_iban != current_iban:
+            # Check IBAN mismatch. Member.iban is the account for the dues, so only a mandate that
+            # collects dues has to match it: a member may donate from another account (#4802).
+            if mandate.used_for_memberships and mandate_iban != current_iban:
                 discrepancy = {
                     "member": member_name,
                     "member_name": member_data.full_name,
@@ -893,7 +894,7 @@ class SEPAMandateManager(StatelessService):
                 if not validate_iban(member_iban)["valid"]:
                     frappe.log_error(
                         title="SEPA discrepancy: invalid member IBAN, mandate not auto-fixed",
-                        message=f"Member {member_name} has an invalid IBAN {member_iban!r}; "
+                        message=f"Member {member_name} has an invalid IBAN {mask_iban(member_iban)}; "
                         f"mandate {mandate.mandate_id} left untouched.",
                     )
                     results["iban_mismatches"].append(discrepancy)
@@ -1127,13 +1128,20 @@ Errors:
             frappe.log_error(log_message, "SEPA Mandate Discrepancies - Manual Review Required")
 
     def _format_issue_list(self, issues: List[Dict], fields: List[str]) -> str:
-        """Format a list of issues for logging."""
+        """Format a list of issues for logging, without complete IBANs (#4878)."""
         if not issues:
             return "None"
 
+        def show(field, value):
+            if field in ("iban", "mandate_iban", "current_iban"):
+                return mask_iban(value)
+            return sanitize_error_for_audit(value, redact_phones=False) if field == "error" else value
+
         formatted = []
         for issue in issues[:10]:  # Limit to first 10 to avoid huge logs
-            formatted.append(" | ".join([f"{field}: {issue.get(field, 'N/A')}" for field in fields]))
+            formatted.append(
+                " | ".join([f"{field}: {show(field, issue.get(field, 'N/A'))}" for field in fields])
+            )
 
         if len(issues) > 10:
             formatted.append(f"... and {len(issues) - 10} more")

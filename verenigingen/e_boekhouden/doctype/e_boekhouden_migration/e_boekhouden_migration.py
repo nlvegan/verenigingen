@@ -11,6 +11,7 @@ from frappe.utils import getdate
 
 from verenigingen.e_boekhouden.services.account_migration_service import AccountMigrationService
 from verenigingen.e_boekhouden.services.migration_data_quality_service import MigrationDataQualityService
+from verenigingen.e_boekhouden.utils.data_integrity import redact_error_text
 from verenigingen.e_boekhouden.utils.import_manager import _REPLACEMENT_DOCTYPES
 from verenigingen.e_boekhouden.utils.migration_error_logger import MigrationErrorLogger
 from verenigingen.e_boekhouden.utils.overwrite_rebook import (
@@ -1238,6 +1239,7 @@ def _import_mutation_unit(
     before anything of the unit was deleted.
     """
     debug_info = []  # Initialize early to avoid UnboundLocalError
+    mutation_data = {}
     overwrite_savepoint = None
     holds_link_cleanup = False
     rebook_plan = []
@@ -1522,7 +1524,7 @@ def _import_mutation_unit(
                 # Log processor failure but don't fail the import
                 frappe.log_error(
                     title=f"New Processor Failed - Mutation {mutation_id}",
-                    message=f"Error: {str(e)}\nFalling back to legacy processing",
+                    message=f"Error: {redact_error_text(e, mutation_data)}\nFalling back to legacy processing",
                 )
                 debug_info.append(f"⚠️ New processor failed: {str(e)}, using legacy")
 
@@ -1615,7 +1617,10 @@ def _import_mutation_unit(
                 return unrestored
         frappe.log_error(
             title=f"Import Error - Mutation {mutation_id}",
-            message=f"Error importing mutation {mutation_id}:\n\n{str(e)}\n\nDebug info:\n{frappe.as_json(debug_info, indent=2)}",
+            message=redact_error_text(
+                f"Error importing mutation {mutation_id}:\n\n{str(e)}\n\nDebug info:\n{frappe.as_json(debug_info, indent=2)}",
+                mutation_data,
+            ),
         )
         return {
             "success": False,

@@ -9,6 +9,7 @@ Tests for the data integrity utilities module including:
 - safe_log_mutation_error() - PII-safe error logging
 """
 
+import json
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,7 @@ from verenigingen.e_boekhouden.utils.data_integrity import (
     _should_mask_field,
     insert_with_duplicate_handling,
     mask_pii_in_mutation,
+    redact_error_text,
     normalize_date,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -190,7 +192,9 @@ class TestMaskPiiInMutation(unittest.TestCase):
         # Non-PII fields unchanged
         self.assertEqual(masked["id"], 12345)
         self.assertEqual(masked["amount"], 100.50)
-        self.assertEqual(masked["description"], "Test transaction")
+
+        # A free text can hold a name and an account number: only its length is kept (#4878)
+        self.assertEqual(masked["description"], "[16 characters, not logged]")
 
         # PII fields masked
         self.assertEqual(masked["email"], "jo***om")
@@ -251,6 +255,39 @@ class TestMaskPiiInMutation(unittest.TestCase):
         self.assertEqual(mask_pii_in_mutation({}), {})
         self.assertIsNone(mask_pii_in_mutation(None))
 
+    def test_free_text_at_every_level(self):
+        """Free text is left out in rows, in lists of plain texts and below the depth limit (#4878)"""
+        text = "NL91ABNA0417164300 ABNANL2A J. Testpersoon"
+        deep = {"email": text, "Omschrijving": text}
+        for _level in range(14):
+            deep = {"next": deep}
+        mutation = {
+            "id": 12345,
+            "MutatieNr": 678,
+            "invoiceNumber": "F-2025-1",
+            "Referentie": text,
+            "rows": [{"ledgerId": 13, "description": text}],
+            "Regels": [[{"Omschrijving": text}]],
+            "descriptions": [text, text],
+            "emails": [text],
+            "deep": deep,
+        }
+
+        masked = mask_pii_in_mutation(mutation)
+
+        self.assertNotIn("Testpersoon", str(masked))
+        self.assertNotIn("NL91ABNA0417164300", str(masked))
+        self.assertEqual((masked["id"], masked["MutatieNr"], masked["invoiceNumber"]), (12345, 678, "F-2025-1"))
+        self.assertEqual(masked["rows"][0]["ledgerId"], 13)
+        self.assertEqual(mutation["rows"][0]["description"], text)
+
+    def test_empty_free_text_stays_visible(self):
+        """Whether there was a text at all helps to find the cause"""
+        self.assertEqual(
+            mask_pii_in_mutation({"description": "", "omschrijving": None}),
+            {"description": "", "omschrijving": None},
+        )
+
     def test_deep_nesting(self):
         """Test deeply nested structures"""
         mutation = {
@@ -265,6 +302,38 @@ class TestMaskPiiInMutation(unittest.TestCase):
 
         masked = mask_pii_in_mutation(mutation)
         self.assertEqual(masked["level1"]["level2"]["level3"]["email"], "de***om")
+
+
+class TestRedactErrorText4878(unittest.TestCase):
+    """An error that repeats the text of a mutation shows only the length of that text (#4878)"""
+
+    def test_the_longest_text_first_and_at_every_level(self):
+        mutation = {"description": "J. Testpersoon", "rows": [{"Omschrijving": "J. Testpersoon contributie"}]}
+        self.assertEqual(
+            redact_error_text("no J. Testpersoon contributie, J. Testpersoon", mutation),
+            "no [26 characters, not logged], [14 characters, not logged]",
+        )
+
+    def test_a_short_text_does_not_break_up_words(self):
+        self.assertEqual(
+            redact_error_text("Jan has no January", {"description": "Jan"}),
+            "[3 characters, not logged] has no January",
+        )
+
+    def test_the_number_of_the_mutation_stays(self):
+        for text in ("48780001", "", None, 48780001):
+            self.assertEqual(redact_error_text("mutation 48780001", {"description": text}), "mutation 48780001")
+
+    def test_text_inside_a_dictionary_or_json(self):
+        text = 'O\'Testpersoon "thuis"\nin Zoë'
+        for written in (str({"a": text}), json.dumps({"a": text}), text):
+            self.assertNotIn("thuis", redact_error_text(written, {"description": f" {text} "}))
+
+    def test_other_text_and_an_exception(self):
+        self.assertEqual(
+            redact_error_text(ValueError("no J. Testpersoon in Customer"), None, "J. Testpersoon", None),
+            "no [14 characters, not logged] in Customer",
+        )
 
 
 class TestDuplicateHandling(unittest.TestCase):

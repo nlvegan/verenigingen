@@ -108,7 +108,7 @@ class Donor(Document):
 
             return total % 11 == 0
         except (ValueError, TypeError) as e:
-            frappe.log_error(f"BSN eleven-proof validation failed for {bsn}: {e}", "DonorValidation")
+            frappe.log_error(f"BSN eleven-proof validation failed: {e}", "DonorValidation")
             return False
 
     def validate_rsin_eleven_proof(self, rsin):
@@ -127,7 +127,7 @@ class Donor(Document):
 
             return total % 11 == 0
         except (ValueError, TypeError) as e:
-            frappe.log_error(f"RSIN eleven-proof validation failed for {rsin}: {e}", "DonorValidation")
+            frappe.log_error(f"RSIN eleven-proof validation failed: {e}", "DonorValidation")
             return False
 
     def encrypt_sensitive_fields(self):

@@ -22,6 +22,7 @@ from verenigingen.services.billing.coverage_calculator import calculate_coverage
 from verenigingen.services.billing.coverage_overlap_detector import check_coverage_overlap
 from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
 from verenigingen.utils.bank_account_creation import create_party_bank_account, find_bank_account_by_iban
+from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
@@ -276,7 +277,7 @@ class DuesPaymentProcessor:
             # Fail loudly - bank account linking is important for payment matching
             frappe.log_error(
                 title="Bank Account Creation Failed",
-                message=f"Customer: {customer}, IBAN: {iban}, Error: {str(e)}",
+                message=f"Customer: {customer}, IBAN: {mask_iban(iban)}, Error: {str(e)}",
             )
             raise
 

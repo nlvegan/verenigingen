@@ -21,6 +21,20 @@ function sepa_diag_esc(value) {
 	return frappe.utils.escape_html(value == null ? '' : String(value));
 }
 
+// Problems that Fix cannot repair: a mandate needs the member's consent, and only a person can say which
+// bank account is right (#4858). They get a link to the member instead of a button.
+function sepa_diag_by_hand(issue_type) {
+	return ['sepa_selected_no_mandate', 'mandate_member_data_mismatch'].includes(issue_type);
+}
+
+// Frappe shows what the server said, if it said anything.
+function sepa_diag_fix_stopped() {
+	frappe.show_alert({
+		message: __('The fix stopped with an error. Refresh the page to see what is left.'),
+		indicator: 'red'
+	});
+}
+
 function load_diagnostics(page) {
 	// Show loading indicator
 	$(page.body).html(
@@ -93,7 +107,7 @@ function render_diagnostics(page, data) {
 				<div class="frappe-card-body">
 					<p class="text-muted">${sepa_diag_esc(issue.description)}</p>
 					${
-						issue.count > 0 && issue_key !== 'sepa_selected_no_mandate'
+						issue.count > 0 && !sepa_diag_by_hand(issue_key)
 							? `
 						<button class="btn btn-sm btn-primary" data-issue-key="${sepa_diag_esc(issue_key)}" onclick="fix_all_for_issue(this.dataset.issueKey)">${__('Fix All')}</button>
 					`
@@ -104,7 +118,7 @@ function render_diagnostics(page, data) {
 							? `
 						<div class="alert alert-warning">
 							<strong>${__('Manual Action Required')}</strong><br>
-							${__('These members need SEPA mandates created. Auto-fix is not available. Please review each member and create mandates as needed.')}
+							${__('A mandate needs the consent of the member, so it cannot be created here. Please open each member and arrange a mandate or another payment method.')}
 						</div>
 					`
 							: ''
@@ -137,9 +151,11 @@ function render_issue_members(issue_type, members) {
 	} else if (issue_type === 'orphaned_child_table_entries') {
 		html += `<th>${__('Member')}</th><th>${__('Orphaned Mandate')}</th><th>${__('Reference')}</th><th>${__('Actions')}</th>`;
 	} else if (issue_type === 'outdated_child_table_data') {
-		html += `<th>${__('Member')}</th><th>${__('Mandate')}</th><th>${__('Current Status')}</th><th>${__('Child Table Status')}</th><th>${__('Actions')}</th>`;
+		html += `<th>${__('Member')}</th><th>${__('Mandate')}</th><th>${__('Current Status')}</th><th>${__('Child Table Status')}</th><th>${__('Differences')}</th><th>${__('Actions')}</th>`;
 	} else if (issue_type === 'multiple_current_mandates') {
 		html += `<th>${__('Member')}</th><th>${__('Current Count')}</th><th>${__('Mandate IDs')}</th><th>${__('Actions')}</th>`;
+	} else if (issue_type === 'mandate_member_data_mismatch') {
+		html += `<th>${__('Member')}</th><th>${__('Mandate ID')}</th><th>${__('Mismatch Type')}</th><th>${__('Member IBAN')}</th><th>${__('Mandate IBAN')}</th><th>${__('Member Account Holder')}</th><th>${__('Mandate Account Holder')}</th><th>${__('Actions')}</th>`;
 	}
 
 	html += '</tr></thead><tbody>';
@@ -147,22 +163,15 @@ function render_issue_members(issue_type, members) {
 	members.forEach((member) => {
 		html += '<tr>';
 
-		// Track whether this member's issue can be auto-fixed
-		let can_fix = true;
-
 		if (issue_type === 'sepa_selected_no_mandate') {
-			// Determine issue message and action availability
 			let issue_msg = '';
 
 			if (member.banking_status === 'missing_iban') {
 				issue_msg = `<span class="label label-danger">${__('Missing IBAN')}</span>`;
-				can_fix = false;
 			} else if (member.banking_status === 'missing_account_name') {
 				issue_msg = `<span class="label label-danger">${__('Missing Account Holder Name')}</span>`;
-				can_fix = false;
 			} else if (member.banking_status === 'has_banking_data') {
 				issue_msg = `<span class="label label-warning">${__('No Active Mandate')}</span>`;
-				can_fix = true; // Can create mandate automatically
 			}
 
 			html += `
@@ -189,6 +198,7 @@ function render_issue_members(issue_type, members) {
 				<td>${sepa_diag_esc(member.mandate_id)}</td>
 				<td><span class="label label-info">${sepa_diag_esc(member.current_status)}</span></td>
 				<td><span class="label label-warning">${sepa_diag_esc(member.child_table_status)}</span></td>
+				<td>${sepa_diag_esc(member.differences)}</td>
 			`;
 		} else if (issue_type === 'multiple_current_mandates') {
 			html += `
@@ -196,16 +206,28 @@ function render_issue_members(issue_type, members) {
 				<td>${sepa_diag_esc(member.current_count)}</td>
 				<td><small>${sepa_diag_esc(member.mandate_ids)}</small></td>
 			`;
+		} else if (issue_type === 'mandate_member_data_mismatch') {
+			// The same names as in the report SEPA Mandate Issues
+			const mismatch =
+				{
+					iban_mismatch: __('IBAN Mismatch'),
+					holder_mismatch: __('Account Holder Mismatch'),
+					both_mismatch: __('IBAN & Holder Mismatch')
+				}[member.mismatch_type] || member.mismatch_type;
+			html += `
+				<td><a href="/app/member/${encodeURIComponent(member.member_id)}">${sepa_diag_esc(member.full_name)}</a></td>
+				<td>${sepa_diag_esc(member.mandate_id)}</td>
+				<td>${sepa_diag_esc(mismatch)}</td>
+				<td><small>${sepa_diag_esc(member.member_iban)}</small></td>
+				<td><small>${sepa_diag_esc(member.mandate_iban)}</small></td>
+				<td><small>${sepa_diag_esc(member.member_account_holder)}</small></td>
+				<td><small>${sepa_diag_esc(member.mandate_account_holder)}</small></td>
+			`;
 		}
 
-		// Action button - conditional based on issue type and fix availability
 		html += '<td>';
-		if (issue_type === 'sepa_selected_no_mandate') {
-			if (can_fix) {
-				html += `<button class="btn btn-xs btn-primary" data-member-id="${sepa_diag_esc(member.member_id)}" onclick="fix_single_member(this.dataset.memberId)">${__('Create Mandate')}</button>`;
-			} else {
-				html += `<a href="/app/member/${encodeURIComponent(member.member_id)}" class="btn btn-xs btn-default">${__('Edit Member')}</a>`;
-			}
+		if (sepa_diag_by_hand(issue_type)) {
+			html += `<a href="/app/member/${encodeURIComponent(member.member_id)}" class="btn btn-xs btn-default">${__('Edit Member')}</a>`;
 		} else {
 			html += `<button class="btn btn-xs btn-success" data-member-id="${sepa_diag_esc(member.member_id)}" onclick="fix_single_member(this.dataset.memberId)">${__('Fix')}</button>`;
 		}
@@ -225,9 +247,10 @@ function fix_single_member(member_id) {
 	frappe.call({
 		method: 'verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics.fix_member_mandate_issues',
 		args: { member_id },
+		// Not in callback: that does not run after a server error (#4878)
+		always: () => frappe.hide_progress(),
+		error: sepa_diag_fix_stopped,
 		callback(r) {
-			frappe.hide_progress();
-
 			if (r.message && r.message.success) {
 				frappe.show_alert({
 					message: __('Successfully fixed issues for {0}', [sepa_diag_esc(r.message.member_name)]),
@@ -257,19 +280,27 @@ function fix_all_for_issue(issue_type) {
 		frappe.call({
 			method: 'verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics.bulk_fix_mandate_issues',
 			args: { issue_type },
+			always: () => frappe.hide_progress(),
+			error: sepa_diag_fix_stopped,
 			callback(r) {
-				frappe.hide_progress();
-
 				if (r.message) {
-					const msg = __('Fixed {0} of {1} members. {2} failures.', [
+					const { by_hand } = r.message;
+					let msg = __('Fixed {0} of {1} members. {2} failures.', [
 						r.message.success,
 						r.message.total,
 						r.message.failed
 					]);
+					if (by_hand.length) {
+						const names = by_hand.slice(0, 10).map((row) => sepa_diag_esc(row.member_name || row.member));
+						msg += ` ${__('{0} members have a problem that only a person can solve: {1}', [
+							by_hand.length,
+							names.join(', ') + (by_hand.length > names.length ? ', ...' : '')
+						])}`;
+					}
 
 					frappe.show_alert({
 						message: msg,
-						indicator: r.message.failed > 0 ? 'orange' : 'green'
+						indicator: r.message.failed > 0 || by_hand.length ? 'orange' : 'green'
 					});
 
 					// Reload diagnostics

@@ -14,9 +14,11 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, nowdate
 
+from verenigingen.e_boekhouden.utils.data_integrity import mask_pii_in_mutation, redact_error_text
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 from verenigingen.e_boekhouden.utils.security_helper import atomic_migration_operation, validate_and_insert
+from verenigingen.utils.error_handling import redact_ibans
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -121,10 +123,12 @@ class PaymentEntryHandler:
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
             error_str = str(e)
-            self._log(f"ERROR processing mutation {mutation_id}: {error_str}")
+            self._log(f"ERROR processing mutation {mutation_id}: {redact_error_text(error_str, mutation)}")
             frappe.log_error(
                 title="E-Boekhouden Payment Import",
-                message=f"Payment mutation processing failed: {error_str}\\nMutation: {json.dumps(mutation, indent=2)}\\n\\nTraceback:\\n{frappe.get_traceback()}",
+                message=f"Payment mutation processing failed: {redact_error_text(error_str, mutation)}"
+                f"\\nMutation: {redact_ibans(json.dumps(mask_pii_in_mutation(mutation), indent=2))}"
+                f"\\n\\nTraceback:\\n{redact_error_text(frappe.get_traceback(), mutation)}",
             )
             if isinstance(e, NON_RESUMABLE_DB_ERRORS):
                 # #958/#3904: returning None here made every `except NON_RESUMABLE_DB_ERRORS: raise`
@@ -246,7 +250,7 @@ class PaymentEntryHandler:
                 {
                     "mutation_nr": mutation.get("id"),
                     "payment_entry": pe_name or "Not created",
-                    "reason": str(error)[:200],
+                    "reason": redact_error_text(error, mutation)[:200],
                 }
             )
             return
@@ -302,7 +306,10 @@ class PaymentEntryHandler:
             )
 
             if isinstance(e, frappe.ValidationError) and any_reference_cannot_absorb(pe):
-                self._log(f"Allocation error: {str(e)} - creating unallocated payment entry as fallback")
+                self._log(
+                    f"Allocation error: {redact_error_text(e, mutation)} - "
+                    "creating unallocated payment entry as fallback"
+                )
                 # Clear allocations and create unallocated payment
                 pe.references = []
                 pe.unallocated_amount = pe.paid_amount or pe.received_amount
@@ -463,7 +470,7 @@ class PaymentEntryHandler:
 
             if not already_linked:
                 self._log(f"Linking Bank Transaction {bank_transaction_name} to Payment Entry {pe.name}...")
-                self._link_bank_transaction_to_payment(bank_transaction_name, pe.name)
+                self._link_bank_transaction_to_payment(bank_transaction_name, pe.name, mutation)
                 self._log("✓ Bank Transaction linked successfully")
             else:
                 self._log(
@@ -597,7 +604,7 @@ class PaymentEntryHandler:
                                     self._log(f"Found invoice reference in regel field '{field}': {ref}")
 
         except Exception as e:
-            self._log(f"WARNING: Error extracting invoice references: {str(e)[:100]}")
+            self._log(f"WARNING: Error extracting invoice references: {redact_error_text(e, mutation)[:100]}")
 
         return references[:20]  # Limit total references to prevent excessive processing
 
@@ -1214,7 +1221,9 @@ class PaymentEntryHandler:
             # unallocated against a transaction the server may have rolled back
             raise
         except Exception as e:
-            self._log(f"ERROR: Failed to find invoice for number {invoice_num}: {str(e)[:100]}")
+            self._log(
+                f"ERROR: Failed to find invoice for number {invoice_num}: {redact_error_text(e, None)[:100]}"
+            )
             return []
 
     def _generate_remarks(self, mutation: Dict, bank_account: str, party: str) -> str:
@@ -1570,14 +1579,17 @@ class PaymentEntryHandler:
             # 1205 too since #3354 (atomic_migration_operation now rolls its savepoint back).
             raise
         except Exception as e:
-            self._log(f"ERROR creating Bank Transaction: {str(e)}")
+            error_text = redact_error_text(e, mutation)
+            self._log(f"ERROR creating Bank Transaction: {error_text}")
             frappe.log_error(
                 title="E-Boekhouden Bank Transaction Creation",
-                message=f"Failed to create Bank Transaction for mutation {mutation.get('id')}: {str(e)}",
+                message=f"Failed to create Bank Transaction for mutation {mutation.get('id')}: {error_text}",
             )
             return None
 
-    def _link_bank_transaction_to_payment(self, bank_transaction_name: str, payment_entry_name: str):
+    def _link_bank_transaction_to_payment(
+        self, bank_transaction_name: str, payment_entry_name: str, mutation: Optional[Dict] = None
+    ):
         """
         Link Bank Transaction to Payment Entry for proper reconciliation.
 
@@ -1586,6 +1598,7 @@ class PaymentEntryHandler:
         Args:
             bank_transaction_name: Bank Transaction name
             payment_entry_name: Payment Entry name (draft state)
+            mutation: The mutation, for the error text
 
         Raises:
             frappe.DoesNotExistError: If documents don't exist
@@ -1682,14 +1695,15 @@ class PaymentEntryHandler:
             raise
 
         except Exception as e:
-            self._log(f"ERROR: Failed to link Bank Transaction to Payment Entry: {str(e)}")
+            error_text = f"mutation {(mutation or {}).get('id')}: {redact_error_text(e, mutation)}"
+            self._log(f"ERROR: Failed to link Bank Transaction to Payment Entry: {error_text}")
             frappe.log_error(
                 title="E-Boekhouden Bank Transaction Linking",
-                message=f"Bank Transaction linking failed: {str(e)}",
+                message=f"Bank Transaction linking failed: {error_text}",
             )
             # Re-raise to fail atomic transaction if linking fails
             raise frappe.ValidationError(
-                f"Failed to link Bank Transaction {bank_transaction_name} to Payment Entry {payment_entry_name}: {str(e)}"
+                f"Failed to link Bank Transaction {bank_transaction_name} to Payment Entry {payment_entry_name}: {error_text}"
             )
 
     def get_debug_log(self) -> List[str]:
