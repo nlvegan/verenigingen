@@ -121,12 +121,12 @@ class Rejoin4908(ApprovalCase):
         member = self._approve_as(self._apply_4908(self.monthly))["member"]
         if by == "amendment":
             self._amend_4908(member, amount)
-        self._leave_4908(member)
         schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
         if by == "staff":
-            # Shortcut: written after leaving, because a schedule below its minimum cannot be cancelled
+            # Shortcut: the amount may be below the minimum
             frappe.db.set_value(SCHEDULE, schedule, "dues_rate", amount)
             self._staff_amount_4908(member, amount)
+        self._leave_4908(member)
         self.assertEqual(flt(frappe.db.get_value(SCHEDULE, schedule, "dues_rate")), amount)
         return member
 
@@ -149,12 +149,21 @@ class Rejoin4908(ApprovalCase):
         amendment._force_apply = True
         self.assertEqual(amendment.apply_amendment()["status"], "success")
 
-    def _leave_4908(self, member, left_over=0):
+    def raise_minimum_4908(self, membership_type):
+        """From 5 to 10, on the type and on its template."""
+        membership_type.reload()
+        membership_type.minimum_amount = 10
+        membership_type.save()
+        template = frappe.get_doc(SCHEDULE, membership_type.dues_schedule_template)
+        template.minimum_amount = 10
+        template.save()
+
+    def _leave_4908(self, member):
         membership = frappe.db.get_value("Membership", {"member": member, "docstatus": 1, "status": "Active"})
         frappe.db.set_value("Membership", membership, "commitment_end_date", add_days(today(), -60))
         execute_real_termination(self, member, today())
         self.assertEqual(frappe.db.get_value("Member", member, "status"), "Quit")
-        self.assertEqual(len(self._live_4908(member)), left_over, "fixture: what the termination leaves")
+        self.assertEqual(self._live_4908(member), [], "fixture: the termination cancels the schedule")
 
     def _staff_form_4908(self, member, membership_type):
         """Staff make a new Membership by hand; returns (membership, alerts to staff)."""
@@ -639,7 +648,7 @@ class TestScheduleLeftOver4908(Rejoin4908):
     """The old schedule is still there when the member applies again."""
 
     def _left_over_4908(self, status="Active", more=0):
-        """Pays 8, the minimum rises to 10, and a real termination cannot cancel the schedule."""
+        """Pays 8, the minimum rises to 10, the member leaves, and the schedule is still there."""
         self.monthly = self._type_4908("Monthly 4908", "Monthly", 15, minimum=5)
         member = self._approve_as(self._apply_4908(self.monthly, 8))["member"]
         schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
@@ -647,16 +656,12 @@ class TestScheduleLeftOver4908(Rejoin4908):
             extra = frappe.copy_doc(frappe.get_doc(SCHEDULE, schedule))
             extra.update({"schedule_name": f"Extra 4908 {member}", "status": "Cancelled"})
             extra.insert()
-            frappe.db.set_value(SCHEDULE, extra.name, "status", "Active")  # shortcut: nobody cancelled it
-        self.monthly.reload()
-        self.monthly.minimum_amount = 10
-        self.monthly.save()
-        template = frappe.get_doc(SCHEDULE, self.monthly.dues_schedule_template)
-        template.minimum_amount = 10
-        template.save()
-        # Shortcut: paused or suspended before the member left
-        frappe.db.set_value(SCHEDULE, schedule, "status", status)
-        self._leave_4908(member, left_over=1 + more)
+        self.raise_minimum_4908(self.monthly)
+        self._leave_4908(member)
+        # Shortcut: a termination before #4965 left the schedule as it was
+        for name in frappe.get_all(SCHEDULE, {"member": member, "is_template": 0}, pluck="name"):
+            frappe.db.set_value(SCHEDULE, name, "status", status if name == schedule else "Active")
+        self.assertEqual(len(self._live_4908(member)), 1 + more, "fixture: what is left over")
         self.assertEqual({row.dues_rate for row in self._live_4908(member)}, {8})
         return member
 

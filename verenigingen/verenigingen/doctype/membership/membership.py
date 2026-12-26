@@ -960,7 +960,11 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
     for schedule_name in schedule_names:
         if not cancel_dues_schedule_safe(schedule_name):
             frappe.throw(
-                _("Could not cancel dues schedule {0}; membership not cancelled").format(schedule_name)
+                _(
+                    "Could not cancel dues schedule {0}; membership not cancelled. Open the dues schedule, "
+                    "set its status to Cancelled and save it: if that is refused, the message says why. "
+                    "Then cancel the membership again."
+                ).format(schedule_name)
             )
 
 
