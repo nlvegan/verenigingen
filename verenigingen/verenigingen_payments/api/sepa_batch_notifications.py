@@ -8,6 +8,7 @@ from frappe import _
 from frappe.utils import get_url_to_form, today
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.security.authorization import (
@@ -85,8 +86,7 @@ def _is_enabled(notification_key):
 
 
 def _payments_settings_recipients():
-    emails = getattr(get_payments_settings(), "financial_admin_emails", None)
-    return [email.strip() for email in emails.split(",") if email.strip()] if emails else []
+    return split_email_addresses(getattr(get_payments_settings(), "financial_admin_emails", None))
 
 
 def _log_no_recipients_once(notification_key, reason):

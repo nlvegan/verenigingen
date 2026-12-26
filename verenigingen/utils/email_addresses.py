@@ -6,9 +6,12 @@ and placeholder purposes. Production emails should come from Verenigingen
 Settings or site configuration.
 """
 
-from typing import Dict
+import re
+from typing import Dict, List
 
 import frappe
+from frappe import _
+from frappe.utils import EMAIL_MATCH_PATTERN, cstr, escape_html
 
 # Test Email Addresses (safe for testing environments)
 TEST_EMAILS = {
@@ -47,6 +50,40 @@ SECURITY_TEST_EMAILS = {
     "header_injection_test": "test_header@example.com",
     "email_injection_victim": "victim@example.com",
 }
+
+
+def split_email_addresses(value: str) -> List[str]:
+    """The entries of a settings field with addresses, separated by commas or new lines.
+
+    No rule for quotes: a stray one would turn the whole list into one invalid entry.
+    """
+    return [entry.strip() for entry in re.split(r"[,\r\n]", cstr(value)) if entry.strip()]
+
+
+def check_email_addresses(doc, fieldname: str, where: str = "", allowed=()) -> None:
+    """Refuse a new or changed ``fieldname`` of ``doc`` that holds an invalid address (#4805).
+
+    A value that was already stored only gives a warning, or the record could not be saved for any other
+    reason. An install or migrate must not stop on it either.
+
+    ``allowed``: entries this field may hold although they are no address.
+    The whole entry must match: Frappe's own check accepts ``mailto:a@b.nl`` and ``a@b.nl.``, and it accepts
+    ``Name <a@b.nl>``, from which it then removes ``<a@b.nl>`` as HTML on save.
+    """
+    entries = [entry for entry in split_email_addresses(doc.get(fieldname)) if entry not in allowed]
+    invalid = [entry for entry in entries if not EMAIL_MATCH_PATTERN.fullmatch(entry)]
+    if not invalid:
+        return
+    field = _(doc.meta.get_label(fieldname)) + where
+    message = _("Invalid email address in {0}: {1}").format(
+        frappe.bold(escape_html(field)), escape_html(", ".join(invalid))
+    )
+    unattended = frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_patch
+    if doc.has_value_changed(fieldname) and not unattended:
+        hint = _("Write only the address, without a name, and put a comma between addresses.")
+        frappe.throw(f"{message}<br>{hint}")
+    hint = _("Mail to it may not arrive. Please correct it.")
+    frappe.msgprint(f"{message}<br>{hint}", indicator="orange")
 
 
 def get_production_email(key: str) -> str:

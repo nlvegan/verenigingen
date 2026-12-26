@@ -28,6 +28,7 @@ import frappe
 from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import (
     BatchValidationSummary,
     SEPAXMLAdapter,
@@ -304,6 +305,7 @@ class TestValidationAlertRecipients(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
+        ensure_outgoing_email_account(self)  # EmailService wants an account row; CI has none (#4804)
         self.adapter = SEPAXMLAdapter()
         self.addCleanup(
             frappe.db.set_single_value,

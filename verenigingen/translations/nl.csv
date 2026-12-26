@@ -668,3 +668,6 @@ Can't find the email? Check your spam folder.,Geen e-mail gevonden? Kijk in je s
 "Nothing after a few minutes? Submit the form again later, or contact us.","Na een paar minuten nog niets? Dien het formulier later opnieuw in, of neem contact met ons op.",
 Check your email,Controleer je inbox,
 Check your email to confirm your application.,Controleer je inbox om je aanmelding te bevestigen.,
+Invalid email address in {0}: {1},Ongeldig e-mailadres in {0}: {1},
+"Write only the address, without a name, and put a comma between addresses.","Vul alleen het adres in, zonder naam, en zet een komma tussen de adressen.",
+Mail to it may not arrive. Please correct it.,E-mail hiernaartoe komt misschien niet aan. Verbeter het adres.,

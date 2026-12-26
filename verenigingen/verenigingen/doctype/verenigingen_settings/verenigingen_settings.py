@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import cint
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import check_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 
 
@@ -21,6 +22,8 @@ class VerenigingenSettings(Document):
         self.validate_chapter_dues_accounts()
         self.validate_creation_user()
         self.validate_age_bands()
+        for field in ("support_email", "stuck_schedule_notification_emails"):
+            check_email_addresses(self, field)
         self._check_deprecated_email_fields()
 
     def validate_age_bands(self):

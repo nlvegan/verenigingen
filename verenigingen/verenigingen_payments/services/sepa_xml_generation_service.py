@@ -20,6 +20,7 @@ from frappe.utils import nowdate, nowtime, random_string
 
 from verenigingen.services.payment.sepa_upload_guard import get_sepa_upload_guard
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
@@ -135,6 +136,7 @@ class SEPAXMLGenerationService:
             # error either; it is not one, and the write would run on a broken transaction.
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             error_msg = f"Error generating SEPA file: {str(e)}"
             frappe.log_error(
                 title="SEPA Direct Debit Batch Error",
