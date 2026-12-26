@@ -17,6 +17,8 @@ from frappe.model.document import Document
 from frappe.utils import flt, fmt_money
 
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, period_label, template_terms
+from verenigingen.services.billing.eligibility_checker import EligibilityChecker
+from verenigingen.services.customer_handling_service import CustomerHandlingService
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.services.member.approval.approval_amount import plan_template
 from verenigingen.utils.csv.data_transformers import (
@@ -30,6 +32,44 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
     safe_savepoint_name,
 )
+
+
+def live_schedules(member_name):
+    """The member's dues schedules that are not ended, an active one first."""
+    rows = frappe.get_all(
+        "Membership Dues Schedule",
+        filters={"member": member_name, "is_template": 0, "status": ["!=", "Cancelled"]},
+        fields=["name", "status", "membership_type", "dues_rate", "billing_frequency", "test_mode"],
+        order_by="creation desc",
+    )
+    return sorted(rows, key=lambda row: row.status != "Active")
+
+
+def why_not_invoiced(member_name: str) -> Optional[str]:
+    """Why the invoice run would never invoice this active member; None if it does, or if nothing is due (#4934)."""
+    membership_type = frappe.db.get_value(
+        "Membership", {"member": member_name, "docstatus": 1, "status": "Active"}, "membership_type"
+    )
+    if not membership_type:
+        return _("the member has no active membership")
+    schedules = live_schedules(member_name)
+    if not schedules:
+        if frappe.db.get_value("Membership Type", membership_type, "billing_period") == "Lifetime":
+            return None
+        return _("the member has no dues schedule")
+    schedule = schedules[0]
+    result = EligibilityChecker(frappe.get_doc("Membership Dues Schedule", schedule.name)).check_eligibility(
+        skip_concurrency_check=True
+    )
+    # The check accepts a schedule in test mode, but the invoice run leaves it out
+    if not schedule.test_mode and (result.can_generate or result.category == "duplicate"):
+        return None
+    return _("dues schedule {0} (status {1}, type {2}) makes no invoices: {3}").format(
+        schedule.name,
+        _(schedule.status),
+        schedule.membership_type,
+        _("it is in test mode") if schedule.test_mode else result.reason,
+    )
 
 
 class MembershipImportService(StatelessService):
@@ -181,6 +221,7 @@ class MembershipImportService(StatelessService):
                 )
 
         self._refuse_amount_of_another_period(member_doc, membership_type, row_data)
+        had_schedule = bool(live_schedules(member_doc.name))
 
         # Use normal approval workflow with CSV-specific parameters
         membership_doc = member_doc.create_membership_on_approval(
@@ -192,6 +233,11 @@ class MembershipImportService(StatelessService):
         )
 
         if membership_doc:
+            if not member_doc.customer:
+                # A member without an e-mail address has none, and an invoice needs one (#4934).
+                customer = CustomerHandlingService().create_customer_for_member(member_doc, suppress_messages=True)
+                member_doc.db_set("customer", customer, update_modified=False)
+            self._refuse_membership_that_is_billed_otherwise(member_doc.name, row_data, had_schedule)
             self.logger.info(f"Created membership {membership_doc.name} for member {member_doc.name}")
             return membership_doc.name
 
@@ -222,6 +268,41 @@ class MembershipImportService(StatelessService):
                 fmt_money(standard_rate),
             ),
             AgreedDuesUnclear,
+        )
+
+    def _refuse_membership_that_is_billed_otherwise(self, member_name, row_data, had_schedule):
+        """The member must be invoiced, with the amount and frequency of the row; the caller rolls back (#4934).
+
+        A membership can have expired while its schedule is still live. The approval pipeline then keeps that
+        schedule, whatever its type, status and amount are.
+        """
+        problem = why_not_invoiced(member_name) or self._billed_otherwise(member_name, row_data)
+        if not problem:
+            return
+        if had_schedule:
+            advice = _(
+                "The member already has dues schedule {0}. Check what was agreed, make the membership by hand "
+                "and then correct that schedule: status, type, amount and frequency"
+            ).format(live_schedules(member_name)[0].name)
+        else:
+            advice = _("Correct this and import again, or make the membership and its dues schedule by hand")
+        frappe.throw(_("{0}. No membership was made. {1}.").format(problem, advice))
+
+    @staticmethod
+    def _billed_otherwise(member_name, row_data):
+        amount = row_data.get("dues_rate")
+        schedules = live_schedules(member_name)
+        if amount in (None, "") or not schedules:  # no schedule: a Lifetime membership
+            return None
+        schedule = schedules[0]
+        frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
+        if flt(amount, 2) == flt(schedule.dues_rate, 2) and frequency in (None, schedule.billing_frequency):
+            return None
+        return _("the import says {0} ({1}), but the member would be billed {2} ({3})").format(
+            fmt_money(flt(amount)),
+            _(frequency) if frequency else _("frequency not known"),
+            fmt_money(schedule.dues_rate),
+            _(schedule.billing_frequency),
         )
 
     def determine_membership_type(self, row_data: Dict[str, Any]) -> str:
