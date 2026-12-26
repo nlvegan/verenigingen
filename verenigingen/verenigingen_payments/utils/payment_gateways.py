@@ -25,6 +25,7 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
     safe_savepoint_name,
 )
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.mollie.exceptions import is_payment_not_found
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
@@ -947,15 +948,15 @@ class SEPAGateway(PaymentGateway):
         if refusal:
             return refusal
 
-        iban = (form_data.get("donor_iban") or "").replace(" ", "").upper()
+        iban = normalize_iban(form_data.get("donor_iban"))
 
         if not iban:
             return create_error_response("IBAN is required for SEPA payments")
 
         # Validate IBAN format with comprehensive validation
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import validate_sepa_iban
 
-        validation_result = validate_iban(iban)
+        validation_result = validate_sepa_iban(iban)
         if not validation_result["valid"]:
             return create_error_response(validation_result["message"])
 
