@@ -37,7 +37,6 @@ from verenigingen.utils.csv_import_processor import (
 )
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.flag_restore import restored_flags
-from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,

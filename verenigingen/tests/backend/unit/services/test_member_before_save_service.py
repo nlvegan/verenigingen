@@ -6,7 +6,6 @@ Unit Tests for MemberBeforeSaveService
 
 Tests the member before-save orchestration service to ensure:
 - All operations are executed in order
-- Performance optimization is applied
 - ID generation works correctly
 - Chapter display updates when needed
 - Address fields are updated
@@ -39,14 +38,12 @@ class TestMemberBeforeSaveServiceExecute(unittest.TestCase):
         mock_member._should_update_chapter_display.return_value = False
         mock_member.reset_counter_to = None
 
-        with patch.object(self.service, "_apply_performance_optimization", return_value={"success": True}):
-            with patch.object(self.service, "_set_application_status_defaults", return_value={"success": True}):
-                result = self.service.execute_before_save(mock_member)
+        with patch.object(self.service, "_set_application_status_defaults", return_value={"success": True}):
+            result = self.service.execute_before_save(mock_member)
 
         # All operations should be in the result. execute_before_save returns an
         # OperationResult whose .data holds the per-operation results dict.
         operations = result.data
-        self.assertIn("optimization", operations)
         self.assertIn("id_generation", operations)
         self.assertIn("chapter_display", operations)
         self.assertIn("address_fields", operations)
@@ -62,50 +59,12 @@ class TestMemberBeforeSaveServiceExecute(unittest.TestCase):
         mock_member.update_current_chapter_display.side_effect = Exception("Chapter error")
         mock_member.reset_counter_to = None
 
-        with patch.object(self.service, "_apply_performance_optimization", return_value={"success": True}):
-            with patch.object(self.service, "_set_application_status_defaults", return_value={"success": True}):
-                with patch("verenigingen.services.member.lifecycle.member_before_save_service.frappe"):
-                    result = self.service.execute_before_save(mock_member)
+        with patch.object(self.service, "_set_application_status_defaults", return_value={"success": True}):
+            with patch("verenigingen.services.member.lifecycle.member_before_save_service.frappe"):
+                result = self.service.execute_before_save(mock_member)
 
         self.assertFalse(result.success)
         self.assertTrue(len(result.errors) > 0)
-
-
-class TestMemberBeforeSaveServiceOptimization(unittest.TestCase):
-    """Test _apply_performance_optimization() method"""
-
-    def setUp(self):
-        super().setUp()
-        from verenigingen.services.member.lifecycle.member_before_save_service import (
-            get_member_before_save_service,
-        )
-        self.service = get_member_before_save_service()
-
-    @patch("verenigingen.services.member.lifecycle.member_before_save_service.frappe")
-    @patch("verenigingen.utils.safe_member_optimizer.safe_member_optimizer")
-    def test_applies_optimization(self, mock_optimizer, mock_frappe):
-        """Test that optimization is applied"""
-        mock_member = MagicMock()
-        mock_member.name = "MEM-001"
-
-        result = self.service._apply_performance_optimization(mock_member)
-
-        self.assertTrue(result["success"])
-        mock_optimizer.optimize_member_creation.assert_called_once_with(mock_member)
-
-    @patch("verenigingen.services.member.lifecycle.member_before_save_service.frappe")
-    @patch("verenigingen.utils.safe_member_optimizer.safe_member_optimizer")
-    def test_logs_error_but_continues(self, mock_optimizer, mock_frappe):
-        """Test that optimization errors are logged but don't block"""
-        mock_member = MagicMock()
-        mock_member.name = "MEM-001"
-        mock_optimizer.optimize_member_creation.side_effect = Exception("Optimization failed")
-
-        result = self.service._apply_performance_optimization(mock_member)
-
-        self.assertFalse(result["success"])
-        self.assertTrue(result["non_blocking"])
-        mock_frappe.log_error.assert_called_once()
 
 
 class TestMemberBeforeSaveServiceIdGeneration(unittest.TestCase):

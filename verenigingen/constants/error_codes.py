@@ -63,7 +63,6 @@ class ErrorCodes:
     # Before Save Errors (BEFORE_SAVE_xxx)
     # =========================================================================
     BEFORE_SAVE_FAILED = "BEFORE_SAVE_001"
-    BEFORE_SAVE_OPTIMIZATION_FAILED = "BEFORE_SAVE_OPT"
     BEFORE_SAVE_CHAPTER_DISPLAY_FAILED = "BEFORE_SAVE_CHAP"
     BEFORE_SAVE_ADDRESS_FAILED = "BEFORE_SAVE_ADDR"
     BEFORE_SAVE_STATUS_DEFAULTS_FAILED = "BEFORE_SAVE_STAT"
