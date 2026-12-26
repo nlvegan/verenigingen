@@ -51,6 +51,9 @@ class TestApplyForMembershipJsMessages4252(IntegrationTestCase):
 
         self.assertEqual(messages[HEADING], "Controleer je inbox")
         self.assertEqual(messages[CONFIRM], "Controleer je inbox om je aanmelding te bevestigen.")
+        # #4961: every message about the plan or the amount; a key that nl.csv lacks comes back in English
+        self.assertEqual(messages["The minimum amount is {0}."], "Het minimumbedrag is {0}.")
+        self.assertEqual([key for key, text in messages.items() if key == text], [])
         self.assertLess(seed_at, html.index("'/assets/verenigingen/js/membership_application.js'"))
 
     def test_a_translation_cannot_close_the_script_block(self):

@@ -70,7 +70,6 @@ verenigingen/api/member_management.py::_sanitize_member_filters::1
 verenigingen/api/member_management.py::add_member_to_chapter_roster::1
 verenigingen/api/member_management.py::bulk_assign_members_to_chapters::1
 verenigingen/api/member_management.py::get_members_without_chapter::1
-verenigingen/api/membership_application.py::_validate_membership_amount::2
 verenigingen/api/membership_application.py::check_application_eligibility_endpoint::1
 verenigingen/api/membership_application.py::get_application_form_data::1
 verenigingen/api/membership_application.py::submit_application::1

@@ -10,6 +10,7 @@ from frappe import _
 from frappe.rate_limiter import rate_limit
 from frappe.utils import flt
 
+from verenigingen.services.member.application.plan_amount import amount_refusal
 from verenigingen.services.termination.termination_utils import get_latest_executed_termination_type
 from verenigingen.utils.application_helpers import (
     check_application_status as check_application_status_util,
@@ -592,61 +593,24 @@ def _validate_selected_membership_type(data):
 
 
 def _validate_membership_amount(data):
-    """Validate membership amount if custom amount is provided.
+    """Refuse an amount that the chosen plan does not accept, also a missing one where the plan needs a choice.
 
-    Returns None if valid (or not applicable), or an OperationResult.fail() if invalid.
+    It looks only at the amount and the plan. ``uses_custom_amount`` says how the page got the amount; an
+    applicant who sends the wrong flag must not get past the check (#428, #4961).
     """
-    # uses_custom_amount is a client-set UI hint -- on /apply_for_membership it is
-    # only ever written by the income calculator's "Apply" button, so an applicant
-    # who types a custom amount directly (or picks a "custom" flex payment plan)
-    # submits a custom_contribution_fee with that flag left False. Gate on the
-    # amount actually submitted, not on how the client says it was chosen (#428).
-    if not (
-        data.get("membership_amount") or data.get("uses_custom_amount") or data.get("custom_contribution_fee")
-    ):
-        return None
-
     membership_type = data.get("selected_membership_type")
-    custom_contribution_fee = data.get("custom_contribution_fee")
-    # Derive this rather than trusting the client flag. Widening only the gate above
-    # made validation RUN for a typed amount, but validate_membership_amount_selection
-    # picks its RULE from this value: falsy takes the "standard amount" branch, which
-    # demands the fee equal the type's rate exactly. So a legitimate typed amount was
-    # rejected with "Amount does not match membership type standard amount" -- turning
-    # a bypass into a refusal of every path #428 is about. A submitted
-    # custom_contribution_fee IS a custom amount, whatever the client says.
-    uses_custom = bool(data.get("uses_custom_amount", False) or custom_contribution_fee)
-
-    if not (membership_type and custom_contribution_fee):
+    if not membership_type:  # the volunteer form asks no type
         return None
-
-    amount_validation = validate_custom_amount_util(membership_type, custom_contribution_fee)
-    if not amount_validation["valid"]:
-        frappe.log_error(
-            f"Custom amount validation failed for application: {amount_validation['message']}",
-            "Custom Amount Validation Failed",
-        )
-        return OperationResult.fail(
-            _(amount_validation["message"]),
-            errors=["invalid_custom_amount"],
-            context={"type": "validation_error", "operation": "submit_application"},
-        )
-
-    selection_validation = validate_membership_amount_selection(
-        membership_type, custom_contribution_fee, uses_custom
+    refusal = amount_refusal(
+        membership_type, data.get("selected_dues_schedule"), data.get("custom_contribution_fee")
     )
-    if not selection_validation["valid"]:
-        frappe.log_error(
-            f"Membership amount selection validation failed for application: {selection_validation['message']}",
-            "Amount Selection Validation Failed",
-        )
-        return OperationResult.fail(
-            _(selection_validation["message"]),
-            errors=["invalid_amount_selection"],
-            context={"type": "validation_error", "operation": "submit_application"},
-        )
-
-    return None
+    if not refusal:
+        return None
+    return OperationResult.fail(
+        refusal,
+        errors=["invalid_custom_amount"],
+        context={"type": "validation_error", "operation": "submit_application"},
+    )
 
 
 def _only_if_selectable_chapter(chapter_name):

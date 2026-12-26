@@ -185,6 +185,19 @@ class BaseStep {
 	}
 }
 
+/** What a saved draft may not bring back; see populateFormWithData(). */
+const PLAN_KEYS = [
+	'membership',
+	'membership_type',
+	'membership_type_selection',
+	'selected_membership_type',
+	'selected_dues_schedule',
+	'plan',
+	'contribution_amount',
+	'custom_contribution_fee',
+	'uses_custom_amount'
+];
+
 class _MembershipApplication {
 	constructor(config = {}) {
 		this.config = {
@@ -610,41 +623,7 @@ class _MembershipApplication {
 				break;
 			}
 			case 'membership': {
-				// Membership type
-				const selectedType = this.state.get('selected_membership_type');
-				const membership = this.state.get('membership');
-
-				if (!selectedType && (!membership || !membership.type)) {
-					$('#membership-type-error').text('Please select a membership type').show();
-					isValid = false;
-				} else {
-					// Check if custom amount is valid when used
-					const membershipAmount =
-						this.state.get('custom_contribution_fee') || (membership && membership.amount);
-					const usesCustomAmount =
-						this.state.get('uses_custom_amount') || (membership && membership.isCustom);
-
-					if (usesCustomAmount && (!membershipAmount || membershipAmount <= 0)) {
-						$('#membership-type-error').text('Please enter a valid membership amount').show();
-						isValid = false;
-					} else if (usesCustomAmount && membershipAmount > 0) {
-						// Validate minimum fee requirement
-						const currentType = selectedType || (membership && membership.type);
-						if (currentType && this.membershipTypes && this.membershipTypes.length > 0) {
-							const typeData = this.membershipTypes.find((t) => t.name === currentType);
-							if (typeData && typeData.amount) {
-								const minAmount = typeData.amount * 0.5; // 50% minimum
-								if (membershipAmount < minAmount) {
-									const formattedMin = this.formatCurrency(minAmount);
-									$('#membership-type-error')
-										.text(`Minimum contribution is ${formattedMin} (50% of standard amount)`)
-										.show();
-									isValid = false;
-								}
-							}
-						}
-					}
-				}
+				isValid = !this.showPlanProblem();
 				break;
 			}
 			case 'volunteer': {
@@ -751,6 +730,103 @@ class _MembershipApplication {
 		}
 
 		return isValid;
+	}
+
+	// The chosen payment plan and its amount (#4961). All of it is kept in `this.state`: the summary shows
+	// it and the submit sends it, so an applicant is billed what they saw. `custom_contribution_fee` is
+	// null as long as there is no usable amount.
+
+	/** Start again for a membership type: an amount belongs to one plan, so it goes with the plan. */
+	clearPlan(membershipType = '') {
+		this.state.set('selected_membership_type', membershipType);
+		this.state.set('selected_dues_schedule', '');
+		this.state.set('plan', null);
+		this.setAmount(null);
+	}
+
+	/** @param {object} schedule one plan, as get_dues_schedules_for_membership_type returns it */
+	choosePlan(membershipType, schedule) {
+		const settings = schedule.contribution_settings || {};
+		this.clearPlan(membershipType);
+		this.state.set('selected_dues_schedule', schedule.name);
+		this.state.set('plan', {
+			mode: settings.mode || 'Fixed',
+			frequency: schedule.billing_frequency,
+			lowest: parseFloat(settings.lowest_amount) || 0,
+			currency: schedule.currency || 'EUR'
+		});
+	}
+
+	/** Keep the amount as the server will read it. `isOwn`: typed or calculated, not one the page offers. */
+	setAmount(value, isOwn = false) {
+		const text = String(value === null || value === undefined ? '' : value).trim();
+		const amount = text === '' ? NaN : Number(text);
+		this.state.set('custom_contribution_fee', Number.isFinite(amount) ? Math.round(amount * 100) / 100 : null);
+		this.state.set('uses_custom_amount', isOwn);
+	}
+
+	/** Why the applicant cannot go on, as { id, text } of the message to show, or null. */
+	planProblem() {
+		if (!this.state.get('selected_membership_type')) {
+			return { id: 'membership_type_error', text: __('Please select a membership type') };
+		}
+		const plan = this.state.get('plan');
+		if (!plan) {
+			return { id: 'payment_plan_error', text: __('Please select a payment plan') };
+		}
+		const amount = this.state.get('custom_contribution_fee');
+		if (plan.mode === 'Fixed') {
+			return amount < plan.lowest
+				? {
+						id: 'payment_plan_error',
+						text: __(
+							'The price of this payment plan is below the minimum. Please choose another plan, or contact us.'
+						)
+					}
+				: null;
+		}
+		if (plan.mode === 'Income-Based' && !window.ContributionCalculator.intervalFor(plan.frequency)) {
+			return {
+				id: 'payment_plan_error',
+				text: __(
+					'The calculator cannot be used for this payment plan. Please choose another plan, or contact us.'
+				)
+			};
+		}
+		const minimum = plan.lowest.toLocaleString('nl-NL', { style: 'currency', currency: plan.currency });
+		const amountProblem = (text) => ({
+			id: 'amount_error',
+			text: `${text} ${__('The minimum amount is {0}.').replace('{0}', minimum)}`
+		});
+		if (amount === null) {
+			return amountProblem(
+				plan.mode === 'Income-Based'
+					? __('Enter your income and choose "Use This Amount".')
+					: __('Please enter an amount.')
+			);
+		}
+		// Only a plan that is free has a minimum of 0
+		if (amount < plan.lowest) {
+			return amountProblem(__('This amount is too low.'));
+		}
+		return null;
+	}
+
+	/** Shows the message of planProblem() and hides the others; returns whether there is one. */
+	showPlanProblem() {
+		const problem = this.planProblem();
+		['membership_type_error', 'payment_plan_error', 'amount_error'].forEach((id) => {
+			const box = document.getElementById(id);
+			if (!box) {
+				return;
+			}
+			const isShown = Boolean(problem) && problem.id === id;
+			box.classList.toggle('hidden', !isShown);
+			if (isShown) {
+				box.textContent = problem.text;
+			}
+		});
+		return Boolean(problem);
 	}
 
 	isValidEmail(email) {
@@ -1270,11 +1346,7 @@ class _MembershipApplication {
 			selected_membership_type: this.state.get('selected_membership_type') || $('#membership_type').val() || '',
 			selected_dues_schedule:
 				this.state.get('selected_dues_schedule') || $('#selected_dues_schedule').val() || '',
-			custom_contribution_fee:
-				this.state.get('custom_contribution_fee') ||
-				this.state.get('contribution_amount') ||
-				parseFloat($('#selected_amount').val()) ||
-				0,
+			custom_contribution_fee: this.state.get('custom_contribution_fee') || 0,
 			uses_custom_amount: this.state.get('uses_custom_amount') || false,
 			payment_method: this.getPaymentMethod() || ''
 		};
@@ -1347,7 +1419,11 @@ class _MembershipApplication {
 		}
 	}
 
-	populateFormWithData(data) {
+	populateFormWithData(draft) {
+		// The payment plans of a draft are not on the page yet, so the applicant picks the type, the plan and
+		// the amount again: an amount without its plan would be sent unseen (#4961).
+		const data = Object.fromEntries(Object.entries(draft).filter(([key]) => !PLAN_KEYS.includes(key)));
+
 		// Populate form fields with loaded data
 		Object.entries(data).forEach(([key, value]) => {
 			const $field = $(`[name="${key}"], #${key}`);
@@ -2398,11 +2474,11 @@ class _MembershipApplication {
 
 		// Membership Information
 		const membershipType = this.state.get('selected_membership_type') || 'Not selected';
-		// Check both contribution_amount and custom_contribution_fee for the amount
-		const membershipAmount =
-			this.state.get('custom_contribution_fee') || this.state.get('contribution_amount') || 0;
+		const membershipAmount = this.state.get('custom_contribution_fee');
 		$('#confirm-membership-type').text(membershipType);
-		$('#confirm-membership-fee').text(membershipAmount ? `€${parseFloat(membershipAmount).toFixed(2)}` : 'Not set');
+		$('#confirm-membership-fee').text(
+			membershipAmount === null ? 'Not set' : `€${parseFloat(membershipAmount).toFixed(2)}`
+		);
 
 		// Payment Information
 		const paymentMethod = $('input[name="payment_method"]:checked').val() || 'Not selected';
@@ -3082,7 +3158,7 @@ class ApplicationState {
 			payment: {},
 			// Legacy compatibility
 			selected_membership_type: '',
-			custom_contribution_fee: 0,
+			custom_contribution_fee: null,
 			uses_custom_amount: false
 		};
 
@@ -3860,7 +3936,9 @@ class MembershipAPI {
 						resolve(response.message);
 					} else if (response.message) {
 						console.log('Full error response:', response.message);
-						const errorMsg = response.message.message || response.message.error || 'Submission failed';
+						// OperationResult.fail puts the text in error.message (#4961: it showed "[object Object]")
+						const { message, error } = response.message;
+						const errorMsg = message || (error && error.message) || error || 'Submission failed';
 						reject(new Error(errorMsg));
 					} else {
 						reject(new Error('Unknown response format'));

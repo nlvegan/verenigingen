@@ -23,7 +23,18 @@ def get_context(context):
 
     # __() is the identity on a website page unless frappe._messages is seeded (#4252, #4277)
     context.js_messages = page_js_messages(
-        ["Check your email", "Check your email to confirm your application."]
+        [
+            "Check your email",
+            "Check your email to confirm your application.",
+            "Please select a membership type",
+            "Please select a payment plan",
+            "Please enter an amount.",
+            'Enter your income and choose "Use This Amount".',
+            "This amount is too low.",
+            "The minimum amount is {0}.",
+            "The price of this payment plan is below the minimum. Please choose another plan, or contact us.",
+            "The calculator cannot be used for this payment plan. Please choose another plan, or contact us.",
+        ]
     )
 
     # Get Brand Settings for public-facing content

@@ -53,6 +53,11 @@ class ApplicationFlowCase(ApprovalCase):
         finally:
             frappe.set_user(previous)
 
+    def _default_plan(self, form):
+        return frappe.db.get_value(
+            "Membership Type", form["selected_membership_type"], "dues_schedule_template"
+        )
+
     def _confirmed(self, form):
         """Submit and follow the emailed link; returns the application's name. A form that names no chapter
         has none (the default form of ApprovalCase picks one)."""
@@ -456,6 +461,7 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
 
         # Application data with custom amount
         custom_fee_data = self.application_data.copy()
+        self._let_applicant_choose(self._default_plan(custom_fee_data))
         custom_fee_data["custom_contribution_fee"] = 75.0
         custom_fee_data["uses_custom_amount"] = True
         custom_fee_data["custom_amount_reason"] = "Supporter contribution level"
@@ -1085,6 +1091,7 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
 
         # Submit application with negative custom amount
         negative_data = self.application_data.copy()
+        self._let_applicant_choose(self._default_plan(negative_data))
         negative_data["custom_contribution_fee"] = -10.0
         negative_data["uses_custom_amount"] = True
         negative_data["email"] = f"negative_{self.test_email}"
@@ -1095,7 +1102,7 @@ class TestMembershipApplicationLoad(ApplicationFlowCase):
 
         self.assertFalse(result.get("success"), f"A negative custom amount was accepted: {result}")
         self.assertIn("invalid_custom_amount", result["error"]["errors"])
-        self.assertIn("greater than 0", result["error"]["message"])
+        self.assertIn("too low", result["error"]["message"])
         self.assertFalse(frappe.db.exists(SUBMISSION, {"email": negative_data["email"]}))
         self.assertFalse(frappe.db.exists("Member", {"email": negative_data["email"]}))
 
@@ -1372,6 +1379,7 @@ class TestChapterSelection(ApplicationFlowCase):
         application_data["custom_contribution_fee"] = 75.0
         application_data["uses_custom_amount"] = True
         application_data["custom_amount_reason"] = "Test custom with chapter"
+        self._let_applicant_choose(self._default_plan(application_data))
 
         member = frappe.get_doc("Member", self._materialised(application_data))
 
