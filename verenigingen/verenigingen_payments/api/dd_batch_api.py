@@ -980,6 +980,10 @@ def escalate_conflicts(batch_id, conflicts):
     # Validate input
     validate_required_fields({"batch_id": batch_id, "conflicts": conflicts}, ["batch_id", "conflicts"])
 
+    # A form-encoded body hands this over as a JSON string, as in apply_conflict_resolutions.
+    if isinstance(conflicts, str):
+        conflicts = frappe.parse_json(conflicts)
+
     # Check permissions
     if not can_manage_dd_batches():
         raise PermissionError("You do not have permission to escalate batch conflicts")
