@@ -8,6 +8,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, add_months, flt, getdate, today
 
+from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.status_transition_guard import (
@@ -567,6 +568,10 @@ class PaymentPlan(Document):
         """Send overdue payment notification"""
         try:
             member = frappe.get_doc("Member", self.member)
+
+            # A member who has quit, died or been banned is not dunned (#4648)
+            if is_terminated_member_status(member.status):
+                return
 
             # MIGRATED: Use unified EmailService with payment notification template
             from verenigingen.services.communication.email_service import get_email_service

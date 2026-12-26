@@ -51,6 +51,7 @@ def validate_termination_readiness(member_name: str):
                 "sepa_mandates": 0,
                 "board_positions": 0,
                 "outstanding_invoices": 0,
+                "cancellable_invoices": 0,
                 "active_subscriptions": 0,
                 "volunteer_records": 0,
                 "pending_volunteer_expenses": 0,
@@ -119,6 +120,12 @@ def validate_termination_readiness(member_name: str):
                 },
             )
             readiness["impact"]["outstanding_invoices"] = outstanding_invoices
+
+            # What the cancel would actually do (#4648): the same rule, not a second copy of it
+            from verenigingen.services.termination.termination_integration import plan_invoice_cancellation
+
+            plan = plan_invoice_cancellation(member.customer, member.name)
+            readiness["impact"]["cancellable_invoices"] = len(plan["cancel"])
 
             active_dues_schedules = frappe.db.count(
                 "Membership Dues Schedule",
