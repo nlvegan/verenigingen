@@ -13,9 +13,6 @@ Tests run as Administrator, which satisfies the @critical_api /
 
 PRODUCT BUGS exposed (xfailed / documented below and in the orchestrator report):
 
-  * process_sepa_transaction_conservative used to refuse every batch (validate_batch_mandates
-    read a "customer" field the batch rows lack). Fixed in 20ea387f5; the endpoint works now.
-
   * handle_partial_sepa_batch used to set bank_transaction.custom_manual_review_task, a field
     that does not exist. Removed in #4922: the task (a ToDo) names the Bank Transaction itself.
 
@@ -40,6 +37,7 @@ from verenigingen.tests.support.error_log_assertions import assert_error_log
 from verenigingen.tests.support.invoice_payments import receive_against_invoice
 from verenigingen.tests.support.non_resumable_errors import deadlock as _deadlock
 from verenigingen.tests.support.non_resumable_errors import lock_wait_timeout as _timeout
+from verenigingen.tests.support.sepa_file import store_sepa_file
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
 from verenigingen.utils.select_options import get_select_options
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -225,6 +223,8 @@ class ReconBase(EnhancedTestCase):
                 },
                 update_modified=False,
             )
+            if sepa_file_generated:
+                store_sepa_file(batch.name)
             batch.reload()
         return batch
 
@@ -633,19 +633,6 @@ class TestIdentifySepaTransactions(ReconBase):
 # reconcile_full_sepa_batch (helper - the core happy path)
 # =============================================================================
 class TestReconcileFullSepaBatch(ReconBase):
-    def test_empty_batch_returns_zero(self):
-        # A Direct Debit Batch cannot be inserted empty ("No invoices added to
-        # batch"), so build a 1-item batch then delete its child rows to simulate
-        # the no-items branch (which returns before any begin/commit).
-        it = self._make_member_with_invoice(first_name="EmptyBatch", grand_total=25.0)
-        batch = self._make_batch([it])
-        frappe.db.delete("Direct Debit Batch Invoice", {"parent": batch.name})
-        bt = self._make_bank_transaction(deposit=0, date=today(), description="SEPA")
-        result = recon.reconcile_full_sepa_batch(bt, batch)
-        self.assertEqual(result["type"], "full_reconciliation")
-        self.assertEqual(result["total_items"], 0)
-        self.assertEqual(result["reconciled_count"], 0)
-
     def test_full_reconciliation_creates_payment_entries(self):
         """Un-skipped 2026-07-26. The skip reason ("reconcile_full_sepa_batch
         calls frappe.db.begin(), which the test transaction rejects with 'This
@@ -1074,12 +1061,13 @@ class TestBatchBookedByMarkAsProcessedIsRefused2937(ReconBase):
 
     def test_a_batch_marked_as_processed_is_not_offered_but_an_unprocessed_one_is(self):
         items, batch, bt = self._batch(prefix="R2937M")
-        other_items = [self._make_member_with_invoice(first_name="R2937U", grand_total=25.0)]
+        other_items = [
+            self._make_member_with_invoice(first_name="R2937U", grand_total=flt(batch.total_amount))
+        ]
         other = self._make_batch(other_items)
         self._mark_processed(batch)
         # Same amount and date for both, so only the booked-by-Mark state can tell them apart.
         offer = self._make_bank_transaction(deposit=batch.total_amount, date=today(), description="x")
-        other.db_set("total_amount", batch.total_amount, update_modified=False)
 
         offered = [m["batch_name"] for m in recon.find_matching_sepa_batches(offer)]
 
@@ -1163,52 +1151,9 @@ class TestValidateBatchReconciliation(ReconBase):
 
 
 # =============================================================================
-# process_sepa_transaction_conservative (whitelist) - exposes mandate bug
+# process_sepa_transaction_conservative (whitelist)
 # =============================================================================
 class TestProcessConservative(ReconBase):
-    def test_conservative_full_match_should_reconcile_but_mandate_check_blocks(self):
-        """Regression (FIXED): validate_batch_mandates now reads item.get('member')
-        (the Direct Debit Batch Invoice child row's real party field) instead of the
-        nonexistent 'customer', so a valid batch is no longer wrongly blocked at the
-        mandate gate.
-
-        The downstream full-match reconcile (reconcile_full_sepa_batch) calls
-        frappe.db.begin()/commit(), which the FrappeTestCase transaction wrapper
-        rejects ('This statement can cause implicit commit'). We therefore assert
-        that the mandate gate passes (the bug under test) rather than the final
-        'Fully Reconciled' status, which is only reachable outside the test
-        transaction. The mandate-gate failure shape must NOT be returned.
-        """
-        it = self._make_member_with_invoice(first_name="ConsFull", grand_total=25.0)
-        batch = self._make_batch([it])
-        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(),
-                                         description="SEPA DD batch")
-        result = recon.process_sepa_transaction_conservative(bt.name, batch.name)
-        # The pre-fix bug returned this exact missing-mandates failure for a valid
-        # batch. After the fix, the mandate gate passes and we proceed past it.
-        self.assertNotIn("missing_mandates", result)
-        if not result["success"]:
-            self.assertNotIn("valid SEPA mandates", result.get("error", ""))
-
-    def test_conservative_mandate_validation_passes_for_valid_batch(self):
-        """Regression (FIXED): the mandate validation no longer wrongly rejects an
-        otherwise-valid batch. validate_batch_mandates reads the child row's
-        `member` field, so a batch backed by an active SEPA mandate passes the
-        mandate check and reconciles instead of returning the missing-mandates
-        error."""
-        it = self._make_member_with_invoice(first_name="ConsBug", grand_total=25.0)
-        batch = self._make_batch([it])
-        bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(),
-                                         description="SEPA DD batch")
-        result = recon.process_sepa_transaction_conservative(bt.name, batch.name)
-        # The mandate-check failure shape must NOT be returned anymore (the bug).
-        # The downstream full-match reconcile uses frappe.db.begin()/commit() which
-        # the test transaction wrapper rejects, so success may still be False with a
-        # begin/commit harness error -- but never the missing-mandates failure.
-        self.assertNotIn("missing_mandates", result)
-        if not result["success"]:
-            self.assertNotIn("valid SEPA mandates", result.get("error", ""))
-
     def test_conservative_duplicate_lock_returns_busy(self):
         """If the processing lock is already held, the endpoint returns a
         busy error without touching the batch."""
@@ -1298,7 +1243,7 @@ class TestPartialAndExcessHandlers(ReconBase):
         it = self._make_member_with_invoice(first_name="PartH", grand_total=80.0)
         batch = self._make_batch([it])
         bt = self._make_bank_transaction(deposit=60.0, date=today(), description="SEPA DD")
-        result = recon.handle_partial_sepa_batch(bt, batch)
+        result = recon.handle_partial_sepa_batch(bt, batch, flt(batch.total_amount))
         self.assertEqual(result["type"], "partial_success_review")
         self.assertEqual(flt(result["expected_amount"]), flt(batch.total_amount))
         self.assertEqual(flt(result["received_amount"]), 60.0)
@@ -1309,7 +1254,7 @@ class TestPartialAndExcessHandlers(ReconBase):
         it = self._make_member_with_invoice(first_name="ExcH", grand_total=30.0)
         batch = self._make_batch([it])
         bt = self._make_bank_transaction(deposit=100.0, date=today(), description="SEPA DD")
-        result = recon.handle_excess_sepa_payment(bt, batch)
+        result = recon.handle_excess_sepa_payment(bt, batch, flt(batch.total_amount))
         self.assertEqual(result["type"], "excess_payment_investigation")
         self.assertEqual(flt(result["excess_amount"]), 100.0 - flt(batch.total_amount))
         self.assertTrue(frappe.db.exists("ToDo", result["investigation_task"]))

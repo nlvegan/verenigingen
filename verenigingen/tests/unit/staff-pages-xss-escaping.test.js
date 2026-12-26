@@ -334,6 +334,10 @@ describe('sepa_reconciliation_dashboard.html', () => {
 	test.each([
 		[{ success: true, status: 'Fully Reconciled' }, /^Successfully processed: Fully Reconciled$/],
 		[{ success: true, status: `Fully ${PAYLOAD}` }, /^Successfully processed: Fully /],
+		[
+			{ success: true, status: 'Fully Reconciled', warning: `mandate stopped ${PAYLOAD}` },
+			/^Successfully processed: Fully Reconciled<br>mandate stopped/
+		],
 		[{ success: false, error: `Nothing was booked: the amounts differ ${PAYLOAD}` }, /^Error: Nothing was booked/]
 	])(
 		'answer %# to a match is shown, and the dashboard is refreshed for the new state (#4922)',

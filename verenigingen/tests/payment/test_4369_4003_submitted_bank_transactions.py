@@ -155,7 +155,7 @@ class TestSepaWritersOnSubmittedBankTransaction4369(NoWorkerDispatch, ReconBase)
 
     def test_control_a_partial_credit_on_a_submitted_row_is_held_for_review(self):
         items, batch, bt = self._submitted_bt_and_batch("P4369", [25.0, 30.0])
-        frappe.db.set_value("Direct Debit Batch", batch.name, "total_amount", 80.0)
+        frappe.db.set_value("Bank Transaction", bt.name, "deposit", 30.0)
 
         result = recon._process_sepa_transaction_conservative_internal(bt.name, batch.name)
 

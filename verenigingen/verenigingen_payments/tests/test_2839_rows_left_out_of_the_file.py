@@ -20,6 +20,7 @@ from frappe.utils import flt
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.support.sepa_file import store_sepa_file
 from verenigingen.tests.support.sepa_test_configuration import apply_sepa_test_configuration
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import SEPAXMLGenerationService
@@ -154,6 +155,8 @@ class Test2839RowsLeftOutOfTheFile(EnhancedTestCase):
 
         self._corrupt_sequence()
         batch, _ = self._regenerate()
+        store_sepa_file(batch.name)
+        batch.reload()
         # Make phase 1 refuse every row it is given (no customer on either member), so the
         # answer names exactly the rows the reconciliation considered, and nothing is written.
         for member in frappe.get_all(_DOCTYPE, filters={"parent": batch.name}, pluck="member"):

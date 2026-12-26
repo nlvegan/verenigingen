@@ -23,10 +23,7 @@ from verenigingen.verenigingen_payments.api.sepa_reconciliation import (
     process_sepa_transaction_conservative,
     reconcile_full_sepa_batch,
 )
-from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
-    mark_invoices_as_paid,
-    process_batch,
-)
+from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import mark_invoices_as_paid
 from verenigingen.verenigingen_payments.services import batch_processing_service
 from verenigingen.verenigingen_payments.utils import sepa_file_rows
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
@@ -640,18 +637,6 @@ class TestFileThatCannotBeRead4900(RowInFileBase4900):
 
 
 class TestReconciliation4900(RowInFileBase4900):
-    def test_a_deposit_for_a_batch_with_a_row_that_is_not_in_the_file(self):
-        bad, good, name = self._left_out_4900()
-        self._pending_again_4900(name, bad)
-        self._submit_4900(name)
-        batch = frappe.get_doc("Direct Debit Batch", name)
-        result = reconcile_full_sepa_batch(frappe._dict(name="BT-4900"), batch)
-        self.assertEqual(result["type"], "validation_failed")
-        self.assertEqual([e["invoice"] for e in result["validation_errors"]], [bad["invoice"].name])
-        self.assertIn("does not ask the bank", result["error"])
-        self.assertIn(bad["invoice"].name, result["error"])
-        self.assertEqual(self._invoice_state_4741(good)[1], 25.0)
-
     def test_a_row_that_the_file_left_out_does_not_stop_the_reconciliation(self):
         """Its answer names the rows it looks at: they have no customer here, so nothing is booked."""
         bad, good, name = self._left_out_4900()
@@ -678,34 +663,6 @@ class TestReconciliation4900(RowInFileBase4900):
         self.assertIn(bad["invoice"].name, comment)
         self.assertIn("does not ask the bank", comment)
 
-    def test_a_refused_deposit_is_an_error_and_stays_on_the_list(self):
-        bad, good, name = self._left_out_4900()
-        self._pending_again_4900(name, bad)
-        self._submit_4900(name)
-        process_batch(name)  # the page offers a batch from then on
-        line = self._deposit_4900(name)
-        self.assertTrue(self._found_4900(line, name), "premise")
-
-        response = self._process_deposit_4900(name, line)
-        self.assertIs(response["success"], False)
-        for text in (bad["invoice"].name, name, "does not ask the bank", "Mark as Processed"):
-            self.assertIn(text, response["error"])
-        self.assertFalse(line.custom_sepa_batch)
-        self.assertNotEqual(line.custom_processing_status, "SEPA Identified")
-        self.assertTrue(self._found_4900(line, name))
-        for chain in (bad, good):
-            self.assertEqual(self._invoice_state_4741(chain)[1], 25.0)
-
-        # The advice: mark as processed, then link the bank line with the Payment Entry by hand.
-        self.assertEqual(mark_invoices_as_paid(name), 1)
-        entry = frappe.db.get_value("Payment Entry", {"reference_no": name, "docstatus": 1})
-        line.append(
-            "payment_entries",
-            {"payment_document": "Payment Entry", "payment_entry": entry, "allocated_amount": 25},
-        )
-        line.save()
-        self._assert_collected_in_a_new_batch_4900(bad)
-
     def test_a_deposit_with_a_row_that_was_left_out_once_and_no_file(self):
         bad, good, name = self._left_out_4900()
         self._pending_again_4900(name, bad)
@@ -717,69 +674,3 @@ class TestReconciliation4900(RowInFileBase4900):
         self.assertIn(bad["invoice"].name, response["error"])
         self.assertNotIn(good["invoice"].name, response["error"])
         self.assertEqual(self._invoice_state_4741(good)[1], 25.0)
-
-    def test_a_deposit_for_a_batch_whose_file_cannot_be_read(self):
-        """Booked as before. A comment on the bank line names the invoices."""
-        for readable in (False, True):
-            with self.subTest(readable=readable):
-                one, two, name = self._with_file_4900("DepositOne", "DepositTwo")
-                self._submit_4900(name)
-                if not readable:
-                    self._break_file_4900(name, "not XML")
-                line = self._deposit_4900(name)
-                response = self._process_deposit_4900(name, line)
-                self.assertIs(response["success"], True, response)
-                self.assertEqual(line.custom_processing_status, "Fully Reconciled", response)
-                for chain in (one, two):
-                    self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
-                self._assert_not_checked_comment_4900(line, readable, one, two)
-
-    def test_the_comment_is_saved_together_with_the_booking(self):
-        chain, name = self._with_file_4900("Together")
-        self._submit_4900(name)
-        self._break_file_4900(name, "not XML")
-        line = self._deposit_4900(name)
-        result = reconcile_full_sepa_batch(line, frappe.get_doc("Direct Debit Batch", name))
-        self.assertEqual(result["type"], "full_reconciliation", result)
-        frappe.db.rollback()  # what was not saved by then is lost
-        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
-        self._assert_not_checked_comment_4900(line, False, chain)
-
-    def _assert_not_checked_comment_4900(self, line, readable, *chains):
-        comments = self._comments_4900(line)
-        if readable:
-            self.assertEqual(comments, [])
-            return
-        (comment,) = comments
-        self.assertIn("could not be read", comment)
-        for chain in chains:
-            self.assertIn(chain["invoice"].name, comment)
-
-    def test_the_matcher_for_a_batch_whose_file_cannot_be_read(self):
-        for readable in (False, True):
-            with self.subTest(readable=readable):
-                one, two, name = self._with_file_4900("MatchOne", "MatchTwo")
-                self._submit_4900(name)
-                for chain in (one, two):
-                    frappe.db.set_value(ROW_4900, self._row_4741(name, chain).name, "status", "Successful")
-                if not readable:
-                    self._break_file_4900(name, "not XML")
-                line = self._deposit_4900(name)
-                entries = PaymentReconciliationManager().create_payment_entries_from_batch(line, name)
-                self.assertEqual(len(entries), 2)
-                self._assert_not_checked_comment_4900(line, readable, one, two)
-
-    def test_the_matcher_for_a_row_that_was_left_out_once_and_no_file(self):
-        bad, good, name = self._left_out_4900()
-        self._submit_4900(name)
-        for chain in (bad, good):
-            frappe.db.set_value(ROW_4900, self._row_4741(name, chain).name, "status", "Successful")
-        self._break_file_4900(name, "no file on the batch")
-        line = self._deposit_4900(name, 25)
-        entries = PaymentReconciliationManager().create_payment_entries_from_batch(line, name)
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(self._invoice_state_4741(bad)[1], 25.0)
-        skipped, not_checked = sorted(self._comments_4900(line), key=lambda c: "They are booked" in c)
-        self.assertIn(f"{bad['invoice'].name} was not booked", skipped)
-        self.assertIn(good["invoice"].name, not_checked)
-        self.assertNotIn(bad["invoice"].name, not_checked)

@@ -76,7 +76,6 @@ from verenigingen.api.sepa_duplicate_prevention import (
     check_batch_processing_status,
     create_payment_entry_with_duplicate_check,
     release_processing_lock,
-    validate_batch_mandates,
 )
 from verenigingen.utils.error_handling import handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
@@ -111,12 +110,9 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     row_returned_by_bank,
 )
 from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
-    DOUBTFUL,
-    NOT_CHECKED,
-    NOT_IN_FILE,
-    check_rows_against_file,
-    not_checked_message,
-    why_not_booked,
+    left_out_message,
+    rows_for_a_deposit,
+    stopped_mandates_message,
 )
 from verenigingen.verenigingen_payments.utils.staff_text import mask_ibans_in_messages, staff_text
 
@@ -231,6 +227,7 @@ def identify_sepa_transactions():
         ]
 
         potential_sepa_matches = []
+        amounts = {}
 
         for txn in unprocessed_transactions:
             # Look for SEPA-related keywords in description
@@ -239,7 +236,7 @@ def identify_sepa_transactions():
 
             if any(keyword in description_lower for keyword in sepa_keywords):
                 # Try to find matching SEPA batch
-                matching_batches = find_matching_sepa_batches(txn)
+                matching_batches = find_matching_sepa_batches(txn, amounts)
 
                 if matching_batches:
                     potential_sepa_matches.append(
@@ -301,8 +298,22 @@ def _batch_booked_by_mark_as_processed(batch_name: str) -> List[str]:
     return get_invoices_booked_by_mark_as_processed(batch_name, invoices)
 
 
-def find_matching_sepa_batches(bank_transaction):
-    """Find SEPA Direct Debit Batches that might match this bank transaction"""
+def _amount_of_file(batch) -> float:
+    """What the file of this batch asks the bank for (#4939).
+
+    When that is not clear, the total of the batch: the page then offers it, and staff read why it cannot be
+    matched.
+    """
+    claim = rows_for_a_deposit(frappe.get_doc("Direct Debit Batch", batch.name))
+    return flt(batch.total_amount) if claim.problem else claim.amount
+
+
+def find_matching_sepa_batches(bank_transaction, amounts=None):
+    """Find SEPA Direct Debit Batches that might match this bank transaction.
+
+    ``amounts`` keeps what each batch asks for, so that a file is read once for a whole list of transactions.
+    """
+    amounts = {} if amounts is None else amounts
 
     # Search for batches within 7 days of transaction date
     date_range_start = add_days(bank_transaction.date, -7)
@@ -329,7 +340,10 @@ def find_matching_sepa_batches(bank_transaction):
             continue
 
         # Check for amount match (exact or close)
-        amount_difference = abs(flt(bank_transaction.deposit) - flt(batch.total_amount))
+        if batch.name not in amounts:
+            amounts[batch.name] = _amount_of_file(batch)
+        batch_amount = amounts[batch.name]
+        amount_difference = abs(flt(bank_transaction.deposit) - batch_amount)
 
         if amount_difference == 0:
             matches.append(
@@ -337,17 +351,17 @@ def find_matching_sepa_batches(bank_transaction):
                     "batch_name": batch.name,
                     "match_type": "exact_amount",
                     "confidence": "high",
-                    "batch_amount": batch.total_amount,
+                    "batch_amount": batch_amount,
                     "difference": 0,
                 }
             )
-        elif amount_difference <= flt(batch.total_amount) * 0.1:  # Within 10%
+        elif amount_difference <= batch_amount * 0.1:  # Within 10%
             matches.append(
                 {
                     "batch_name": batch.name,
                     "match_type": "approximate_amount",
                     "confidence": "medium",
-                    "batch_amount": batch.total_amount,
+                    "batch_amount": batch_amount,
                     "difference": amount_difference,
                 }
             )
@@ -393,24 +407,7 @@ def process_sepa_transaction_conservative(bank_transaction_name: str, sepa_batch
                 "error": _why_deposit_is_taken(bank_transaction, sepa_batch_name) or str(e),
             }
 
-        # Validate batch mandates before processing
-        sepa_batch = frappe.get_doc("Direct Debit Batch", sepa_batch_name)
-        sepa_batch.check_permission("read")
-        batch_validation = validate_batch_mandates({"invoices": sepa_batch.invoices})
-
-        if not batch_validation["valid"]:
-            return {
-                "success": False,
-                "error": _(
-                    "Nothing was booked for batch {0}, because these invoices have no active SEPA mandate for "
-                    "membership dues: {1}. If the bank did collect them, use Mark as Processed, and link the "
-                    "Bank Transaction to the Payment Entries by hand."
-                ).format(
-                    sepa_batch_name,
-                    ", ".join(item["invoice"] for item in batch_validation["missing_mandates"]),
-                ),
-                "missing_mandates": batch_validation["missing_mandates"],
-            }
+        frappe.get_doc("Direct Debit Batch", sepa_batch_name).check_permission("read")
 
         # Continue with original processing logic
         return _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_batch_name)
@@ -432,7 +429,8 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             return {"success": False, "error": already_booked}
 
         received_amount = flt(bank_transaction.deposit)
-        expected_amount = flt(sepa_batch.total_amount)
+        claim = rows_for_a_deposit(sepa_batch)
+        expected_amount = claim.amount
 
         def save_full_reconciliation(reconciled_items):
             # #4369: runs INSIDE reconcile_full_sepa_batch, before its commit, so the Payment
@@ -446,7 +444,7 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
                 bank_transaction, [d["payment_entry"] for d in reconciled_items]
             )
 
-        if received_amount == expected_amount:
+        if claim.problem or received_amount == expected_amount:
             # Full success - reconcile all items
             result = reconcile_full_sepa_batch(
                 bank_transaction, sepa_batch, before_commit=save_full_reconciliation
@@ -465,24 +463,28 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             handle = (
                 handle_partial_sepa_batch if received_amount < expected_amount else handle_excess_sepa_payment
             )
-            result = handle(bank_transaction, sepa_batch)
+            result = handle(bank_transaction, sepa_batch, expected_amount)
+            left_out = " " + left_out_message(sepa_batch_name, claim) if claim.left_out else ""
             return {
                 "success": False,
                 "error": _(
                     "Nothing was booked for batch {0}, because the amounts differ: the deposit is {1}, and the "
-                    "batch is {2}. Task {3} for staff is on the tab Pending Review. The deposit stays on the list."
+                    "SEPA file asks for {2}. Task {3} for staff is on the tab Pending Review. The deposit "
+                    "stays on the list."
                 ).format(
                     sepa_batch_name,
                     received_amount,
                     expected_amount,
                     result.get("review_task") or result.get("investigation_task"),
-                ),
+                )
+                + left_out,
                 "processing_result": result,
             }
 
         return {
             "success": True,
             "processing_result": result,
+            "warning": result.get("warning"),
             "status": bank_transaction.custom_processing_status,
         }
 
@@ -576,10 +578,6 @@ def _why_nothing_was_booked(batch_name, result) -> str:
         return result["error"]  # #2937, #4900: says it all
 
     kind = result.get("type")
-    if kind == "full_reconciliation":
-        return _("Nothing was booked: batch {0} has no invoice that the SEPA file asks the bank for.").format(
-            batch_name
-        )
     errors = result.get("validation_errors") or [
         {"invoice": result.get("failed_at"), "error": result.get("error") or _("the reason is not known.")}
     ]
@@ -786,30 +784,16 @@ def _refuse_batch_booked_by_mark_as_processed(batch_name, batch_items, booked_in
     }
 
 
-def _refuse_batch_with_rows_not_in_file(sepa_batch, batch_items, verdicts) -> Dict[str, Any] | None:
-    """The deposit equals the total of the batch, but the bank was not asked for every row (#4900).
-
-    So it is not clear what the deposit paid, and nothing is booked.
-    """
-    errors = [
-        {"invoice": item.invoice, "error": why_not_booked(sepa_batch.name, item.invoice, verdicts[item.name])}
-        for item in batch_items
-        if verdicts[item.name] in (NOT_IN_FILE, DOUBTFUL)
-    ]
-    if not errors:
-        return None
-    message = _(
-        "Nothing was booked for batch {0}, because the deposit equals a total that has invoices the bank "
-        "may not have been asked for. {1} Compare the deposit with the SEPA file. Then use Mark as Processed "
-        "for the invoices in the file, and link the Bank Transaction to their Payment Entries by hand."
-    ).format(sepa_batch.name, " ".join(error["error"] for error in errors))
+def _refuse_batch_that_differs_from_its_file(batch, claim) -> Dict[str, Any]:
+    """The rows and the stored file do not tell what the deposit paid, so nothing is booked (#4900, #4939)."""
+    errors = [{"invoice": None, "error": claim.problem}]
     return {
         "type": "validation_failed",
         "reason": "rows_not_in_file",
-        "total_items": len(batch_items),
+        "total_items": len(batch.invoices),
         "reconciled_count": 0,
         "failed_count": len(errors),
-        "error": message,
+        "error": claim.problem,
         "validation_errors": errors,
         "details": errors,
     }
@@ -866,38 +850,22 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) 
         batch_processing_service,
     )
 
-    # Get all batch items
-    batch_items = frappe.get_all(
-        "Direct Debit Batch Invoice",
-        filters={"parent": sepa_batch.name},
-        fields=["name", "invoice", "amount", "member", "member_name", "idx", "status", "result_code"],
-    )
-    # #2839: a row the generated file does not contain was never collected; the bank
-    # transaction covers only the rows that were in the file.
-    batch_items = [i for i in batch_items if not row_left_out_of_file(i.status, i.result_code)]
-
-    if not batch_items:
-        return {
-            "type": "full_reconciliation",
-            "total_items": 0,
-            "reconciled_count": 0,
-            "failed_count": 0,
-            "details": [],
-        }
+    # Only the rows that the file asks for: the bank did not collect any other (#2839, #4939).
+    claim = rows_for_a_deposit(sepa_batch)
+    batch_items = claim.rows
 
     # =========================================================================
     # PHASE 1: Validate all items (read-only, no writes)
     # =========================================================================
     # #2937: refuse, before any write, a batch whose rows Mark as Processed already booked.
     # Phase 2 would only fail on the first row ("already fully paid") and roll back.
-    booked = get_invoices_booked_by_mark_as_processed(sepa_batch.name, [i.invoice for i in batch_items])
+    booked = get_invoices_booked_by_mark_as_processed(
+        sepa_batch.name, [row.invoice for row in sepa_batch.invoices]
+    )
     if booked:
-        return _refuse_batch_booked_by_mark_as_processed(sepa_batch.name, batch_items, booked)
-
-    verdicts = check_rows_against_file(sepa_batch, batch_items)
-    refusal = _refuse_batch_with_rows_not_in_file(sepa_batch, batch_items, verdicts)
-    if refusal:
-        return refusal
+        return _refuse_batch_booked_by_mark_as_processed(sepa_batch.name, sepa_batch.invoices, booked)
+    if claim.problem:
+        return _refuse_batch_that_differs_from_its_file(sepa_batch, claim)
 
     validation_errors = _validate_batch_reconciliation(batch_items, bank_transaction)
 
@@ -1020,10 +988,10 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) 
         if before_commit:
             before_commit(reconciled_items)
 
-        # #4900: in the same transaction, so it is never booked without the comment.
-        not_checked = [item.invoice for item in batch_items if verdicts[item.name] == NOT_CHECKED]
-        if not_checked:
-            bank_transaction.add_comment("Comment", not_checked_message(sepa_batch.name, not_checked))
+        # In the same transaction, so it is never booked without the comment.
+        warning = stopped_mandates_message(sepa_batch.name, batch_items)
+        if warning:
+            bank_transaction.add_comment("Comment", warning)
 
         _refuse_when_not_stored(batch_items, reconciled_items, bank_transaction)
 
@@ -1035,6 +1003,7 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) 
             "total_items": len(batch_items),
             "reconciled_count": len(reconciled_items),
             "failed_count": 0,
+            "warning": warning,
             "details": reconciled_items,
         }
 
@@ -1096,11 +1065,10 @@ def _review_task(bank_transaction, sepa_batch, priority, description) -> str:
     return task.name
 
 
-def handle_partial_sepa_batch(bank_transaction, sepa_batch):
+def handle_partial_sepa_batch(bank_transaction, sepa_batch, expected_amount):
     """Handle partial SEPA batch success - create manual review task"""
 
     received_amount = flt(bank_transaction.deposit)
-    expected_amount = flt(sepa_batch.total_amount)
     failed_amount = expected_amount - received_amount
 
     task = _review_task(
@@ -1136,11 +1104,10 @@ Action Required:
     }
 
 
-def handle_excess_sepa_payment(bank_transaction, sepa_batch):
+def handle_excess_sepa_payment(bank_transaction, sepa_batch, expected_amount):
     """Handle cases where more money was received than expected"""
 
     received_amount = flt(bank_transaction.deposit)
-    expected_amount = flt(sepa_batch.total_amount)
     excess_amount = received_amount - expected_amount
 
     task = _review_task(

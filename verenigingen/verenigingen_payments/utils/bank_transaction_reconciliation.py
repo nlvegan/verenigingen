@@ -38,11 +38,10 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
-    DOUBTFUL,
-    NOT_CHECKED,
     NOT_IN_FILE,
-    check_rows_against_file,
-    not_checked_message,
+    left_out_message,
+    rows_for_a_deposit,
+    stopped_mandates_message,
     why_not_booked,
 )
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
@@ -551,11 +550,7 @@ class PaymentReconciliationManager:
         )
 
         batch_processing_service.refuse_if_rolled_back(batch_name, _("reconciled"))
-        rows = frappe.get_all(
-            "Direct Debit Batch Invoice",
-            filters={"parent": batch_name, "parenttype": "Direct Debit Batch"},
-            fields=["status"],
-        )
+        rows = rows_for_a_deposit(frappe.get_doc("Direct Debit Batch", batch_name)).rows
         pending = [r for r in rows if (r.status or "Pending") == "Pending"]
         if not pending:
             return False
@@ -567,6 +562,21 @@ class PaymentReconciliationManager:
                 f"have processed the batch."
             )
             self._comment_hold_once(name, content)
+        return True
+
+    def _hold_batch_that_differs_from_its_file(self, transaction, batch_name):
+        """True (after leaving a Comment) when the stored SEPA file does not tell what this deposit paid (#4939).
+
+        The line stays Pending: once staff put it right, the next run books it.
+        """
+        claim = rows_for_a_deposit(frappe.get_doc("Direct Debit Batch", batch_name))
+        reason = claim.problem
+        if not reason and flt(transaction.get("deposit")) != claim.amount and claim.left_out:
+            reason = left_out_message(batch_name, claim)
+        if not reason:
+            return False
+        if transaction.get("name"):
+            self._comment_hold_once(transaction["name"], f"Not auto-reconciled: {reason}")
         return True
 
     def _comment_hold_once(self, name, content):
@@ -713,8 +723,10 @@ class PaymentReconciliationManager:
         if batch:
             batch_doc = frappe.get_doc("Direct Debit Batch", batch)
 
-            # Verify amount matches
-            if flt(transaction["deposit"]) == flt(batch_doc.total_amount):
+            # The amount that the file asks for. Also that of the batch: staff then read why it is not booked
+            # (_hold_batch_that_differs_from_its_file, #4939).
+            claim = rows_for_a_deposit(batch_doc)
+            if flt(transaction["deposit"]) in (claim.amount, flt(batch_doc.total_amount)):
                 return {
                     "type": "batch",
                     "reference": batch,
@@ -747,6 +759,7 @@ class PaymentReconciliationManager:
             matching_invoices = frappe.db.sql(
                 f"""
                 SELECT
+                    ddi.name as row_name,
                     ddi.parent as batch,
                     ddi.invoice,
                     ddi.amount,
@@ -762,7 +775,6 @@ class PaymentReconciliationManager:
                     AND ddb.sepa_file_generated = 1
                     AND ddb.batch_date BETWEEN DATE_SUB(%(date)s, INTERVAL 7 DAY) AND DATE_ADD(%(date)s, INTERVAL 7 DAY)
                 ORDER BY ddb.batch_date DESC
-                LIMIT 10
             """,
                 {
                     "amount": amount,
@@ -781,10 +793,25 @@ class PaymentReconciliationManager:
             frappe.log_error(f"Database error in amount/reference matching: {str(e)}")
             return None
 
+        found = matching_invoices
+        if found:
+            claims = {
+                batch: rows_for_a_deposit(frappe.get_doc("Direct Debit Batch", batch))
+                for batch in {row.batch for row in found}
+            }
+            # #4919: only the rows that the file asks for. The others were not collected with this batch.
+            asked = {row.name for claim in claims.values() for row in claim.rows}
+            matching_invoices = [row for row in found if row.row_name in asked]
+            if not matching_invoices:
+                return self._match_named_invoice(reference)
+
         if matching_invoices:
             # If single match, high confidence
             if len(matching_invoices) == 1:
+                (row,) = matching_invoices
+                rows = [r for r in claims[row.batch].rows if r.name == row.row_name]
                 return {
+                    "warning": stopped_mandates_message(row.batch, rows),
                     "type": "invoice",
                     "reference": matching_invoices[0]["invoice"],
                     "batch": matching_invoices[0]["batch"],
@@ -795,12 +822,27 @@ class PaymentReconciliationManager:
                 # Multiple matches, need more context
                 return {
                     "type": "multiple",
-                    "matches": matching_invoices,
+                    "matches": matching_invoices[:10],
                     "confidence": 0.7,
                     "match_reason": f"Multiple invoices match amount {amount} and reference {reference}",
                 }
 
         return None
+
+    @staticmethod
+    def _match_named_invoice(invoice):
+        """The deposit names this invoice, but no batch collected it: it pays the invoice itself (#4919).
+
+        None when the reference is not that of an invoice, but of a batch.
+        """
+        if frappe.db.get_value("Sales Invoice", invoice, "docstatus") != 1:
+            return None
+        return {
+            "type": "invoice",
+            "reference": invoice,
+            "confidence": 0.95,
+            "match_reason": f"The reference and the amount are those of invoice {invoice}",
+        }
 
     def match_by_description(self, transaction):
         """Match transaction by description patterns"""
@@ -1359,6 +1401,8 @@ class PaymentReconciliationManager:
                 # than passing the batch name to the invoice-only payment service
                 # (which would fail the Sales-Invoice existence check).
                 try:
+                    if self._hold_batch_that_differs_from_its_file(transaction, match["reference"]):
+                        return False
                     if self._hold_batch_with_pending_rows(transaction, match["reference"]):
                         return False
                     if not batch_processing_service.lock_for_bank_reconciliation(match["reference"]):
@@ -1494,6 +1538,8 @@ class PaymentReconciliationManager:
                         "Comment",
                         f'Auto-reconciled: {match["match_reason"]} (Confidence: {match["confidence"]:.0%})',
                     )
+                    if match.get("warning"):
+                        bank_trans.add_comment("Comment", match["warning"])
                     bank_trans.save()
                     bank_transaction_status.record_pool_outcome(
                         bank_trans, bank_transaction_status.RECONCILED
@@ -2250,11 +2296,20 @@ class PaymentReconciliationManager:
         if not batch.invoices:
             frappe.throw(_("Direct Debit Batch {0} has no invoices to reconcile").format(batch_name))
 
+        claim = rows_for_a_deposit(batch)
+        if claim.problem:
+            frappe.throw(claim.problem)
+        for row in claim.left_out:
+            # #4900: a wrong booking that staff cancelled leaves the row Successful.
+            if row.status in self.COLLECTED_BATCH_ROW_STATUSES:
+                self._add_comment_without_failing(
+                    bank_trans, why_not_booked(batch_name, row.invoice, NOT_IN_FILE)
+                )
+
         payment_entries = []
-        not_checked = []
+        booked = []
         already_paid = []
-        verdicts = check_rows_against_file(batch, batch.invoices)
-        for row in batch.invoices:
+        for row in claim.rows:
             # F2: only book rows that were actually collected at the bank.
             if (row.status or "Pending") not in self.COLLECTED_BATCH_ROW_STATUSES:
                 continue
@@ -2263,14 +2318,6 @@ class PaymentReconciliationManager:
             # references this invoice, so re-running does not duplicate the PE.
             if self._invoice_has_submitted_payment_entry(row.invoice):
                 already_paid.append(row.invoice)
-                continue
-
-            # #4900: a wrong booking that staff cancelled leaves the row Successful.
-            verdict = verdicts[row.name]
-            if verdict in (NOT_IN_FILE, DOUBTFUL):
-                self._add_comment_without_failing(
-                    bank_trans, why_not_booked(batch_name, row.invoice, verdict)
-                )
                 continue
 
             try:
@@ -2296,11 +2343,11 @@ class PaymentReconciliationManager:
                     ).format(staff_text(e, row.invoice))
                 ) from e
             payment_entries.append(payment_entry)
-            if verdict == NOT_CHECKED:
-                not_checked.append(row.invoice)
+            booked.append(row)
 
-        if not_checked:
-            self._add_comment_without_failing(bank_trans, not_checked_message(batch_name, not_checked))
+        warning = stopped_mandates_message(batch_name, booked)
+        if warning:
+            self._add_comment_without_failing(bank_trans, warning)
         if already_paid:
             self._add_comment_without_failing(
                 bank_trans,

@@ -64,7 +64,7 @@ COMMIT tests/backend/integration/test_erpnext_integration_complete.py::1  # orde
 COMMIT tests/backend/integration/test_member_contact_request_integration.py::1  # order-dependence
 COMMIT tests/backend/integration/test_notification_configuration_integration.py::1  # order-dependence
 COMMIT tests/backend/integration/test_payment_report_integration.py::1  # order-dependence
-COMMIT tests/backend/integration/test_sepa_duplicate_prevention_core.py::3  # order-dependence
+COMMIT tests/backend/integration/test_sepa_duplicate_prevention_core.py::2  # order-dependence
 COMMIT tests/backend/integration/test_suspension_integration.py::3  # order-dependence
 COMMIT tests/backend/integration/test_volunteer_portal_integration.py::4  # order-dependence
 COMMIT tests/backend/performance/test_performance_edge_cases.py::5  # order-dependence
@@ -342,7 +342,7 @@ COMMIT_EXEMPT tests/backend/features/test_anbi_clarity_lifecycle.py::1  # order-
 COMMIT_EXEMPT tests/backend/features/test_application_submission_validation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_chapter_cost_center_seeding.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_concurrency_safety.py::5  # order-dep-exempt
-COMMIT_EXEMPT tests/backend/integration/test_sepa_duplicate_prevention_core.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/backend/integration/test_sepa_duplicate_prevention_core.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_sepa_idempotency_rollback.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_sepa_security_feedback.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/integration/test_volunteer_portal_integration.py::3  # order-dep-exempt

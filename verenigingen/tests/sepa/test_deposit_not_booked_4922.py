@@ -267,9 +267,9 @@ class TestEveryResult4922(DepositBase4922):
     def test_an_error_after_the_bank_line_was_saved(self):
         """The bank line was saved in the transaction that is rolled back."""
         one, two, name = self._sent_4922("LateOne", "LateTwo")
-        self._break_file_4900(name, "not XML")  # then a comment is written as the last step
         line = self._line_4922(name)
-        with patch.object(recon, "not_checked_message", side_effect=ValueError("forced 4922")):
+        # Mock justified: fault injection. This is asked last, for a comment on the bank line.
+        with patch.object(recon, "stopped_mandates_message", side_effect=ValueError("forced 4922")):
             told = self._refused_4922(name, line, one, two)
         self.assertIn("forced 4922", told)
         self.assertNotIn("UnReconcile", told)  # no invoice is the cause
@@ -293,23 +293,12 @@ class TestEveryResult4922(DepositBase4922):
             ):
                 self._refused_4922(name, line, chain)
 
-    def test_a_batch_without_an_invoice_to_book(self):
+    def test_a_row_that_is_marked_as_left_out_but_is_in_the_file(self):
         chain, name = self._sent_4922("AllLeftOut")
         row = self._row_4741(name, chain).name
         frappe.db.set_value(ROW_4900, row, {"status": "Failed", "result_code": ROW_NOT_IN_FILE_CODE})
         line = self._line_4922(name)
-        self.assertIn("no invoice", self._refused_4922(name, line, chain))
-
-    def test_a_mandate_that_ended_meanwhile(self):
-        ended, active, name = self._sent_4922("Ended", "StillActive")
-        frappe.db.set_value("SEPA Mandate", ended["mandate"].name, {"status": "Cancelled", "is_active": 0})
-        line = self._line_4922(name)
-        told = self._refused_4922(name, line, ended, active)
-        self.assertIn(ended["invoice"].name, told)
-        self.assertNotIn(active["invoice"].name, told)
-        self.assertIn("mandate", told)
-        self.assertIn("Mark as Processed", told)
-        self.assertEqual(mark_invoices_as_paid(name), 2)  # the advice
+        self.assertIn("says that it is not in the SEPA file", self._refused_4922(name, line, chain))
 
     def test_the_reason_is_plain_text_without_a_complete_iban(self):
         """Also in the messages that Frappe itself shows, and in the Error Log."""
@@ -452,11 +441,13 @@ class TestHalfBooking4922(DepositBase4922):
 
     def test_the_booked_invoices_are_not_more_than_the_deposit(self):
         one, two, name = self._sent_4922("MoreOne", "MoreTwo")
-        frappe.db.set_value("Direct Debit Batch", name, "total_amount", 40)
         line = self._line_4922(name, 40)
-        told = self._refused_4922(name, line, one, two)
-        self.assertIn("50.0", told)
-        self.assertIn("40.0", told)
+        # The page compares the amounts first, so this last check is asked for itself.
+        result = recon.reconcile_full_sepa_batch(line, frappe.get_doc("Direct Debit Batch", name))
+        self.assertEqual((result["type"], result["reconciled_count"]), ("transaction_error", 0))
+        self.assertIn("50.0", result["error"])
+        self.assertIn("40.0", result["error"])
+        self.assertEqual(self._entries_4922(one, two), [])
 
     def test_the_daily_job_does_not_go_on_after_a_deadlock_that_was_swallowed(self):
         from verenigingen.verenigingen_payments.services.payment import payment_entry_service
@@ -861,14 +852,14 @@ class TestTwoStaff4922(DepositBase4922):
     def test_the_bank_line_is_changed_by_a_colleague_meanwhile(self):
         chain, name = self._sent_4922("Changed")
         line = self._line_4922(name)
-        check = recon.check_rows_against_file
+        check = recon.rows_for_a_deposit
 
         def colleague(*args):
             frappe.db.set_value("Bank Transaction", line.name, "description", f"SEPA {name} changed")
             return check(*args)
 
         # Mock justified: the real check runs; this only puts the colleague's change in between.
-        with patch.object(recon, "check_rows_against_file", colleague):
+        with patch.object(recon, "rows_for_a_deposit", colleague):
             response = self._process_deposit_4900(name, line)
         self.assertIs(response["success"], False, response)
         self.assertIn("again", response["error"])
