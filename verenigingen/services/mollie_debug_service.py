@@ -14,6 +14,7 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.security.api_security_framework import OperationType
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, submit_atomically
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.core.compliance.audit_trail import (
     AuditEventType,
     AuditSeverity,
@@ -542,7 +543,7 @@ class MollieDebugService(StatelessService):
         customer_id, consumer_name, consumer_account, consumer_bic, signature_date, mandate_reference
     ):
         """Validate SEPA mandate parameters. Returns normalized signature_date."""
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import validate_sepa_iban
         from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
         if not customer_id:
@@ -556,7 +557,7 @@ class MollieDebugService(StatelessService):
         if mandate_reference and len(mandate_reference) > 35:
             raise ValueError(_("Mandate reference must not exceed 35 characters"))
 
-        iban_validation = validate_iban(consumer_account)
+        iban_validation = validate_sepa_iban(consumer_account)
         if not iban_validation.get("valid"):
             raise ValueError(_("Invalid IBAN: {0}").format(iban_validation.get("message")))
 
@@ -618,7 +619,7 @@ class MollieDebugService(StatelessService):
             customer_obj = client.customers.get(customer_id)
 
             # Build mandate data with cleaned values
-            cleaned_iban = consumer_account.replace(" ", "").upper()
+            cleaned_iban = normalize_iban(consumer_account)
             mandate_data = {
                 "method": "directdebit",
                 "consumerName": consumer_name,

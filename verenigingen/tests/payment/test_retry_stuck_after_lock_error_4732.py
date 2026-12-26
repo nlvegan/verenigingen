@@ -587,13 +587,16 @@ class TestStoppedRetryIsRepairedDaily4732(_Interrupted4732):
 
     def test_a_retry_that_is_refused_after_the_repair_does_not_promise_another_try(self):
         """Its "Last Error" said that the next daily run tries again, while the status is Failed."""
-        for refusal in ("no mandate", "in an open batch"):
+        for refusal in ("no mandate", "in an open batch", "member left"):
             with self.subTest(refusal):
                 self.rec = self._committed_record_4732()
                 draft = self._die_after_fence(self.rec, days_ago=0)
                 payment_retry._settle_interrupted_retry(self.rec.name, draft, frappe.QueryDeadlockError("1213"))
                 if refusal == "no mandate":
                     frappe.db.set_value("SEPA Mandate", {"member": self.rec.member}, "status", "Cancelled")
+                elif refusal == "member left":
+                    # Shortcut: of a termination, only the status is of interest here (#4648).
+                    frappe.db.set_value("Member", self.rec.member, "status", "Quit")
                 else:
                     self._put_in_another_batch(draft)
                 self._create_commit_point_4732()

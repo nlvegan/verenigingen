@@ -25,6 +25,7 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
     safe_savepoint_name,
 )
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.mollie.exceptions import is_payment_not_found
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
@@ -43,7 +44,6 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     get_members_by_customer,
     is_valid_mollie_interval,
     log_mollie_error,
-    validate_mollie_interval,
 )
 from verenigingen.verenigingen_payments.mollie.utils.subscription_activation_reasons import (
     IDEMPOTENCY_KEY_CONFLICT,
@@ -278,11 +278,19 @@ class MollieGateway(PaymentGateway):
             }
 
             # A recurring charge is created by the subscription flows, which resolve the
-            # customer server-side. This endpoint only takes one-off and first payments.
+            # customer server-side. This endpoint only takes one-off payments.
             if form_data.get("recurring_payment"):
                 return {
                     "status": "error",
                     "message": _("Recurring charges cannot be created through this page."),
+                }
+
+            # Subscriptions are set up by CompletePaymentService, which creates the customer
+            # first. Refused before the Mollie call, so no payment or record is made.
+            if form_data.get("subscription_setup"):
+                return {
+                    "status": "error",
+                    "message": _("Subscriptions cannot be set up through this page."),
                 }
 
             # Add billing address if email available
@@ -290,46 +298,6 @@ class MollieGateway(PaymentGateway):
             if email:
                 payment_data["billingAddress"] = {"email": email}
                 frappe.logger().info(f"📧 Added billing email: {email}")
-
-            # Add sequenceType for subscription setup (per Mollie API requirements)
-            if form_data.get("subscription_setup"):
-                # For first payment in subscription flow - establishes mandate
-                payment_data["sequenceType"] = "first"
-                frappe.logger().info("🎯 Added sequenceType: 'first' for subscription setup")
-
-                # Add subscription metadata for webhook processing.
-                #
-                # Validated before the payment exists, so a refusal costs the donor
-                # nothing. The throw does not reach the donor verbatim -- process_payment's
-                # own except turns it into the generic "Payment setup failed", with the
-                # specific interval in the Error Log -- but no payment is created, which
-                # is the part that matters.
-                #
-                # Note this method is NOT the public donation form's path: donate.html
-                # reaches Mollie through CompletePaymentService, which validates the same
-                # value at its own metadata write. This branch serves the mollie_checkout
-                # guest endpoint.
-                subscription_interval = validate_mollie_interval(
-                    form_data.get("subscription_interval", "1 month"),
-                    context=f"donation {donation.name}",
-                )
-                payment_data["metadata"].update(
-                    {
-                        "subscription_setup": "true",
-                        "subscription_interval": subscription_interval,
-                        "subscription_amount": format_mollie_amount_string(amount),
-                        "subscription_currency": currency,
-                    }
-                )
-                frappe.logger().info(f"📋 Added subscription metadata: interval={subscription_interval}")
-
-                # The Mollie customer comes from the document being paid, never from the
-                # request: it decides whose payment method the payment is attached to.
-                customer_id = self._stored_mollie_customer_id(donation)
-                if customer_id:
-                    payment_data["customerId"] = customer_id
-                    payment_data["metadata"]["customer_id"] = customer_id
-                    frappe.logger().info(f"👤 Added customerId: {customer_id}")
 
             frappe.logger().info(
                 f"📋 Payment data prepared: amount={payment_data['amount']}, description='{payment_data['description']}'"
@@ -641,13 +609,6 @@ class MollieGateway(PaymentGateway):
             return doc.amount
         return charge_amount.sales_invoice_charge_amount(doc)
 
-    @classmethod
-    def _stored_mollie_customer_id(cls, doc):
-        """The Mollie customer recorded on ``doc`` itself (a Donation), or None."""
-        if not cls._has_field(doc, "mollie_customer_id"):
-            return None
-        return getattr(doc, "mollie_customer_id", None) or None
-
     @staticmethod
     def _has_field(doc, fieldname):
         """True unless ``doc`` is a real Document whose doctype lacks ``fieldname``."""
@@ -947,15 +908,15 @@ class SEPAGateway(PaymentGateway):
         if refusal:
             return refusal
 
-        iban = (form_data.get("donor_iban") or "").replace(" ", "").upper()
+        iban = normalize_iban(form_data.get("donor_iban"))
 
         if not iban:
             return create_error_response("IBAN is required for SEPA payments")
 
         # Validate IBAN format with comprehensive validation
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import validate_sepa_iban
 
-        validation_result = validate_iban(iban)
+        validation_result = validate_sepa_iban(iban)
         if not validation_result["valid"]:
             return create_error_response(validation_result["message"])
 

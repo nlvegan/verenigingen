@@ -57,7 +57,7 @@ from frappe.utils import add_days, flt, getdate, today
 from verenigingen.services.communication.email_service import get_email_service
 
 # Import security and error handling
-from verenigingen.utils.constants import Roles
+from verenigingen.utils.constants import Roles, terminated_member_statuses_sql
 from verenigingen.utils.error_handling import (
     PermissionError,
     ValidationError,
@@ -426,6 +426,8 @@ def get_eligible_invoices(filters: dict | None = None):
     # generator raises on a non-EUR transaction, but only after the invoice has
     # already been offered to an operator and added to a batch.
     conditions = ["si.docstatus = 1", "si.outstanding_amount > 0", "si.currency = 'EUR'"]
+    # A member who has quit, died or been banned is not offered for collection (#4648); constants only.
+    conditions.append(f"mem.status NOT IN ({terminated_member_statuses_sql()})")
     values = []
 
     # Filter by due date

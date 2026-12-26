@@ -63,12 +63,6 @@ class RetryNowBase4659(ReleasesWhatTheBatcherCommitted, RetryBase):
         values = {"status": "Scheduled", "retry_count": 1, "next_retry_date": today(), **overrides}
         return self._make_retry_record(member, self.invoice, membership=membership.name, **values)
 
-    def _press_retry_now(self, rec):
-        result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
-        rec.reload()
-        self.assertIsInstance(result, dict, "the form is told nothing about what happened")
-        return result
-
     def _batches_4659(self):
         names = set(
             frappe.get_all(
@@ -76,6 +70,12 @@ class RetryNowBase4659(ReleasesWhatTheBatcherCommitted, RetryBase):
             )
         )
         return {name: frappe.db.get_value("Direct Debit Batch", name, "docstatus") for name in names}
+
+    def _press_retry_now(self, rec):
+        result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
+        rec.reload()
+        self.assertIsInstance(result, dict, "the form is told nothing about what happened")
+        return result
 
     def _assert_not_retried(self, result, code, *facts):
         self.assertIs(result["success"], False)
@@ -94,7 +94,8 @@ class TestRetryNowOutcome4659(RetryNowBase4659):
         ((batch, docstatus),) = self._batches_4659().items()
         self.assertEqual((rec.status, docstatus), ("Retried", 1))
         self.assertIs(result["success"], True)
-        self.assertEqual(result["data"], {"batch": batch})
+        # The stub writes no file, and the form must be told so (#4742).
+        self.assertEqual(result["data"], {"batch": batch, "sepa_file_generated": False})
         self.assertIn(batch, result["meta"]["message"])
 
         # A second click changes nothing and says so.
