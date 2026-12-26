@@ -25,6 +25,10 @@ from verenigingen.mijnrood_sync.utils import safe_int
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+    DISCIPLINARY_TYPES,
+    OPEN_STATUSES,
+)
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.termination_sync")
 
@@ -87,7 +91,10 @@ class MijnRoodTerminationSyncService:
                 ).format(new_data.get("id")),
             }
 
-        member_doc = frappe.get_doc("Member", member_name)
+        # FOR UPDATE: the request is inserted and executed in one transaction, and the execution locks the
+        # Member. Locking it only then, after the insert, deadlocks with whoever holds the Member and
+        # waits for the naming counter or the request (initiate_disciplinary_termination, #4630).
+        member_doc = frappe.get_doc("Member", member_name, for_update=True)
 
         # Skip if member is already in a terminal state
         if member_doc.status in ("Quit", "Banned", "Deceased"):
@@ -172,12 +179,42 @@ class MijnRoodTerminationSyncService:
                 ),
             }
 
-        return {
+        result = {
             "success": True,
             "message": _("Termination request {0} executed for member {1} (type: {2})").format(
                 termination_doc.name, member_name, termination_type
             ),
         }
+        still_open = self._open_disciplinary_requests(member_name)
+        if still_open:
+            # The form has a Reject button only for Pending; Draft and Approved close with the status field.
+            pending = [r.name for r in still_open if r.status == "Pending"]
+            others = [r.name for r in still_open if r.status != "Pending"]
+            parts = [_("The member has left, but a disciplinary request is still open.")]
+            if pending:
+                parts.append(_("Reject (an approver): {0}.").format(", ".join(pending)))
+            if others:
+                parts.append(
+                    _("Open and set the status to Cancelled (an administrator): {0}.").format(
+                        ", ".join(others)
+                    )
+                )
+            result["warning"] = " ".join(parts)
+            result["message"] += ". " + result["warning"]
+        return result
+
+    @staticmethod
+    def _open_disciplinary_requests(member_name: str) -> list:
+        """Requests this termination does not close (#4775), its own leftover of a failed run included."""
+        return frappe.get_all(
+            "Membership Termination Request",
+            filters={
+                "member": member_name,
+                "termination_type": ["in", DISCIPLINARY_TYPES],
+                "status": ["in", OPEN_STATUSES],
+            },
+            fields=["name", "status"],
+        )
 
 
 _service_instance: Optional[MijnRoodTerminationSyncService] = None
