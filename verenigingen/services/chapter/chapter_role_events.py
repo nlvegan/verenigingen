@@ -24,6 +24,7 @@ from verenigingen.permissions import assign_chapter_board_role, get_user_chapter
 from verenigingen.utils.notification_helpers import notify_administrators
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.security_decorators import development_only
+from verenigingen.utils.staff_alert_events import problem_reference
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -242,7 +243,7 @@ def _alert_failed_holders(role_name, failed):
                 f"<ul>{lines}</ul>"
             ),
             notification_key=NOTIFICATION_KEY,  # literal in the registry: key discovery greps for it
-            event_reference=NOTIFICATION_KEY,
+            event_reference=problem_reference(NOTIFICATION_KEY, role_name, *sorted(failed, key=str)),
             # staff alerts never go to Administrator (the delivery layer also excludes it)
             exclude_users=["Administrator"],
             staff_alert=True,

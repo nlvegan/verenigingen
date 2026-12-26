@@ -4,7 +4,8 @@ A division id no Chapter owns / a mapped Chapter that is gone (A), a role-mappin
 Role, Team) that is missing or an inactive Team (B), a payment period with no dues template (C): the event
 is consumed with only a message string and MijnRood does not resend. Each now raises a registered staff
 alert (admin pair, never the Administrator user), queued during the event and sent AFTER its commit
-(#2199's queue), deduplicated by a 24h Redis claim per FAULT, not per member.
+(#2199's queue), deduplicated by a 24h Redis claim per FAULT, not per member
+(except a board seat that could not be removed, #4883).
 
 Real flows: real admin_member Changed events applied by the real dispatcher, the real notify_administrators,
 read back from Notification Log (recipients, subject) and Staff Alert Event. Probe shortcuts, stated:
@@ -400,6 +401,26 @@ class TestConfigFaultAlerts2309(EnhancedTestCase):
         self._revoke_division_contact(division)
 
         self.assertEqual(self._sent(subject), first, "the same fault within 24h must not alert twice")
+
+    def test_a_second_member_with_a_board_seat_removal_that_day_is_told_too(self):
+        """#4883: the seat that stays is a problem of the member, not only of the division."""
+        division = _unused_division_id()
+        subject = f"MijnRood division {division}: unmapped (removal)"
+        first, second = self.member, self.create_test_member(first_name="Second", last_name="Removal4883")
+        for member in (first, second):
+            self.create_test_volunteer(member.name)
+        told = []
+        for member in (first, second, first):
+            self.member = member
+            self._revoke_division_contact(division)
+            told.append(self._sent(subject))
+        self.assertGreater(told[0], 0)
+        self.assertEqual(told, [told[0], 2 * told[0], 2 * told[0]])
+        bodies = frappe.get_all(
+            "Notification Log", {"subject": subject, "for_user": self.admin_user}, pluck="email_content"
+        )
+        for member in (first, second):
+            self.assertEqual(sum(member.name in body for body in bodies), 1)
 
     def test_the_board_add_for_a_missing_mapped_chapter_alerts(self):
         division = _unused_division_id()

@@ -4,7 +4,7 @@ A mapping that points at nothing (a division id no Chapter owns, a Role / Chapte
 gone, a payment period with no dues template) fails the same way for every event it touches, and the
 event is consumed with only a message string: MijnRood does not resend. Each fault class has one
 registered key; the alert is deduplicated once per 24h per FAULT (not per member), because the fix is one
-setting no matter how many members hit it.
+setting no matter how many members hit it. The exception is ``REMOVAL_REASON``.
 
 These functions only BUILD and SEND. Queueing, the once-a-day Redis claim and the after-commit timing
 belong to the orchestrator (``queue_alert`` / ``flush_pending_alerts``, #2199). Every notify_administrators
@@ -19,6 +19,8 @@ from frappe.utils import escape_html
 DIVISION_UNMAPPED_KEY = "mijnrood_division_unmapped"
 ROLE_MAPPING_INVALID_KEY = "mijnrood_role_mapping_invalid"
 DUES_TEMPLATE_UNRESOLVED_KEY = "mijnrood_dues_template_unresolved"
+# A revoked contact keeps a board seat: for this reason every member is a problem of its own.
+REMOVAL_REASON = "unmapped (removal)"
 
 
 def _claim_key(alert_key: str, *parts) -> str:
@@ -32,8 +34,13 @@ def _first_seen(member_name: str, event_name: str) -> str:
     return f"First seen on member {escape_html(member_name)}{event}."
 
 
-def division_unmapped_claim(division_id, reason: str) -> str:
-    return _claim_key(DIVISION_UNMAPPED_KEY, division_id, reason)
+def _division_fault(division_id, reason: str, member_name: str) -> tuple:
+    """What makes a division fault the same fault, for the claim and for the event."""
+    return (division_id, reason, member_name) if reason == REMOVAL_REASON else (division_id, reason)
+
+
+def division_unmapped_claim(division_id, reason: str, member_name: str = "") -> str:
+    return _claim_key(DIVISION_UNMAPPED_KEY, *_division_fault(division_id, reason, member_name))
 
 
 def role_mapping_claim(object_type: str, name: str, reason: str) -> str:
@@ -51,6 +58,8 @@ def send_division_unmapped_alert(
     # lazy: callers/tests patch the helper at its source module
     from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
 
+    fault = _division_fault(division_id, reason, member_name)
+    same = "member, division and reason" if reason == REMOVAL_REASON else "division and reason"
     return was_delivered(
         notify_administrators(
             subject=f"MijnRood division {division_id}: {reason}",
@@ -61,10 +70,10 @@ def send_division_unmapped_alert(
                 f"<p>{_first_seen(member_name, event_name)} "
                 "Action required: set the division id on the right Chapter (or create the Chapter), then "
                 "assign the affected members by hand. This alert repeats at most once per 24h for the same "
-                "division and reason.</p>"
+                f"{same}.</p>"
             ),
             notification_key="mijnrood_division_unmapped",  # literal: key discovery greps for it
-            event_reference=f"mijnrood_division_unmapped:{division_id}:{reason}",
+            event_reference=":".join(["mijnrood_division_unmapped", *map(str, fault)]),
             # ruling 2026-11-01: staff alerts never go to Administrator
             exclude_users=["Administrator"],
             staff_alert=True,

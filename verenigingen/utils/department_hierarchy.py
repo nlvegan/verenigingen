@@ -8,6 +8,7 @@ from verenigingen.utils.notification_helpers import notify_administrators, was_d
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
+from verenigingen.utils.staff_alert_events import problem_reference
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
@@ -430,7 +431,11 @@ class DepartmentHierarchyManager:
                     "company and department.</p>"
                 ),
                 notification_key="department_approver_sync_skipped",  # literal: key discovery greps for it
-                event_reference="department_approver_sync_skipped",
+                event_reference=problem_reference(
+                    "department_approver_sync_skipped",
+                    self.company,
+                    *sorted((d["department"] for d, _key in fresh), key=str),
+                ),
                 exclude_users=["Administrator"],
                 staff_alert=True,
             )

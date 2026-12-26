@@ -7,8 +7,9 @@ and MijnRood does not resend. Two registered keys carry it: ``mijnrood_sync_step
 ``recipient_roles``) for the steps that touch money: Mollie, membership and dues.
 
 Deduplicated once per 24h per MEMBER + STEP + REASON (the same member failing the same step the same way
-on the next event stays quiet). Account creation is folded in here because the Account Creation Request
-pipeline only writes an Error Log row on failure (``mark_failed``, #2066): it never alerts staff.
+on the next event stays quiet), and for an event that a lock error abandoned also per EVENT, because nothing
+of it was applied and each has to be applied again (#4883).
+Account creation is folded in here because the Account Creation Request pipeline only writes an Error Log row on failure (``mark_failed``, #2066): it never alerts staff.
 "No Volunteer record" cascades are deliberately NOT alerted (maintainer ruling, #2309): where the mapping has
 ``create_volunteer`` the cascade follows a volunteer-creation failure that is alerted. That does NOT hold for a
 board add on a mapping WITHOUT ``create_volunteer`` (the settings validator requires it for team and role but
@@ -25,6 +26,7 @@ import frappe
 from frappe.utils import escape_html
 
 from verenigingen.utils.notification_helpers import was_delivered
+from verenigingen.utils.staff_alert_events import problem_reference
 
 STEP_FAILED_KEY = "mijnrood_sync_step_failed"
 MONEY_STEP_FAILED_KEY = "mijnrood_sync_money_step_failed"
@@ -54,9 +56,11 @@ def key_for(step: str) -> str:
     raise ValueError(f"Unknown MijnRood sync step {step!r}")
 
 
-def step_failed_claim(step: str, member_name: str, reason: str) -> str:
+def step_failed_claim(step: str, member_name: str, reason: str, abandoned_event: str = None) -> str:
     """The Redis key that holds the once-a-day claim for one member's one step failing for one reason."""
     parts = (key_for(step), step, member_name, (reason or "").strip())
+    if abandoned_event:
+        parts += (abandoned_event,)
     digest = hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
     return frappe.cache.make_key(f"{key_for(step)}:{digest}")
 
@@ -73,7 +77,7 @@ def _body(label: str, member_name: str, reason: str, money: bool, abandoned_even
             f"applied: nothing from it was saved.{finance}</p>"
             f"<p>Reason: {escape_html(reason)}</p>"
             "<p>Action required: re-apply the event once the lock has cleared; do not do the step by hand. "
-            "This alert repeats at most once per 24h for the same member, step and reason.</p>"
+            "This alert repeats at most once per 24h for the same event, member, step and reason.</p>"
         )
     return (
         f"<p>The MijnRood sync could not complete <b>{escape_html(label)}</b> for member "
@@ -94,7 +98,10 @@ def send_step_failed_alert(step: str, member_name: str, reason: str, abandoned_e
     label = (MONEY_STEPS if money else MEMBER_STEPS)[step]
     subject = f"MijnRood sync: {label} failed for {member_name}"
     message = _body(label, member_name, reason, money, abandoned_event)
-    event_reference = f"{key_for(step)}:{member_name}:{step}"
+    # as in the claim, another reason is another problem; and every abandoned event must be applied again
+    event_reference = problem_reference(
+        f"{key_for(step)}:{member_name}:{step}", (reason or "").strip(), abandoned_event or ""
+    )
     if money:
         result = notify_administrators(
             subject=subject,

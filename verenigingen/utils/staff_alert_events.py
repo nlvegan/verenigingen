@@ -36,6 +36,7 @@ def begin_event(
 
             requires_action = key in REQUIRES_ACTION_KEYS
         now = now_datetime()
+        messages = len(frappe.local.message_log)
         try:
             frappe.get_doc(
                 {
@@ -55,6 +56,8 @@ def begin_event(
                 }
             ).insert(ignore_permissions=True)
         except frappe.DuplicateEntryError:
+            # Frappe has queued "... already exists" in red for the user whose action raised the alert.
+            del frappe.local.message_log[messages:]
             _reattempt(dedupe_key, subject, now)
         return dedupe_key
     except frappe.QueryDeadlockError:
@@ -64,12 +67,24 @@ def begin_event(
         return None
 
 
-def finish_event(event, result=None, error=None):
+def problem_reference(name, *parts):
+    """A short ``event_reference`` for the exact problem that ``parts`` describe.
+
+    Alerts with the same key and reference are one event, so a reference that is only the name of the
+    alert would hide a second, different problem in the event of the first (#4883).
+    """
+    digest = hashlib.sha256("\x1f".join(str(part) for part in parts).encode()).hexdigest()[:16]
+    return f"{name}:{digest}"
+
+
+def finish_event(event, result=None, error=None, since=None):
     """Classify the delivery outcome of the LATEST attempt onto ``event``.
 
     ``outcome``, ``recipient_count`` and ``detail`` describe the attempt that just ran (Notification
     Logs created since ``last_attempt_at``); ``delivered_at`` keeps the first delivery, so history is
-    not lost when a recurrence reaches nobody. ``error`` is an exception the send raised.
+    not lost when a recurrence reaches nobody. ``error`` is an exception the send raised. ``since`` is
+    when this attempt started: a repeat that overlaps it moves ``last_attempt_at``, and counting from there
+    would miss this attempt's own recipients (#4883).
     """
     if not event:
         return
@@ -77,7 +92,7 @@ def finish_event(event, result=None, error=None):
         attempt_started, delivered_at = frappe.db.get_value(
             DOCTYPE, event, ["last_attempt_at", "delivered_at"]
         )
-        reached = count_reached(event, since=attempt_started)
+        reached = count_reached(event, since=since or attempt_started)
         outcome, detail = _outcome_for(result, error, reached)
         values = {
             "outcome": outcome,
@@ -159,9 +174,12 @@ def _has_config_row(key):
 
 
 def _dedupe_key(key, reference_doctype, reference_name):
-    """Same problem, same name. An alert with no reference identifies nothing, so each is its own event."""
-    if reference_doctype and reference_name:
-        return hashlib.sha256(f"{key}|{reference_doctype}|{reference_name}".encode()).hexdigest()
+    """Same problem, same name. An alert with no reference identifies nothing, so each is its own event.
+
+    The reference is a document, or without a document type the ``event_reference`` of the alert (#4883).
+    """
+    if reference_name:
+        return hashlib.sha256(f"{key}|{reference_doctype or ''}|{reference_name}".encode()).hexdigest()
     return frappe.generate_hash(length=40)
 
 
