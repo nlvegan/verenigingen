@@ -43,6 +43,7 @@ from frappe.utils import add_months, date_diff, flt, getdate, today
 from verenigingen.services.billing.agreed_dues import (
     application_rate,
     billing_period,
+    left_over_schedules,
     rejoin_rate,
     template_terms,
 )
@@ -694,6 +695,15 @@ class MembershipCreationService(StatelessService):
         if reusable:
             self._reactivate_schedule_for_rejoin(
                 reusable, member_doc, membership, membership_type, agreed_amount, from_application
+            )
+            return
+
+        left_over = left_over_schedules(member_doc.name, membership.name) if from_application else []
+        if left_over:  # the member left, but the schedule could not be cancelled then: continue it as above
+            for extra in left_over[1:]:  # each one would be invoiced
+                frappe.db.set_value("Membership Dues Schedule", extra.name, "status", "Cancelled")
+            self._reactivate_schedule_for_rejoin(
+                left_over[0].name, member_doc, membership, membership_type, agreed_amount
             )
             return
 

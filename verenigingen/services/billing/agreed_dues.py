@@ -51,23 +51,45 @@ def template_terms(template_name):
     return billing_period(row), flt(row.dues_rate) or flt(row.suggested_amount)
 
 
+_TERMS = [
+    "name",
+    "membership_type",
+    "dues_rate",
+    "billing_frequency",
+    "custom_frequency_number",
+    "custom_frequency_unit",
+]
+
+
 def last_ended_schedule(member_name):
     """The member's last cancelled schedule, chosen as for a rejoin (find_reusable_cancelled_schedule)."""
     rows = frappe.get_all(
         "Membership Dues Schedule",
         filters={"member": member_name, "is_template": 0, "status": "Cancelled", "test_mode": 0},
-        fields=[
-            "name",
-            "membership_type",
-            "dues_rate",
-            "billing_frequency",
-            "custom_frequency_number",
-            "custom_frequency_unit",
-        ],
+        fields=_TERMS,
         order_by="modified desc, creation desc",
         limit=1,
     )
     return rows[0] if rows else None
+
+
+def left_over_schedules(member_name, membership_name=None):
+    """Schedules that are not cancelled and not of ``membership_name``, the newest first.
+
+    For an application: the member left, but their schedule could not be cancelled then.
+    """
+    rows = frappe.get_all(
+        "Membership Dues Schedule",
+        filters={"member": member_name, "is_template": 0, "status": ["!=", "Cancelled"], "test_mode": 0},
+        fields=[*_TERMS, "membership"],
+        order_by="modified desc, creation desc",
+    )
+    return [row for row in rows if not membership_name or row.membership != membership_name]
+
+
+def schedule_before_application(member_name):
+    """The schedule that an application continues: one that was left over, else the last cancelled one."""
+    return next(iter(left_over_schedules(member_name)), None) or last_ended_schedule(member_name)
 
 
 def last_fee_change(member):

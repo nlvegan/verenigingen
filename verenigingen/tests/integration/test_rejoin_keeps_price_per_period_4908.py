@@ -11,10 +11,11 @@ import json
 from unittest.mock import patch
 
 import frappe
+from freezegun import freeze_time
 from frappe.utils import add_days, add_months, flt, getdate, today
 
 from verenigingen.api.membership_application_review import approve_application, get_application_changes
-from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, left_over_schedules
 from verenigingen.services.member.approval.approval_amount import parse_agreed_amount
 from verenigingen.templates.pages.membership_application import get_dues_schedules_for_membership_type
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
@@ -148,12 +149,12 @@ class Rejoin4908(ApprovalCase):
         amendment._force_apply = True
         self.assertEqual(amendment.apply_amendment()["status"], "success")
 
-    def _leave_4908(self, member):
+    def _leave_4908(self, member, left_over=0):
         membership = frappe.db.get_value("Membership", {"member": member, "docstatus": 1, "status": "Active"})
         frappe.db.set_value("Membership", membership, "commitment_end_date", add_days(today(), -60))
         execute_real_termination(self, member, today())
         self.assertEqual(frappe.db.get_value("Member", member, "status"), "Quit")
-        self.assertEqual(self._live_4908(member), [], "fixture: the termination cancels the schedule")
+        self.assertEqual(len(self._live_4908(member)), left_over, "fixture: what the termination leaves")
 
     def _staff_form_4908(self, member, membership_type):
         """Staff make a new Membership by hand; returns (membership, alerts to staff)."""
@@ -187,6 +188,20 @@ class Rejoin4908(ApprovalCase):
             (flt(amount), frequency, membership_type.name),
         )
         return live[0]
+
+    def assert_asks_the_reviewer_4908(self, name, member, old, sent=15, live=0):
+        """Stopped before anything changed; the message and the line "Dues" have both amounts."""
+        membership_count = frappe.db.count("Membership", {"member": member})
+        with self.as_user(self.admin_user.email):
+            dues = {row["field"]: row for row in get_application_changes(name)}["dues"]
+        with self.assertRaises(AgreedDuesUnclear) as stopped:
+            self._approve_as(name)
+        for text in (str(stopped.exception), dues["proposed"]):
+            for words in (f"{old}.00", f"{sent}.00", "Monthly", "Amount for this approval"):
+                self.assertIn(words, text)
+        self.assertEqual(len(self._live_4908(member)), live)
+        self.assertEqual(frappe.db.count("Membership", {"member": member}), membership_count)
+        self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Pending Review")
 
 
 class TestApplicationIsTheAgreement4908(Rejoin4908):
@@ -264,20 +279,6 @@ class TestApplicationIsTheAgreement4908(Rejoin4908):
         self._leave_4908(member)
         self._approve_as(self._apply_4908(self.monthly))
         self.assert_bills_4908(member, 15, "Monthly", self.monthly)
-
-    def assert_asks_the_reviewer_4908(self, name, member, old, sent=15):
-        """Stopped before anything changed; the message and the line "Dues" have both amounts."""
-        membership_count = frappe.db.count("Membership", {"member": member})
-        with self.as_user(self.admin_user.email):
-            dues = {row["field"]: row for row in get_application_changes(name)}["dues"]
-        with self.assertRaises(AgreedDuesUnclear) as stopped:
-            self._approve_as(name)
-        for text in (str(stopped.exception), dues["proposed"]):
-            for words in (f"{old}.00", f"{sent}.00", "Monthly", "Amount for this approval"):
-                self.assertIn(words, text)
-        self.assertEqual(self._live_4908(member), [])
-        self.assertEqual(frappe.db.count("Membership", {"member": member}), membership_count)
-        self.assertEqual(frappe.db.get_value(SUBMISSION, name, "status"), "Pending Review")
 
     def test_another_amount_than_the_form_showed_is_never_billed(self):
         for old, by, reviewed in ((40, "amendment", 40), (9, "staff", 15), (0, "staff", 15)):
@@ -634,6 +635,105 @@ class TestMemberWhoNeverLeft4908(Rejoin4908):
         self.assertEqual([(flt(s.dues_rate), s.billing_frequency) for s in live], [(31.0, "Monthly")])
 
 
+class TestScheduleLeftOver4908(Rejoin4908):
+    """The old schedule is still there when the member applies again."""
+
+    def _left_over_4908(self, status="Active", more=0):
+        """Pays 8, the minimum rises to 10, and a real termination cannot cancel the schedule."""
+        self.monthly = self._type_4908("Monthly 4908", "Monthly", 15, minimum=5)
+        member = self._approve_as(self._apply_4908(self.monthly, 8))["member"]
+        schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
+        for _number in range(more):
+            extra = frappe.copy_doc(frappe.get_doc(SCHEDULE, schedule))
+            extra.update({"schedule_name": f"Extra 4908 {member}", "status": "Cancelled"})
+            extra.insert()
+            frappe.db.set_value(SCHEDULE, extra.name, "status", "Active")  # shortcut: nobody cancelled it
+        self.monthly.reload()
+        self.monthly.minimum_amount = 10
+        self.monthly.save()
+        template = frappe.get_doc(SCHEDULE, self.monthly.dues_schedule_template)
+        template.minimum_amount = 10
+        template.save()
+        # Shortcut: paused or suspended before the member left
+        frappe.db.set_value(SCHEDULE, schedule, "status", status)
+        self._leave_4908(member, left_over=1 + more)
+        self.assertEqual({row.dues_rate for row in self._live_4908(member)}, {8})
+        return member
+
+    def assert_invoices_4908(self, member, amount, frequency, membership_type):
+        """The schedule, the first invoice, and the one of the next period."""
+        live = self.assert_bills_4908(member, amount, frequency, membership_type)
+        schedule = frappe.get_doc(SCHEDULE, live.name)
+        self.assertEqual(schedule.status, "Active")
+        self.assertEqual(
+            schedule.membership,
+            frappe.db.get_value("Membership", {"member": member, "status": "Active", "docstatus": 1}),
+        )
+        with freeze_time(getdate(schedule.next_invoice_date)):
+            second = schedule.generate_invoice()
+        self.assertTrue(second, "the second period is invoiced")
+        invoices = frappe.get_all("Sales Invoice", {"member": member}, ["grand_total", "custom_coverage_start_date"])
+        self.assertEqual([flt(row.grand_total) for row in invoices], [amount, amount], invoices)
+        for row in invoices:
+            self.assertGreaterEqual(getdate(row.custom_coverage_start_date), getdate(today()))
+
+    def test_the_applicant_gets_the_amount_they_saw_or_typed(self):
+        for typed, billed in ((None, 15), (22, 22)):
+            with self.subTest(typed=typed):
+                self.email = self._fresh_applicant_email()
+                member = self._left_over_4908()
+                self._approve_as(self._apply_4908(self.monthly, typed), create_invoice=True)
+                self.assert_invoices_4908(member, billed, "Monthly", self.monthly)
+
+    def test_the_amount_of_the_reviewer_counts(self):
+        member = self._left_over_4908()
+        name = self._apply_4908(self.monthly)
+        self._approve_as(name, membership_type=self.yearly.name, agreed_amount=150, create_invoice=True)
+        self.assert_invoices_4908(member, 150, "Annual", self.yearly)
+
+    def test_a_paused_or_suspended_schedule_is_active_again(self):
+        for status in ("Paused", "Suspended"):
+            with self.subTest(status=status):
+                self.email = self._fresh_applicant_email()
+                member = self._left_over_4908(status)
+                self._approve_as(self._apply_4908(self.monthly), create_invoice=True)
+                self.assert_invoices_4908(member, 15, "Monthly", self.monthly)
+
+    def test_of_more_than_one_only_one_goes_on(self):
+        member = self._left_over_4908(more=1)
+        self._approve_as(self._apply_4908(self.monthly), create_invoice=True)
+        self.assert_invoices_4908(member, 15, "Monthly", self.monthly)
+
+    def test_an_agreement_on_a_schedule_left_over_asks_the_reviewer(self):
+        member = self._left_over_4908()
+        self._staff_amount_4908(member, 8)
+        name = self._apply_4908(self.monthly)
+        self.assert_asks_the_reviewer_4908(name, member, 8, live=1)
+        self._approve_as(name, agreed_amount=12, create_invoice=True)
+        self.assert_invoices_4908(member, 12, "Monthly", self.monthly)
+
+    def test_only_an_application_and_only_an_earlier_schedule(self):
+        """UNIT-LEVEL: a retry finds the schedule of its own membership, and an import has no application."""
+        from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
+
+        member = self._approve_as(self._apply_4908(self.monthly, 8))["member"]
+        membership = frappe.get_doc("Membership", {"member": member, "docstatus": 1})
+        schedule = self._live_4908(member)[0].name
+        frappe.db.set_value(SCHEDULE, schedule, "last_invoice_date", today())
+        member_doc = frappe.get_doc("Member", member)
+        earlier = frappe._dict(name="earlier", membership_type=self.monthly.name, start_date=today())
+        for of, from_application in ((membership, True), (earlier, False)):
+            with self.subTest(from_application=from_application):
+                MembershipCreationService()._ensure_dues_schedule_exists(
+                    member_doc, of, self.monthly, from_application=from_application
+                )
+                row = frappe.db.get_value(SCHEDULE, schedule, ["dues_rate", "last_invoice_date"])
+                self.assertEqual(row, (8, getdate(today())))
+        self.assertEqual(len(left_over_schedules(member)), 1)
+        frappe.db.set_value(SCHEDULE, schedule, "test_mode", 1)
+        self.assertEqual(left_over_schedules(member), [])
+
+
 class TestWhatTheFormsSend4908(Rejoin4908):
     """/apply_for_membership sends the amount it shows, also if nobody chose it."""
 
@@ -738,6 +838,19 @@ class TestPreview4908(Rejoin4908):
             self.assertIn(words, row["proposed"])
         self._approve_as(name)
         self.assert_bills_4908(member, 120, "Annual", self.yearly)
+
+    def test_the_preview_says_that_a_sent_zero_or_another_frequency_will_stop(self):
+        yearly_plan = self._template_4908(self.yearly, "Annual", 100)
+        for amount, template in ((0, None), (60, yearly_plan)):
+            with self.subTest(amount=amount):
+                self.email = self._fresh_applicant_email()
+                self._former_member_4908(self.monthly, 31)
+                name = self._apply_4908(self.monthly, amount, template)
+                with self.as_user(self.admin_user.email):
+                    dues = {row["field"]: row for row in get_application_changes(name)}["dues"]
+                with self.assertRaises(AgreedDuesUnclear) as stopped:
+                    self._approve_as(name)
+                self.assertEqual(dues["proposed"], str(stopped.exception))
 
     def test_nothing_is_shown_if_nothing_changes(self):
         self._former_member_4908(self.monthly, 31)

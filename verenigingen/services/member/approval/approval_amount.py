@@ -18,9 +18,9 @@ from verenigingen.services.billing.agreed_dues import (
     AgreedDuesUnclear,
     application_rate,
     billing_period,
-    last_ended_schedule,
     period_label,
     require_minimum,
+    schedule_before_application,
     template_terms,
 )
 
@@ -111,7 +111,7 @@ def _earlier_agreement(application, data, membership_type, period, standard_rate
     member = frappe.get_doc("Member", name)
     _set_dues_choice(member, data, quiet=True)
     try:
-        application_rate(member, membership_type, period, standard_rate, last_ended_schedule(name))
+        application_rate(member, membership_type, period, standard_rate, schedule_before_application(name))
     except AgreedDuesUnclear as unclear:
         return unclear
     return None
@@ -139,19 +139,19 @@ def agreed_amount_fields(member, membership_type, agreed_amount):
 
 def dues_change(member, application, data):
     """(has an earlier schedule, preview row or None) for a former member; ``member`` has the application applied."""
-    last = last_ended_schedule(member.name)
+    last = schedule_before_application(member.name)
     template = plan_template(member.selected_membership_type, member.application_dues_schedule)
     if not (last and template):
         return False, None
     period, standard_rate = template_terms(template)
     current = _terms_label(last.dues_rate, billing_period(last), last.membership_type)
     try:
-        rate = application_rate(member, member.selected_membership_type, period, standard_rate, last)
+        rate = amount_for_approval(application, data, None, None)  # says why the approval will stop
+        if rate is None:
+            rate = application_rate(member, member.selected_membership_type, period, standard_rate, last)
         proposed = _terms_label(rate, period, member.selected_membership_type)
     except AgreedDuesUnclear as unclear:
         proposed = str(unclear)
-        if _continues_earlier_amount(application, data, unclear):
-            proposed = _terms_label(unclear.earlier_amount, period, member.selected_membership_type)
     if current == proposed:
         return True, None
     return True, {"field": "dues", "label": _("Dues"), "current": current, "proposed": proposed}
