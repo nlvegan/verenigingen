@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import frappe
 from frappe import _
+from frappe.model.document import Document
 from frappe.translate import print_language
 from frappe.utils import get_datetime, get_formatted_email
 
@@ -617,7 +618,7 @@ class EmailService(StatelessService):
             email_args.update(filtered_options)
 
             # Queue the email via frappe.sendmail
-            frappe.sendmail(**email_args)
+            queued = frappe.sendmail(**email_args)
 
             # NOTE: We don't create Communication records for queued emails because:
             # 1. Frappe's Email Queue system creates its own "Email Queue" records with proper status tracking
@@ -628,7 +629,9 @@ class EmailService(StatelessService):
             # Record cooldown for sent emails
             # A bypassing send does not take the rate-limited sends' slot (#2003).
             if notification_key and not bypass_cooldown:
-                self._record_cooldown(notification_key, recipients, cooldown_scope)
+                # sendmail returns no row for >100 recipients (a job queues those mails) (#4644)
+                email_queue = queued.name if isinstance(queued, Document) else None
+                self._record_cooldown(notification_key, recipients, cooldown_scope, email_queue)
 
             return OperationResult.ok(
                 {
@@ -774,19 +777,28 @@ class EmailService(StatelessService):
         return f"{recipient}|{scope}" if scope else recipient
 
     def _record_cooldown(
-        self, notification_key: str, recipients: List[str], cooldown_scope: str = None
+        self,
+        notification_key: str,
+        recipients: List[str],
+        cooldown_scope: str = None,
+        email_queue: str = None,
     ) -> None:
         """Record send timestamp for cooldown tracking.
 
         Args:
             notification_key: The notification type key.
             recipients: List of recipients that were sent to.
+            email_queue: The Email Queue row; if it is rolled back, so is the cooldown.
         """
         try:
             config_service = self._get_config_service()
             if config_service and notification_key:
-                for recipient in recipients:
-                    config_service.record_send(notification_key, self._cooldown_id(recipient, cooldown_scope))
+                # Once per address: a duplicate would take the first's cooldown for an older one, and put
+                # it back on a rollback (#4644). Lower case, like the cooldown key.
+                for recipient in {r.lower(): r for r in recipients}.values():
+                    config_service.record_send(
+                        notification_key, self._cooldown_id(recipient, cooldown_scope), email_queue
+                    )
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
