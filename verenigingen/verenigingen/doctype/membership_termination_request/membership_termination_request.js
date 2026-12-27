@@ -670,14 +670,15 @@ frappe.membership_termination.show_dialog = function (member_id, member_name) {
 								message: __('Request processed but no confirmation received.'),
 								indicator: 'orange'
 							});
-							dialog.enable_primary_action();
-							dialog.set_primary_action(__('Create Termination Request'));
 						}
 					},
-					error(r) {
+					always() {
+						// Not in error(): Frappe handles a lock error (deadlock, lock timeout) itself
+						// and does not call it, which left the dialog on "Creating..." (#4630).
 						dialog.enable_primary_action();
 						dialog.set_primary_action(__('Create Termination Request'));
-
+					},
+					error(r) {
 						frappe.msgprint({
 							title: __('Creation Failed'),
 							message: r.message || __('Failed to create termination request. Please try again.'),
