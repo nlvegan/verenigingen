@@ -15,14 +15,6 @@ PRODUCT BUGS exposed (xfailed / documented below and in the orchestrator report)
 
   * process_sepa_transaction_conservative used to refuse every batch (validate_batch_mandates
     read a "customer" field the batch rows lack). Fixed in 20ea387f5; the endpoint works now.
-
-  * handle_partial_sepa_batch / _process_..._internal set
-    bank_transaction.custom_manual_review_task, a field that does NOT exist on
-    Bank Transaction -> silently dropped (data loss, not a crash).
-
-  * _create_payment_entry_atomic / create_manual_payment_entry set Payment Entry
-    fields that do not exist (custom_sepa_batch_item, custom_manual_reconciliation,
-    custom_original_payment, custom_return_reason) -> silently dropped.
 """
 
 import json
