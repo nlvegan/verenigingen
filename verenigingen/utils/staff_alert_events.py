@@ -94,6 +94,27 @@ def finish_event(event, result=None, error=None):
         _log_recorder_failure("finish", error)
 
 
+def close_event(notification_key, reference_doctype, reference_name):
+    """Mark the open event of a problem that has been solved as Done. "Not needed" stays as it is.
+
+    ``action_done_by`` stays empty: the app solved it, not a person. The table is not transactional,
+    so call this after the commit of the write that solved the problem.
+    """
+    try:
+        table = frappe.qb.DocType(DOCTYPE)
+        dedupe_key = _dedupe_key(notification_key, reference_doctype, reference_name)
+        (
+            frappe.qb.update(table)
+            .set(table.action_status, "Done")
+            .set(table.action_done_at, now_datetime())
+            .where((table.name == dedupe_key) & (table.action_status == "Open"))
+        ).run()
+    except frappe.QueryDeadlockError:
+        raise  # 1213: the caller's whole transaction is gone (see _log_recorder_failure); #3002
+    except Exception as error:
+        _log_recorder_failure("close", error)
+
+
 def count_reached(event, since=None):
     """Distinct counted users with a Notification Log for ``event`` (exact ``source_name`` join).
 
