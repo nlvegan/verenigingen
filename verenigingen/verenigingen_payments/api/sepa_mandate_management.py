@@ -11,6 +11,11 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    rollback_to_savepoint,
+    safe_savepoint_name,
+)
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_mandate_diagnostics import (
@@ -76,6 +81,8 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
     results = {"found": len(members_needing_mandates), "created": 0, "errors": [], "mandates": []}
 
     for member in members_needing_mandates:
+        save_point = safe_savepoint_name("missing_mandate", member.name)
+        frappe.db.savepoint(save_point)
         try:
             if dry_run:
                 results["mandates"].append(
@@ -190,7 +197,13 @@ def create_missing_sepa_mandates(dry_run: bool = True, member_name: str | None =
                     }
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213 also discarded the mandates already counted as created, so there is no summary
+            # to give; raising makes the request roll back.
+            raise
         except Exception as e:
+            # A member reported as failed must not keep the mandate made before the failure.
+            rollback_to_savepoint(save_point)
             results["errors"].append({"member": member.name, "error": str(e)})
 
     # Create summary message

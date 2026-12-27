@@ -622,6 +622,9 @@ def log_security_audit(action, details, user=None):
         # Also log to security-specific log file using configured logger
         security_logger.info(f"SECURITY AUDIT: {action} by {user} - {frappe.as_json(details)}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Don't fail the main operation if logging fails
         security_logger.error(f"Failed to log security audit: {str(e)}")
@@ -719,6 +722,9 @@ def enable_csrf_protection():
             "message": "CSRF protection enabled successfully",
             "note": "You may need to restart the bench for changes to take full effect",
         }
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log failure
         log_security_audit("CSRF Protection Enable Failed", {"user": frappe.session.user, "error": str(e)})
@@ -758,6 +764,9 @@ def check_current_security_status():
             )
 
         return {"success": True, "status": status}
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log failed attempts as well
         log_security_audit("Security Status Check Failed", {"user": frappe.session.user, "error": str(e)})
@@ -822,6 +831,9 @@ def apply_production_security():
             "note": "Restart bench for all changes to take effect",
         }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Log failure
         log_security_audit("Production Security Apply Failed", {"user": frappe.session.user, "error": str(e)})
