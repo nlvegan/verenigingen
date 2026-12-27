@@ -1072,6 +1072,71 @@ jobs:
     - name: Ratchet check (whole tree, strict)
       run: python scripts/validation/public_js_endpoint_resolver.py --strict
 
+  # #4661 (and #1950): a form script naming a field its form does not have throws or silently
+  # does nothing, only in the browser. Only this app's own DocTypes are checked, so the result
+  # is the same here as on a bench. Ratcheted against javascript_form_field_baseline.txt.
+  javascript-form-field-ratchet:
+    name: 🧾 Form-script Field References (ratchet)
+    # #4118: optional job on the hybrid runners, as public-js-endpoint-ratchet above.
+    # merge_group: a queue run is a trusted event (not a fork PR), so it runs on the self-hosted runners.
+    runs-on: ${{ (vars.HYBRID_RUNNERS_DISABLED == 'true' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted","linux","x64","hybrid"]') }}
+    timeout-minutes: 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        # The did-not-grow step compares with the base commit, which a shallow checkout lacks.
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+
+    # Stdlib-only: no bench, no site, no install.
+    - name: Unit-test the form-script field validator
+      run: python -m unittest discover -s scripts/validation/tests -p 'test_javascript_doctype_field_validator.py' -v
+
+    - name: Run the form-script field validator over the tree
+      run: python scripts/validation/production/javascript_doctype_field_validator.py --ratchet
+
+    - name: Form-script field baseline is in sync with the tree
+      env:
+        # merge_group: push semantics ON PURPOSE (#2184), as the other ratchets' sync steps.
+        FAIL_ON_SHRINK: ${{ github.event_name != 'pull_request' && '--fail-on-shrink' || '' }}
+        # #1641: on a PR, fail the shrink this PR itself caused (not drift already at the base).
+        BASE_SHA_ARG: ${{ github.event_name == 'pull_request' && format('--base-sha {0}', github.event.pull_request.base.sha) || '' }}
+      run: |
+        python scripts/validation/production/javascript_doctype_field_validator.py --update-baseline
+        python scripts/validation/baseline_shrink_gate.py \
+          scripts/validation/javascript_form_field_baseline.txt \
+          "python scripts/validation/production/javascript_doctype_field_validator.py --update-baseline" \
+          --already-regenerated \
+          $FAIL_ON_SHRINK \
+          $BASE_SHA_ARG
+
+    - name: Form-script field baseline did not grow
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      run: |
+        BASELINE=scripts/validation/javascript_form_field_baseline.txt
+        VALIDATOR=scripts/validation/production/javascript_doctype_field_validator.py
+
+        # Per key, not by total (#4223). If the validator changed, the base tree is re-scanned.
+        rc=0
+        python scripts/validation/baseline_growth_gate.py --base-sha "$BASE_SHA" \
+          --baseline "$BASELINE" --validator "$VALIDATOR" || rc=$?
+        if [ "$rc" -eq 1 ]; then
+          echo "::error file=$BASELINE::A baseline key is new or higher than at the base (see the keys above)."
+          echo "A new reference to a missing field was recorded into the baseline instead of fixed."
+          exit 1
+        elif [ "$rc" -ne 0 ]; then
+          exit "$rc"  # the helper failed closed and printed why
+        fi
+        echo "Baseline did not grow."
+
   # #1372 (same class as #1042): harness_super_skip_validator.py (#1307/#1345) was
   # `stages: [pre-push]` ONLY -- no workflow ran it, so `git push --no-verify`, a
   # CI runner with no local git hooks, or a PR opened via the GitHub web editor all
