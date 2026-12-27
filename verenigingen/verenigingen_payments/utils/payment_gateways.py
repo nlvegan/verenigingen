@@ -1051,6 +1051,10 @@ class SEPAGateway(PaymentGateway):
                     "mandate_type": "RCUR" if donation.status == "Recurring" else "OOFF",
                     "status": "Active",
                     "sign_date": getdate(),
+                    # Both, because the DocType defaults to memberships (#4802): a donation
+                    # mandate must not collect dues, nor clash with the membership mandate.
+                    "used_for_memberships": 0,
+                    "used_for_donations": 1,
                 }
             )
 
