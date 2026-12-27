@@ -5,7 +5,7 @@ frappe.ui.form.on('MijnRood Sync Settings', {
 			method: 'verenigingen.utils.document_categories.get_document_category_options',
 			callback(r) {
 				if (r.message) {
-					frm.fields_dict.document_folder_mappings?.grid?.update_docfield_property(
+					frm.fields_dict.document_folder_mapping?.grid?.update_docfield_property(
 						'document_type',
 						'options',
 						`\n${r.message}`
