@@ -257,22 +257,69 @@ function add_retry_info_section(frm) {
 
 function retry_payment_now(frm) {
 	frappe.confirm(__('Are you sure you want to retry this payment immediately?'), () => {
+		let result;
 		frappe.call({
 			method: 'verenigingen.utils.payment_retry.execute_payment_retry',
 			args: {
 				retry_record: frm.doc.name
 			},
 			callback(r) {
-				if (!r.exc) {
-					frappe.show_alert({
-						message: __('Payment retry initiated'),
-						indicator: 'green'
-					});
-					frm.reload_doc();
-				}
+				result = r.message;
+			},
+			// Not `error`: frappe skips it for a deadlock, a timed-out query and some 403s.
+			// `always` runs for every outcome, and after `callback` (#4659).
+			always(body) {
+				show_retry_outcome(result, body);
+				frm.reload_doc();
 			}
 		});
 	});
+}
+
+// Colour per `error.code` of execute_payment_retry; every other code is red.
+const RETRY_OUTCOME_COLOURS = {
+	RETRY_NOT_DUE: 'blue',
+	RETRY_ALREADY_PROCESSED_TODAY: 'blue',
+	RETRY_DEFERRED: 'orange',
+	RETRY_INVOICE_IN_OPEN_BATCH: 'orange'
+};
+
+function show_retry_outcome(result, body) {
+	if (result?.success) {
+		frappe.show_alert({
+			message: frappe.utils.escape_html(getSuccessMessage(result, __('Payment retried'))),
+			indicator: 'green'
+		});
+		return;
+	}
+
+	let title = __('Payment not retried');
+	let message;
+	let indicator;
+	if (result) {
+		message = getErrorMessage(result, __('Unknown error'));
+		indicator = RETRY_OUTCOME_COLOURS[result.error?.code] || 'red';
+	} else if (body?.exc_type) {
+		// frappe sets exc_type on every error answer. The server may already have saved a draft
+		// batch, so this does not say that nothing happened.
+		title = __('Payment retry failed');
+		const reason = verenigingen.utils.getHttpErrorMessage(
+			// `_error_message` is frappe's own text for a permission error
+			body._error_message ? { message: body._error_message } : body,
+			__('Unknown error')
+		);
+		message = __('Reason: {0}. Check this record and its Direct Debit Batch before trying again.', [
+			reason.replace(/\.$/, '')
+		]);
+		indicator = 'red';
+	} else {
+		title = __('Payment retry not confirmed');
+		message = __(
+			'The server did not confirm what it did. The retry may have been carried out: check this record and its Direct Debit Batch before trying again.'
+		);
+		indicator = 'orange';
+	}
+	frappe.msgprint({ title, message: frappe.utils.escape_html(message), indicator });
 }
 
 function cancel_retry(frm) {
