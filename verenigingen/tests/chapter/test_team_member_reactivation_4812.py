@@ -16,6 +16,7 @@ from verenigingen.services.termination.termination_integration import (
     suspend_team_memberships_safe,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.verenigingen.doctype.team.team import has_team_permission
 
 
@@ -376,8 +377,8 @@ class TestTwoSuspensionsAtOnce(TeamRows4812Base):
                         pass  # the other session waits for our lock: the good case
 
             # Mock justified: call-through wrapper: the real write runs, then this session pauses
-            frappe.db.set_value = write_then_pause
-            out[key] = change()
+            with patch_db_attr("set_value", write_then_pause):
+                out[key] = change()
             frappe.db.sql("COMMIT")
         except Exception as error:  # reported to the asserting thread
             out[key] = repr(error)

@@ -13,6 +13,7 @@ from typing import Any, Optional
 import frappe
 from frappe.utils import flt, getdate
 
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
 from verenigingen.verenigingen_payments.utils.mollie_idempotency_key import (
     FIELDNAME as IDEMPOTENCY_KEY_FIELD,
@@ -239,7 +240,7 @@ def _accounts_from_current_settings():
     """(company, donation receivable, Mollie bank) resolved from the configuration as it is NOW."""
     # Get company and accounts (reuse logic from main payment processing)
     settings = frappe.get_single("Verenigingen Settings")
-    company = settings.company or frappe.defaults.get_global_default("company")
+    company = resolve_company()
 
     # Get donation receivable account
     donation_account = settings.donation_receivable_account

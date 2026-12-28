@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import format_datetime, now_datetime
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 
 
 class EBoekhoudenDashboard(Document):
@@ -407,6 +408,7 @@ class EBoekhoudenDashboard(Document):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def refresh_dashboard_data():
     """Refresh dashboard data"""
     try:
