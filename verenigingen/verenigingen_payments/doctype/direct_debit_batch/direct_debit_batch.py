@@ -66,7 +66,9 @@ from verenigingen.utils.security.api_security_framework import (
     utility_api,
 )
 from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, in_server_context
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils import mandate_candidates
@@ -546,7 +548,10 @@ class DirectDebitBatch(Document):
                     # No sequence type set - auto-assign the correct one
                     invoice.sequence_type = expected_type
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 critical_errors.append(
                     {
                         "invoice": invoice.invoice,
