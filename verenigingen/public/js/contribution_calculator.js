@@ -13,13 +13,13 @@
 		Annual: 'annually',
 		Annually: 'annually'
 	};
-	const DEFAULT_INTERVAL = 'quarterly';
 	const DEFAULT_REFERENCE_INCOME = 3500;
 	const DEFAULT_LOWER_THRESHOLD = 2200;
 	const DEFAULT_PERCENTAGE = 0.75;
 
+	/** The interval of a plan, or null when the calculator does not know it (weekly, daily, custom). */
 	function intervalFor(billingFrequency) {
-		return FREQUENCY_INTERVALS[billingFrequency] || DEFAULT_INTERVAL;
+		return FREQUENCY_INTERVALS[billingFrequency] || null;
 	}
 
 	function isProgressive(mode, settings) {
@@ -60,10 +60,10 @@
 	/** The suggestion for a monthly net income, or null when there is nothing to calculate. */
 	function compute(settings, mode, monthlyIncome, interval) {
 		const income = Number(monthlyIncome);
-		if (!(income > 0) || !settings) {
+		const multiplier = INTERVAL_MULTIPLIERS[interval];
+		if (!(income > 0) || !settings || !multiplier) {
 			return null;
 		}
-		const multiplier = INTERVAL_MULTIPLIERS[interval] || INTERVAL_MULTIPLIERS[DEFAULT_INTERVAL];
 		if (isProgressive(mode, settings)) {
 			return { ...progressive(settings, income, multiplier), income };
 		}
@@ -116,7 +116,18 @@
 		show(doc, 'calculator-hint', false);
 	}
 
-	const api = { compute, render, intervalFor, INTERVAL_MULTIPLIERS, FREQUENCY_INTERVALS };
+	/** Sets the calculator to the period of a plan. A period that it does not know shows why it cannot be
+	 * used instead of the fields; returns whether it can be used. */
+	function setPlan(billingFrequency, doc) {
+		doc = doc || document;
+		const interval = intervalFor(billingFrequency);
+		doc.getElementById('calc-payment-interval').value = interval || '';
+		show(doc, 'calculator-fields', Boolean(interval));
+		show(doc, 'calculator-not-possible', !interval);
+		return Boolean(interval);
+	}
+
+	const api = { compute, render, intervalFor, setPlan, INTERVAL_MULTIPLIERS, FREQUENCY_INTERVALS };
 	root.ContributionCalculator = api;
 	if (typeof module !== 'undefined' && module.exports) {
 		module.exports = api;

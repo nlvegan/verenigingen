@@ -70,7 +70,6 @@ verenigingen/api/member_management.py::_sanitize_member_filters::1
 verenigingen/api/member_management.py::add_member_to_chapter_roster::1
 verenigingen/api/member_management.py::bulk_assign_members_to_chapters::1
 verenigingen/api/member_management.py::get_members_without_chapter::1
-verenigingen/api/membership_application.py::_validate_membership_amount::2
 verenigingen/api/membership_application.py::check_application_eligibility_endpoint::1
 verenigingen/api/membership_application.py::get_application_form_data::1
 verenigingen/api/membership_application.py::submit_application::1
@@ -390,8 +389,6 @@ verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.optimize_member
 verenigingen/utils/secure_xml.py::parse_xml_safely::1
 verenigingen/utils/security/__init__.py::setup_all_security::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._check_alert_conditions::1
-verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._cleanup_api_logs::1
-verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._cleanup_sepa_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._log_to_file::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._search_api_audit_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._search_sepa_audit_logs::1

@@ -17,6 +17,12 @@ from frappe.utils import flt
 from verenigingen.services.infrastructure.base_service import StatelessService
 
 
+def plan_rate(plan) -> float:
+    """What a plan costs when nothing else is chosen: approval bills the suggested amount when there is
+    no rate, so the page shows it and the submit checks it (#4961)."""
+    return flt(plan.get("dues_rate")) or flt(plan.get("suggested_amount"))
+
+
 class MembershipApplicationService(StatelessService):
     """Service for membership application business logic.
 
@@ -233,6 +239,9 @@ class MembershipApplicationService(StatelessService):
                     schedule_data.get("contribution_mode") or "Fixed",
                     schedule_data,
                 )
+                contribution_settings["lowest_amount"] = self._lowest_amount(
+                    membership_type_name, schedule_data
+                )
 
                 formatted_schedules.append(
                     {
@@ -240,7 +249,7 @@ class MembershipApplicationService(StatelessService):
                         "schedule_name": schedule.schedule_name or schedule.name,
                         "billing_frequency": schedule.billing_frequency,
                         "billing_display": billing_display,
-                        "amount": schedule.dues_rate or 0,
+                        "amount": plan_rate(schedule),
                         "currency": schedule.currency or "EUR",
                         "notes": schedule.notes or "",
                         "contribution_settings": contribution_settings,
@@ -463,7 +472,7 @@ class MembershipApplicationService(StatelessService):
         Returns:
             Dict with mode, minimum, suggested, and mode-specific fields.
         """
-        dues_rate = schedule_data.get("dues_rate") or 0
+        dues_rate = plan_rate(schedule_data)
 
         contribution_settings = {
             "mode": mode,
@@ -506,6 +515,12 @@ class MembershipApplicationService(StatelessService):
             contribution_settings["default_multiplier"] = default_mult
 
         return contribution_settings
+
+    def _lowest_amount(self, membership_type_name: str, schedule_data: dict) -> float:
+        """The minimum the page shows and the submit enforces for this plan (#4961)."""
+        from verenigingen.services.member.application.plan_amount import lowest_amount
+
+        return lowest_amount(membership_type_name, plan_rate(schedule_data))
 
     def _get_billing_display(self, billing_frequency: str) -> str:
         """Convert billing frequency to a display-friendly string.
@@ -560,6 +575,7 @@ class MembershipApplicationService(StatelessService):
 
             mode = schedule_data["contribution_mode"] or "Fixed"
             contribution_settings = self._build_contribution_settings(mode, schedule_data)
+            contribution_settings["lowest_amount"] = self._lowest_amount(membership_type_name, schedule_data)
 
             return [
                 {
@@ -567,7 +583,7 @@ class MembershipApplicationService(StatelessService):
                     "schedule_name": template.schedule_name or template.name,
                     "billing_frequency": template.billing_frequency,
                     "billing_display": self._get_billing_display(template.billing_frequency),
-                    "amount": template.dues_rate or 0,
+                    "amount": plan_rate(schedule_data),
                     "currency": template.currency or "EUR",
                     "notes": template.notes or "",
                     "contribution_settings": contribution_settings,
