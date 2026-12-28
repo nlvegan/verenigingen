@@ -57,8 +57,10 @@ def _period_of_new_schedule(membership_type):
         membership_type,
         ["dues_schedule_template", "billing_period", "billing_period_in_months"],
     )
-    of_template = _known(template_terms(template)[0]) if template else None
-    return of_template or frequency_from_membership_type(period, months)
+    of_template = template_terms(template)[0] if template else None
+    if of_template and of_template[0]:
+        return _known(of_template)
+    return frequency_from_membership_type(period, months)
 
 
 def usual_period(membership_type):

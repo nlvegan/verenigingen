@@ -333,6 +333,13 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         doc = self._insert_4933(replacement_billing_frequency="Annual")
         self.assertEqual(self._invoice_4933(doc), (120.0, 12))
 
+    def test_a_custom_template_without_a_length_does_not_say_how_often(self):
+        """Nor does the yearly period of its type: the template says that it is another one."""
+        self._set_schedule_4933(status="Cancelled")
+        template = frappe.db.get_value("Membership Type", self.yearly, "dues_schedule_template")
+        frappe.db.set_value(SCHEDULE, template, "billing_frequency", "Custom")
+        self.assert_refused_4933(self._new_4933().insert, self.yearly, "Replacement Billing Frequency")
+
     def test_an_older_amendment_of_which_nothing_says_how_often(self):
         self._set_schedule_4933(status="Cancelled")
         pending = self._insert_4933()
