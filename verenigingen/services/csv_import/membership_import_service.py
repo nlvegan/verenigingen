@@ -105,7 +105,8 @@ class MembershipImportService(StatelessService):
                 # Update member's current membership reference
                 member_doc.reload()
                 member_doc.current_membership_plan = membership_name
-                member_doc._system_update = True
+                # Reloaded just above: no fee field differs from the stored row, so the fee
+                # permission check has nothing to judge here and no server context is needed.
                 member_doc.save()
 
             release_savepoint_if_present(savepoint)

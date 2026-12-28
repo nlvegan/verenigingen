@@ -38,6 +38,7 @@ class TestApprovalInvoicePeriod(ApprovalCase):
         overrides = {"selected_dues_schedule": template.name}
         if amount is not None:
             overrides.update(custom_contribution_fee=amount, uses_custom_amount=1)
+        self._let_applicant_choose(template.name, own_amount=amount is not None)
         if email:
             overrides["email"] = email
         return self._stage_and_confirm(**overrides)
@@ -122,8 +123,8 @@ class TestApprovalInvoicePeriod(ApprovalCase):
     def test_member_on_the_types_own_frequency_is_still_invoiced_that_period(self):
         """Control: a Monthly template under the Monthly type stays one month."""
         monthly = self._frequency_template("Monthly", "Monthly")
-        application = self._stage_invoice_applicant(monthly, self.minimum + 9)
-        self._assert_one_full_period(self._approve_with_invoicing(application), "Monthly", 1, self.minimum + 9)
+        application = self._stage_invoice_applicant(monthly, self.minimum + 19)
+        self._assert_one_full_period(self._approve_with_invoicing(application), "Monthly", 1, self.minimum + 19)
 
     def test_quit_rejoiner_is_invoiced_on_the_new_schedule_period(self):
         """The #1773 case: a voluntary Quit rejoins on an Annual template.
