@@ -5,6 +5,7 @@ Administrative interface for debugging Mollie API issues
 
 import frappe
 from frappe import _
+from rq.timeouts import BaseTimeoutException
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.boolean_utils import is_dry_run
@@ -130,6 +131,9 @@ def admin_revoke_mandate(customer_id, mandate_id, reason="Administrative revocat
         service = MollieDebugService()
         return service.admin_revoke_mandate(customer_id, mandate_id, reason)
 
+    except (*NON_RESUMABLE_DB_ERRORS, BaseTimeoutException):
+        # frappe.throw below would turn these into a ValidationError (#4859)
+        raise
     except Exception as e:
         frappe.log_error(
             message=f"Admin mandate revocation error: {str(e)}", title="Admin mandate revocation error"
