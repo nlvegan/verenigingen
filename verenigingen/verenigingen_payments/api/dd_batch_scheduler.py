@@ -143,6 +143,9 @@ def _daily_batch_optimization_impl():
         if result.get("undeterminable_skipped"):
             report_undeterminable_sequence_types(result, target_date)
 
+        if result.get("already_batched_skipped"):
+            report_already_batched_groups(result, target_date)
+
         if not result.get("success"):
             report_failed_batch_creation(result, target_date)
         elif not result.get("batches_created"):
@@ -177,6 +180,33 @@ def report_undeterminable_sequence_types(result, target_date):
             f"Batch run for {target_date}: {len(skipped)} of {result.get('total_invoices', 0)} eligible "
             f"invoice(s) were left out because their FRST/RCUR sequence type could not be determined; "
             f"{result.get('invoices_batched', 0)} were batched. Not collected this run: {shown}"
+        ),
+    )
+
+
+def report_already_batched_groups(result, target_date):
+    """Say which invoices were left out because another open batch already holds them (#1222).
+
+    Twin of `report_undeterminable_sequence_types`, same channel (one Error Log row per run
+    that skipped something, naming what was not collected). Without it a skipped group is
+    visible to nobody, and an all-skipped run reads as "no eligible invoices" in the
+    `frappe.logger().info` branch (#627). The skipped invoices stay eligible, so the next
+    run collects them if the holding batch has been released.
+    """
+    skipped = result["already_batched_skipped"]
+    pairs = sorted((held["invoice"], held["batch"]) for group in skipped for held in group.get("held_by", []))
+    invoices = sorted({invoice for group in skipped for invoice in group["invoices"]})
+    held = ", ".join(f"{invoice} (in {batch})" for invoice, batch in pairs[:20]) + (
+        " ..." if len(pairs) > 20 else ""
+    )
+    frappe.log_error(
+        title="SEPA Batch Scheduler - Invoices Skipped (Already In Another Open Batch)",
+        message=(
+            f"Batch run for {target_date}: {len(skipped)} group(s) with {len(invoices)} invoice(s) were "
+            f"left out because an invoice in the group is already in another open Direct Debit Batch "
+            f"(an overlapping run, or a batch made by hand, got there first); "
+            f"{result.get('batches_created', 0)} batch(es) were created. "
+            f"Held by another open batch: {held}"
         ),
     )
 

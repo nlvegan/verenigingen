@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import flt, today
 from verenigingen.tests.support.sepa_test_company import ensure_sepa_payment_terms_template
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 
 
 class TestFeeOverrideMigration(VereningingenTestCase):
@@ -129,13 +130,13 @@ class TestFeeOverrideMigration(VereningingenTestCase):
             }
         )
         amendment.insert()
-        self.track_doc("Contribution Amendment Request", amendment.name)
+        self.track_doc("Contribution Amendment Request", amendment.name)  # #4708
         if amendment.status == "Pending Approval":
             amendment.approve_amendment("Approved for test")
         self.assertEqual(amendment.status, "Approved")
 
-        amendment._force_apply = True
-        result = amendment.apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = amendment.apply_amendment()
         self.assertEqual(result["status"], "success", result.get("message"))
         self.assertEqual(amendment.status, "Applied")
 
@@ -335,11 +336,5 @@ class TestFeeOverrideMigration(VereningingenTestCase):
         membership_type.role_profile = role_profile
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
-        # Made with the type; tracked after it, so removed before it (#4753).
-        for template in frappe.get_all(
-            "Membership Dues Schedule",
-            {"membership_type": membership_type.name, "is_template": 1},
-            pluck="name",
-        ):
-            self.track_doc("Membership Dues Schedule", template)
+        self._track_membership_type_templates(membership_type)  # #4708
         return membership_type

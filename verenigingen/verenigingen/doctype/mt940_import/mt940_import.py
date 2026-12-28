@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import formatdate, getdate, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.settings_utils import resolve_company
 
 
 class MT940Import(Document):
@@ -370,12 +371,7 @@ def create_mollie_bulk_import(from_date, to_date, strategy="hybrid", company=Non
 
         # Get default company if not provided
         if not company:
-            company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value(
-                "Global Defaults", "default_company"
-            )
-
-        if not company:
-            frappe.throw("No company specified and no default company found")
+            company = resolve_company()
 
         # Get default bank account if not provided
         if not bank_account:
