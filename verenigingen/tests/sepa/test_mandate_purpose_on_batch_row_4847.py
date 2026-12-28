@@ -367,7 +367,6 @@ class TestExistingBatch4847(MandatePurposeBase4847):
         chain, batch = self._old_draft_4847("OldDraft")
         batch.batch_description = "changed"
         batch.save()
-        batch._automated_processing = True  # as in _another_batch_4741
         # "Row 1": by the check at submit, which refuses for one row; the file would leave that row out.
         self._refused_4847(batch.submit, chain, "Row 1", "for donations")
 
@@ -379,7 +378,6 @@ class TestExistingBatch4847(MandatePurposeBase4847):
         batch.invoices[0].update(
             {"mandate_reference": chain["mandate"].mandate_id, "iban": chain["mandate"].iban}
         )
-        batch._automated_processing = True
         batch.submit()
         self.assertIn(chain["mandate"].mandate_id, self._asked_4847(batch))
 
@@ -392,7 +390,6 @@ class TestExistingBatch4847(MandatePurposeBase4847):
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
         batch.batch_description = "changed"
         batch.save()
-        batch._automated_processing = True
         batch.submit()
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
 
