@@ -377,11 +377,9 @@ class TestViewRuleAgreesEverywhere(ViewRuleFixture):
         """The Staff DocPerm is read alone: no report, print, export or email; list and form still open."""
         email = self.personas["staff without the Member role"][0]
         doc = self.docs["team_a"]["name"]
-        for ptype in ("print", "email", "export", "report", "share"):
-            self.assertFalse(
-                frappe.has_permission("Organization Document", ptype, doc=doc, user=email), msg=ptype
-            )
         with self.as_user(email):
+            for ptype in ("print", "email", "export", "report", "share"):
+                self.assertFalse(frappe.has_permission("Organization Document", ptype, doc=doc), msg=ptype)
             frappe.form_dict.update({"doctype": "Organization Document", "name": doc})
             getdoc("Organization Document", doc)
             self.assertEqual(frappe.response.docs[0].name, doc)

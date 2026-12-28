@@ -180,7 +180,8 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
                 # (PROBE SHORTCUT: the rows are deleted, a user save would apply the role profile again.)
                 frappe.db.delete("Has Role", {"parent": persona["email"], "role": ["in", list(BOARD_ROLES_MU)]})
                 frappe.clear_cache(user=persona["email"])
-                roles = set(frappe.get_roles(persona["email"]))
+                with self.as_user(persona["email"]):
+                    roles = set(frappe.get_roles())
                 self.assertIn("Verenigingen Member", roles)
                 self.assertFalse(roles & set(BOARD_ROLES_MU), msg=roles)
                 payload = self._upload_mu(persona, org_type, own)
