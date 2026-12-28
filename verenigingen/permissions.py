@@ -1932,32 +1932,23 @@ def get_termination_permission_query(user):
     if _has_admin_access(frappe.get_roles(user)):
         return ""
 
-    # Board members get filtered access based on their chapters. This query
-    # has no own-record branch -- it is board access only -- so #1546's
-    # strict (Member.user only) resolver applies to the whole function.
+    # The list must show a row exactly when has_membership_termination_request_permission
+    # allows reading it, so it takes its chapters from the same two helpers: the Chapter
+    # Board Member role, live board seats (_check_chapter_board_access), and an enabled,
+    # Active Chapter Member row (_is_member_in_chapters). A national board member sees
+    # national-chapter requests through their national seat like any other seat; the
+    # configured national chapter grants nothing by itself.
+    if Roles.CHAPTER_BOARD_MEMBER not in frappe.get_roles(user):
+        return "1=0"
+
+    # #1546: strict (Member.user only) identity; this query has no own-record branch.
     requesting_member = get_member_name_for_board_access(user)
     if not requesting_member:
         return "1=0"  # No access if not a member
 
-    # Get chapters where user has board access
-    user_chapters = []
-    volunteer_records = frappe.get_all("Volunteer", filters={"member": requesting_member}, fields=["name"])
+    from verenigingen.services.chapter.chapter_utils import get_active_seat_chapters
 
-    for volunteer_record in volunteer_records:
-        board_positions = get_seats_with_active_role(volunteer_record.name)
-
-        for position in board_positions:
-            if position.chapter not in user_chapters:
-                user_chapters.append(position.chapter)
-
-    # Add national chapter if configured
-    try:
-        national_chapter = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
-        if national_chapter and national_chapter not in user_chapters:
-            user_chapters.append(national_chapter)
-    except Exception:
-        pass
-
+    user_chapters = get_active_seat_chapters(requesting_member)
     if not user_chapters:
         return "1=0"  # No access if not on any board
 
@@ -1970,6 +1961,7 @@ def get_termination_permission_query(user):
         JOIN `tabChapter Member` cm ON cm.member = m.name
         WHERE m.name = `tabMembership Termination Request`.member
         AND cm.enabled = 1
+        AND cm.status = 'Active'
         AND ({chapter_filter})
     )"""
 
