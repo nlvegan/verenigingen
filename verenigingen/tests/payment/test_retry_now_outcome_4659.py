@@ -30,8 +30,8 @@ USAGE_LOOKUP = (
 )
 
 
-class RetryNowBase(ReleasesWhatTheBatcherCommitted, RetryBase):
-    """A due retry with real SEPA settings, for tests that execute it."""
+class RetryNowBase4659(ReleasesWhatTheBatcherCommitted, RetryBase):
+    """A due retry record and the outcome of pressing "Retry Now" on it."""
 
     @classmethod
     def setUpClass(cls):
@@ -71,8 +71,6 @@ class RetryNowBase(ReleasesWhatTheBatcherCommitted, RetryBase):
         )
         return {name: frappe.db.get_value("Direct Debit Batch", name, "docstatus") for name in names}
 
-
-class TestRetryNowOutcome4659(RetryNowBase):
     def _press_retry_now(self, rec):
         result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
         rec.reload()
@@ -87,6 +85,8 @@ class TestRetryNowOutcome4659(RetryNowBase):
         for fact in facts:
             self.assertIn(fact, result["error"]["message"])
 
+
+class TestRetryNowOutcome4659(RetryNowBase4659):
     def test_control_a_real_retry_is_the_only_success(self):
         rec = self._due_record_4659()
         with patch(XML_GENERATION, return_value="/files/dummy-sepa.xml"):

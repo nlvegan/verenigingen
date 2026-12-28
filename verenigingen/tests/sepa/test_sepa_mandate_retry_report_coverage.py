@@ -781,6 +781,6 @@ class TestSEPARollbackManagerNetNew(EnhancedTestCase):
 
     def test_rollback_payment_entries_no_linked_payments(self):
         dd_batch = self.create_test_direct_debit_batch(invoice_count=1)
-        res = self.mgr._rollback_payment_entries([dd_batch.invoices[0].invoice])
+        res = self.mgr._rollback_payment_entries([dd_batch.invoices[0].invoice], dd_batch.name)
         self.assertTrue(res["success"])
         self.assertEqual(res["cancelled_payments"], [])

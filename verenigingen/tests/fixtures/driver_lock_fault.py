@@ -14,8 +14,9 @@ and two firing modes: once (default; ``skip=N`` lets the first N eligible statem
 on the N+1st) or ``persistent=True`` (every eligible statement fires, which is what makes a swallow-and-retry
 visible).
 
-``rollback_sql`` ("ROLLBACK", or "ROLLBACK TO SAVEPOINT x") is issued before a 1213 is raised, as the server
-rolls back on a deadlock; a 1205 undoes only the failing statement, so it never rolls back.
+``rollback_sql`` ("ROLLBACK", or "ROLLBACK TO SAVEPOINT x") is issued before a 1213 or a 1020 is raised, as the
+server rolls the transaction back for both (1020 measured on 11.8, #4732); a 1205 undoes only the failing
+statement, so it never rolls back.
 
 It yields a ``Firings`` record. A test MUST assert on it (``assertTrue(fired, ...)``): a fault that never fired
 turns a "the error propagates" test into one that passes against the unfixed code.
@@ -32,7 +33,12 @@ import MySQLdb.cursors
 
 _WRITE = re.compile(r"^\s*(insert|update|delete|replace)\b", re.I)
 _SELECT = re.compile(r"^\s*select\b", re.I)
-_MESSAGES = {1213: "Deadlock found when trying to get lock", 1205: "Lock wait timeout exceeded"}
+_MESSAGES = {
+    1213: "Deadlock found when trying to get lock",
+    1205: "Lock wait timeout exceeded",
+    1020: "Record has changed since last read in table",
+}
+_ROLLS_BACK = (1213, 1020)
 
 
 def is_write_statement(text):
@@ -117,7 +123,7 @@ def driver_fault(
             firings.matched.append(text[:160])
             if len(firings.matched) > skip:
                 firings.append(text[:160])
-                if rollback_sql and code == 1213:
+                if rollback_sql and code in _ROLLS_BACK:
                     real(self, rollback_sql)
                 raise raised(code, text_of_error)
         return real(self, query, args)
