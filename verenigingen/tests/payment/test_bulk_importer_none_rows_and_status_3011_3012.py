@@ -17,8 +17,6 @@ import frappe
 
 from verenigingen.tests.payment.test_bulk_transaction_importer_sweep import (
     _BulkImporterSweepBase,
-    _payment,
-    _StubPaymentsClient,
     _StubSettlementsClient,
 )
 
@@ -68,19 +66,6 @@ class TestBulkImporterStatusAndNoneRows(_BulkImporterSweepBase):
         self.assertEqual(self._save_with_status("completed"), "Completed")
 
     # ---- #3011 -------------------------------------------------------
-    def test_payment_whose_creation_returns_none_is_an_error(self):
-        # The no-Bank-Account company also fails the history-record insert (unknown Company link).
-        self.expectErrorLog("Bulk Import Record")
-        pid = f"tr_none_{self.uid}"
-        self.imp.payments_client = _StubPaymentsClient([_payment(pid)])
-        self.imp.settlements_client = _StubSettlementsClient([])
-        results = self.imp.import_transactions(
-            _FROM, _TO, "payments", self._no_bank_company(), None
-        )
-        self.assertEqual(results["transactions"]["payments_imported"], 0)
-        self.assertEqual(results["status"], "completed_with_errors")
-        self.assertTrue(any(pid in e for e in results["errors"]), results["errors"])
-
     def test_settlement_whose_creation_returns_none_is_an_error(self):
         # The no-Bank-Account company also fails the history-record insert (unknown Company link).
         self.expectErrorLog("Bulk Import Record")
@@ -90,7 +75,6 @@ class TestBulkImporterStatusAndNoneRows(_BulkImporterSweepBase):
             "amount": {"value": "5.00", "currency": "EUR"},
             "settledAt": "2024-03-20T00:00:00.000Z",
         }
-        self.imp.payments_client = _StubPaymentsClient([])
         self.imp.settlements_client = _StubSettlementsClient([settlement])
         results = self.imp.import_transactions(
             _FROM, _TO, "settlements", self._no_bank_company(), None
@@ -99,18 +83,8 @@ class TestBulkImporterStatusAndNoneRows(_BulkImporterSweepBase):
         self.assertEqual(results["status"], "completed_with_errors")
         self.assertTrue(any(sid in e for e in results["errors"]), results["errors"])
 
-    def test_control_payment_that_imports_is_not_an_error(self):
-        pid = f"tr_ok_{self.uid}"
-        self.imp.payments_client = _StubPaymentsClient([_payment(pid)])
-        self.imp.settlements_client = _StubSettlementsClient([])
-        results = self.imp.import_transactions(_FROM, _TO, "payments", self.company, self.bank_account)
-        self.assertEqual(results["transactions"]["payments_imported"], 1)
-        self.assertEqual(results["errors"], [])
-        self.assertEqual(results["status"], "completed")
-
     def test_control_legitimate_settlement_skip_is_not_an_error(self):
         """A settlement without settledAt is a legitimate skip, not a failure."""
-        self.imp.payments_client = _StubPaymentsClient([])
         self.imp.settlements_client = _StubSettlementsClient([{"id": f"stl_nodate_{self.uid}"}])
         results = self.imp.import_transactions(
             _FROM, _TO, "settlements", self.company, self.bank_account
@@ -120,11 +94,9 @@ class TestBulkImporterStatusAndNoneRows(_BulkImporterSweepBase):
 
     def test_run_with_a_failed_row_leaves_a_history_record(self):
         """End to end (#3012): a real run with one bad row still writes its record."""
-        self.expectErrorLog("Payment Data Validation")
-        bad = _payment(f"tr_hist_{self.uid}")
-        bad["createdAt"] = "not-a-real-timestamp"
-        self.imp.payments_client = _StubPaymentsClient([bad])
-        self.imp.settlements_client = _StubSettlementsClient([])
-        results = self.imp.import_transactions(_FROM, _TO, "payments", self.company, self.bank_account)
+        self.expectErrorLog("Bulk Settlement Processing")
+        bad = {"id": f"stl_hist_{self.uid}", "settledAt": "not-a-real-timestamp"}
+        self.imp.settlements_client = _StubSettlementsClient([bad])
+        results = self.imp.import_transactions(_FROM, _TO, "settlements", self.company, self.bank_account)
         self.assertEqual(results["status"], "completed_with_errors")
         self.assertEqual(self._history_status(results["import_id"]), "Completed With Errors")
