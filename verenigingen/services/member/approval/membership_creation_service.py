@@ -47,7 +47,10 @@ from verenigingen.services.billing.agreed_dues import (
     rejoin_rate,
     template_terms,
 )
-from verenigingen.services.billing.billing_period_calculator import FIXED_PERIOD_LENGTH, calculate_coverage_end
+from verenigingen.services.billing.billing_period_calculator import (
+    FIXED_PERIOD_LENGTH,
+    calculate_coverage_end,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
 from verenigingen.utils.status_transition_guard import (
