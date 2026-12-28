@@ -306,7 +306,7 @@
                                 </div>
                                 {% endif %}
                             </div>
-                            <div class="text-red-500 text-sm hidden mt-2" id="membership_type_error">{{ _("Please select a membership type") }}</div>
+                            <div class="text-red-500 text-sm hidden mt-2" id="membership_type_error" role="alert">{{ _("Please select a membership type") }}</div>
                         </div>
 
                         <!-- Phase 2: Payment Plan Selection (hidden until membership type selected) -->
@@ -320,7 +320,7 @@
                                 </div>
                             </div>
 
-                            <div class="text-red-500 text-sm hidden mt-2" id="payment_plan_error">{{ _("Please select a payment plan") }}</div>
+                            <div class="text-red-500 text-sm hidden mt-2" id="payment_plan_error" role="alert">{{ _("Please select a payment plan") }}</div>
                         </div>
 
                         <!-- Payment Plan Details: mode-specific sub-UI rendered here by JS -->
@@ -331,7 +331,6 @@
                         <!-- Hidden fields for form submission -->
                         <input type="hidden" id="membership_type" name="membership_type" required>
                         <input type="hidden" id="selected_dues_schedule" name="selected_dues_schedule">
-                        <input type="hidden" id="selected_amount" name="contribution_amount">
 
                         <!-- Custom Contribution Amount (shown only for custom payment plans) -->
                         <div class="input-group mt-6" id="custom-contribution" style="display: none;">
@@ -339,10 +338,11 @@
                             <div class="flex items-center">
                                 <span class="text-gray-500 mr-2">€</span>
                                 <input type="number" class="form-input" id="custom_contribution_fee" name="custom_contribution_fee"
-                                       min="10" step="0.01" placeholder="25.00">
+                                       min="0" step="0.01">
                             </div>
-                            <p class="text-sm text-gray-600 mt-1" id="custom-amount-hint">{{ _("Minimum contribution is €10.") }}</p>
+                            <p class="text-sm text-gray-600 mt-1" id="custom-amount-hint"></p>
                         </div>
+                        <div class="text-red-500 text-sm hidden mt-2" id="amount_error" role="alert"></div>
                     </div>
                 </div>
             </div>
@@ -735,8 +735,26 @@ function initializeMembershipSelection() {
     const paymentPlansContainer = document.getElementById('payment-plans');
     const membershipTypeHidden = document.getElementById('membership_type');
     const duesScheduleHidden = document.getElementById('selected_dues_schedule');
-    const selectedAmountHidden = document.getElementById('selected_amount');
     const customContribution = document.getElementById('custom-contribution');
+    const customAmountField = document.getElementById('custom_contribution_fee');
+    const paymentPlanDetails = document.getElementById('payment-plan-details');
+    const app = window.membershipApp;
+
+    // Every plan starts without the amount of the plan before it (#4961)
+    function startPlan(schedule, membershipType) {
+        app.choosePlan(membershipType, schedule);
+        const { lowest, currency } = app.state.get('plan');
+        customAmountField.min = lowest;
+        document.getElementById('custom-amount-hint').textContent = __('The minimum amount is {0}.')
+            .replace('{0}', lowest.toLocaleString('nl-NL', { style: 'currency', currency: currency }));
+        document.getElementById('amount_error').classList.add('hidden');
+        duesScheduleHidden.value = schedule.name;
+    }
+
+    customAmountField.addEventListener('input', function() {
+        app.setAmount(this.value, true);
+        document.getElementById('amount_error').classList.add('hidden');
+    });
 
     // Handle membership type selection (Phase 1)
     membershipTypeRadios.forEach(radio => {
@@ -746,6 +764,14 @@ function initializeMembershipSelection() {
 
             // Update hidden field
             membershipTypeHidden.value = selectedType;
+
+            // The plan and the amount of the type before it do not count any more
+            app.clearPlan(selectedType);
+            duesScheduleHidden.value = '';
+            customContribution.style.display = 'none';
+            paymentPlanDetails.style.display = 'none';
+            document.getElementById('income-calculator').style.display = 'none';
+            ['payment_plan_error', 'amount_error'].forEach(id => document.getElementById(id).classList.add('hidden'));
 
             // Update visual selection
             document.querySelectorAll('.membership-type-option').forEach(opt => {
@@ -775,6 +801,7 @@ function initializeMembershipSelection() {
             args: { membership_type_name: membershipType },
             callback: function(r) {
                 console.log('Payment plans API response:', r);
+                if (membershipTypeHidden.value !== membershipType) return; // another type was chosen meanwhile
                 if (r.message && r.message.success) {
                     console.log('Rendering payment plans:', r.message.schedules);
                     try {
@@ -842,15 +869,8 @@ function initializeMembershipSelection() {
             </div>
         `;
         container.style.display = 'block';
-        // Set hidden fields
-        duesScheduleHidden.value = schedule.name;
-        selectedAmountHidden.value = baseAmount;
-        // Set state
-        if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
-            window.membershipApp.state.set('selected_membership_type', membershipType);
-            window.membershipApp.state.set('selected_dues_schedule', schedule.name);
-            window.membershipApp.state.set('contribution_amount', baseAmount);
-        }
+        startPlan(schedule, membershipType);
+        app.setAmount(baseAmount);
         // Hide calculator and custom contribution
         document.getElementById('income-calculator').style.display = 'none';
         customContribution.style.display = 'none';
@@ -868,7 +888,6 @@ function initializeMembershipSelection() {
                 <p class="text-sm text-gray-600">{{ _("Use the calculator below to determine your suggested contribution.") }}</p>
             </div>
         `;
-        container.style.display = 'block';
         // Store calculator settings
         window.currentCalculatorSettings = {
             mode: 'Income-Based',
@@ -878,18 +897,12 @@ function initializeMembershipSelection() {
             amount: baseAmount,
             settings: settings
         };
-        duesScheduleHidden.value = schedule.name;
-        // Set state (amount will be set when user applies calculated amount)
-        if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
-            window.membershipApp.state.set('selected_membership_type', membershipType);
-            window.membershipApp.state.set('selected_dues_schedule', schedule.name);
-        }
+        startPlan(schedule, membershipType); // no amount until the applicant applies the calculated one
         customContribution.style.display = 'none';
         // Show calculator
-        setTimeout(() => {
-            initializeCalculator('Income-Based', schedule.billing_frequency);
-            document.getElementById('income-calculator').style.display = 'block';
-        }, 100);
+        const canCalculate = initializeCalculator(schedule.billing_frequency);
+        container.style.display = canCalculate ? 'block' : 'none';
+        document.getElementById('income-calculator').style.display = 'block';
     }
 
     function renderFlexibleMode(schedule, container, membershipType) {
@@ -958,13 +971,8 @@ function initializeMembershipSelection() {
         container.innerHTML = html;
         container.style.display = 'block';
 
-        // Hide calculator, set hidden fields
         document.getElementById('income-calculator').style.display = 'none';
-        duesScheduleHidden.value = schedule.name;
-        if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
-            window.membershipApp.state.set('selected_membership_type', membershipType);
-            window.membershipApp.state.set('selected_dues_schedule', schedule.name);
-        }
+        startPlan(schedule, membershipType);
 
         // Bind flex option events and auto-select default
         bindFlexOptionEvents();
@@ -996,22 +1004,16 @@ function initializeMembershipSelection() {
             optionContainer.classList.add('border-primary-500', 'bg-primary-50');
         }
 
+        customAmountField.value = '';
+        customContribution.style.display = isCustom ? 'block' : 'none';
         if (isCustom) {
-            customContribution.style.display = 'block';
-            document.getElementById('custom_contribution_fee').focus();
-            selectedAmountHidden.value = '0';
+            app.setAmount(null, true); // until something is typed
+            customAmountField.focus();
         } else {
-            customContribution.style.display = 'none';
-            selectedAmountHidden.value = amount;
+            app.setAmount(amount);
         }
 
-        // Update state
-        if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
-            window.membershipApp.state.set('contribution_amount',
-                isCustom ? document.getElementById('custom_contribution_fee').value : amount);
-        }
-
-        document.getElementById('payment_plan_error').classList.add('hidden');
+        ['payment_plan_error', 'amount_error'].forEach(id => document.getElementById(id).classList.add('hidden'));
         console.log('Flex option selected:', { amount, isCustom });
     }
 
@@ -1154,43 +1156,13 @@ function initializeMembershipSelection() {
 }
 
 // Calculator functionality
-function initializeCalculator(mode, billingFrequency) {
-    const incomeInput = document.getElementById('calc-monthly-income');
-    const intervalSelect = document.getElementById('calc-payment-interval');
-    const calcResult = document.getElementById('calc-result');
-    const progressiveResult = document.getElementById('progressive-calc-result');
-    const applyButton = document.getElementById('apply-calculated-amount');
-    const suggestedAmountSpan = document.getElementById('calc-suggested-amount');
-    const paymentFrequencySpan = document.getElementById('calc-payment-frequency');
-
-    // Set the payment interval dropdown to match the billing frequency
-    if (intervalSelect) {
-        intervalSelect.value = ContributionCalculator.intervalFor(billingFrequency);
-    }
-
-    // Remove old event listeners by cloning elements
-    if (incomeInput) {
-        const newIncomeInput = incomeInput.cloneNode(true);
-        incomeInput.parentNode.replaceChild(newIncomeInput, incomeInput);
-        newIncomeInput.addEventListener('input', calculateContribution);
-    }
-    if (intervalSelect) {
-        const newIntervalSelect = intervalSelect.cloneNode(true);
-        intervalSelect.parentNode.replaceChild(newIntervalSelect, intervalSelect);
-        // Re-set the value after cloning
-        newIntervalSelect.value = ContributionCalculator.intervalFor(billingFrequency);
-        newIntervalSelect.addEventListener('change', calculateContribution);
-    }
-    if (applyButton) {
-        const newApplyButton = applyButton.cloneNode(true);
-        applyButton.parentNode.replaceChild(newApplyButton, applyButton);
-        newApplyButton.addEventListener('click', applyCalculatedAmount);
-    }
-
-    // Hide results initially
-    if (calcResult) calcResult.style.display = 'none';
-    if (progressiveResult) progressiveResult.style.display = 'none';
-    if (applyButton) document.getElementById('apply-calculated-amount').style.display = 'none';
+/** Starts the calculator for the period of a plan; the applicant cannot change that. Returns whether it can be used. */
+function initializeCalculator(billingFrequency) {
+    const canCalculate = ContributionCalculator.setPlan(billingFrequency);
+    document.getElementById('calc-monthly-income').oninput = calculateContribution;
+    document.getElementById('apply-calculated-amount').onclick = applyCalculatedAmount;
+    calculateContribution(); // an income that was filled in before still counts
+    return canCalculate;
 }
 
 function calculateContribution() {
@@ -1209,25 +1181,17 @@ function calculateContribution() {
         'annually': '{{ _("per year") }}'
     };
     ContributionCalculator.render(result, intervalNames[interval]);
-    // Store the calculated amount for the apply button
+    // Store the calculated amount for the apply button. One applied before belongs to another calculation.
     window.calculatedContributionAmount = result ? result.amount : 0;
+    window.membershipApp.setAmount(null);
 }
 
 function applyCalculatedAmount() {
     const calculatedAmount = window.calculatedContributionAmount;
     if (!calculatedAmount || calculatedAmount <= 0) return;
 
-    // Update the hidden field with the calculated amount
-    const selectedAmountHidden = document.getElementById('selected_amount');
-    if (selectedAmountHidden) {
-        selectedAmountHidden.value = calculatedAmount.toFixed(2);
-    }
-
-    // Also update the custom contribution field if visible
-    const customFeeInput = document.getElementById('custom_contribution_fee');
-    if (customFeeInput) {
-        customFeeInput.value = calculatedAmount.toFixed(2);
-    }
+    window.membershipApp.setAmount(calculatedAmount.toFixed(2), true);
+    document.getElementById('amount_error').classList.add('hidden');
 
     // Notify user
     const applyButton = document.getElementById('apply-calculated-amount');
@@ -1240,22 +1204,6 @@ function applyCalculatedAmount() {
         applyButton.textContent = originalText;
         applyButton.style.backgroundColor = originalBgColor || {{ primary_color|default('')|tojson }};
     }, 2000);
-
-    // Update main app state if available - CRITICAL for step validation
-    if (window.membershipApp && typeof window.membershipApp.state !== 'undefined') {
-        // Get membership type from hidden field (set in Phase 1)
-        const membershipType = document.getElementById('membership_type').value;
-        // Get dues schedule from calculator settings or hidden field
-        const calculatorSettings = window.currentCalculatorSettings || {};
-        const duesSchedule = calculatorSettings.schedule || document.getElementById('selected_dues_schedule').value;
-
-        // Set all required state for step 3 validation
-        window.membershipApp.state.set('selected_membership_type', membershipType);
-        window.membershipApp.state.set('selected_dues_schedule', duesSchedule);
-        window.membershipApp.state.set('contribution_amount', parseFloat(calculatedAmount.toFixed(2)));
-        window.membershipApp.state.set('uses_custom_amount', true);
-        window.membershipApp.state.set('custom_contribution_fee', parseFloat(calculatedAmount.toFixed(2)));
-    }
 
     console.log('Applied calculated amount:', calculatedAmount.toFixed(2));
 }

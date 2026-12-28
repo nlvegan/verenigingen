@@ -7,6 +7,7 @@ from frappe.utils import add_to_date, escape_html, get_datetime, now_datetime
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 
 
 class AnalyticsAlertRule(Document):
@@ -435,6 +436,7 @@ class AnalyticsAlertRule(Document):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def check_all_active_alerts():
     """Check all active alert rules - called by scheduler"""
     active_rules = frappe.get_all("Analytics Alert Rule", filters={"is_active": 1}, fields=["name"])
