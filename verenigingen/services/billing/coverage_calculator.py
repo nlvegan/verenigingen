@@ -153,9 +153,10 @@ class CoverageCalculator(StatelessService):
                     # period must roll too. The calendar period that happens to surround today is
                     # never the source (#4023): it put a member who joined 15 January on the
                     # calendar grid for good and left 15 January to the end of February unbilled.
-                    # A member imported with a historic start date has the start date written
-                    # as coverage_anchor_date at import, so they never reach this branch with
-                    # years of past periods in front of them.
+                    # A member imported with a historic start date has coverage_anchor_date set at
+                    # import (the running period that holds the import date, on the start date's
+                    # grid), and the data patch does the same for members imported earlier, so they
+                    # do not reach this branch with years of past periods in front of them.
                     reference_date = getdate(force_date or today())
                     membership_start = self._get_membership_start_date()
                     # With no membership on record the join date is unknown: start at the date asked for.
