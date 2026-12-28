@@ -42,6 +42,7 @@ Error Handling:
 from typing import Optional
 
 import frappe
+from frappe.utils import now_datetime
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
@@ -582,6 +583,9 @@ def notify_administrators(
         event_reference (str, optional): Stable name of the PROBLEM, for an alert about a class of
             problem rather than one document (``document_name`` must be a real document, this need not
             be). Used as the event's reference so a daily recurrence is one event, not a new row a day.
+            Two alerts with the same key and reference are the same problem, with or without a
+            ``document_type`` (#4883): name what exactly is wrong (``problem_reference`` helps), not
+            just the kind of alert, or a second problem disappears into the event of the first.
 
     Returns:
         dict: Result with success status and notification count
@@ -596,8 +600,9 @@ def notify_administrators(
             document_type="Membership Termination Request"
         )
     """
-    event = None
+    event = started = None
     if staff_alert:
+        started = now_datetime()
         event = begin_event(
             notification_key,
             subject,
@@ -621,9 +626,9 @@ def notify_administrators(
             event,
         )
     except Exception as error:
-        finish_event(event, error=error)
+        finish_event(event, error=error, since=started)
         raise
-    finish_event(event, result)
+    finish_event(event, result, since=started)
     return result
 
 

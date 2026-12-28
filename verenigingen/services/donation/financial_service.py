@@ -239,12 +239,3 @@ class DonationFinancialService(StatelessService):
         }
 
         return reconciliation_report
-
-    def _get_company_for_donations(self) -> str:
-        """Get company for donation operations"""
-        company = frappe.db.get_single_value("Verenigingen Settings", "company")
-        if not company:
-            from verenigingen.utils import get_company
-
-            company = get_company()
-        return company
