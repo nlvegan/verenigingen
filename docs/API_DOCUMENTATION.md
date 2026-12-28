@@ -47,7 +47,6 @@ POST /api/method/verenigingen.<module_path>.<function_name>
 - [Volunteer Application](#volunteer-application)
 - [Volunteer Skills](#volunteer-skills)
 - [Team Management](#team-management)
-- [Team Admin Utilities](#team-admin-utilities)
 - [Expense Claim Queries](#expense-claim-queries)
 - [Email Template Manager](#email-template-manager)
 - [Membership Email Templates](#membership-email-templates)
@@ -624,14 +623,6 @@ Note: `daily_batch_optimization()` is a scheduled task (not whitelisted), called
 | `sync_team_with_volunteers(team_name)` | Login | -- | Syncs team membership with volunteer records |
 | `get_role_profile_preview(team_name)` | Login | -- | Previews role profile that would be applied |
 | `bulk_apply_team_role_profiles(team_name)` | Login | -- | Applies role profiles to all team members |
-
----
-
-## Team Admin Utilities
-
-**Module:** `vereinigingen.api.team_admin_utilities`
-
-Note: This module is listed in `whitelist_files.txt` but contains no `@frappe.whitelist()` endpoints itself (helper functions only).
 
 ---
 
