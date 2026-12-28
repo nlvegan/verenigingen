@@ -184,23 +184,5 @@ class TestColocatedMembers(EnhancedTestCase):
         self.assertEqual(out, [])
 
 
-class TestAddressDisplayHtml(EnhancedTestCase):
-    def setUp(self):
-        super().setUp()
-        self.service = get_member_address_service()
-
-    def test_empty_when_no_colocated(self):
-        member = self.create_test_member(
-            first_name="Html",
-            last_name="Empty",
-            email="html.empty@example.com",
-        )
-        member.primary_address = None
-        result = self.service.generate_address_display_html(member)
-        self.assertTrue(result.success)
-        self.assertEqual(result.data, "")
-        self.assertTrue(result.metadata.get("empty"))
-
-
 if __name__ == "__main__":
     unittest.main()

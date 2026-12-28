@@ -15,6 +15,7 @@ from frappe.utils import add_days, cstr, flt, getdate, today
 
 from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.utils.batch_performance_optimizer import (
     get_batch_performance_optimizer,
 )
@@ -89,10 +90,11 @@ class SEPABatchProcessor:
 
         if batch.invoices:
             batch.calculate_totals()
-            batch.save()
+            with server_context(AUTOMATED_BATCH_PROCESSING):
+                batch.save()
 
-            # Handle validation and notifications for automated processing
-            self.handle_automated_batch_validation(batch)
+                # Handle validation and notifications for automated processing
+                self.handle_automated_batch_validation(batch)
 
             frappe.db.commit()
 
@@ -117,9 +119,8 @@ class SEPABatchProcessor:
         batch.currency = "EUR"
         batch.status = "Draft"
 
-        # Set flag for automated processing
-        batch._automated_processing = True
-
+        # Automated processing (the server context AUTOMATED_BATCH_PROCESSING) is entered by the
+        # caller around the save; it is not an attribute of the document.
         return batch
 
     def create_batch_document(self, schedules, collection_date):
@@ -132,9 +133,8 @@ class SEPABatchProcessor:
         batch.currency = "EUR"
         batch.status = "Draft"
 
-        # Set flag for automated processing (affects validation behavior)
-        batch._automated_processing = True
-
+        # Automated processing (affects validation behavior) is the server context
+        # AUTOMATED_BATCH_PROCESSING, entered by the caller around the save.
         return batch
 
     # =========================================================================
@@ -1010,7 +1010,11 @@ class SEPABatchProcessor:
                 },
             )
 
-            # Add custom fields for tracking
+            # Add custom fields for tracking. is_membership_invoice is the app's dues marker:
+            # the dues receivable account applies to marked invoices only (#4667), and the
+            # invoice matcher and payment history key on it and on the member link as well.
+            invoice.is_membership_invoice = 1
+            invoice.member = schedule.member
             invoice.membership_dues_schedule_display = schedule.name
             invoice.custom_coverage_start_date = coverage_start
             invoice.custom_coverage_end_date = coverage_end
