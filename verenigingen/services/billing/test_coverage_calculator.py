@@ -20,6 +20,7 @@ paths use REAL members/memberships/invoices created via the factory.
 import frappe
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import UnknownBillingFrequency
 from verenigingen.services.billing.coverage_calculator import (
     CoverageCalculator,
     calculate_coverage_for_payment_date,
@@ -118,9 +119,11 @@ class TestCoverageCalculatorUtilityMethods(EnhancedTestCase):
         )
         self.assertEqual(calc._calculate_coverage_end(getdate("2025-03-01")), getdate("2025-03-31"))
 
-    def test_coverage_end_unknown_frequency_monthly(self):
-        calc = CoverageCalculator(_sched_stub(billing_frequency="Bogus"))
-        self.assertEqual(calc._calculate_coverage_end(getdate("2025-03-01")), getdate("2025-03-31"))
+    def test_coverage_end_unknown_or_blank_frequency_is_refused_not_guessed_monthly(self):
+        for bad in ("Bogus", "", None):
+            calc = CoverageCalculator(_sched_stub(billing_frequency=bad))
+            with self.assertRaises(UnknownBillingFrequency, msg=repr(bad)):
+                calc._calculate_coverage_end(getdate("2025-03-01"))
 
 
 class TestCalculateCutoffDateForPeriod(EnhancedTestCase):

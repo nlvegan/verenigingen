@@ -51,6 +51,10 @@ from frappe.utils import getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+    in_server_context,
+)
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -426,12 +430,9 @@ class DuesScheduleValidationService(StatelessService):
         # Skip strict validation if we're in an automated context like invoice generation
         if (
             schedule_doc.membership_type
-            and not getattr(schedule_doc, "_skip_minimum_validation", False)
+            and not in_server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, schedule_doc.name)
             and not frappe.flags.in_invoice_generation
         ):
-            # Skip template validation for existing schedules when changing membership type
-            schedule_doc._skip_template_validation = not schedule_doc.is_new()
-
             from verenigingen.services.billing.template_configuration_service import (
                 TemplateConfigurationService,
             )

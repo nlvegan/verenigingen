@@ -83,6 +83,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
     utility_api,
 )
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # Import managers and validators
@@ -383,9 +384,7 @@ class Chapter(Document):
 
         try:
             # Get company to find the department (same pattern as DepartmentSyncService)
-            company = frappe.db.get_single_value("Verenigingen Settings", "company")
-            if not company:
-                company = frappe.db.get_single_value("Global Defaults", "default_company")
+            company = resolve_company(required=False)
 
             # Look up department by department_name field, not by name
             # Department name format is "{department_name} - {company_abbr}"

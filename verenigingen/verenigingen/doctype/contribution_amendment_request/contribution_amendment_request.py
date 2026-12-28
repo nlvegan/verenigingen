@@ -19,9 +19,11 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.status_transition_guard import (
     AMENDMENT_FLOW,
+    AMENDMENT_FORCE_APPLY,
     AMENDMENT_PROTECTED,
     mark_doc_in_status_flow,
     refuse_unowned_status_change,
+    server_context,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DateRangeValidator, DocumentExistenceValidator
@@ -564,37 +566,54 @@ class ContributionAmendmentRequest(Document):
                 message=f"Failed to send Mollie sync failure notification: {str(email_error)}",
             )
 
+    def _stored_request(self):
+        """The request as saved in the database.
+
+        The desk form posts its whole document with a method call, so the values on ``self`` are what
+        the form said, not what is stored. Approval, rejection and application decide on, and write,
+        the stored row only; a document that has no stored row cannot be acted on.
+        """
+        if not self.name:
+            raise frappe.DoesNotExistError(_("{0} not found").format(_(self.doctype)))
+        return frappe.get_doc(self.doctype, self.name)
+
     @frappe.whitelist()
     @critical_api(operation_type=OperationType.FINANCIAL)
     def approve_amendment(self, approval_notes=None):
-        """Approve the amendment request - delegates to service."""
+        """Approve the stored amendment request - delegates to service."""
         from verenigingen.services.approval import ContributionAmendmentApprovalService
 
-        approval_service = ContributionAmendmentApprovalService(self)
+        approval_service = ContributionAmendmentApprovalService(self._stored_request())
         approval_service.approve_amendment(approval_notes)
+        self.reload()
 
     @frappe.whitelist()
     @critical_api(operation_type=OperationType.FINANCIAL)
     def reject_amendment(self, rejection_reason):
-        """Reject the amendment request - delegates to service."""
+        """Reject the stored amendment request - delegates to service."""
         from verenigingen.services.approval import ContributionAmendmentApprovalService
 
-        approval_service = ContributionAmendmentApprovalService(self)
+        approval_service = ContributionAmendmentApprovalService(self._stored_request())
         approval_service.reject_amendment(rejection_reason)
+        self.reload()
 
     @frappe.whitelist()
     @self_service_api(operation_type=OperationType.FINANCIAL)
     def apply_amendment(self):
-        """Apply the approved amendment - delegates to service.
+        """Apply the approved stored amendment - delegates to service.
 
         Self-service: a member may apply their own approved amendment.
         Auth tier is LOW (any authenticated user); ownership is enforced by
-        SelfServiceAccessController via the document's `member` field.
+        SelfServiceAccessController against the STORED request's `member`.
         """
         from verenigingen.services.approval import ContributionAmendmentApprovalService
+        from verenigingen.utils.security.self_service_access_controller import SelfServiceAccessController
 
-        approval_service = ContributionAmendmentApprovalService(self)
-        return approval_service.apply_amendment()
+        stored = self._stored_request()
+        SelfServiceAccessController().validate_access(member=stored.member)
+        result = ContributionAmendmentApprovalService(stored).apply_amendment()
+        self.reload()
+        return result
 
     def create_dues_schedule_for_amendment(self):
         """Create dues schedule for this amendment - delegates to service."""
@@ -785,9 +804,9 @@ def process_pending_amendments():
                     continue
 
                 # Force apply even if effective date is future
-                amendment._force_apply = True
                 approval_service = ContributionAmendmentApprovalService(amendment)
-                result = approval_service.apply_amendment()
+                with server_context(AMENDMENT_FORCE_APPLY):
+                    result = approval_service.apply_amendment()
 
                 if result.get("status") == "success":
                     processed_count += 1
