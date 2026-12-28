@@ -147,6 +147,20 @@ class EBoekhoudenImportManager:
         iterator = EBoekhoudenRESTIterator()
 
         for doc_info in existing_docs:
+            if doc_info["mutation_id"] is None:
+                # No single mutation to refresh from, with or without force_update (#4636).
+                if doc_info["doctype"] == "Journal Entry" and doc_info["mutation_nr"] == "OPENING_BALANCE":
+                    results["log"].append(
+                        f"Skipped opening balance Journal Entry {doc_info['name']}: it combines several "
+                        "mutations, so there is no single one to refresh it from"
+                    )
+                else:
+                    results["errors"].append(
+                        f"{doc_info['doctype']} {doc_info['name']} was not checked: unexpected "
+                        f"eboekhouden_mutation_nr {doc_info['mutation_nr']!r} is not a mutation number"
+                    )
+                continue
+
             results["checked"] += 1
 
             try:
@@ -175,7 +189,9 @@ class EBoekhoudenImportManager:
             except Exception as e:
                 results["errors"].append(f"Error updating {doc_info['name']}: {str(e)}")
 
-        if not force_update and any(d["doctype"] == "Journal Entry" for d in existing_docs):
+        if not force_update and any(
+            d["doctype"] == "Journal Entry" and d["mutation_id"] is not None for d in existing_docs
+        ):
             results["log"].append(
                 "Journal Entries are never re-imported automatically (no change detection for them): "
                 "they were left as they are. Use force_update to re-import them."
@@ -287,7 +303,11 @@ class EBoekhoudenImportManager:
         ]
 
     def _get_existing_imports(self, from_date=None, to_date=None):
-        """Get list of existing imported documents"""
+        """Get list of existing imported documents.
+
+        ``mutation_id`` is None when the tag (``mutation_nr``) is not a number, as on the
+        opening-balance Journal Entry; the caller decides what that means (#4636).
+        """
         existing_docs = []
 
         doctypes = [
@@ -313,11 +333,16 @@ class EBoekhoudenImportManager:
             )
 
             for doc in docs:
+                try:
+                    mutation_id = int(doc[field])
+                except ValueError:
+                    mutation_id = None
                 existing_docs.append(
                     {
                         "doctype": doctype,
                         "name": doc.name,
-                        "mutation_id": int(doc[field]),
+                        "mutation_id": mutation_id,
+                        "mutation_nr": doc[field],
                         "posting_date": doc.posting_date,
                         "modified": doc.modified,
                     }

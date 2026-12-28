@@ -401,6 +401,9 @@ frappe.ui.form.on('MijnRood Sync Event', {
 			frm.add_custom_button(
 				__('Approve'),
 				() => {
+					if (!verenigingen.utils.requireSavedForm(frm)) {
+						return;
+					}
 					frappe.call({
 						method: 'approve',
 						doc: frm.doc,
@@ -415,6 +418,9 @@ frappe.ui.form.on('MijnRood Sync Event', {
 			frm.add_custom_button(
 				__('Reject'),
 				() => {
+					if (!verenigingen.utils.requireSavedForm(frm)) {
+						return;
+					}
 					frappe.call({
 						method: 'reject',
 						doc: frm.doc,
@@ -429,6 +435,9 @@ frappe.ui.form.on('MijnRood Sync Event', {
 			frm.add_custom_button(
 				__('Ignore'),
 				() => {
+					if (!verenigingen.utils.requireSavedForm(frm)) {
+						return;
+					}
 					frappe.call({
 						method: 'ignore_event',
 						doc: frm.doc,
@@ -441,6 +450,9 @@ frappe.ui.form.on('MijnRood Sync Event', {
 			);
 
 			frm.add_custom_button(__('Approve & Apply'), () => {
+				if (!verenigingen.utils.requireSavedForm(frm)) {
+					return;
+				}
 				frappe.confirm(__('Approve and immediately apply this change? This will modify member data.'), () => {
 					frappe.call({
 						method: 'approve_and_apply',

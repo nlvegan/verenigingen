@@ -3110,16 +3110,42 @@ class UnifiedWebhookWrapperService:
                 }
 
             self.logger.info(f"✅ Created Journal Entry: {journal_entry_name}")
-            self._log_webhook_event(
-                payment_id,
-                "financial_entries_created",
-                f"Created Bank Transaction {bank_transaction_name} and Journal Entry {journal_entry_name}",
+            # #4699: while the Donation has no payment row for this entry, this audit row is best effort, also for a
+            # 1213/1205, unlike the other rows this class writes. The booking has normally been committed by now
+            # (reconcile_bank_transaction_with_journal_entry) and the recurring-charge sweep counts a charge with
+            # a Journal Entry as booked, so failing here would lose the payment row for good. What is pending
+            # (Donation.journal_entry) is committed first, so a deadlock can discard only the audit row. On a
+            # redelivery of a complete booking failing loses nothing, and Mollie delivers again.
+            steps_left = not frappe.db.exists(
+                "Donation Payment",
                 {
-                    "donation": donation.name,
-                    "bank_transaction": bank_transaction_name,
+                    "parent": donation.name,
+                    "mollie_payment_id": payment_id,
                     "journal_entry": journal_entry_name,
                 },
             )
+            if steps_left:
+                frappe.db.commit()
+            try:
+                self._log_webhook_event(
+                    payment_id,
+                    "financial_entries_created",
+                    f"Created Bank Transaction {bank_transaction_name} and Journal Entry {journal_entry_name}",
+                    {
+                        "donation": donation.name,
+                        "bank_transaction": bank_transaction_name,
+                        "journal_entry": journal_entry_name,
+                    },
+                )
+            except NON_RESUMABLE_DB_ERRORS as audit_error:
+                if not steps_left:
+                    raise
+                frappe.log_error(
+                    title="Mollie Audit Row Lost",
+                    message=f"Payment {payment_id} was booked as Bank Transaction {bank_transaction_name} and "
+                    f"Journal Entry {journal_entry_name} for donation {donation.name}, but its "
+                    f"financial_entries_created audit row was not written: {audit_error}",
+                )
 
             return {
                 "bank_transaction_name": bank_transaction_name,
@@ -3127,6 +3153,9 @@ class UnifiedWebhookWrapperService:
                 "partial_success": False,
             }
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             import traceback
 
@@ -3449,6 +3478,9 @@ class UnifiedWebhookWrapperService:
                 },
                 severity=severity if event_type.endswith("_error") else "info",
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Don't let audit logging failure break webhook processing
             self.logger.warning(f"Failed to create audit log entry: {e}")
