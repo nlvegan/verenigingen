@@ -38,6 +38,7 @@ from verenigingen.utils.security.authorization import (
 from verenigingen.utils.security.csrf_protection import require_csrf_token
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import (
     get_open_batch_invoice_names,
+    get_terminated_member_invoice_names,
     preview_message_id,
     require_batch_read_permission,
     require_creditor_name,
@@ -138,7 +139,7 @@ def load_unpaid_invoices_secure(date_range="overdue", membership_type: str | Non
     # Not `@handle_api_error`-wrapped: an exception here propagates straight to
     # the caller, which is the desired fail-closed behaviour -- never fall back
     # to "exclude nothing" and silently re-offer an already-batched invoice.
-    already_batched = get_open_batch_invoice_names()
+    already_batched = get_open_batch_invoice_names() | get_terminated_member_invoice_names()
     if already_batched:
         filters["name"] = ["not in", list(already_batched)]
 

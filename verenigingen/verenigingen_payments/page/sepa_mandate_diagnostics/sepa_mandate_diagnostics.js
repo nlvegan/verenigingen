@@ -137,7 +137,7 @@ function render_issue_members(issue_type, members) {
 	} else if (issue_type === 'orphaned_child_table_entries') {
 		html += `<th>${__('Member')}</th><th>${__('Orphaned Mandate')}</th><th>${__('Reference')}</th><th>${__('Actions')}</th>`;
 	} else if (issue_type === 'outdated_child_table_data') {
-		html += `<th>${__('Member')}</th><th>${__('Mandate')}</th><th>${__('Current Status')}</th><th>${__('Child Table Status')}</th><th>${__('Actions')}</th>`;
+		html += `<th>${__('Member')}</th><th>${__('Mandate')}</th><th>${__('Current Status')}</th><th>${__('Child Table Status')}</th><th>${__('Differences')}</th><th>${__('Actions')}</th>`;
 	} else if (issue_type === 'multiple_current_mandates') {
 		html += `<th>${__('Member')}</th><th>${__('Current Count')}</th><th>${__('Mandate IDs')}</th><th>${__('Actions')}</th>`;
 	}
@@ -189,6 +189,7 @@ function render_issue_members(issue_type, members) {
 				<td>${sepa_diag_esc(member.mandate_id)}</td>
 				<td><span class="label label-info">${sepa_diag_esc(member.current_status)}</span></td>
 				<td><span class="label label-warning">${sepa_diag_esc(member.child_table_status)}</span></td>
+				<td>${sepa_diag_esc(member.differences)}</td>
 			`;
 		} else if (issue_type === 'multiple_current_mandates') {
 			html += `

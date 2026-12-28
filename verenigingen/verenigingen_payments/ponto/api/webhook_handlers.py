@@ -22,9 +22,14 @@ from verenigingen.utils.transaction_errors import (
     safe_savepoint_name as _safe_savepoint_name,
 )
 from verenigingen.verenigingen_payments.ponto.core.status_maps import map_link_status, map_request_status
-from verenigingen.verenigingen_payments.ponto.core.submitted_rows import as_system_update, system_update
+from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
+    alert_payment_entry_conflict,
+    as_system_update,
+    system_update,
+)
 from verenigingen.verenigingen_payments.ponto.services.payment_entry_service import (
     create_ponto_payment_entry,
+    link_payment_entry_verdict,
 )
 
 from .webhook_utils import (
@@ -623,31 +628,29 @@ def _process_executed_payment(payment_link_doc) -> Dict[str, Any]:
 
         # Create Payment Entry if we have an invoice
         if result.get("sales_invoice"):
-            # Idempotency, independent of the link field. Writing payment_entry back is
-            # a SECOND transaction-visible step after the entry is submitted, so the two
-            # can diverge (a failed save-back, a crash between them) and the caller's
-            # `not doc.payment_entry` guard would then let a retried webhook post the
-            # same money again.
-            #
-            # Both keys are searched. The link name is included because the DocType's
-            # former hand-rolled creator keyed reference_no on it; any entry it managed
-            # to write on an older release would otherwise be invisible here and get
-            # duplicated. New entries all use the request id.
-            candidate_refs = [payment_link_doc.ponto_request_id, payment_link_doc.name]
-            candidate_refs = [r for r in candidate_refs if r]
-            existing_pe = frappe.db.get_value(
-                "Payment Entry", {"reference_no": ("in", candidate_refs), "docstatus": 1}, "name"
-            )
-            if existing_pe:
+            # Idempotency, independent of the link field: writing payment_entry back is a
+            # SECOND step after the entry is submitted, so the two can diverge (a failed
+            # save-back, a crash between them). The same guard as the Ponto Payment Request
+            # (#4711): a matching submitted entry is linked; a draft or an entry that differs
+            # raises ONE staff alert and nothing is booked or changed (an alert, not a raise:
+            # this job's rollback would take the alert with it). Entries are looked up by the
+            # request id and by the link name (an older release's key), under the link-row lock.
+            verdict = link_payment_entry_verdict(payment_link_doc)
+            if verdict.action == "conflict":
+                alert_payment_entry_conflict(payment_link_doc, verdict.reason, verdict.entries)
+                return result
+            if verdict.action in ("link", "booked"):
+                existing_pe = verdict.entries[0]
                 frappe.logger().info(
                     f"Payment Entry {existing_pe} already exists for Ponto link "
                     f"{payment_link_doc.name} - relinking rather than creating a second one"
                 )
                 result["payment_entry"] = existing_pe
-                payment_link_doc.payment_entry = existing_pe
-                # Security: webhook-initiated write under the configured webhook user;
-                # relinking an existing entry is what prevents a duplicate posting.
-                payment_link_doc.save(ignore_permissions=True)
+                if verdict.action == "link":
+                    payment_link_doc.payment_entry = existing_pe
+                    # Security: webhook-initiated write under the configured webhook user;
+                    # relinking an existing entry is what prevents a duplicate posting.
+                    payment_link_doc.save(ignore_permissions=True)
                 return result
 
             pe_name = create_ponto_payment_entry(

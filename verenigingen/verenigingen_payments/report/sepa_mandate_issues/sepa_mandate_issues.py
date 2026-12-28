@@ -153,6 +153,7 @@ def get_columns(filters=None):
                     "fieldtype": "Data",
                     "width": 120,
                 },
+                {"label": _("Differences"), "fieldname": "differences", "fieldtype": "Data", "width": 300},
             ]
         )
     else:
@@ -229,6 +230,7 @@ def get_data(filters):
                 row["mandate_id"] = member.get("mandate_id")
                 row["current_status"] = member.get("current_status")
                 row["child_table_status"] = member.get("child_table_status")
+                row["differences"] = member.get("differences")
             else:
                 # Build generic details string
                 details_parts = []
