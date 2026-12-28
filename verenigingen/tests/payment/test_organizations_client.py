@@ -61,8 +61,8 @@ class TestOrganizationsClient(EnhancedTestCase):
         with patch.object(self.client, 'get', return_value=mock_response) as mock_get:
             org = self.client.get_current_organization()
             
-            # Verify API call
-            mock_get.assert_called_once_with("/organizations/me")
+            # Verify API call (no leading slash, #4687)
+            mock_get.assert_called_once_with("organizations/me")
             
             # Verify response
             self.assertIsInstance(org, Organization)
@@ -92,7 +92,7 @@ class TestOrganizationsClient(EnhancedTestCase):
         with patch.object(self.client, 'get', return_value=mock_response) as mock_get:
             org = self.client.get_organization(org_id)
             
-            mock_get.assert_called_once_with(f"/organizations/{org_id}")
+            mock_get.assert_called_once_with(f"organizations/{org_id}")
             self.assertEqual(org.id, org_id)
             self.assertEqual(org.name, "Specific Org")
 
