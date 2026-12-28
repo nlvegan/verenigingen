@@ -160,7 +160,7 @@ class TestCatchupInvoicesSavepoint4089(VereningingenTestCase):
         generated_for = {g["member"] for g in result["generated_invoices"]}
         self.assertEqual(generated_for, {self.member_b.name}, "a failed item must not stop the others")
         self.assertTrue(all(i.docstatus == 1 for i in self._invoices_4089(self.member_b)))
-        self.assertIn(f"({len(result['errors'])} errors", result["message"])
+        self.assertIn(f"({len(result['errors'])} not billed or failed", result["message"])
 
     def test_successful_run_generates_for_both(self):
         result = self._run_4089()
