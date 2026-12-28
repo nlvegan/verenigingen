@@ -43,6 +43,7 @@ import frappe
 from frappe import _
 from frappe.utils import today
 
+from verenigingen.services.chapter.board_table_write_rule import board_seat_service_scope
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -383,7 +384,8 @@ class ChapterAssignmentService(StatelessService):
                         row.is_active = 0
                         row.to_date = today()
                         row.notes = (row.notes or "") + f"\nEnded due to member {reassignment_reason}"
-                chapter_doc.save()
+                with board_seat_service_scope():
+                    chapter_doc.save()
                 release_savepoint_if_present(savepoint)
                 cleanup_performed = True
 

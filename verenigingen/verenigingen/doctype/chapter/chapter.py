@@ -251,6 +251,9 @@ class Chapter(Document):
 
     def on_update(self):
         """On update hook with event emission for background processing"""
+        from verenigingen.services.chapter.board_table_write_rule import record_chapter_save
+
+        record_chapter_save(self, self.get_doc_before_save())
         self._clear_manager_caches()
 
         # Board rows saved through this parent never run Chapter Board Member's own hooks
@@ -305,9 +308,12 @@ class Chapter(Document):
         """
         from frappe.model.delete_doc import check_if_doc_is_dynamically_linked, check_if_doc_is_linked
 
+        from verenigingen.services.chapter.board_table_write_rule import record_chapter_delete
+
         check_if_doc_is_linked(self)
         self._forget_cached_dynamic_link_doctypes_3116()
         check_if_doc_is_dynamically_linked(self)
+        record_chapter_delete(self)
         self.flags.board_volunteers_2147 = list(
             dict.fromkeys(row.volunteer for row in self.get("board_members") or [] if row.volunteer)
         )

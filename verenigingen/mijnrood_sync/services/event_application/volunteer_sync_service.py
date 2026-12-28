@@ -36,6 +36,7 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
 from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
     get_related_records_orchestrator,
 )
+from verenigingen.services.chapter.board_table_write_rule import board_seat_service_scope
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -346,7 +347,8 @@ class MijnRoodVolunteerSyncService:
             )
             # Security: System-initiated board assignment from authoritative MijnRood data
             # Role assignment is handled by Chapter.before_save → BoardManager.handle_board_member_additions
-            chapter_doc.save(ignore_permissions=True)
+            with board_seat_service_scope():
+                chapter_doc.save(ignore_permissions=True)
 
             self.logger.info(
                 "Added %s to chapter %s board as %s (event %s)",
@@ -460,11 +462,12 @@ class MijnRoodVolunteerSyncService:
         target_roles = [bm.chapter_role for bm in target_rows]
 
         try:
-            result = (
-                chapter_doc.board_manager.bulk_remove_board_members(  # ast-skip: dynamic manager property
-                    removal_data
+            with board_seat_service_scope():
+                result = (
+                    chapter_doc.board_manager.bulk_remove_board_members(  # ast-skip: dynamic manager property
+                        removal_data
+                    )
                 )
-            )
         except NON_RESUMABLE_DB_ERRORS:
             # The transaction is already discarded, so the log_error() below would be
             # a write on it and every later statement in this sync run would be issued

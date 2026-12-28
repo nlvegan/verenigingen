@@ -4,18 +4,21 @@ One rule, applied wherever a Chapter Board Member row is written: on the save of
 route that edits the table passes it: the form, ``frappe.client`` save/set_value/insert, the board
 manager's methods) and on a write of the row on its own (``Chapter Board Member.validate``/``on_trash``).
 
-* Any change to the table (a row added, removed, its volunteer, role, dates or ``is_active``) needs an
-  Admin seat on THIS chapter, or staff.
-* Nobody gives themselves a seat or a higher level, or reopens their own ended seat, unless they hold an
-  Admin seat on that chapter or are System Manager / Verenigingen Administrator. This binds staff too.
-  Ending one's own seat is allowed at every level.
-* Every national seat holds Verenigingen Staff through its profile, so on the national chapter the Staff
-  role does not count for a user who holds a seat there.
-* New rows in the roster (``members``) follow the same authority, except the service layer's own
-  ``roster_service_scope`` (join-request approval, assignment): those have their own gates.
+* Ordinary chapter: any change to the table (a row added, removed, its volunteer, role, dates or
+  ``is_active``) needs an Admin-level seat on THIS chapter, Verenigingen Staff, System Manager or
+  Verenigingen Administrator. Staff may seat or raise themselves there; the audit record below is what
+  makes that acceptable.
+* National chapter (``Verenigingen Settings.national_board_chapter``): only an Admin-level seat on that
+  chapter, System Manager or Verenigingen Administrator. The Staff role alone never suffices.
+* Anyone may end their OWN seat (an active seat becomes inactive), on every chapter.
+* New rows in the roster (``members``) are added directly by the same people as on an ordinary chapter
+  (Admin seat, Staff, System Manager, Verenigingen Administrator); the service layer's own
+  ``roster_service_scope`` (join-request approval, assignment) has its own gates.
 
 The level is read from the STORED rows and the stored Chapter Role, never from the document sent.
 Administrator (patches, scheduled jobs, installation) is not restricted.
+
+Every change to a seat, by any user or job, is also recorded in the audit log (``record_seat_changes``).
 """
 
 from contextlib import contextmanager
@@ -41,6 +44,65 @@ def roster_service_scope():
         yield
     finally:
         frappe.local.board_roster_service_scope = previous
+
+
+@contextmanager
+def board_seat_service_scope():
+    """Mark a Chapter save as made by server code that has authorised its caller itself.
+
+    Used by the flows that change seats as a consequence of something else: ending a leaver's seats in a
+    termination or a reassignment, and the MijnRood sync. They run in the session of whoever started them
+    (staff, a webhook user), who need not hold an Admin seat. Held in ``frappe.local``: no request can set
+    it. It lifts the board-table and roster checks only; the change is still audit-logged."""
+    previous = getattr(frappe.local, "board_seat_service_scope", False)
+    frappe.local.board_seat_service_scope = True
+    try:
+        yield
+    finally:
+        frappe.local.board_seat_service_scope = previous
+
+
+def record_chapter_save(chapter_doc, old_doc=None) -> None:
+    """Audit-log every seat change of a saved Chapter (called from Chapter.on_update, after validation)."""
+    old_rows = (old_doc.get("board_members") if old_doc else None) or []
+    record_seat_changes(chapter_doc.name, _seat_changes(old_rows, chapter_doc.get("board_members") or []))
+
+
+def record_chapter_delete(chapter_doc) -> None:
+    """Audit-log the seats that go with a deleted Chapter (its rows are removed without their own hooks)."""
+    record_seat_changes(chapter_doc.name, [(_seat(r), None) for r in chapter_doc.get("board_members") or []])
+
+
+def record_row_write(chapter: str, old: dict | None, new: dict | None) -> None:
+    """Audit-log a Chapter Board Member row written, or deleted, on its own."""
+    old_seat, new_seat = (_seat(old) if old else None), (_seat(new) if new else None)
+    if old_seat != new_seat:
+        record_seat_changes(chapter, [(old_seat, new_seat)])
+
+
+def record_seat_changes(chapter: str, changes: list) -> None:
+    """One audit record per seat change: who (session user), whom (volunteer), old and new seat, when.
+
+    Written to the app's audit log (API Audit Log, via ``get_audit_logger``), NOT to the Version of the
+    Chapter: ``update_child_table`` saves (every BoardManager add/remove) set ``ignore_version``, and a row
+    saved on its own has no Version at all. The record is written in the caller's transaction, so it exists
+    exactly when the change does. If it cannot be stored the change is refused, not made unrecorded."""
+    from verenigingen.utils.security.audit_logging import get_audit_logger
+
+    for old, new in changes:
+        details = {
+            "operation": "board_seat_change",
+            "chapter": chapter,
+            "volunteer": (new or old)["volunteer"],
+            "old": old,
+            "new": new,
+        }
+        # CRITICAL is the longest retention the audit cleanup job has (7 years); a seat history is kept that long.
+        event_id = get_audit_logger().log_event("data_modification", "critical", details=details)
+        if not frappe.db.exists("API Audit Log", event_id):
+            frappe.throw(
+                _("The board table change could not be recorded in the audit log, so it was not made.")
+            )
 
 
 def enforce_chapter_save(chapter_doc, old_doc=None) -> None:
@@ -71,32 +133,32 @@ def enforce_roster_add(chapter: str) -> None:
 
 def _enforce(chapter, changes, roster_adds) -> None:
     user = frappe.session.user
-    if user == "Administrator":
+    if user == "Administrator" or getattr(frappe.local, "board_seat_service_scope", False):
         return
     roles = set(frappe.get_roles(user))
-    if roles & Roles.ADMIN_PAIR:
+    if roles & Roles.ADMIN_PAIR or ADMIN_LEVEL in _stored_seat_levels(user, chapter):
         return
-    levels = _stored_seat_levels(user, chapter)
-    if ADMIN_LEVEL in levels:
-        return
-    staff = Roles.VERENIGINGEN_STAFF in roles and not (levels and chapter == _national_chapter())
-    own = _own_volunteers(user)
-    for old, new in changes:
-        if any(s and s["volunteer"] in own for s in (old, new)):
-            if not _is_ending_own_seat(old, new):
-                _refuse()
-        elif not staff:
-            _refuse()
+    staff = Roles.VERENIGINGEN_STAFF in roles
+    national = chapter == _national_chapter()
+    if changes and not (staff and not national):
+        own = _own_volunteers(user)
+        for old, new in changes:
+            if not (own and _is_ending_own_seat(old, new, own)):
+                _refuse(national)
     if roster_adds and not staff and not getattr(frappe.local, "board_roster_service_scope", False):
         _refuse()
 
 
-def _refuse():
+def _refuse(national=False):
+    who = (
+        _("a board member with an Admin-level seat on this chapter, or an administrator")
+        if national
+        else _("a board member with an Admin-level seat on this chapter, or staff")
+    )
     frappe.throw(
         _(
-            "Only a board member with an Admin-level seat on this chapter, or staff, may change the board "
-            "table or add members to the roster directly. Please ask one of them."
-        ),
+            "Only {0} may change the board table or add members to the roster directly. Please ask one of them."
+        ).format(who),
         frappe.PermissionError,
     )
 
@@ -131,11 +193,12 @@ def _roster_adds(chapter_doc, old_doc) -> list:
     return [r for r in chapter_doc.get("members") or [] if r.name not in stored]
 
 
-def _is_ending_own_seat(old, new) -> bool:
-    """Stepping down: an active seat becomes inactive, nothing else about the seat changes."""
+def _is_ending_own_seat(old, new, own_volunteers) -> bool:
+    """Stepping down: the user's own active seat becomes inactive, nothing else about the seat changes."""
     return bool(
         old
         and new
+        and old["volunteer"] in own_volunteers
         and old["is_active"] == 1
         and new["is_active"] == 0
         and all(old[f] == new[f] for f in ("volunteer", "chapter_role", "from_date"))

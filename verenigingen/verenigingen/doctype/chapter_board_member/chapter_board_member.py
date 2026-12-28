@@ -77,9 +77,10 @@ class ChapterBoardMember(Document):
 
     def on_trash(self):
         """Notify the removed board member; the access is withdrawn in ``after_delete``."""
-        from verenigingen.services.chapter.board_table_write_rule import enforce_row_write
+        from verenigingen.services.chapter.board_table_write_rule import enforce_row_write, record_row_write
 
         enforce_row_write(self.parent, self, None)
+        record_row_write(self.parent, self, None)
         # Clear permission cache when board membership changes
         clear_permission_cache()
         # Send notification to the removed board member
@@ -112,6 +113,9 @@ class ChapterBoardMember(Document):
         An insert is skipped: ``after_insert`` already flushed (#1922). The previous
         holder is flushed too when the row is handed to another volunteer.
         """
+        from verenigingen.services.chapter.board_table_write_rule import record_row_write
+
+        record_row_write(self.parent, self.get_doc_before_save(), self)
         # Clear permission cache when board member status changes
         clear_permission_cache()
         if self.flags.in_insert or not self._seat_changed():
