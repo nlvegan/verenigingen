@@ -23,6 +23,7 @@ from frappe.utils import add_days, get_datetime, now
 
 from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class BackgroundJobManager:
@@ -98,7 +99,10 @@ class BackgroundJobManager:
                 enqueue_kwargs={"expense_doc_name": expense_doc_name, "event_type": event_type},
                 status_kwargs={"reference_doctype": "Expense Claim", "reference_name": expense_doc_name},
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Failed to queue expense event processing for {expense_doc_name}: {e}")
             return None
 
@@ -115,7 +119,10 @@ class BackgroundJobManager:
                 enqueue_kwargs={"payment_doc_name": payment_doc_name},
                 status_kwargs={"reference_doctype": "Payment Entry", "reference_name": payment_doc_name},
             )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"Failed to queue donor auto creation for {payment_doc_name}: {e}")
             return None
 
@@ -677,7 +684,10 @@ def queue_member_payment_history_update_handler(doc, method=None):
         if doc.party_type != "Customer":
             return
         enqueue_payment_history_drain_for_customers([doc.party])
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Failed to enqueue payment history update for payment {doc.name}: {e}")
         # Don't raise - we don't want to block the payment entry submission
 
@@ -840,7 +850,10 @@ def queue_expense_event_processing_handler(doc, method=None):
             f"Queued expense event processing for {doc.name}, type: {event_type}, job: {job_id}"
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Failed to queue expense event processing for {doc.name}: {e}")
         # Don't raise - we don't want to block the document submission
 
@@ -857,6 +870,9 @@ def queue_donor_auto_creation_handler(doc, method=None):
 
         frappe.logger().info(f"Queued donor auto creation for payment {doc.name}, job: {job_id}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Failed to queue donor auto creation for payment {doc.name}: {e}")
         # Don't raise - we don't want to block the payment entry submission

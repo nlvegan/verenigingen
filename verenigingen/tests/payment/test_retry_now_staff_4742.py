@@ -15,7 +15,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
-from verenigingen.tests.payment.test_retry_now_outcome_4659 import FORM_METHOD, RetryNowBase
+from verenigingen.tests.payment.test_retry_now_outcome_4659 import FORM_METHOD, RetryNowBase4659
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     can_clear_security_level,
@@ -37,7 +37,7 @@ ALREADY_ALLOWED = {
 }
 
 
-class TestStaffRetryNow4742(RetryNowBase):
+class TestStaffRetryNow4742(RetryNowBase4659):
     def _user_4742(self, *profiles, roles=()):
         email = f"p4742-{frappe.generate_hash(length=8)}@example.com"
         self.create_test_user(email, roles=list(roles))
