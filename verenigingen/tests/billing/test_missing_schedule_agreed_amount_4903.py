@@ -637,7 +637,8 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
         frappe.db.set_value("Member", member, application)
         self.assertFalse(self._retry_4903(member, now)[0].success)
 
-        frappe.db.set_value("Member", member, "selected_membership_type", now.name)
+        applied_again = {"selected_membership_type": now.name, "application_date": frappe.utils.now()}
+        frappe.db.set_value("Member", member, applied_again)
         self.assertTrue(self._retry_4903(member, now)[0].success)
         self.assert_schedule_4903(member, 31)
 
