@@ -22,18 +22,32 @@ from freezegun import freeze_time
 from verenigingen.services.billing.eligibility_checker import EligibilityChecker
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
 from verenigingen.verenigingen.doctype.membership import membership as membership_module
+from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
+    membership_dues_coverage_analysis as coverage_report,
+)
+
+
+def _latest_4993(month, day):
+    """The latest `day`/`month` that is not in the future, so that the membership is running today."""
+    now = getdate(today())
+    date = now.replace(month=month, day=day)
+    return date if date <= now else date.replace(year=now.year - 1)
 
 
 class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
-    def _eop_member_3598(self, billing_period, months_ago, create_invoice=True):
-        """Approve a member as if `months_ago` months back; returns (member, membership name, schedule name)."""
+    def _eop_member_3598(self, billing_period, months_ago=None, create_invoice=True, start=None):
+        """Approve a member as if `months_ago` months back, or on exactly `start`.
+
+        Returns (member, membership name, schedule name)."""
         self.membership_type = self.factory.ensure_membership_type(
             f"EoP Type {frappe.generate_hash(length=6)}", {"amount": 25.00, "billing_period": billing_period}
         )
         self.membership_type.get_or_create_membership_item()
+        self.email = self._fresh_applicant_email()  # a test may approve several members
         application = self._stage_and_confirm(selected_membership_type=self.membership_type.name)
-        start = getdate(add_months(today(), -months_ago))
-        if billing_period == "Monthly":
+        exact_start = start is not None
+        start = start or getdate(add_months(today(), -months_ago))
+        if billing_period == "Monthly" and not exact_start:
             # Periods that begin on the 29th to 31st move to the 28th after February (#4067), and then
             # a 13th one begins before the end of the year. That is not what these tests are about.
             start = start.replace(day=min(start.day, 28))
@@ -186,3 +200,107 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
         self.assertEqual(len(invoices), 12, "twelve monthly periods fit before the end")
         self.assertLess(getdate(invoices[-1].custom_coverage_start_date), renewal_date)
         self.assertEqual(getdate(invoices[-1].custom_coverage_end_date), add_days(renewal_date, -1))
+
+    # ------------------------------------------------------------------ #4993: the last days are free
+
+    def _bill_until_refused_4993(self, schedule, limit):
+        for _ in range(limit):
+            if self._generate_3598(schedule) is None:
+                return
+
+    def test_a_year_that_began_on_the_29th_to_31st_has_no_extra_period_in_its_last_days(self):
+        """After February the periods begin on the 28th (#4067), so one began 1 to 3 days before the end."""
+        cases = [
+            ("Monthly", (1, 29), 12),
+            ("Monthly", (1, 30), 12),
+            ("Monthly", (1, 31), 12),
+            ("Quarterly", (11, 29), 4),
+            ("Quarterly", (11, 30), 4),
+            ("Quarterly", (1, 31), 4),
+        ]
+        for billing_period, (month, day), expected in cases:
+            with self.subTest(billing_period=billing_period, month=month, day=day):
+                start = _latest_4993(month, day)
+                member, membership, schedule = self._eop_member_3598(billing_period, start=start)
+                self.assertEqual(
+                    getdate(frappe.db.get_value("Membership", membership, "start_date")), start, "precondition"
+                )
+                self._cancel_3598(membership, "End of Period")
+
+                self._bill_until_refused_4993(schedule, expected + 2)
+
+                invoices = self._invoices_3598(member)
+                self.assertEqual(len(invoices), expected, invoices)
+
+    def test_without_a_cancellation_the_extra_period_is_billed_as_before(self):
+        member, membership, schedule = self._eop_member_3598("Monthly", start=_latest_4993(1, 31))
+
+        self._bill_until_refused_4993(schedule, 12)
+
+        self.assertEqual(len(self._invoices_3598(member)), 13)
+
+    def _end_after_next_start_4993(self, membership, schedule, days):
+        """Stated shortcut: the end is written directly, `days` after the start of the next period."""
+        next_start = frappe.get_doc("Membership Dues Schedule", schedule).calculate_next_coverage_period()[0]
+        frappe.db.set_value("Membership", membership, "renewal_date", add_days(next_start, days))
+        return getdate(next_start)
+
+    def test_a_period_four_days_before_the_end_is_billed_and_one_three_days_before_is_not(self):
+        member, membership, schedule = self._eop_member_3598("Monthly", months_ago=1)
+        self._cancel_3598(membership, "End of Period")
+
+        self._end_after_next_start_4993(membership, schedule, 3)
+        self.assertIsNone(self._generate_3598(schedule))
+        allowed, reason = frappe.get_doc("Membership Dues Schedule", schedule).can_generate_invoice()
+        self.assertFalse(allowed)
+        self.assertIn("last 3 days", reason)
+        self.assertIn("not eligible for billing", reason, "a refusal that is expected, not an Error Log")
+
+        next_start = self._end_after_next_start_4993(membership, schedule, 4)
+        invoice = self._generate_3598(schedule)
+        self.assertIsNotNone(invoice)
+        self.assertEqual(getdate(invoice.custom_coverage_start_date), next_start)
+
+    def test_only_periods_counted_in_months_or_years_have_free_last_days(self):
+        """Stated shortcut: the frequency is written on the schedule directly, after the first invoice."""
+        member, membership, schedule = self._eop_member_3598("Monthly", months_ago=1)
+        self._cancel_3598(membership, "End of Period")
+        self._end_after_next_start_4993(membership, schedule, 3)
+        cases = [
+            ("Daily", None, None, True),
+            ("Weekly", None, None, True),
+            ("Custom", 10, "Days", True),
+            ("Custom", 2, "Weeks", True),
+            ("Custom", 2, "Months", False),
+            ("Custom", 1, "Years", False),
+            ("Semi-Annual", None, None, False),
+            ("Annual", None, None, False),
+        ]
+        for frequency, number, unit, billed in cases:
+            with self.subTest(frequency=frequency, number=number, unit=unit):
+                doc = frappe.get_doc("Membership Dues Schedule", schedule)
+                doc.billing_frequency = frequency
+                doc.custom_frequency_number = number
+                doc.custom_frequency_unit = unit
+                result = EligibilityChecker(doc).check_pending_end_of_period_cancellation()
+                self.assertEqual(result.can_generate, billed, result.reason)
+
+        frappe.db.set_value("Membership Dues Schedule", schedule, "billing_frequency", "Daily")
+        for _ in range(3):
+            self.assertIsNotNone(self._generate_3598(schedule), "the last three days are billed by the day")
+        self.assertIsNone(self._generate_3598(schedule), "and nothing from the end on")
+
+    def test_the_catch_up_of_the_coverage_report_leaves_the_same_days_free(self):
+        """The report bills missed periods without the eligibility check. Here the member asks to leave
+        when a new period has just begun, so that period is a gap in the report."""
+        for days, expected in ((3, 1), (4, 2)):
+            with self.subTest(days=days):
+                member, membership, schedule = self._eop_member_3598("Monthly", months_ago=1)
+                self._cancel_3598(membership, "End of Period")
+                next_start = self._end_after_next_start_4993(membership, schedule, days)
+                self.assertLessEqual(next_start, getdate(today()), "precondition: the period has begun")
+
+                result = coverage_report.generate_catchup_invoices([{"member": member}])
+
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(len(self._invoices_3598(member)), expected, result)

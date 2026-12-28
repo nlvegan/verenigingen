@@ -13,6 +13,10 @@ from verenigingen.services.billing.billing_period_calculator import (
     require_known_billing_frequency,
 )
 from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
+from verenigingen.services.billing.eligibility_checker import (
+    free_days_before_end,
+    pending_end_of_period_date,
+)
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -859,7 +863,7 @@ def calculate_catchup_requirements(member_name, gaps):
     dues_schedule = frappe.db.get_value(
         "Membership Dues Schedule",
         {"member": member_name, "status": "Active"},
-        ["billing_frequency", "dues_rate"],
+        ["billing_frequency", "dues_rate", "custom_frequency_number", "custom_frequency_unit"],
         as_dict=True,
     )
 
@@ -881,7 +885,9 @@ def calculate_catchup_requirements(member_name, gaps):
         }
 
     customer = frappe.db.get_value("Member", member_name, "customer")
-    end_bound = get_billing_end_bound(member_name)
+    end_bound = _earliest(
+        get_billing_end_bound(member_name), _last_start_before_pending_end(member_name, dues_schedule)
+    )
     catchup_periods = []
     conflicts = []
     total_catchup_amount = 0
@@ -898,7 +904,7 @@ def calculate_catchup_requirements(member_name, gaps):
 
         for period in periods:
             if end_bound and getdate(period["start"]) > end_bound:
-                continue  # not owed: it starts after the member left
+                continue  # not owed: it starts after the member left, or just before the end (#4993)
             if period.get("overlaps_coverage_from"):
                 conflicts.append(period)
                 continue
@@ -916,6 +922,27 @@ def calculate_catchup_requirements(member_name, gaps):
         "required": len(catchup_periods) > 0,
         "summary": summary,
     }
+
+
+def _earliest(*dates):
+    return min((d for d in dates if d), default=None)
+
+
+def _last_start_before_pending_end(member_name, dues_schedule):
+    """The last day a period may START on before a pending End of Period cancellation, else None.
+
+    The same rule as EligibilityChecker.check_pending_end_of_period_cancellation, which the catch-up
+    does not pass through (#4993).
+    """
+    end = pending_end_of_period_date(member_name)
+    if not end:
+        return None
+    free_days = free_days_before_end(
+        dues_schedule["billing_frequency"],
+        dues_schedule["custom_frequency_number"],
+        dues_schedule["custom_frequency_unit"],
+    )
+    return getdate(add_days(end, -free_days - 1))
 
 
 def get_billing_end_bound(member_name):
