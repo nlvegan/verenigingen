@@ -395,7 +395,8 @@ class TestServerPathsKeepTheirShortcuts(MemberOwnershipProbeMixin, EnhancedTestC
         change itself, and a chapter board member (writes their own record, holds no admin role) gets
         through only because of the context. The mirror write is failed at the driver (1205), nothing is
         mocked. (The flow's own last step, saving the request as that user, is outside what is under test
-        here, so the assertion is on the member row.)"""
+        here, but a refusal there undoes the member write as well (#4855). So the request is shared with
+        that user.)"""
         from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 
         self.expectErrorLog("Member Dues Rate Update")
@@ -405,12 +406,14 @@ class TestServerPathsKeepTheirShortcuts(MemberOwnershipProbeMixin, EnhancedTestC
         member.reload()
         amendment = self._create_approved_fee_amendment(member, today())
         amendment.db_set("owner", user)  # stand-in: the member filed it themselves
+        frappe.share.add(amendment.doctype, amendment.name, user, write=1)
         self.assertNotEqual(frappe.db.get_value("Member", member.name, "dues_rate"), 141.0)
         doc = frappe.get_doc("Contribution Amendment Request", amendment.name)
         with self.set_user(user), driver_fault(1205, frames={"update_member_dues_rate"}, write_only=True) as fired:
             self.assertFalse(set(frappe.get_roles()) & Roles.ADMIN_ROLES)
             doc.apply_amendment()
         self.assertTrue(fired, "the mirror write was never failed, so the member save carried no change")
+        self.assertEqual(frappe.db.get_value(amendment.doctype, amendment.name, "status"), "Applied")
         self.assertEqual(frappe.db.get_value("Member", member.name, "dues_rate"), 141.0)
 
     def test_the_amendment_service_applies_a_future_dated_amendment_only_when_forced(self):
