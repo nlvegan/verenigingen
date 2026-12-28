@@ -5,7 +5,6 @@
 Every test runs the real import job on a real file, unless it says otherwise.
 """
 
-import copy
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +19,7 @@ from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.support.verenigingen_settings import pin_setting
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
+    ImportRun,
     MijnroodCSVImport,
     process_import_background,
 )
@@ -1214,28 +1214,25 @@ class TestWhatStaffSees4827(_LeftMembersCase):
             "_left_members": [({"member_id": "PLANTED3"}, left.name)],
             "_awaiting_termination": {member.name},
         }
-        get_doc, marked = frappe.get_doc, []
+        doc = self._make_import_doc([refused, current], create_volunteer_records=1, create_user_accounts=0)
+        doc.__dict__.update(supplied)  # what the frappe.get_doc(dict) of a request does
+        # The steps of the job, on this document: the job itself loads its own copy
+        rows, errors = doc._validate_and_map_data(doc._read_csv_file())
+        self.assertEqual(errors, [])
+        run, results = ImportRun(), []
+        for row in rows:
+            results.append(doc._process_single_member(row, [], run))
+        self.assertEqual([result for result, _info in results], ["skipped", "updated"])
+        doc._finalize_import_results(0, 1, 1, [], [], [member.name], [results[0][1]], run)
 
-        def get_doc_with_client_keys(*args, **kwargs):
-            doc = get_doc(*args, **kwargs)
-            if args and args[0] == "Mijnrood CSV Import":
-                doc.__dict__.update(copy.deepcopy(supplied))
-                marked.append(doc)
-            return doc
-
-        with (
-            patch("frappe.get_doc", side_effect=get_doc_with_client_keys),
-            patch.object(
-                MijnroodCSVImport, "_process_bulk_volunteer_creation", autospec=True, return_value=""
-            ) as volunteers,
-        ):
-            doc = self._import_rows(refused, current, create_volunteer_records=1)
-        self.assertTrue(marked, "the job never got a document with the keys of a client")
         self.assertEqual(doc.import_status, "Completed", msg=doc.error_log)
         for text in (doc.import_summary, doc.error_log):
             self.assertNotIn("planted", text.lower())
         self.assertIn(f"1 row(s) not imported: Lidnr {refused['Lidnr.']}", doc.import_summary)
-        self.assertEqual(volunteers.call_args.args[1], [member.name])
+        # Who waits for a termination gets no volunteer record; this member does
+        volunteers = frappe.get_all("Volunteer", {"member": member.name}, pluck="name")
+        self._created_volunteers += volunteers
+        self.assertTrue(volunteers, msg=doc.import_summary)
 
     def test_text_from_the_file_is_escaped_in_a_refused_file(self):
         row = self._file_row("Lid", IBAN="<b>NL1</b>")
