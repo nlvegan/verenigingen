@@ -485,7 +485,7 @@ class DirectDebitBatch(Document):
                     # It ended while it was in this draft. One such row does not stop the batch (#4905).
                     issue = _("{0}: this row will not be in the SEPA file").format(ended)
                     warnings.append({**problem, "issue": issue})
-                    if not getattr(self, "_automated_processing", False):
+                    if not in_server_context(AUTOMATED_BATCH_PROCESSING):
                         frappe.msgprint(f"{invoice.invoice}: {issue}", indicator="orange", alert=True)
                 continue
 
