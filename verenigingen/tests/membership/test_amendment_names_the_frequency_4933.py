@@ -14,7 +14,7 @@ from frappe.utils import add_days, flt, getdate, today
 
 from verenigingen.services.approval import ContributionAmendmentApprovalService
 from verenigingen.templates.pages import membership_adjustment
-from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_write_statement
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
@@ -249,8 +249,20 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         status = frappe.db.get_value(CAR, request, "status")
         return self._live_4933(), membership, member, history, status
 
+    def _writes_from_4933(self, request):
+        """Selects the writes from the moment that the job reads this request."""
+        begun = []
+
+        def selected(text, args):
+            if not begun and request in f"{text} {args!r}":
+                begun.append(True)
+            return bool(begun) and is_write_statement(text)
+
+        return selected
+
     def test_a_real_lock_error_undoes_everything_and_the_job_tries_again(self):
-        """In the hourly job: nothing is written, staff get no message, and an hour later it is applied."""
+        """In the hourly job: nothing is written, staff get no message, and an hour later it is applied.
+        The request of another member, applied just before in the same run, stays applied."""
         places = (
             ("Membership Type Change", "_update_member_role_profile"),
             ("Membership Type Change", "update_schedule_for_type_change"),
@@ -263,6 +275,12 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         for code in (1205, 1213):
             for amendment_type, place in places + (only_a_deadlock if code == 1213 else ()):
                 with self.subTest(code=code, place=place):
+                    # Applied first; the job stores the outcome per request, and with it all that is made here
+                    earlier = self._insert_4933(
+                        amendment_type="Fee Change", requested_membership_type=None, requested_amount=130
+                    )
+                    if earlier.status != "Approved":
+                        earlier.approve_amendment()
                     self.setUp()
                     user = self._with_a_login_4933()
                     doc = self._insert_4933(
@@ -270,18 +288,22 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
                     )
                     if doc.status != "Approved":
                         doc.approve_amendment()
-                    frappe.db.commit()  # the job rolls back its transaction, not what was there before
                     before = self._stored_4933(doc.name)
                     self.expectErrorLog("Amendment Processing Lock Error")
                     # Its first write is for the old schedule, the second one for the new
                     skip = int(place == "update_member_current_dues_schedule")
                     with driver_fault(
-                        code, frames={place}, write_only=True, skip=skip, rollback_sql="ROLLBACK"
+                        code,
+                        frames={place},
+                        predicate=self._writes_from_4933(doc.name),
+                        skip=skip,
+                        rollback_sql="ROLLBACK",
                     ) as fired:
                         told = self._hourly_jobs_4933(1)
                     self.assertTrue(fired, "the fault was never reached")
                     self.assertEqual(self._stored_4933(doc.name), before)
                     self.assertEqual(before[-1], "Approved")
+                    self.assertEqual(frappe.db.get_value(CAR, earlier.name, "status"), "Applied")
                     self.assertEqual(told, [])
 
                     self._hourly_jobs_4933(1)
@@ -297,17 +319,19 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
             with self.subTest(code=code):
                 doc = self._insert_4933(replacement_billing_frequency="Annual")
                 doc.approve_amendment()
-                frappe.db.commit()
                 before = self._stored_4933(doc.name)
+                frappe.db.savepoint("request_4933")  # stands for the start of the request
                 with driver_fault(
-                    code, frames={"_update_member_role_profile"}, write_only=True, rollback_sql="ROLLBACK"
+                    code,
+                    frames={"_update_member_role_profile"},
+                    write_only=True,
+                    rollback_sql="ROLLBACK TO SAVEPOINT request_4933",
                 ) as fired:
                     with self.assertRaises((frappe.QueryTimeoutError, frappe.QueryDeadlockError)):
                         doc.apply_amendment()
                 self.assertTrue(fired)
                 self.assertEqual(self._stored_4933(doc.name), before)
                 frappe.delete_doc(CAR, doc.name, force=True)
-                frappe.db.commit()
 
     # ------------------------------------------------------------------ every live schedule
 
