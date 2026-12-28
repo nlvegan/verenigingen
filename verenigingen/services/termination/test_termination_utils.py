@@ -467,7 +467,7 @@ class TestTerminationUtils(EnhancedTestCase):
         The flagged state is built with a DIRECT status write: no flow that goes through
         the termination service produces it (execute() sets Quit and the Executed request
         together). The real producers are outside it: a hand edit of Member.status, and the
-        CSV import, which sets Quit for 'opgezegd' rows with `_skip_status_validation`.
+        CSV import, which sets Quit for 'opgezegd' rows inside its member_csv_import server context.
         """
         self.expectErrorLog("Quit Member Without Executed Termination")
         terminated = self._make_member()
