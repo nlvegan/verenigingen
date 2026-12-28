@@ -17,6 +17,7 @@ from rq.timeouts import JobTimeoutException
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.db_advisory_lock import database_lock_name
 from verenigingen.verenigingen.doctype.membership import membership as membership_module
 from verenigingen.verenigingen.doctype.membership import scheduler
 from verenigingen.verenigingen.doctype.membership.membership import Membership
@@ -380,10 +381,10 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
         self.assertEqual(self._error_logs_4783(self.third), [])
 
     def test_advisory_lock_is_held_across_commit_and_rollback_and_then_released(self):
-        holder = []
+        holder, lock = [], database_lock_name(EXPIRY_LOCK)
 
         def record_holder(_name):
-            holder.append(frappe.db.sql("SELECT IS_USED_LOCK(%s) = CONNECTION_ID()", EXPIRY_LOCK)[0][0])
+            holder.append(frappe.db.sql("SELECT IS_USED_LOCK(%s) = CONNECTION_ID()", lock)[0][0])
 
         # first: committed; second: rolled back; third: after both.
         with self._lock_fault_4783(self.second, 1213), self._around_schedule_cancel_4783(before=record_holder):
@@ -391,7 +392,7 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
                 scheduler.process_expired_memberships()
 
         self.assertEqual(holder, [1, 1, 1])
-        self.assertIsNone(frappe.db.sql("SELECT IS_USED_LOCK(%s)", EXPIRY_LOCK)[0][0])
+        self.assertIsNone(frappe.db.sql("SELECT IS_USED_LOCK(%s)", lock)[0][0])
 
     # ------------------------------------------------------------------ process_membership_statuses
 
