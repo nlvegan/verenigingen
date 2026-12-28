@@ -58,9 +58,6 @@ class Rejoin4908(ApprovalCase):
                 "dues_rate": standard,
                 "suggested_amount": standard,
                 "minimum_amount": minimum,
-                # The form refuses an amount that the plan does not offer (#4961)
-                "contribution_mode": "Flexible",
-                "allow_custom_amount": 1,
                 **template_values,
             }
         )
@@ -81,14 +78,15 @@ class Rejoin4908(ApprovalCase):
                 "suggested_amount": rate,
                 "minimum_amount": 5,
                 "membership_type": membership_type.name,
-                "contribution_mode": "Flexible",
-                "allow_custom_amount": 1,
+                "contribution_mode": "Fixed",
             },
         )
 
     def _apply_4908(self, membership_type, amount=None, template=None, **values):
         """The payload of the real form: without a choice it sends the amount that it shows."""
         plan = template.name if template else membership_type.dues_schedule_template
+        for name in {plan, membership_type.dues_schedule_template}:
+            self._let_applicant_choose(name, own_amount=bool(amount))
         plans = get_dues_schedules_for_membership_type(membership_type.name)["schedules"]
         shown = {row["name"]: row["amount"] for row in plans}.get(plan, 0)
         values.update(
@@ -750,9 +748,9 @@ class TestWhatTheFormsSend4908(Rejoin4908):
         self.assertFalse(frappe.db.get_value("Member", result["member"], "application_custom_fee"))
 
     def test_the_standard_amount_of_another_plan_of_the_type(self):
-        template = self._template_4908(self.monthly, "Quarterly", 40)
+        template = self._template_4908(self.monthly, "Quarterly", 30)
         result = self._approve_as(self._apply_4908(self.monthly, template=template))
-        self.assert_bills_4908(result["member"], 40, "Quarterly", self.monthly)
+        self.assert_bills_4908(result["member"], 30, "Quarterly", self.monthly)
         self.email = self._fresh_applicant_email()
         name = self._apply_4908(self.monthly, 15, template)  # 15 is the standard per month, not per quarter
         with self.assertRaises(AgreedDuesUnclear):
@@ -766,10 +764,15 @@ class TestWhatTheFormsSend4908(Rejoin4908):
         result = self._approve_as(name, agreed_amount=15)
         self.assert_bills_4908(result["member"], 15, "Monthly", self.monthly)
 
-    def test_a_plan_without_a_rate_shows_zero_and_the_reviewer_must_confirm(self):
-        """Approval would take the suggested amount, which the form does not show."""
+    def test_a_plan_without_a_rate_bills_the_suggested_amount_that_the_form_shows(self):
         frappe.db.set_value(SCHEDULE, self.monthly.dues_schedule_template, {"dues_rate": 0, "suggested_amount": 11})
-        name = self._apply_4908(self.monthly)
+        result = self._approve_as(self._apply_4908(self.monthly))
+        self.assert_bills_4908(result["member"], 11, "Monthly", self.monthly)
+
+    def test_a_zero_for_a_plan_without_a_rate_must_be_confirmed(self):
+        """The form shows and sends the suggested amount of such a plan (#4961), so a 0 is not from the form."""
+        frappe.db.set_value(SCHEDULE, self.monthly.dues_schedule_template, {"dues_rate": 0, "suggested_amount": 11})
+        name = self._apply_4908(self.monthly, 0)
         with self.assertRaises(AgreedDuesUnclear):
             self._approve_as(name)
         self.assert_bills_4908(self._approve_as(name, agreed_amount=11)["member"], 11, "Monthly", self.monthly)
