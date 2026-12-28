@@ -38,7 +38,7 @@ import contextlib
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, date_diff, flt, getdate, today
+from frappe.utils import add_months, cint, date_diff, flt, getdate, today
 
 from verenigingen.services.billing.agreed_dues import (
     application_rate,
@@ -47,6 +47,7 @@ from verenigingen.services.billing.agreed_dues import (
     rejoin_rate,
     template_terms,
 )
+from verenigingen.services.billing.billing_period_calculator import FIXED_PERIOD_LENGTH, calculate_coverage_end
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
 from verenigingen.utils.status_transition_guard import (
@@ -821,9 +822,14 @@ class MembershipCreationService(StatelessService):
 
         Usable: same type, amount and frequency, and open or paid. The scheduler goes on after its period.
         Otherwise staff have to decide what is due: the approval invoices, and they read about the earlier one.
+        That is also so if the member's schedule does not say its period: nothing is guessed.
         """
-        from verenigingen.services.member.approval.application_payments import _first_coverage_period
-
+        schedule = frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_doc.name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
+            as_dict=True,
+        )
         other = None
         for row in frappe.get_all(
             "Sales Invoice",
@@ -841,12 +847,27 @@ class MembershipCreationService(StatelessService):
             if (
                 self._bills_type(row, membership_type.name)
                 and flt(row.total, 2) == flt(amount, 2)
-                and getdate(_first_coverage_period(member_doc, membership_type, start)[1]) == end
+                and self._last_day_of_period(schedule, start) == end
                 and not self._closed_without_payment(row.name)
             ):
                 return row, True
             other = other or row
         return other, False
+
+    @staticmethod
+    def _last_day_of_period(schedule, start):
+        """The last day of a period of this schedule from ``start``; None if the schedule does not say it.
+
+        calculate_coverage_end reads a Custom frequency without a length as a month.
+        """
+        if not schedule or schedule.billing_frequency not in (*FIXED_PERIOD_LENGTH, "Custom"):
+            return None
+        number, unit = cint(schedule.custom_frequency_number), schedule.custom_frequency_unit
+        if schedule.billing_frequency == "Custom" and (
+            number < 1 or unit not in ("Days", "Weeks", "Months", "Years")
+        ):
+            return None
+        return calculate_coverage_end(schedule.billing_frequency, start, number, unit)
 
     @staticmethod
     def _bills_type(invoice, membership_type):

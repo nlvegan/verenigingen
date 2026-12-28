@@ -6,6 +6,7 @@
 Real flows: application, approval with its invoice, termination, coming back, and the daily invoice job.
 """
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,15 +31,22 @@ from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor i
 
 
 class Rejoin4966(Rejoin4908):
-    def _left_4966(self, days_ago=0, amount=None):
-        """Joined ``days_ago`` for 15 a month, got the first invoice, and left today. Returns (member, invoice)."""
+    def _left_4966(self, days_ago=0, amount=None, paid=False, cancel_open=0):
+        """Joined ``days_ago`` for 15 a month, got the first invoice, and left today. Returns (member, invoice).
+
+        A termination cancels an open invoice by default (#4648). Staff can switch that off; these tests do,
+        unless ``cancel_open`` is None (the default).
+        """
         self.email = self._fresh_applicant_email()
-        with freeze_time(add_days(today(), -days_ago)):
+        # Not frozen for today: that is 0:00 UTC, which can be later than now in the time zone of the site
+        with freeze_time(add_days(today(), -days_ago)) if days_ago else nullcontext():
             member = self._approve_as(self._apply_4908(self.monthly, amount), create_invoice=True)["member"]
         membership = frappe.db.get_value("Membership", {"member": member, "docstatus": 1})
         frappe.db.set_value("Membership", membership, "commitment_end_date", add_days(today(), -days_ago - 1))
-        execute_real_termination(self, member, today())
         (invoice,) = self._invoices_4966(member)
+        if paid:
+            self._pay_4966(invoice.name)
+        execute_real_termination(self, member, today(), cancel_outstanding_invoices=cancel_open)
         return member, invoice.name
 
     def _invoices_4966(self, member):
@@ -140,6 +148,7 @@ class Rejoin4966(Rejoin4908):
         return rows
 
     # ---------------------------------------------------------------- the ways to come back
+    # Not the Procurios membership import: it refuses a member on Quit (#4934)
 
     def application(self, member):
         return self._approve_as(self._apply_4908(self.monthly), create_invoice=True)
@@ -167,22 +176,8 @@ class Rejoin4966(Rejoin4908):
         get_membership_import_service().create_membership_from_csv(frappe.get_doc("Member", member), row)
         self._active_again_4966(member)
 
-    def procurios(self, member):
-        row = SimpleNamespace(
-            debiteur_id="4966", procurios_type="Maandlid", payment_period="", start_date=today(), dues_rate=15,
-            procurios_membership_id=frappe.generate_hash(length=8),
-        )
-        caches = SimpleNamespace(
-            type_mapping={"Maandlid": self.monthly.name},
-            existing_membership_ids=set(),
-            members_with_active_membership=set(),
-        )
-        status, _name = frappe.new_doc("Procurios Membership Import")._create_active_membership(row, member, caches)
-        self.assertEqual(status, "created")
-        self._active_again_4966(member)
-
     def _active_again_4966(self, member):
-        """Shortcut: these routes leave the member on Quit, and then the job makes no invoices at all."""
+        """Shortcut: the form and the CSV leave the member on Quit, and then the job makes no invoices at all."""
         for membership in frappe.get_all("Membership", {"member": member}, pluck="name"):
             self._track_membership_4908(membership)
         frappe.db.set_value("Member", member, "status", "Active")
@@ -190,13 +185,24 @@ class Rejoin4966(Rejoin4908):
 
 class TestEachPeriodOnce4966(Rejoin4966):
     def test_every_way_to_come_back(self):
-        for route in (self.application, self.mijnrood, self.staff_form, self.csv, self.procurios):
+        for route in (self.application, self.mijnrood, self.staff_form, self.csv):
             for days_ago in (0, 10):
                 with self.subTest(route=route.__name__, days_ago=days_ago):
                     member, invoice = self._left_4966(days_ago)
                     route(member)
                     self.assertEqual([row.name for row in self._invoices_4966(member)], [invoice])
                     self.assert_each_day_once_4966(member, add_days(today(), -days_ago))
+
+    def test_a_termination_with_the_default_settings(self):
+        """A paid invoice stays and is used. An open one is cancelled (#4648), so there is a new one from today."""
+        for route in (self.application, self.mijnrood, self.staff_form, self.csv):
+            for paid in (True, False):
+                with self.subTest(route=route.__name__, paid=paid):
+                    member, old = self._left_4966(10, paid=paid, cancel_open=None)
+                    self.assertEqual(frappe.db.get_value("Sales Invoice", old, "docstatus"), 1 if paid else 2)
+                    route(member)
+                    rows = self.assert_each_day_once_4966(member, add_days(today(), -10 if paid else 0))
+                    self.assertEqual(rows[0].name == old, paid)
 
     def test_after_the_period_the_new_one_starts_today(self):
         for route in (self.application, self.staff_form):
@@ -289,6 +295,28 @@ class TestEachPeriodOnce4966(Rejoin4966):
                     result = retry_application_invoice(application)
                 self.assertIn(message, result["message"])
                 self.assertEqual(result["invoice"] == old, not undo)
+
+    def test_the_retry_does_not_guess_the_period_of_the_schedule(self):
+        """Shortcut: written directly. Without a certain period, the earlier invoice is not known to be the same."""
+        ensure_outgoing_email_account(self)
+        for terms in (
+            {"billing_frequency": ""},
+            {"billing_frequency": "Custom", "custom_frequency_number": 0, "custom_frequency_unit": "Months"},
+            {"billing_frequency": "Custom", "custom_frequency_number": 1, "custom_frequency_unit": ""},
+            {"status": "Cancelled"},
+        ):
+            with self.subTest(terms=terms):
+                member, old = self._left_4966()
+                application = self._apply_4908(self.monthly)
+                # Mock justified: Infrastructure - a failure while the approval looks at the invoices
+                with patch.object(MembershipCreationService, "_invoice_that_covers", side_effect=ValueError("4966")):
+                    self.expectErrorLog("Membership Invoice Creation Failed")
+                    self.assertTrue(self._approve_as(application, create_invoice=True)["invoice_failed"])
+                frappe.db.set_value(SCHEDULE, {"member": member, "is_template": 0}, terms)
+                with self.as_user(self.admin_user.email):
+                    result = retry_application_invoice(application)
+                self.assertNotEqual(result["invoice"], old)
+                self.assertIn(f"Note: invoice {old} from before", result["message"])
 
 
 class TestNothingIsMissed4966(Rejoin4966):

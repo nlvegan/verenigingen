@@ -650,7 +650,7 @@ def _earlier_invoice_note(earlier):
         return ""
     return _(
         " Note: invoice {0} from before the member left also covers the period until {1}. It has other terms, "
-        "or was credited or written off. Check whether both invoices are right."
+        "or was credited or written off, or its terms cannot be compared. Check whether both invoices are right."
     ).format(earlier.name, formatdate(earlier.custom_coverage_end_date))
 
 
