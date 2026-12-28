@@ -5,6 +5,7 @@ except the monthly job collected on it. The state is written with `set_value` he
 already set it to Expired: in real life it comes about by the calendar alone.
 """
 
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import frappe
@@ -13,6 +14,7 @@ from frappe.utils import add_days, formatdate, getdate, today
 from verenigingen.tests.payment.test_retry_now_outcome_4659 import RetryNowBase4659
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENERATION_4741
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.api import dd_batch_api, dd_batch_optimizer, sepa_batch_ui
 from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import validate_batch_for_approval
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
@@ -286,6 +288,17 @@ class TestBatchByHand4905(EndedMandateBase4905):
                 self.assertEqual(mark_invoices_as_paid(name), 1)
                 self.assertEqual(self._invoice_state_4741(ended)[1], 25.0)
                 self.assertEqual(self._invoice_state_4741(fresh)[1], 0.0)
+
+    def test_the_warning_pops_up_for_staff_and_not_in_an_automated_save(self):
+        _ended, _fresh, name = self._draft_of_two_4905("Active")
+        for context, shown in ((nullcontext(), 1), (server_context(AUTOMATED_BATCH_PROCESSING), 0)):
+            with self.subTest(shown=shown):
+                frappe.clear_messages()
+                with context:
+                    batch = frappe.get_doc("Direct Debit Batch", name).save()
+                self.assertEqual(batch.validation_status, "Warnings")
+                messages = [m for m in frappe.get_message_log() if "will not be in the SEPA file" in m.message]
+                self.assertEqual(len(messages), shown, messages)
 
     def test_the_submit_makes_the_file_without_the_row(self):
         ended, fresh, name = self._draft_of_two_4905("Expired")

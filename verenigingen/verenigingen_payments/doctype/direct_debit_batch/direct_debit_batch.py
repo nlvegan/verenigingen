@@ -487,7 +487,7 @@ class DirectDebitBatch(Document):
                         "remove the row and add the invoice again."
                     ).format(unusable.rstrip("."))
                     warnings.append({**problem, "issue": issue})
-                    if not getattr(self, "_automated_processing", False):
+                    if not in_server_context(AUTOMATED_BATCH_PROCESSING):
                         frappe.msgprint(f"{invoice.invoice}: {issue}", indicator="orange", alert=True)
                 continue
 
