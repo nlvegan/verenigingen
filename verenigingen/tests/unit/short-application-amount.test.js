@@ -73,6 +73,7 @@ function render() {
 				</select>
 				<div id="calc-result"></div><div id="progressive-calc-result"></div>
 				<button id="apply-calculated-amount" type="button"></button><p id="calculator-hint"></p>
+				<div id="calculator-fields"></div><p id="calculator-not-possible" style="display:none">not possible</p>
 			</div>
 			<p id="wl-calculated-row"><span id="wl-calculated-amount"></span></p>
 		</form>`;
@@ -122,6 +123,21 @@ describe('amount controls follow the plan template', () => {
 		expect(chosenAmount(state.form, state.plan, state)).toBe('');
 		state.calculated = '45.00';
 		expect(chosenAmount(state.form, state.plan, state)).toBe('45.00');
+	});
+
+	test('a plan with a period that the calculator does not know says so, also at the submit', () => {
+		const posted = { join_reasons: [], consent: 1, amount: '' };
+		const state = stateFor([{ ...INCOME, id: 'weekly', frequency: 'Weekly' }, INCOME]);
+		selectPlan(state, 'weekly');
+		expect(visible('calculator-not-possible')).toBe(true);
+		expect(visible('calculator-fields')).toBe(false);
+		expect(problems(state, posted)).toContain('not possible');
+		expect(problems(state, posted).join()).not.toContain('amount');
+		selectPlan(state, 'income');
+		expect(problems({ ...state, plan: { ...FIXED, frequency: 'Weekly' } }, posted)).not.toContain('not possible');
+		expect(visible('calculator-not-possible')).toBe(false);
+		expect(visible('calculator-fields')).toBe(true);
+		expect(problems(state, posted)).toContain('The amount must be at least {0}.');
 	});
 
 	test('choosing another plan clears an amount chosen for the first one', () => {
@@ -194,6 +210,7 @@ describe('the shared calculator script did not load', () => {
 			expect(() => selectPlan(state, 'income')).not.toThrow();
 			expect(document.getElementById('wl-error').textContent).toContain('calculator could not be loaded');
 			expect(chosenAmount(state.form, state.plan, state)).toBe('');
+			expect(problems(state, { join_reasons: [], consent: 1 })).toContain('The amount must be at least {0}.');
 		} finally {
 			window.ContributionCalculator = loaded;
 		}
