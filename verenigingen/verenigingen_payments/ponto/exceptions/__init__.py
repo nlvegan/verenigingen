@@ -114,6 +114,28 @@ class PontoAuthenticationError(PontoIntegrationError):
         super().__init__(message, details)
 
 
+class PontoMTLSConfigurationError(PontoAuthenticationError):
+    """
+    Client certificates (mTLS) are switched on but cannot be used, so no connection is made.
+
+    Raised BEFORE any request when ``Ponto Settings.use_ibanity_mtls`` is ticked and the client
+    certificate or private key is missing, unreadable, mismatched, or needs a passphrase that is
+    missing or wrong. Continuing without certificates would send the OAuth credentials to the
+    plain endpoint, so the connection is refused instead (maintainer ruling 2026-12-22).
+
+    It is an authentication error on purpose: the status poll already treats those as an outage
+    and stops after a few consecutive ones instead of working through every row.
+
+    ``details["reason"]`` is one of a fixed set of codes (the ``SecureCertManager`` ones, plus
+    ``token_manager_mismatch`` when the client and its token manager disagree on mTLS). Neither the message nor the details ever
+    contain key, certificate or passphrase text.
+    """
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message, {"setting": "use_ibanity_mtls", "reason": reason})
+        self.reason = reason
+
+
 class PontoTokenExpiredError(PontoAuthenticationError):
     """
     Exception for expired OAuth2 tokens.
@@ -255,6 +277,7 @@ __all__ = [
     "PontoAPIError",
     "PontoAuthenticationError",
     "PontoTokenExpiredError",
+    "PontoMTLSConfigurationError",
     "PontoRateLimitError",
     "PontoWebhookError",
     "PontoConfigurationError",

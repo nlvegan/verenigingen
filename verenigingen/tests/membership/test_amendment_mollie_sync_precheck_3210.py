@@ -24,6 +24,7 @@ from frappe.utils.background_jobs import create_job_id, get_queue, get_redis_con
 from rq.job import Job, JobStatus
 
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 
 ENQUEUE_TARGET_3210 = "sync_mollie_subscription_on_amendment_applied"
 
@@ -78,7 +79,6 @@ class TestAmendmentMollieSyncPrecheck3210(VereningingenTestCase):
         amendment.db_set("status", "Approved")
         amendment.db_set("effective_date", today())
         amendment.reload()
-        amendment._force_apply = True
         return amendment
 
     def _seed_started_job_3210(self, job_id, *, job_name):
@@ -117,7 +117,7 @@ class TestAmendmentMollieSyncPrecheck3210(VereningingenTestCase):
     def _apply_with_enqueue_spy_3210(self, amendment):
         # Mock justified: Infrastructure - frappe.enqueue would push to the shared Redis queue (CI has
         # no worker, this bench does); the spy records the call so the test asserts what was queued.
-        with patch.object(frappe, "enqueue") as spy:
+        with patch.object(frappe, "enqueue") as spy, server_context(AMENDMENT_FORCE_APPLY):
             result = amendment.apply_amendment()
         calls = [c for c in spy.call_args_list if ENQUEUE_TARGET_3210 in str(c.args[:1])]
         return result, calls

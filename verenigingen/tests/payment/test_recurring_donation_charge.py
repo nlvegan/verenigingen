@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import flt
 from mollie.api.error import RequestError
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_write_statement
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
@@ -37,6 +38,9 @@ from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_mana
 )
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
+)
+from verenigingen.verenigingen_payments.services.donation_journal_entry_creator import (
+    DonationJournalEntryCreator,
 )
 
 _SERVICE = "verenigingen.verenigingen_payments.mollie.services.recurring_donation_charge"
@@ -1429,6 +1433,174 @@ class TestRecurringChargeWebhookWiring(EnhancedTestCase):
         self.assertEqual(summary["charges_booked"], 1, summary)
         self.assertEqual(summary["charges_booking_cancelled"], 0, summary)
         self.assertEqual(len(self._live_journal_entries(payment_id)), 1)
+
+    # --- #4699: a lock error on the audit row written right after the booking commit ---------
+    # The sweep counts a charge with a Journal Entry as booked, and nothing else comes back for the steps on
+    # the Donation, so this audit row must not stop them. The 1213 rolls the transaction back, as the server does.
+
+    _AUDIT_ROW_LOST_4699 = "Mollie Audit Row Lost"
+
+    def _deliver_with_audit_row_fault_4699(self, code, deliver, payment):
+        self.expectErrorLog(self._AUDIT_ROW_LOST_4699)
+        with driver_fault(
+            code,
+            predicate=lambda text, args: is_write_statement(text) and "`tabMollie Audit Log`" in text,
+            match="financial_entries_created",
+            rollback_sql="ROLLBACK",
+        ) as fired:
+            result = deliver(payment)
+        self.assertTrue(fired, "the audit INSERT was never reached")
+        return result
+
+    def _assert_booked_once_4699(self, payment_id):
+        """One entry, one closed bank line, and one payment row on the one donation, all linked."""
+        entries = self._live_journal_entries(payment_id)
+        self.assertEqual(len(entries), 1, "one Journal Entry")
+        lines = frappe.get_all(
+            "Bank Transaction", filters={"reference_number": payment_id}, fields=["name", "unallocated_amount"]
+        )
+        self.assertEqual([flt(line.unallocated_amount) for line in lines], [0.0], "one allocated bank line")
+        donations = frappe.get_all(
+            "Donation", filters={"payment_id": payment_id}, fields=["name", "paid", "journal_entry"]
+        )
+        self.assertEqual([(d.paid, d.journal_entry) for d in donations], [(1, entries[0])], "the Donation")
+        rows = frappe.get_all(
+            "Donation Payment", filters={"mollie_payment_id": payment_id}, fields=["parent", "journal_entry"]
+        )
+        self.assertEqual(
+            [(row.parent, row.journal_entry) for row in rows], [(donations[0].name, entries[0])], "payment row"
+        )
+
+    def test_4699_the_sweep_finishes_a_charge_whose_audit_row_hits_a_lock_error(self):
+        origin = self._setup_origin()
+        for code in (1205, 1213):
+            with self.subTest(code=code):
+                payment_id = f"tr_audit_sweep_{code}_{self.tag}"
+                payment = self._charge(payment_id, origin.name)
+
+                first = self._deliver_with_audit_row_fault_4699(code, self._run_recurring_sweep, payment)
+                second = self._run_recurring_sweep(payment)
+
+                self._assert_booked_once_4699(payment_id)
+                self.assertEqual((first["errors"], first["charges_booked"]), ([], 1), first)
+                self.assertEqual((second["errors"], second["charges_already_booked"]), ([], 1), second)
+                logged = frappe.get_all(
+                    "Error Log",
+                    filters={"method": self._AUDIT_ROW_LOST_4699, "error": ["like", f"%{payment_id}%"]},
+                    pluck="error",
+                )
+                self.assertEqual(len(logged), 1, "the lost audit row is reported once")
+                self.assertIn(self._live_journal_entries(payment_id)[0], logged[0])
+
+    def test_4699_a_webhook_whose_audit_row_hits_a_lock_error_is_complete_before_and_after_redelivery(self):
+        origin = self._setup_origin()
+        for code in (1205, 1213):
+            with self.subTest(code=code):
+                payment_id = f"tr_audit_hook_{code}_{self.tag}"
+                payment = self._charge(payment_id, origin.name)
+
+                result = self._deliver_with_audit_row_fault_4699(code, self._deliver, payment)
+                self.assertEqual(result["status"], "success", result)
+                self._assert_booked_once_4699(payment_id)
+
+                self.assertEqual(self._deliver(payment)["status"], "success")
+                self._assert_booked_once_4699(payment_id)
+
+    def test_4699_a_first_payment_whose_audit_row_hits_a_deadlock_is_complete(self):
+        origin = self._setup_origin()
+        first = self._charge(self.first_payment_id, origin.name)
+        first["sequenceType"] = first.sequence_type = "first"
+
+        result = self._deliver_with_audit_row_fault_4699(1213, self._deliver, first)
+
+        self.assertEqual(result["status"], "success", result)
+        self._assert_booked_once_4699(self.first_payment_id)
+
+    def test_4699_a_lock_error_on_the_redelivery_of_a_complete_booking_fails_and_is_repaired_by_the_next(self):
+        """The payment row exists, so nothing is lost by failing: the deadlock discards the repaired
+        Donation.journal_entry, and only a failed delivery makes Mollie come back to repair it again."""
+        origin = self._setup_origin()
+        payment_id = f"tr_audit_relink_{self.tag}"
+        payment = self._charge(payment_id, origin.name)
+        # Stubbed: the real method logs a failed write of the link and carries on, which leaves this state.
+        with patch.object(DonationJournalEntryCreator, "_update_donation_journal_entry"):
+            self.assertEqual(self._deliver(payment)["status"], "success")
+        self.assertFalse(frappe.db.get_value("Donation", {"payment_id": payment_id}, "journal_entry"))
+
+        result = self._deliver_with_audit_row_fault_4699(1213, self._deliver, payment)
+        self.assertEqual(result["status"], "error", result)
+
+        self.assertEqual(self._deliver(payment)["status"], "success")
+        self._assert_booked_once_4699(payment_id)
+
+    def test_4699_the_redelivery_of_a_complete_booking_commits_nothing(self):
+        """A commit destroys every open savepoint, so the caller's savepoint surviving proves there was none."""
+        origin = self._setup_origin()
+        payment = self._charge(f"tr_audit_nocommit_{self.tag}", origin.name)
+        self.assertEqual(self._deliver(payment)["status"], "success")
+
+        frappe.db.savepoint("complete_booking_4699")
+        self.assertEqual(self._deliver(payment)["status"], "success")
+        try:
+            frappe.db.rollback(save_point="complete_booking_4699")
+        except Exception as e:
+            self.fail(f"the redelivery committed the caller's transaction: {e}")
+
+    def _add_payment_row_4699(self, donation, payment_id, status):
+        donation.append(
+            "payments",
+            {
+                "mollie_payment_id": payment_id,
+                "amount": donation.amount,
+                "payment_date": "2026-07-01",
+                "payment_method": "iDEAL",
+                "payment_status": status,
+            },
+        )
+        donation.update_child_table("payments")
+
+    def _deliver_first_payment_with_deadlock_4699(self, origin):
+        first = self._charge(self.first_payment_id, origin.name)
+        first["sequenceType"] = first.sequence_type = "first"
+        return self._deliver_with_audit_row_fault_4699(1213, self._deliver, first)
+
+    def test_4699_a_refund_row_does_not_make_a_booking_complete(self):
+        origin = self._setup_origin()
+        self._add_payment_row_4699(origin, f"re_audit_{self.tag}", "Refunded")
+
+        result = self._deliver_first_payment_with_deadlock_4699(origin)
+
+        self.assertEqual(result["status"], "success", result)
+        self._assert_booked_once_4699(self.first_payment_id)
+
+    def test_4699_a_payment_row_without_this_entry_does_not_make_a_booking_complete(self):
+        """The row of an earlier booking: the payment id matches, the new Journal Entry does not."""
+        origin = self._setup_origin()
+        self._add_payment_row_4699(origin, self.first_payment_id, "Paid")
+
+        result = self._deliver_first_payment_with_deadlock_4699(origin)
+
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(
+            frappe.db.get_value("Donation", origin.name, "journal_entry"),
+            self._live_journal_entries(self.first_payment_id)[0],
+        )
+
+    def test_4699_a_payment_row_on_another_donation_does_not_make_a_booking_complete(self):
+        origin = self._setup_origin()
+        payment_id = f"tr_audit_parent_{self.tag}"
+        payment = self._charge(payment_id, origin.name)
+        self.assertEqual(self._deliver(payment)["status"], "success")
+        row = frappe.db.get_value("Donation Payment", {"mollie_payment_id": payment_id}, "name")
+        frappe.db.set_value("Donation Payment", row, "parent", origin.name)
+
+        result = self._deliver_with_audit_row_fault_4699(1213, self._deliver, payment)
+
+        self.assertEqual(result["status"], "success", result)
+        charge = frappe.db.get_value("Donation", {"payment_id": payment_id}, "name")
+        self.assertTrue(
+            frappe.db.exists("Donation Payment", {"parent": charge, "mollie_payment_id": payment_id})
+        )
 
     # --- #2535: a draft Journal Entry must not claim the payment id forever ----------------
     # Probe shortcut, stated: the draft is produced by making ERPNext's own

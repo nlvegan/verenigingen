@@ -49,6 +49,7 @@ from frappe.model.document import Document
 
 from verenigingen.repositories import DuesScheduleRepository
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.escape_text import escape_text_once
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.transaction_errors import (
@@ -642,16 +643,16 @@ class MemberMergeService(StatelessService):
     def _format_merge_comment(self, source_name: str, changes: List[Dict[str, Any]]) -> str:
         """Format a human-readable merge audit comment."""
         comment_parts = [
-            f"<strong>Merged from:</strong> {source_name}",
+            f"<strong>Merged from:</strong> {escape_text_once(source_name)}",
             f"<strong>Fields updated:</strong> {len(changes)}",
         ]
 
         if changes:
             comment_parts.append("<br><br><strong>Changes:</strong><ul>")
             for change in changes[:10]:  # Limit to first 10 for readability
-                field = change["field"]
-                from_val = change["from"] or "(empty)"
-                to_val = change["to"] or "(empty)"
+                field = escape_text_once(change["field"])
+                from_val = escape_text_once(change["from"]) if change["from"] else "(empty)"
+                to_val = escape_text_once(change["to"]) if change["to"] else "(empty)"
                 comment_parts.append(f"<li><code>{field}</code>: {from_val} → {to_val}</li>")
             if len(changes) > 10:
                 comment_parts.append(f"<li>... and {len(changes) - 10} more</li>")

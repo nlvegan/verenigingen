@@ -11,6 +11,7 @@ from frappe import _
 from frappe.utils import formatdate, getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.settings_utils import resolve_company
 
 from ..core.compliance.audit_trail import AuditEventType, AuditSeverity, ImmutableAuditTrail as AuditTrail
 from ..core.mollie_base_client import MollieBaseClient
@@ -398,9 +399,7 @@ class BulkTransactionImporter(MollieBaseClient):
         one. ``bank_account`` is None when the company has none.
         """
         if not company:
-            company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value(
-                "Global Defaults", "default_company"
-            )
+            company = resolve_company(required=False)
         if not bank_account:
             bank_account = frappe.db.get_value("Bank Account", {"company": company, "is_default": 1}, "name")
             if not bank_account:

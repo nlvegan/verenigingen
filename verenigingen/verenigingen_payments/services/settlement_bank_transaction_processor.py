@@ -25,6 +25,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -369,11 +370,7 @@ class SettlementBankTransactionProcessor:
                 }
 
             # Get company
-            verenigingen_settings = frappe.get_single("Verenigingen Settings")
-            company = verenigingen_settings.company or frappe.defaults.get_global_default("company")
-
-            if not company:
-                return {"status": "error", "error": "No company configured for settlement processing"}
+            company = resolve_company()
 
             return {
                 "status": "valid",
