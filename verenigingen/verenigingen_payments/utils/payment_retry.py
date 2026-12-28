@@ -962,8 +962,8 @@ def execute_payment_retry(retry_record=None):
         frappe.db.savepoint("retry_submit")
         batch.submit()
 
-        # The audit log hides a deadlock that undid the submit (#4732), so ask the database. Then commit:
-        # what follows, such as the audit row of this function, can no longer undo it.
+        # Safety net: if code in the submit ever hides a deadlock, the submit is undone (#4732), so ask the
+        # database. Then commit: what follows, such as the audit row of this function, can no longer undo it.
         if frappe.db.get_value("Direct Debit Batch", batch.name, "docstatus") != 1:
             raise frappe.QueryDeadlockError(_("the database undid the submit of the batch"))
         frappe.db.commit()
