@@ -70,12 +70,14 @@ def record_chapter_save(chapter_doc, old_doc=None) -> None:
 
 def record_chapter_delete(chapter_doc) -> None:
     """Audit-log the seats that go with a deleted Chapter (its rows are removed without their own hooks)."""
-    record_seat_changes(chapter_doc.name, [(_seat(r), None) for r in chapter_doc.get("board_members") or []])
+    record_seat_changes(
+        chapter_doc.name, [(_seat_fields(r), None) for r in chapter_doc.get("board_members") or []]
+    )
 
 
 def record_row_write(chapter: str, old: dict | None, new: dict | None) -> None:
     """Audit-log a Chapter Board Member row written, or deleted, on its own."""
-    old_seat, new_seat = (_seat(old) if old else None), (_seat(new) if new else None)
+    old_seat, new_seat = (_seat_fields(old) if old else None), (_seat_fields(new) if new else None)
     if old_seat != new_seat:
         record_seat_changes(chapter, [(old_seat, new_seat)])
 
@@ -119,7 +121,7 @@ def enforce_row_write(chapter: str, old: dict | None, new: dict | None) -> None:
     """Same rule for a Chapter Board Member row written on its own: ``old`` is the stored row, ``new`` the result."""
     if not chapter:
         return
-    old_seat, new_seat = (_seat(old) if old else None), (_seat(new) if new else None)
+    old_seat, new_seat = (_seat_fields(old) if old else None), (_seat_fields(new) if new else None)
     if old_seat == new_seat:
         return
     _enforce(chapter, [(old_seat, new_seat)], [])
@@ -139,17 +141,17 @@ def _enforce(chapter, changes, roster_adds) -> None:
     if roles & Roles.ADMIN_PAIR or ADMIN_LEVEL in _stored_seat_levels(user, chapter):
         return
     staff = Roles.VERENIGINGEN_STAFF in roles
-    national = chapter == _national_chapter()
+    national = chapter == _national_board_chapter_name()
     if changes and not (staff and not national):
         own = _own_volunteers(user)
         for old, new in changes:
             if not (own and _is_ending_own_seat(old, new, own)):
-                _refuse(national)
+                _refuse_board_write(national)
     if roster_adds and not staff and not getattr(frappe.local, "board_roster_service_scope", False):
-        _refuse()
+        _refuse_board_write()
 
 
-def _refuse(national=False):
+def _refuse_board_write(national=False):
     who = (
         _("a board member with an Admin-level seat on this chapter, or an administrator")
         if national
@@ -163,7 +165,7 @@ def _refuse(national=False):
     )
 
 
-def _seat(row) -> dict:
+def _seat_fields(row) -> dict:
     """The fields that decide a seat, as comparable values (dates as strings, empty as None)."""
     out = {f: row.get(f) or None for f in ("volunteer", "chapter_role")}
     out["is_active"] = 1 if row.get("is_active") else 0
@@ -174,10 +176,10 @@ def _seat(row) -> dict:
 
 def _seat_changes(old_rows, new_rows) -> list:
     """(old, new) pairs for every added, removed or changed row; rows are matched by name."""
-    old_by_name = {r.name: _seat(r) for r in old_rows if r.name}
+    old_by_name = {r.name: _seat_fields(r) for r in old_rows if r.name}
     changes, seen = [], set()
     for row in new_rows:
-        new = _seat(row)
+        new = _seat_fields(row)
         if row.name not in old_by_name:
             changes.append((None, new))
             continue
@@ -223,5 +225,5 @@ def _own_volunteers(user: str) -> set:
     return {volunteer} if volunteer else set()
 
 
-def _national_chapter():
+def _national_board_chapter_name():
     return frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")

@@ -105,11 +105,11 @@ class TestBoardTableWriteRule(EnhancedTestCase):
         frappe.clear_cache()
         return error, observed
 
-    def _assert_refused(self, label, user, route, effect):
+    def _assert_board_write_refused(self, label, user, route, effect):
         error, observed = self._run_as_user(user, route, effect)
         self.assertEqual((error, observed), ("PermissionError", False), label)
 
-    def _assert_allowed(self, label, user, route, effect, then_withdrawal_error=False):
+    def _assert_board_write_allowed(self, label, user, route, effect, then_withdrawal_error=False):
         """``then_withdrawal_error``: the rule let it through, and the save then stops in on_update because the
         national seat's profile keeps the victim's role (BoardAccessWithdrawalError, same as on develop)."""
         error, observed = self._run_as_user(user, route, effect)
@@ -195,7 +195,7 @@ class TestBoardTableWriteRule(EnhancedTestCase):
         for key, chapter in (("nat Basic", self.national), ("ord Basic", self.ordinary)):
             for target in ("Financial", "Admin"):
                 for label, route, effect in self._routes_for_own_seat(key, chapter, target):
-                    self._assert_refused(f"{key} {label} -> {target}", self.seat[key].user, route, effect)
+                    self._assert_board_write_refused(f"{key} {label} -> {target}", self.seat[key].user, route, effect)
 
     def test_national_seats_really_hold_staff_so_staff_alone_must_not_decide(self):
         """Control for the national cases above: without Staff on them they would be refused trivially."""
@@ -222,15 +222,15 @@ class TestBoardTableWriteRule(EnhancedTestCase):
 
                 set_value("Chapter Board Member", ended.name, "is_active", 1)
 
-            self._assert_refused(f"{key} reopen by save", seat.user, reopen_by_save, effect)
-            self._assert_refused(f"{key} reopen by set_value", seat.user, reopen_by_set_value, effect)
+            self._assert_board_write_refused(f"{key} reopen by save", seat.user, reopen_by_save, effect)
+            self._assert_board_write_refused(f"{key} reopen by set_value", seat.user, reopen_by_set_value, effect)
 
             def clear_end_date(ended=ended):
                 from frappe.client import set_value
 
                 set_value("Chapter Board Member", ended.name, "to_date", None)
 
-            self._assert_refused(
+            self._assert_board_write_refused(
                 f"{key} clear own end date",
                 seat.user,
                 clear_end_date,
@@ -286,10 +286,10 @@ class TestBoardTableWriteRule(EnhancedTestCase):
             }
             for label, route in routes.items():
                 for level in ("Basic", "Financial"):
-                    self._assert_refused(
+                    self._assert_board_write_refused(
                         f"{prefix} {level}: {label}", self.seat[f"{prefix} {level}"].user, route, effects[label]
                     )
-                self._assert_allowed(
+                self._assert_board_write_allowed(
                     f"{prefix} Admin: {label}",
                     self.seat[f"{prefix} Admin"].user,
                     route,
@@ -300,7 +300,7 @@ class TestBoardTableWriteRule(EnhancedTestCase):
     def test_a_financial_seat_cannot_raise_itself_to_admin(self):
         for prefix, chapter in (("nat", self.national), ("ord", self.ordinary)):
             for label, route, effect in self._routes_for_own_seat(f"{prefix} Financial", chapter, "Admin"):
-                self._assert_refused(
+                self._assert_board_write_refused(
                     f"{prefix} Financial {label}", self.seat[f"{prefix} Financial"].user, route, effect
                 )
 
@@ -356,20 +356,20 @@ class TestBoardTableWriteRule(EnhancedTestCase):
         staff, own_volunteer = self._create_staff_user()
         raise_other, raised = self._raise_victim_route(self.ordinary, self.seat["ord victim"])
         seat_self, seated = self._seat_self_route(self.ordinary, own_volunteer)
-        self._assert_allowed("staff raises a colleague", staff, raise_other, raised)
-        self._assert_allowed("staff seats itself (ordinary chapter)", staff, seat_self, seated)
+        self._assert_board_write_allowed("staff raises a colleague", staff, raise_other, raised)
+        self._assert_board_write_allowed("staff seats itself (ordinary chapter)", staff, seat_self, seated)
 
     def test_staff_with_a_basic_seat_may_raise_itself_on_an_ordinary_chapter(self):
         staff, own_volunteer = self._create_staff_user(with_seat_on=self.ordinary)
         seat_self, seated = self._seat_self_route(self.ordinary, own_volunteer, "Admin")
-        self._assert_allowed("staff with a Basic seat adds itself as Admin", staff, seat_self, seated)
+        self._assert_board_write_allowed("staff with a Basic seat adds itself as Admin", staff, seat_self, seated)
 
     def test_the_staff_role_alone_never_suffices_on_the_national_chapter(self):
         staff, own_volunteer = self._create_staff_user()
         raise_other, raised = self._raise_victim_route(self.national, self.seat["nat victim"])
         seat_self, seated = self._seat_self_route(self.national, own_volunteer)
-        self._assert_refused("staff (no seat) raises a national colleague", staff, raise_other, raised)
-        self._assert_refused("staff (no seat) seats itself nationally", staff, seat_self, seated)
+        self._assert_board_write_refused("staff (no seat) raises a national colleague", staff, raise_other, raised)
+        self._assert_board_write_refused("staff (no seat) seats itself nationally", staff, seat_self, seated)
 
     def _create_profiled_administrator(self):
         """Verenigingen Administrator profile (what the API security framework reads) plus System Manager,
@@ -391,7 +391,7 @@ class TestBoardTableWriteRule(EnhancedTestCase):
             ("national", both_roles, self.national, self.seat["nat victim"]),
         ):
             route, effect = self._raise_victim_route(chapter, victim)
-            self._assert_allowed(f"administrator raises a {label} seat", user, route, effect, then_withdrawal_error=True)
+            self._assert_board_write_allowed(f"administrator raises a {label} seat", user, route, effect, then_withdrawal_error=True)
 
     def test_the_national_setting_cannot_be_repointed_by_the_staff_or_finance_roles(self):
         """Control for the national rule: changing which chapter is national is not a way around it."""
@@ -403,7 +403,7 @@ class TestBoardTableWriteRule(EnhancedTestCase):
             settings.national_board_chapter = self.ordinary.name
             settings.save()
 
-        self._assert_refused(
+        self._assert_board_write_refused(
             "Financial Manager + Staff repoints the national chapter",
             user,
             repoint,
@@ -418,7 +418,7 @@ class TestBoardTableWriteRule(EnhancedTestCase):
             doc["introduction"] = "A new introduction"
             self._client_save(doc)
 
-        self._assert_allowed(
+        self._assert_board_write_allowed(
             "unchanged table sent back with a new introduction",
             seat.user,
             edit_introduction,
@@ -445,14 +445,14 @@ class TestBoardTableWriteRule(EnhancedTestCase):
                 seat = self.seat[f"{prefix} {level}"]
                 seat.level = level
                 route, effect = self._step_down_route(chapter, seat)
-                self._assert_allowed(f"{prefix} {level} ends its own seat", seat.user, route, effect, then_withdrawal_error=True)
+                self._assert_board_write_allowed(f"{prefix} {level} ends its own seat", seat.user, route, effect, then_withdrawal_error=True)
 
     def test_ending_ones_own_seat_does_not_carry_a_raise_along(self):
         for prefix, chapter in (("ord", self.ordinary), ("nat", self.national)):
             seat = self.seat[f"{prefix} Basic"]
             seat.level = "Basic"
             route, _effect = self._step_down_route(chapter, seat, also_raise_to="Admin")
-            self._assert_refused(
+            self._assert_board_write_refused(
                 f"{prefix} Basic ends its seat and raises it in one save",
                 seat.user,
                 route,
@@ -471,8 +471,8 @@ class TestBoardTableWriteRule(EnhancedTestCase):
             frappe.get_all("Chapter Member", {"parent": self.ordinary.name, "member": newcomer.name})
         )
         for level in ("Basic", "Financial"):
-            self._assert_refused(f"{level} seat adds to the roster", self.seat[f"ord {level}"].user, add_to_roster, effect)
-        self._assert_allowed("Admin seat adds to the roster", self.seat["ord Admin"].user, add_to_roster, effect)
+            self._assert_board_write_refused(f"{level} seat adds to the roster", self.seat[f"ord {level}"].user, add_to_roster, effect)
+        self._assert_board_write_allowed("Admin seat adds to the roster", self.seat["ord Admin"].user, add_to_roster, effect)
 
     def test_a_basic_seat_still_approves_a_pending_join_request(self):
         pending = self.create_test_member(first_name="Pending", last_name="Joiner", birth_date="1991-01-01")
@@ -486,7 +486,7 @@ class TestBoardTableWriteRule(EnhancedTestCase):
             doc = frappe.get_doc("Chapter", self.ordinary.name)
             doc.member_manager.approve_member_request(pending.name, self.seat["ord Basic"].user)
 
-        self._assert_allowed(
+        self._assert_board_write_allowed(
             "Basic seat approves a join request",
             self.seat["ord Basic"].user,
             approve,
