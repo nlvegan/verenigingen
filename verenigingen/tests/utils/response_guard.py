@@ -13,12 +13,14 @@ the shard re-pack places after a leaker dies with
 ``AttributeError: 'NoneType' object has no attribute 'append'`` although its own code never
 touched the response (#1980 on CI, #1697 before it).
 
-The guard does two things, both called from the shared bases' ``setUp``:
+The guard does three things, all called from the shared bases' ``setUp``:
 
 * **Normalise** at the start of the test: a response that is not a dict with a ``docs`` list
   (left by a polluter that registers no guard, e.g. a plain ``FrappeTestCase``) is replaced by
   what ``frappe.init`` would have bound. Without this a victim is protected only from
   polluters that use the harness.
+* **Empty** ``docs`` for the duration of the test: a guardless test that opens a form (``getdoc``)
+  leaves its document there, and a later ``run_doc_method`` test would send it back as its own.
 * **Restore** via ``addCleanup``: the response object bound when the test started (for a
   guardless polluter that was normalised above, that is the NORMALISED object, i.e. the bare
   response is healed permanently, not put back) is re-bound afterwards with its contents (including a copy of ``docs``) as they were, so the LAST polluter
@@ -50,6 +52,7 @@ def guard_local_response(test):
         frappe.local.response = response
 
     snapshot = _snapshot_response(response)
+    response["docs"] = []  # a document an earlier, guardless test left behind is not this test's
 
     def _restore():
         response.clear()

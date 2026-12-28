@@ -17,6 +17,11 @@ from verenigingen.utils.settings_utils import (
     is_chapter_management_enabled as _is_chapter_management_enabled,
     resolve_company,
 )
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_TERMINATION_FINAL_STATUS,
+    refuse_unowned_member_status_change,
+    server_context_value,
+)
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen.doctype.chapter.validators.postal_code_validator import (
     PostalCodeValidator,
@@ -646,13 +651,17 @@ def update_termination_status_display(doc, method=None):
     member = doc
 
     # CRITICAL: During termination execution, termination_integration.py sets status correctly
-    # Don't override it - respect the _termination_in_progress flag and _termination_final_status
-    if getattr(member, "_termination_in_progress", False):
+    # Don't override it - respect the termination's final status. It comes from the running
+    # server flow (a validation context), never from an attribute of the document: a request
+    # can put any attribute on the document it saves.
+    final_status = server_context_value(MEMBER_TERMINATION_FINAL_STATUS, member.name)
+    if final_status:
         # Termination is being executed - status already set correctly by termination_integration.py
-        if hasattr(member, "_termination_final_status"):
-            # Ensure status matches what termination execution set
-            if member.status != member._termination_final_status:
-                member.status = member._termination_final_status
+        # Ensure status matches what termination execution set, and let the transition guard
+        # (which ran in validate, before this hook) judge that final value too.
+        if member.status != final_status:
+            member.status = final_status
+            refuse_unowned_member_status_change(member)
         return  # Skip database query and other logic
 
     # #1554: member_end_date can be written by a path that never creates an
@@ -872,12 +881,7 @@ def check_and_handle_sepa_mandate(member: str, iban: str):
                 break
 
         if not is_current:
-            for mandate_link in member_doc.sepa_mandates:
-                if mandate_link.sepa_mandate == mandate_doc.name:
-                    mandate_link.is_current = 1
-                else:
-                    mandate_link.is_current = 0
-
+            # The save reads the mark from the mandate again (fetch_from).
             from verenigingen.utils.secure_operations import secure_document_operation
 
             member_result = secure_document_operation(
@@ -1023,11 +1027,7 @@ def create_and_link_mandate(
     # Update member document with new mandate link using ORM
     member_doc = frappe.get_doc("Member", member)
 
-    # Set all existing mandate links as inactive
-    for mandate_link in member_doc.sepa_mandates:
-        mandate_link.is_current = 0
-
-    # Add new mandate link
+    # Add new mandate link. The links of superseded mandates lost their mark when those were saved.
     member_doc.append(
         "sepa_mandates",
         {
