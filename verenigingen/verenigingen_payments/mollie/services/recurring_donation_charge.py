@@ -24,6 +24,8 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe import _
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
 from ..utils.common_helpers import read_payment_field
 from .handlers.donation_lookup import DonationLookup
 
@@ -365,7 +367,7 @@ def _audit_once(payment_id, event_type, description, details, severity="info"):
 
 
 def _audit(payment_id, event_type, description, details, severity="info"):
-    """Record on the Mollie Audit Log; never let logging break the booking."""
+    """Record on the Mollie Audit Log; a logging failure never breaks the booking, except a 1213/1205."""
     try:
         from ..utils.audit import MollieAuditLogger
 
@@ -376,6 +378,9 @@ def _audit(payment_id, event_type, description, details, severity="info"):
             data={"payment_id": payment_id, **details},
             severity=severity,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # .error(), not .warning(): a bare logger's level is ERROR under
         # bench run-tests, so a warning here would be discarded entirely.
