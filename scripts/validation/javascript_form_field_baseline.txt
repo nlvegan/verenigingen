@@ -17,6 +17,3 @@ verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage
 verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::reference_doctype::3
 verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::reference_name::6
 verenigingen/verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js::usage_stats_html::2
-verenigingen/verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js::frm.add_field::2
-verenigingen/verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js::retry_info_html::2
-verenigingen/verenigingen_payments/doctype/sepa_payment_retry/sepa_payment_retry.js::retry_timeline_html::2
