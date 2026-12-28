@@ -20,7 +20,7 @@ Covered:
 - get_e_boekhouden_settings / get_system_settings / get_domain_settings /
   get_brand_settings (Single getters)
 - get_mollie_settings / get_mollie_api_key (existing/missing gateway)
-- get_default_company
+- resolve_company (own scenario table: tests/test_company_lookup_3901.py)
 - get_e_boekhouden_api_credentials
 - is_e_boekhouden_enabled / is_mollie_enabled
 - populate_mollie_context (configured + exception fallback)
@@ -37,7 +37,6 @@ from verenigingen.utils.settings_utils import (
     DEFAULT_DAYS_BACK_LIMIT,
     clear_settings_cache,
     get_brand_settings,
-    get_default_company,
     get_domain_settings,
     get_e_boekhouden_api_credentials,
     get_e_boekhouden_settings,
@@ -179,10 +178,6 @@ class TestSettingsUtils(EnhancedTestCase):
             frappe.clear_document_cache(DT, DT)
 
     # --------------------------------------------------------- convenience fns
-    def test_get_default_company_matches_settings(self):
-        settings = get_verenigingen_settings()
-        self.assertEqual(get_default_company(), settings.company or None)
-
     def test_get_e_boekhouden_api_credentials_returns_real_fields(self):
         # The credential dict now exposes the REAL REST fields (api_token,
         # api_url) rather than the nonexistent SOAP fields (username,

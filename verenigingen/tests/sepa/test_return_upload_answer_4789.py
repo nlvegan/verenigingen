@@ -600,12 +600,32 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
                 self._upload_4789((member_id, 15))
 
     def test_a_file_with_semicolons_is_told_to_use_commas(self):
-        self.expectErrorLog("SEPA Return Not Matched")
+        """Since #4720 such a file is refused as a whole, as an "error": no line was handled."""
+        self.expectErrorLog("SEPA Return File Processing Failed")
         chain, member_id = self._collected_4789("UploadSemicolon")
         rows = f"Member_ID;Amount;Return_Reason;Return_Code\n{member_id};15.00;Insufficient funds;AM04\n"
-        message = recon.process_sepa_return_file(rows, "csv")["message"]
-        self.assertIn("separated by commas", message)
+        answer = recon.process_sepa_return_file(rows, "csv")
+        self.assertNotIn("message", answer)
+        self.assertIn("must be comma-separated", answer["error"])
         self.assertTrue(recon.process_sepa_return_file(rows.replace(";", ","), "csv")["success"])
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+
+    def test_lines_that_cannot_be_read_are_refused_next_to_a_reversed_one(self):
+        """#4720 and #4770 refuse a line before anything is looked up; the counts include it."""
+        chain, member_id = self._collected_4789("UploadUnreadable")
+        answer = self._upload_4789((member_id, "15.000"), (member_id, 15), ("", 15))
+        self.assertEqual(
+            answer["status_counts"], {"invalid_amount": 1, "processed": 1, "missing_member": 1}, answer
+        )
+        self.assertFalse(answer["success"])
+        self._in_this_order_4789(
+            answer["message"],
+            "Returns in the file: 3. Reversed: 1. Refused: 2. Not found: 0.",
+            DONE_4789,
+            "the amount could not be read: line 2:",
+            "which member it belongs to: line 4:",
+        )
+        self.assertEqual([row["line"] for row in answer["processed_returns"]], [2, 3, 4])
         self.assertEqual(self._open_amount_4789(chain), 15.0)
 
     def test_the_log_of_an_error_before_or_during_the_reversal(self):

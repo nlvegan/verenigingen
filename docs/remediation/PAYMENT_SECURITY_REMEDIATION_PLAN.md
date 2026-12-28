@@ -75,8 +75,8 @@ The medium-risk endpoints audit revealed most were already protected:
 **CI Security Gate Added:**
 
 A new `api-security-audit` job has been added to `.github/workflows/ci.yml` that:
-- Scans all `@frappe.whitelist()` endpoints in high-risk files (payment, sepa, invoice, financial, settlement, batch, mandate, sync, audit)
-- Fails the build if any high-risk endpoint lacks a security decorator
+- Scans every `@frappe.whitelist()` endpoint under `verenigingen/` and `scripts/` (originally only files with a high-risk word in their path; widened by #4643)
+- Fails the build if an endpoint lacks a security decorator and is not in the unreviewed, shrink-only `scripts/validation/api_security_audit_baseline.txt`
 - Generates an API security report artifact with protection metrics
 
 **Features:**

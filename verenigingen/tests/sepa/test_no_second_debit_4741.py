@@ -20,6 +20,7 @@ from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import (
 )
 from verenigingen.tests.support.invoice_payments import receive_against_invoice
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.api import dd_batch_optimizer, sepa_batch_ui
 from verenigingen.verenigingen_payments.api.dd_batch_workflow_controller import trigger_sepa_generation
 from verenigingen.verenigingen_payments.api.sepa_reconciliation import process_individual_return
@@ -99,12 +100,13 @@ class SecondDebitBase4741(ConfiguredBase4741):
                 "sequence_type": "FRST",
             },
         )
-        # The sequence type is not the subject here; this flag records it instead of refusing.
-        batch._automated_processing = True
-        batch.insert()
+        # The sequence type is not the subject here; this context records it instead of refusing.
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch.insert()
+            if submit:
+                with patch(XML_GENERATION_4741):
+                    batch.submit()
         if submit:
-            with patch(XML_GENERATION_4741):
-                batch.submit()
             batch.db_set("sepa_file_generated", 1)
         return batch
 
