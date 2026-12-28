@@ -106,6 +106,8 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         invoice = processor.create_dues_invoice(dues_schedule, today())
         
         self.assertIsNotNone(invoice, "create_dues_invoice returned no invoice")
+        # #4708: create_dues_invoice commits, so its per-type Item outlives the rollback.
+        self.track_doc("Item", invoice.items[0].item_code)
         self.track_doc("Sales Invoice", invoice.name)
         
         # Validate invoice details. create_dues_invoice sets
@@ -587,4 +589,5 @@ class TestEnhancedSEPAProcessing(VereningingenTestCase):
         
         membership_type.save()
         self.track_doc("Membership Type", membership_type.name)
+        self._track_membership_type_templates(membership_type)  # #4708
         return membership_type
