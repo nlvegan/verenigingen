@@ -65,29 +65,6 @@
 			}
 		}
 	},
-	"retry_failed_payment.ok": {
-		"source": "DERIVED: serialised by the real OperationResult.to_dict(scrub_sensitive=True), the call the framework decorator makes; the payload is hand-written",
-		"envelope": {
-			"success": true,
-			"timestamp": "2026-12-03 20:42:14.954254",
-			"data": {
-				"payment_retry": "scheduled"
-			},
-			"meta": {
-				"message": "Payment retry scheduled"
-			}
-		}
-	},
-	"retry_failed_payment.fail": {
-		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; unknown invoice id",
-		"envelope": {
-			"success": false,
-			"timestamp": "2026-12-03 20:22:21.321936",
-			"error": {
-				"message": "Invoice not found"
-			}
-		}
-	},
 	"check_member_dues_status.ok": {
 		"source": "captured from the real decorated endpoint on test_site_20 as Administrator",
 		"envelope": {

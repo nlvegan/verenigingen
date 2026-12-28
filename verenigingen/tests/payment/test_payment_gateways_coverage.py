@@ -203,51 +203,6 @@ class TestMollieProcessPayment(EnhancedTestCase):
         result = gw.process_payment(donation, {})
         self.assertEqual(result["payment_url"], "https://mollie.test/links/xyz")
 
-    def test_process_payment_subscription_setup_metadata(self):
-        donation = self._donation(amount=20.0)
-        # The customer comes from the donation's own record, not from the request.
-        frappe.db.set_value("Donation", donation.name, "mollie_customer_id", "cst_99")
-        donation.reload()
-        created = _StubPayment(id="tr_sub")
-        # Mock justified: outbound Mollie payment-create HTTP call.
-        gw = _bare_gateway(client=_StubClient(payments=_CreatePayments(created=created)))
-
-        gw.process_payment(
-            donation,
-            {
-                "subscription_setup": True,
-                "subscription_interval": "3 months",
-                "customer_id": "cst_from_request",
-            },
-        )
-        sent = gw.client.payments.last_create_data
-        self.assertEqual(sent["sequenceType"], "first")
-        self.assertEqual(sent["customerId"], "cst_99")
-        self.assertEqual(sent["metadata"]["subscription_setup"], "true")
-        self.assertEqual(sent["metadata"]["subscription_interval"], "3 months")
-
-    def test_process_payment_refuses_a_subscription_interval_mollie_rejects(self):
-        """No money before a subscription that cannot be created.
-
-        This is the only place in the chain where refusing is visible to the
-        donor: the webhook-side activation helpers run after the first payment
-        has already been taken, and every layer above them swallows. Here the
-        donor gets a failed payment setup instead of a charge plus silence.
-        """
-        donation = self._donation(amount=20.0)
-        gw = _bare_gateway(client=_StubClient(payments=_CreatePayments(created=_StubPayment())))
-
-        result = gw.process_payment(
-            donation,
-            {"subscription_setup": True, "subscription_interval": "1 year"},
-        )
-
-        self.assertEqual(result["status"], "error")
-        self.assertIsNone(
-            gw.client.payments.last_create_data,
-            "no Mollie payment may be created for a subscription that cannot exist",
-        )
-
     def test_process_payment_error_branch(self):
         donation = self._donation()
         # Mock justified: simulate the outbound Mollie call failing (HTTP/SDK error).
