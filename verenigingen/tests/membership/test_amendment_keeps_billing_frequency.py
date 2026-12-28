@@ -23,6 +23,7 @@ from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepos
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 
 
 class TestAmendmentKeepsBillingFrequency(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
@@ -88,8 +89,8 @@ class TestAmendmentKeepsBillingFrequency(ScheduleFrequencyFixtureMixin, Verening
             amendment.approve_amendment("approved in test")
             amendment.reload()
         self.assertEqual(amendment.status, "Approved", "fixture: amendment approved through the real flow")
-        amendment._force_apply = True
-        result = amendment.apply_amendment()
+        with server_context(AMENDMENT_FORCE_APPLY):
+            result = amendment.apply_amendment()
         self.assertEqual(result["status"], "success", result)
         amendment.reload()
         return amendment

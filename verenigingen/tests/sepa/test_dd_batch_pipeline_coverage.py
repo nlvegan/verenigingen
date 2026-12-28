@@ -50,6 +50,7 @@ from verenigingen.verenigingen_payments.services.batch_processing_service import
 )
 from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
 from verenigingen.tests.utils.clock_race import assert_written_today
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 
 
 class _BatchPipelineBase(EnhancedTestCase):
@@ -448,9 +449,9 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         batch.batch_type = "CORE"
         batch.sequence_type = "FRST"
         batch.currency = "EUR"
-        batch._automated_processing = True  # record, don't throw
         batch.append("invoices", row)
-        batch.validate_sequence_types()
+        with server_context(AUTOMATED_BATCH_PROCESSING):  # record, don't throw
+            batch.validate_sequence_types()
         self.assertEqual(batch.validation_status, "Critical Errors")
         errors = frappe.parse_json(batch.validation_errors)
         self.assertTrue(any("No active mandate" in e["issue"] for e in errors))
@@ -467,7 +468,7 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         batch.sequence_type = "FRST"
         batch.currency = "EUR"
         batch.append("invoices", row)
-        # No _automated_processing flag -> manual -> throws.
+        # Not in the automated-processing context -> manual -> throws.
         with self.assertRaises(frappe.ValidationError):
             batch.validate_sequence_types()
 
@@ -486,9 +487,9 @@ class TestDirectDebitBatchController(_BatchPipelineBase):
         is read. The change this pins is the ERROR MESSAGE in the manual path.
         """
         batch = frappe.new_doc("Direct Debit Batch")
-        batch._automated_processing = True  # record, don't throw
         batch.append("invoices", {"invoice": "ACC-SINV-X", "status": "Pending"})
-        batch.validate_sequence_types()
+        with server_context(AUTOMATED_BATCH_PROCESSING):  # record, don't throw
+            batch.validate_sequence_types()
         self.assertEqual(batch.validation_status, "Critical Errors")
         errors = frappe.parse_json(batch.validation_errors)
         self.assertEqual([e["invoice"] for e in errors], ["ACC-SINV-X"])
