@@ -172,6 +172,9 @@ class MollieSecurityManager:
                 )
                 frappe.db.commit()
                 self._create_audit_log("ENCRYPTION_KEY_CREATED", "success")
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 # SECURITY: Do NOT fall back to a deterministic key - this is a security risk
                 # If the encryption key cannot be persisted, fail loudly and require manual intervention
@@ -304,6 +307,9 @@ class MollieSecurityManager:
                     title="Mollie Security Audit",
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Log error but don't fail the main operation
             frappe.log_error(message=f"Failed to create audit log: {str(e)}", title="Mollie Security Audit")
@@ -397,5 +403,8 @@ def cleanup_fallback_key():
             security_manager = MollieSecurityManager(settings)
             security_manager._create_audit_log("FALLBACK_KEY_CLEANUP", "success")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(message=f"Fallback key cleanup failed: {str(e)}", title="Mollie Security")

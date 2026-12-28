@@ -185,10 +185,12 @@ class TestMembershipDuesCoverageAnalysisGapFill(VereningingenTestCase):
         self.assertTrue(report.should_include_row(row_minor, {"gap_severity": "Minor"}))
 
     def test_should_include_row_unit_catchup_and_gaps(self):
-        row = {"current_gaps": "No gaps", "gap_days": 0, "catchup_required": 0}
+        row = {"current_gaps": "No gaps", "gap_days": 0, "catchup_required": 0, "catchup_attention": 0}
         self.assertFalse(report.should_include_row(row, {"show_only_gaps": 1}))
         self.assertFalse(report.should_include_row(row, {"show_only_catchup_required": 1}))
         self.assertTrue(report.should_include_row(row, {}))
+        # A refused member or a held-back period is kept under the catch-up filter
+        self.assertTrue(report.should_include_row({**row, "catchup_attention": 1}, {"show_only_catchup_required": 1}))
 
     # --------------------------------------- payment-status / outstanding stats
 
