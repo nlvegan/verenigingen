@@ -17,6 +17,7 @@ verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._apply_metadata
 verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_child_tables::hasattr(_child_tables_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
 verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_fetch_fields::hasattr(_fetch_fields_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
 verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_link_fields::hasattr(_link_fields_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
+verenigingen/utils/service_user.py::_put_session_back::getattr(_checks_login)  # marker on the HTTP request object (frappe.local.request), not on a Document; set by the same function
 verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager._defer_board_access_recalculation::hasattr(_pending_board_profile_syncs)  # per-controller work list written by the board manager itself
 verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager._defer_board_access_recalculation::hasattr(_pending_financial_departures)  # per-controller work list written by the board manager itself
 verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager.flush_pending_board_profile_syncs::getattr(_pending_board_profile_syncs)  # per-controller work list written by the board manager itself
