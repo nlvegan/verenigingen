@@ -63,6 +63,7 @@ from frappe.utils import add_days, flt, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.mollie_account_fixtures import provisioned_mollie_settings
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.support.sepa_file import store_sepa_file
 from verenigingen.tests.support.sepa_test_company import (
     get_eur_bank_account,
     get_eur_test_company,
@@ -210,6 +211,8 @@ class BTRBase(EnhancedTestCase):
                 },
                 update_modified=False,
             )
+            if sepa_file_generated:
+                store_sepa_file(batch.name)
             batch.reload()
         return batch
 
@@ -520,7 +523,9 @@ class TestEmittedMessageIdNotStored4004(BTRBase):
 
     def _unstored_batch_4004(self, first_name):
         it = self._make_member_with_invoice(first_name=first_name, grand_total=30.0)
-        return self._make_batch([it])
+        batch = self._make_batch([it])
+        batch.db_set("sepa_message_id", None)
+        return batch
 
     def _unstored_match_4004(self, batch, description, deposit=None):
         bt = self._make_bank_transaction(

@@ -74,6 +74,7 @@ from frappe.utils import add_days, flt, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.support.sepa_file import store_sepa_file
 from verenigingen.tests.support.sepa_test_company import (
     get_eur_bank_account,
     get_eur_test_company,
@@ -606,7 +607,7 @@ class TestSepaReconciliationApiNetNew(ReconCoverageBase):
         batch = self._make_batch([it])
         # handle_partial_sepa_batch creates a real Open ToDo against the batch.
         bt = self._make_bank_transaction(deposit=20.0, date=today(), description="SEPA DD")
-        partial = recon.handle_partial_sepa_batch(bt, batch)
+        partial = recon.handle_partial_sepa_batch(bt, batch, flt(batch.total_amount))
         todo_name = partial["review_task"]
         result = recon.get_sepa_reconciliation_dashboard()
         self.assertTrue(result["success"])
@@ -626,6 +627,8 @@ class TestSepaReconciliationApiNetNew(ReconCoverageBase):
             "SINV-DOES-NOT-EXIST-XYZ",
             update_modified=False,
         )
+        store_sepa_file(batch.name)
+        batch.reload()
         bt = self._make_bank_transaction(deposit=batch.total_amount, date=today(), description="SEPA DD")
         result = recon.reconcile_full_sepa_batch(bt, batch)
         self.assertEqual(result["type"], "validation_failed", msg=result)

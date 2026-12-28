@@ -6,18 +6,21 @@ Entry and marked the invoice Paid although the bank was never asked for the debi
 batch totals still counted it.
 
 Real flow: a submitted Direct Debit Batch of two real invoices, one row corrupted by a RAW
-write (the other writers the batch builders no longer allow), the file regenerated through
-SEPAXMLGenerationService, then mark_invoices_as_paid. The corruption is a probe shortcut: it
+write (the other writers the batch builders no longer allow), the file made through
+SEPAXMLGenerationService, then mark_invoices_as_paid. The bank was never asked for the bad row:
+the batch is submitted without a file (deferred generation), so the first file is made here. The corruption is a probe shortcut: it
 stands in for "whatever wrote a bad row", it is not a reachable user flow.
 """
 
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import flt
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
+from verenigingen.tests.support.sepa_file import store_sepa_file
 from verenigingen.tests.support.sepa_test_configuration import apply_sepa_test_configuration
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import SEPAXMLGenerationService
@@ -33,7 +36,12 @@ class Test2839RowsLeftOutOfTheFile(EnhancedTestCase):
         apply_sepa_test_configuration()
         self._sepa = SEPATestDataFactory(seed=283901, use_faker=True)
         batch = self._sepa.create_test_direct_debit_batch(invoice_count=2)
-        batch.submit()
+        # Mock justified: no file yet, as when the submitter may not make it.
+        with patch(
+            "verenigingen.verenigingen_payments.services.sepa_xml_generation_service."
+            "sepa_xml_service.generate_sepa_xml_for_batch"
+        ):
+            batch.submit()
         self.batch_name = batch.name
         rows = frappe.get_all(_DOCTYPE, filters={"parent": batch.name}, fields=["name"], order_by="idx asc")
         self.good_row, self.bad_row = [r.name for r in rows]
@@ -52,6 +60,7 @@ class Test2839RowsLeftOutOfTheFile(EnhancedTestCase):
         xml_string = service.xml_adapter.generate_xml_for_batch(
             batch, f"MSG-{self.batch_name}", f"PMT-{self.batch_name}"
         )
+        batch.db_set("sepa_file_generated", 1)  # what the service writes once the file exists
         return batch, ET.fromstring(xml_string)
 
     def _corrupt_sequence(self):
@@ -136,7 +145,8 @@ class Test2839RowsLeftOutOfTheFile(EnhancedTestCase):
         batch, _ = self._regenerate()
         batch.mark_invoices_as_paid()
         self._corrupt_sequence()
-        self._regenerate()
+        with self.assertRaises(frappe.ValidationError):  # the row is in the first file (#4741)
+            self._regenerate()
         self.assertEqual(self._row(self.bad_row).status, "Successful")
 
     def test_full_reconciliation_ignores_a_left_out_row(self):
@@ -145,6 +155,8 @@ class Test2839RowsLeftOutOfTheFile(EnhancedTestCase):
 
         self._corrupt_sequence()
         batch, _ = self._regenerate()
+        store_sepa_file(batch.name)
+        batch.reload()
         # Make phase 1 refuse every row it is given (no customer on either member), so the
         # answer names exactly the rows the reconciliation considered, and nothing is written.
         for member in frappe.get_all(_DOCTYPE, filters={"parent": batch.name}, pluck="member"):

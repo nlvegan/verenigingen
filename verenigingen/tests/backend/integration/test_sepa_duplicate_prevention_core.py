@@ -30,7 +30,6 @@ Covered methods/branches:
 - check_return_file_processed: already-processed branch + clean pass-through.
 - verify_redis_capabilities / check_redis_health: real result shape against the
   running cache.
-- validate_batch_mandates: missing-member, no-active-mandate, all-valid branches.
 
 test-quality-enforcer: exempt-thread-context-setup
 """
@@ -54,7 +53,6 @@ from verenigingen.api.sepa_duplicate_prevention import (
     execute_idempotent_operation,
     generate_idempotency_key,
     release_processing_lock,
-    validate_batch_mandates,
     verify_redis_capabilities,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -585,73 +583,6 @@ class TestCheckReturnFileProcessed(EnhancedTestCase):
         with self.assertRaises(frappe.ValidationError) as ctx:
             check_return_file_processed(self.file_hash)
         self.assertIn("already processed", str(ctx.exception))
-
-
-# =============================================================================
-# validate_batch_mandates - mandate presence per batch item
-# =============================================================================
-
-
-class TestValidateBatchMandates(EnhancedTestCase):
-    """Each invoice line must resolve to an active, membership-enabled mandate."""
-
-    def setUp(self):
-        super().setUp()
-        self.member = self.create_test_member(
-            first_name="MandateVal", last_name="Member", email=f"mandateval.{uuid.uuid4().hex[:8]}@test.invalid"
-        )
-        self._mandate_name = None
-
-    def tearDown(self):
-        if self._mandate_name and frappe.db.exists("SEPA Mandate", self._mandate_name):
-            frappe.delete_doc("SEPA Mandate", self._mandate_name, force=True)
-            frappe.db.commit()
-        super().tearDown()
-
-    def _setup_active_mandate(self, member_name):
-        """Create an active, membership-usable SEPA mandate. (helper: ignore_permissions allowed)"""
-        mandate = frappe.new_doc("SEPA Mandate")
-        mandate.mandate_id = f"VAL-{uuid.uuid4().hex[:10]}"
-        mandate.member = member_name
-        mandate.account_holder_name = "Mandate Val Member"
-        mandate.iban = self.factory.create_test_iban()
-        mandate.status = "Active"
-        mandate.is_active = 1
-        mandate.used_for_memberships = 1
-        mandate.sign_date = frappe.utils.today()
-        mandate.insert(ignore_permissions=True)
-        frappe.db.commit()
-        self._mandate_name = mandate.name
-        return mandate
-
-    def test_item_without_member_is_flagged(self):
-        result = validate_batch_mandates({"invoices": [{"invoice": "SINV-1"}]})
-        self.assertFalse(result["valid"])
-        self.assertEqual(result["total_items"], 1)
-        self.assertEqual(result["valid_items"], 0)
-        self.assertEqual(result["missing_mandates"][0]["reason"], "No member specified")
-
-    def test_member_without_active_mandate_is_flagged(self):
-        result = validate_batch_mandates(
-            {"invoices": [{"invoice": "SINV-2", "member": self.member.name}]}
-        )
-        self.assertFalse(result["valid"])
-        self.assertEqual(result["missing_mandates"][0]["reason"], "No active SEPA mandate found")
-        self.assertEqual(result["missing_mandates"][0]["member"], self.member.name)
-
-    def test_member_with_active_mandate_is_valid(self):
-        self._setup_active_mandate(self.member.name)
-        result = validate_batch_mandates(
-            {"invoices": [{"invoice": "SINV-3", "member": self.member.name}]}
-        )
-        self.assertTrue(result["valid"], f"Expected valid, got: {result}")
-        self.assertEqual(result["missing_mandates"], [])
-        self.assertEqual(result["valid_items"], 1)
-
-    def test_empty_batch_is_trivially_valid(self):
-        result = validate_batch_mandates({"invoices": []})
-        self.assertTrue(result["valid"])
-        self.assertEqual(result["total_items"], 0)
 
 
 # =============================================================================

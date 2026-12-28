@@ -32,6 +32,7 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.webhook_ack import first_in_window
 
 INVALID_ADDRESS_LOG_TITLE = "Invalid email address left out of a mail"
@@ -251,6 +252,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             handle_service_error(
                 e,
                 "EmailService",
@@ -725,6 +727,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(
                 f"Email queueing failed: {str(e)}\n"
                 f"Recipients: {recipients}\n"
@@ -867,6 +870,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(f"Communication record creation failed: {str(e)}")
             return None
 
@@ -882,7 +886,10 @@ class EmailService(StatelessService):
             )
 
             return get_email_configuration_service()
-        except Exception:
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception as e:
+            reraise_if_job_timeout(e)
             # Configuration service not available - continue without it
             return None
 
@@ -960,6 +967,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.debug(f"Cooldown recording failed: {e}")
 
     def _validate_notification_key(self, notification_key: str) -> bool:
@@ -1013,6 +1021,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(f"Template loading failed for {template_name}: {str(e)}")
             return None
 
@@ -1054,7 +1063,8 @@ class EmailService(StatelessService):
             }
         except NON_RESUMABLE_DB_ERRORS:
             raise
-        except Exception:
+        except Exception as e:
+            reraise_if_job_timeout(e)
             return {
                 "organization_name": "",
                 "base_url": frappe.utils.get_url(),
@@ -1073,7 +1083,8 @@ class EmailService(StatelessService):
             }
         except NON_RESUMABLE_DB_ERRORS:
             raise
-        except Exception:
+        except Exception as e:
+            reraise_if_job_timeout(e)
             return {
                 "organization_name": "",
                 "default_sender": "noreply@verenigingen.org",
@@ -1090,6 +1101,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.logger.error(f"Error checking email accounts: {str(e)}")
             return False
 
