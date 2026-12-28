@@ -23,6 +23,7 @@ from verenigingen.services.member.core.member_status_service import (
     update_member_membership_status,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBER_CSV_IMPORT, server_context
 
 
 class TestApplicationStatusDefaults(EnhancedTestCase):
@@ -33,9 +34,9 @@ class TestApplicationStatusDefaults(EnhancedTestCase):
             last_name="Csv",
             email="status.csv@example.com",
         )
-        member._csv_import = True
         member.application_status = "Approved"
-        result = set_member_application_status_defaults(member)
+        with server_context(MEMBER_CSV_IMPORT, subject=ANY_DOCUMENT):
+            result = set_member_application_status_defaults(member)
         self.assertTrue(result.success)
         self.assertTrue(result.metadata.get("skipped"))
         self.assertEqual(member.application_status, "Approved")

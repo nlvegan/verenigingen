@@ -69,16 +69,16 @@ class TestMembershipDuesCoverageAnalysisReport(VereningingenTestCase):
         self.assertIn("member", fieldnames)
         self.assertIn("coverage_percentage", fieldnames)
         self.assertIn("catchup_required", fieldnames)
-        self.assertEqual(len(columns), 18)
+        self.assertEqual(len(columns), 19)
 
     def test_execute_empty_filters_returns_columns_and_data(self):
         columns, data = report.execute({})
-        self.assertEqual(len(columns), 18)
+        self.assertEqual(len(columns), 19)
         self.assertIsInstance(data, list)
 
     def test_execute_none_filters(self):
         columns, data = report.execute(None)
-        self.assertEqual(len(columns), 18)
+        self.assertEqual(len(columns), 19)
 
     # ----------------------------------------------------------- seeded member
 
@@ -531,11 +531,12 @@ class TestMembershipDuesCoverageAnalysisReport(VereningingenTestCase):
             self.assertEqual(p["amount"], 10.0)
             self.assertEqual(p["billing_frequency"], "Weekly")
 
-    def test_calculate_billing_periods_weekly_partial_tail_clips_to_gap_end(self):
-        # Boundary case: a gap that is NOT a whole number of periods. The trailing
-        # partial period must be clipped to gap_end (still billed at the full
-        # dues_rate per #882/#893's "no proration" invariant), not rounded up into
-        # a third full period or merged into the second.
+    def test_calculate_billing_periods_weekly_partial_tail_runs_its_full_length(self):
+        # Boundary case: a gap that is NOT a whole number of periods. 
+        # (replaces the old "clip to gap_end" premise, which billed a part period
+        # at the full dues_rate): the trailing period runs its FULL length, past
+        # gap_end, and is billed once as a whole period. Not a third period, not
+        # merged into the second.
         gap_start = getdate("2025-01-01")
         first_end = calculate_coverage_end("Weekly", gap_start)
         gap_end = add_days(first_end, 3)  # three days into the second period
@@ -546,7 +547,8 @@ class TestMembershipDuesCoverageAnalysisReport(VereningingenTestCase):
         self.assertEqual(periods[0]["start"], gap_start)
         self.assertEqual(periods[0]["end"], first_end)
         self.assertEqual(periods[1]["start"], add_days(first_end, 1))
-        self.assertEqual(periods[1]["end"], gap_end, "trailing partial period clips to gap_end")
+        self.assertEqual(periods[1]["end"], calculate_coverage_end("Weekly", periods[1]["start"]))
+        self.assertGreater(periods[1]["end"], gap_end, "the last period is not clipped to gap_end")
         for p in periods:
             self.assertEqual(p["amount"], 10.0)
 

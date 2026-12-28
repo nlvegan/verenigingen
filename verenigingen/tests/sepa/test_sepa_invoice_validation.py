@@ -529,8 +529,24 @@ class TestSEPAInvoiceEdgeCases(VereningingenTestCase):
         self.assertNotEqual(mismatch_invoice.customer, self.test_member.customer)
         self.assertEqual(self.test_mandate.member, self.test_member.name)
     
-    def test_sepa_invoice_duplicate_processing_edge_case(self):
-        """Test handling of duplicate invoice processing"""
+    def _invoice_row_1222(self, invoice):
+        return {
+            "invoice": invoice.name,
+            "membership": self.test_membership.name,
+            "member": self.test_member.name,
+            "member_name": f"{self.test_member.first_name} {self.test_member.last_name}",
+            "amount": invoice.grand_total,
+            "currency": "EUR",
+            "iban": self.test_mandate.iban,
+            "mandate_reference": self.test_mandate.mandate_id,
+        }
+
+    def _batch_with_invoice_1222(self, invoice):
+        batch = self._new_batch()
+        batch.append("invoices", self._invoice_row_1222(invoice))
+        return batch
+
+    def _submitted_invoice_1222(self):
         invoice = self.create_test_sales_invoice(
             customer=self.test_member.customer,
             is_membership_invoice=1,
@@ -538,42 +554,61 @@ class TestSEPAInvoiceEdgeCases(VereningingenTestCase):
             currency="EUR",
         )
         invoice.submit()
+        return invoice
 
-        # Create first batch with invoice
-        batch1 = self._new_batch()
+    def test_sepa_invoice_duplicate_processing_edge_case(self):
+        """The same invoice offered to a second open batch is refused (#1222).
 
-        batch1.append("invoices", {
-            "invoice": invoice.name,
-            "membership": self.test_membership.name,
-            "member": self.test_member.name,
-            "member_name": f"{self.test_member.first_name} {self.test_member.last_name}",
-            "amount": invoice.grand_total,
-            "currency": "EUR",
-            "iban": self.test_mandate.iban,
-            "mandate_reference": self.test_mandate.mandate_id
-        })
+        This test used to assert the opposite ("Both batches should be created"), which is the
+        defect #1222 closes: both batches then submit and each pain.008 debits the member for
+        the one invoice. DirectDebitBatch.validate now allows an invoice in at most one open
+        batch. The subject is unchanged: what happens when a second batch is given an invoice a
+        first batch already holds.
+        """
+        from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
+
+        invoice = self._submitted_invoice_1222()
+        batch1 = self._batch_with_invoice_1222(invoice)
         batch1.save()
         self.track_doc("Direct Debit Batch", batch1.name)
+        first_modified = frappe.db.get_value("Direct Debit Batch", batch1.name, "modified")
 
-        # Create second batch with same invoice
-        batch2 = self._new_batch()
+        batch2 = self._batch_with_invoice_1222(invoice)
+        with self.assertRaises(InvoiceInAnotherOpenBatch) as refused:
+            batch2.save()
 
-        batch2.append("invoices", {
-            "invoice": invoice.name,
-            "membership": self.test_membership.name,
-            "member": self.test_member.name,
-            "member_name": f"{self.test_member.first_name} {self.test_member.last_name}",
-            "amount": invoice.grand_total,
-            "currency": "EUR",
-            "iban": self.test_mandate.iban,
-            "mandate_reference": self.test_mandate.mandate_id
-        })
+        self.assertIn(invoice.name, str(refused.exception))
+        self.assertIn(batch1.name, str(refused.exception))
+        self.assertEqual(
+            frappe.get_all("Direct Debit Batch Invoice", filters={"invoice": invoice.name}, pluck="parent"),
+            [batch1.name],
+            "the refused second batch must leave no row for the invoice",
+        )
+        self.assertFalse(frappe.db.exists("Direct Debit Batch", batch2.name))
+        batch1.reload()
+        self.assertEqual([row.invoice for row in batch1.invoices], [invoice.name])
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch1.name, "modified"), first_modified)
+
+    def test_control_invoice_is_batchable_again_once_its_batch_is_gone(self):
+        """Control for the refusal above: it must come from the first batch HOLDING the invoice,
+        not from the invoice being unbatchable. Deleting the draft holder (real flow) releases it."""
+        invoice = self._submitted_invoice_1222()
+        batch1 = self._batch_with_invoice_1222(invoice)
+        batch1.save()
+        self.assertEqual(
+            frappe.db.count("Direct Debit Batch Invoice", {"invoice": invoice.name, "parent": batch1.name}), 1
+        )
+        frappe.delete_doc("Direct Debit Batch", batch1.name, force=True)
+
+        batch2 = self._batch_with_invoice_1222(invoice)
         batch2.save()
         self.track_doc("Direct Debit Batch", batch2.name)
 
-        # Both batches should be created (duplicate prevention is business logic)
-        self.assertNotEqual(batch1.name, batch2.name)
-    
+        self.assertEqual(
+            frappe.get_all("Direct Debit Batch Invoice", filters={"invoice": invoice.name}, pluck="parent"),
+            [batch2.name],
+        )
+
     def test_sepa_invoice_partial_collection_edge_case(self):
         """Test SEPA invoice partial collection scenarios"""
         invoice = self.create_test_sales_invoice(
