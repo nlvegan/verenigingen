@@ -599,11 +599,13 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
                 self._upload_4789((member_id, 15))
 
     def test_a_file_with_semicolons_is_told_to_use_commas(self):
-        self.expectErrorLog("SEPA Return Not Matched")
+        """Since #4720 such a file is refused as a whole, as an "error": no line was handled."""
+        self.expectErrorLog("SEPA Return File Processing Failed")
         chain, member_id = self._collected_4789("UploadSemicolon")
         rows = f"Member_ID;Amount;Return_Reason;Return_Code\n{member_id};15.00;Insufficient funds;AM04\n"
-        message = recon.process_sepa_return_file(rows, "csv")["message"]
-        self.assertIn("separated by commas", message)
+        answer = recon.process_sepa_return_file(rows, "csv")
+        self.assertNotIn("message", answer)
+        self.assertIn("must be comma-separated", answer["error"])
         self.assertTrue(recon.process_sepa_return_file(rows.replace(";", ","), "csv")["success"])
         self.assertEqual(self._open_amount_4789(chain), 15.0)
 
