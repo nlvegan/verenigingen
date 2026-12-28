@@ -31,6 +31,7 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
     COMPANY,
     _RefundFixtureMixin,
 )
+from verenigingen.tests.support.mollie_refund_entry import book_refund_pe_4469
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
     pin_mollie_settings_bank_account,
@@ -42,7 +43,6 @@ from verenigingen.tests.support.payment_entry_lock_faults import (
     owner_rolls_back,
 )
 from verenigingen.verenigingen_payments.mollie.utils.unified_payment_entry_creator import (
-    create_refund_payment_entry,
     create_unified_payment_entry,
 )
 
@@ -89,7 +89,7 @@ class TestUnifiedPaymentEntryNonResumable(_RefundFixtureMixin, EnhancedTestCase)
         )
 
     def _book_refund(self):
-        return create_refund_payment_entry(
+        return book_refund_pe_4469(
             donation_doc=self.donation,
             mollie_payment_id=self.payment_id,
             refund_id=self.refund_id,

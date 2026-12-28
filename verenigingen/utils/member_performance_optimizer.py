@@ -32,7 +32,10 @@ from verenigingen.utils.security.api_security_framework import (
     OperationType,
     high_security_api,
 )
-from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
+from verenigingen.utils.security.permission_existence_guard import (
+    permission_allowed_without_oracle,
+    scope_condition_for_alias,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 
@@ -232,6 +235,11 @@ class MemberPerformanceOptimizer:
         where_conditions = ["m.docstatus < 2"]  # Not cancelled
         values = {}
 
+        # Raw SQL bypasses permission_query_conditions: scope it to the members this caller may read (#965).
+        member_scope = scope_condition_for_alias("Member", "m")
+        if member_scope:
+            where_conditions.append(member_scope)
+
         if filters:
             if filters.get("status"):
                 where_conditions.append("m.status = %(status)s")
@@ -271,8 +279,8 @@ class MemberPerformanceOptimizer:
             LEFT JOIN `tabAddress` addr ON m.primary_address = addr.name
             LEFT JOIN `tabCustomer` c ON m.customer = c.name
             LEFT JOIN `tabContact` ct ON c.customer_primary_contact = ct.name
-            LEFT JOIN `tabMember SEPA Mandate Link` msml ON msml.parent = m.name AND msml.is_current = 1
-            LEFT JOIN `tabSEPA Mandate` sm ON msml.sepa_mandate = sm.name
+            LEFT JOIN `tabSEPA Mandate` sm ON sm.member = m.name
+                AND sm.status = 'Active' AND sm.used_for_memberships = 1
             LEFT JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1
             LEFT JOIN `tabChapter` ch ON cm.parent = ch.name
             LEFT JOIN `tabMembership Dues Schedule` mds ON m.current_dues_schedule = mds.name
@@ -320,8 +328,8 @@ class MemberPerformanceOptimizer:
             FROM `tabMember` m
             LEFT JOIN `tabAddress` addr ON m.primary_address = addr.name
             LEFT JOIN `tabCustomer` c ON m.customer = c.name
-            LEFT JOIN `tabMember SEPA Mandate Link` msml ON msml.parent = m.name AND msml.is_current = 1
-            LEFT JOIN `tabSEPA Mandate` sm ON msml.sepa_mandate = sm.name
+            LEFT JOIN `tabSEPA Mandate` sm ON sm.member = m.name
+                AND sm.status = 'Active' AND sm.used_for_memberships = 1
             LEFT JOIN `tabMembership Dues Schedule` mds ON m.current_dues_schedule = mds.name
             LEFT JOIN `tabMember Payment History` mph ON mph.parent = m.name
                 AND mph.payment_date >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
@@ -389,10 +397,8 @@ class MemberPerformanceOptimizer:
         alerts = []
 
         # SEPA mandate alerts
-        if not member_data.get("iban"):
-            alerts.append({"type": "warning", "message": "No SEPA mandate on file"})
-        elif member_data.get("mandate_status") != "Active":
-            alerts.append({"type": "error", "message": "SEPA mandate inactive"})
+        if not member_data.get("mandate_status"):
+            alerts.append({"type": "warning", "message": "No active SEPA mandate for membership dues"})
 
         # Payment alerts
         if member_data.get("payment_count_12m", 0) == 0:

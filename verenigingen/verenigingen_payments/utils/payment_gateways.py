@@ -10,6 +10,7 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from verenigingen.services.payment.sepa_mandate_consent import (
+    LIFECYCLE_WRITE_FLAG,
     check_member_consent,
     record_member_consent,
     user_is_staff,
@@ -17,12 +18,14 @@ from verenigingen.services.payment.sepa_mandate_consent import (
 from verenigingen.utils.member_utils import validate_member_ownership
 from verenigingen.utils.secure_operations import save_as_system_user, secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, public_api
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     rollback_to_savepoint,
     safe_savepoint_name,
 )
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 from verenigingen.verenigingen_payments.mollie.exceptions import is_payment_not_found
 from verenigingen.verenigingen_payments.mollie.services.complete_payment_service import (
@@ -41,7 +44,6 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     get_members_by_customer,
     is_valid_mollie_interval,
     log_mollie_error,
-    validate_mollie_interval,
 )
 from verenigingen.verenigingen_payments.mollie.utils.subscription_activation_reasons import (
     IDEMPOTENCY_KEY_CONFLICT,
@@ -275,54 +277,27 @@ class MollieGateway(PaymentGateway):
                 },
             }
 
+            # A recurring charge is created by the subscription flows, which resolve the
+            # customer server-side. This endpoint only takes one-off payments.
+            if form_data.get("recurring_payment"):
+                return {
+                    "status": "error",
+                    "message": _("Recurring charges cannot be created through this page."),
+                }
+
+            # Subscriptions are set up by CompletePaymentService, which creates the customer
+            # first. Refused before the Mollie call, so no payment or record is made.
+            if form_data.get("subscription_setup"):
+                return {
+                    "status": "error",
+                    "message": _("Subscriptions cannot be set up through this page."),
+                }
+
             # Add billing address if email available
             email = self._get_email_from_form_or_doc(donation, form_data)
             if email:
                 payment_data["billingAddress"] = {"email": email}
                 frappe.logger().info(f"📧 Added billing email: {email}")
-
-            # Add sequenceType for subscription setup (per Mollie API requirements)
-            if form_data.get("subscription_setup"):
-                # For first payment in subscription flow - establishes mandate
-                payment_data["sequenceType"] = "first"
-                frappe.logger().info("🎯 Added sequenceType: 'first' for subscription setup")
-
-                # Add subscription metadata for webhook processing.
-                #
-                # Validated before the payment exists, so a refusal costs the donor
-                # nothing. The throw does not reach the donor verbatim -- process_payment's
-                # own except turns it into the generic "Payment setup failed", with the
-                # specific interval in the Error Log -- but no payment is created, which
-                # is the part that matters.
-                #
-                # Note this method is NOT the public donation form's path: donate.html
-                # reaches Mollie through CompletePaymentService, which validates the same
-                # value at its own metadata write. This branch serves the mollie_checkout
-                # guest endpoint.
-                subscription_interval = validate_mollie_interval(
-                    form_data.get("subscription_interval", "1 month"),
-                    context=f"donation {donation.name}",
-                )
-                payment_data["metadata"].update(
-                    {
-                        "subscription_setup": "true",
-                        "subscription_interval": subscription_interval,
-                        "subscription_amount": format_mollie_amount_string(amount),
-                        "subscription_currency": currency,
-                    }
-                )
-                frappe.logger().info(f"📋 Added subscription metadata: interval={subscription_interval}")
-
-                # Add customerId if available for recurring payments
-                if form_data.get("customer_id"):
-                    payment_data["customerId"] = form_data.get("customer_id")
-                    payment_data["metadata"]["customer_id"] = form_data.get("customer_id")
-                    frappe.logger().info(f"👤 Added customerId: {form_data.get('customer_id')}")
-            elif form_data.get("recurring_payment"):
-                # For subsequent payments in subscription flow
-                payment_data["sequenceType"] = "recurring"
-                payment_data["customerId"] = form_data.get("customer_id")  # Required for recurring
-                frappe.logger().info("🔄 Added sequenceType: 'recurring' for recurring payment")
 
             frappe.logger().info(
                 f"📋 Payment data prepared: amount={payment_data['amount']}, description='{payment_data['description']}'"
@@ -933,15 +908,15 @@ class SEPAGateway(PaymentGateway):
         if refusal:
             return refusal
 
-        iban = (form_data.get("donor_iban") or "").replace(" ", "").upper()
+        iban = normalize_iban(form_data.get("donor_iban"))
 
         if not iban:
             return create_error_response("IBAN is required for SEPA payments")
 
         # Validate IBAN format with comprehensive validation
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import validate_sepa_iban
 
-        validation_result = validate_iban(iban)
+        validation_result = validate_sepa_iban(iban)
         if not validation_result["valid"]:
             return create_error_response(validation_result["message"])
 
@@ -1003,6 +978,7 @@ class SEPAGateway(PaymentGateway):
             # Same committing path as the insert: a plain set_value is rolled back with a GET
             # request, leaving the orphan Active. Fields mirror cancel_active_mandates.
             orphan = frappe.get_doc("SEPA Mandate", mandate.name)
+            orphan.flags[LIFECYCLE_WRITE_FLAG] = True  # system compensation, not a direct edit (#3699)
             orphan.status = "Cancelled"
             orphan.is_active = 0
             orphan.cancelled_date = frappe.utils.today()
@@ -1075,6 +1051,10 @@ class SEPAGateway(PaymentGateway):
                     "mandate_type": "RCUR" if donation.status == "Recurring" else "OOFF",
                     "status": "Active",
                     "sign_date": getdate(),
+                    # Both, because the DocType defaults to memberships (#4802): a donation
+                    # mandate must not collect dues, nor clash with the membership mandate.
+                    "used_for_memberships": 0,
+                    "used_for_donations": 1,
                 }
             )
 
@@ -1102,7 +1082,7 @@ class SEPAGateway(PaymentGateway):
                 # collection and must not be cancelled by donating (#584).
                 return self._supersede_and_insert_mandate(donation, mandate, linked_member)
 
-            return self._insert_donation_mandate(donation, mandate)
+            return self._supersede_and_insert_mandate(donation, mandate)
 
         except NON_RESUMABLE_DB_ERRORS:
             # A deadlock/lock wait leaves no transaction to carry on in; returning None
@@ -1112,26 +1092,31 @@ class SEPAGateway(PaymentGateway):
             frappe.log_error(f"SEPA mandate creation failed: {str(e)}", "SEPA Gateway Error")
             return None
 
-    def _supersede_and_insert_mandate(self, donation, mandate, member):
+    def _supersede_and_insert_mandate(self, donation, mandate, member=None):
         """Cancel the member's Active donation mandate and insert its replacement, or neither.
+
+        Without a member there is nothing to supersede; the insert still needs the savepoint.
 
         Cancel-first is deliberate (#584); the savepoint is what makes the pair atomic (#3252):
         a failed insert raises before save_as_system_user commits, so rolling back to the
         savepoint restores the cancelled mandate instead of leaving the member with none.
+
+        A lock error is rolled back too (#4699): a 1205 undoes only its own statement, e.g. the
+        mandate's audit row, and the callers of process_payment answer a dict, so the request
+        commits what is left. After a 1213 the savepoint is gone, which rollback_to_savepoint accepts.
         """
         save_point = safe_savepoint_name("sepa_donation_mandate", donation.name)
         frappe.db.savepoint(save_point)
         try:
-            superseded = cancel_active_mandates(
-                member,
-                f"Replaced by a donation mandate for donation {donation.name}",
-                purposes=["used_for_donations"],
-            )
-            carry_forward_purposes(mandate, superseded["purposes"])
-            mandate.used_for_donations = 1
+            if member:
+                superseded = cancel_active_mandates(
+                    member,
+                    f"Replaced by a donation mandate for donation {donation.name}",
+                    purposes=["used_for_donations"],
+                )
+                carry_forward_purposes(mandate, superseded["purposes"])
+                mandate.used_for_donations = 1
             return self._insert_donation_mandate(donation, mandate)
-        except NON_RESUMABLE_DB_ERRORS:
-            raise
         except Exception:
             rollback_to_savepoint(save_point)
             raise
@@ -2918,8 +2903,9 @@ def get_payment_status(donation_id):
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def create_member_subscription(member_id: str, amount, interval="1 month", description=None, start_date=None):
     """Create Mollie subscription for a member with optional start date"""
-    if not frappe.has_permission("Member", "write"):
-        frappe.throw(_("Insufficient permissions"))
+    # Write on THIS member (#965): the doctype-level form is a blanket grant any board member holds.
+    # Unknown and foreign ids are refused alike; the check precedes every read of the member.
+    require_record_permission("Member", member_id, "write", _("Insufficient permissions"))
 
     try:
         member = frappe.get_doc("Member", member_id)

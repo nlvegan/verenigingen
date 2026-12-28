@@ -21,7 +21,7 @@ import hashlib
 
 import frappe
 from frappe import _
-from frappe.utils import get_datetime, now_datetime
+from frappe.utils import cint, cstr, flt, get_datetime, getdate, now_datetime
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
@@ -29,6 +29,42 @@ from verenigingen.utils.security.client_ip import get_client_ip_or_none
 CONSENT_FIELDS = ("consent_source", "consent_timestamp", "consent_text", "consent_ip")
 SOURCE_MEMBER = "Member consent"
 SOURCE_STAFF = "Staff entered"
+
+# What a direct-debit collection reads, or what decides whether it runs (#3699). On an EXISTING
+# mandate these change only through a lifecycle service or by someone with that authority
+# (see enforce_money_field_authority). ``member`` is here so a mandate cannot be re-pointed at
+# another member's account. ``notes``, ``bank_name``, ``bank_branch``, ``other_purpose_description``
+# and the consent record (own guard above) are not.
+MANDATE_MONEY_FIELDS = (
+    "member",
+    "mandate_id",
+    "status",
+    "is_active",
+    "mandate_type",
+    "scheme",
+    "account_holder_name",
+    "iban",
+    "bic",
+    "sign_date",
+    "first_collection_date",
+    "expiry_date",
+    "cancelled_date",
+    "cancellation_reason",
+    "maximum_amount",
+    "frequency",
+    "used_for_memberships",
+    "used_for_donations",
+    "used_for_other",
+)
+
+# A service that changes MANDATE_MONEY_FIELDS in the session of a user who holds no authority over
+# them (a member's self-service replacement cancelling the old mandate, member termination, the
+# donation compensation under a non-staff system user) sets this on the mandate it is about to
+# save. Only server code can: a client request never reaches ``doc.flags``. A writer that already
+# saves with ``ignore_permissions=True`` needs nothing, and neither does one that only ever runs as
+# Administrator or staff (the discrepancy sweep and its IBAN-change helpers): every flag widens
+# the waiver, so none is set where it is not needed.
+LIFECYCLE_WRITE_FLAG = "sepa_lifecycle_write"
 
 DEFAULT_MANDATE_CONSENT_TEXT = (
     "By signing this mandate form, you authorise (A) the association to send instructions to "
@@ -154,3 +190,88 @@ def refuse_consent_record_change(mandate) -> None:
                 _("The consent record of a SEPA mandate cannot be changed."),
                 frappe.PermissionError,
             )
+
+
+def enforce_money_field_authority(mandate) -> None:
+    """On an existing mandate: refuse a change to MANDATE_MONEY_FIELDS by a caller with no authority (#3699).
+
+    ``frappe.client.set_value`` / ``frappe.client.save`` reach this through ``validate``, so it
+    covers every generic write. The value change is judged against the stored row
+    (see ``_money_fields_changed``), so a client posting the whole document back with the locked fields
+    untouched still saves. This runs BEFORE ``validate`` derives anything (status from dates,
+    ``is_active`` from status, the IBAN's spacing), so only what the CALLER changed counts.
+
+    Authority: the system (Administrator, ``ignore_permissions``, a service that sets
+    LIFECYCLE_WRITE_FLAG), staff, or an Admin/Financial seat of a chapter the mandate's member
+    belongs to (#1596, as ``has_member_permission``). A member, even on their own mandate, and a
+    Basic seat have none: money fields change through the dedicated flows (#4266).
+
+    A permlevel was not used (as #4478 did for Member): both seats hold the same role, so a
+    permlevel cannot tell a Basic seat from an Admin seat, and it resets a rejected value silently
+    instead of refusing.
+    """
+    if mandate.is_new():
+        return
+    if not _money_fields_changed(mandate):
+        return
+    if mandate.flags.get("ignore_permissions") or mandate.flags.get(LIFECYCLE_WRITE_FLAG):
+        return
+    if _caller_has_money_field_authority(mandate):
+        return
+    frappe.throw(
+        _("This SEPA mandate's bank and collection details cannot be edited directly."),
+        frappe.PermissionError,
+    )
+
+
+def _money_fields_changed(mandate) -> bool:
+    """Did the caller change any locked field? Both sides are normalised by field type first.
+
+    A client posts strings (``is_active "1"``, ``""`` for an empty date, ``"0.0"`` for a currency)
+    that Frappe only casts AFTER ``validate`` has started, so comparing the raw values would refuse a
+    save that changes nothing. A different value is still a change in any representation.
+    """
+    before = mandate.get_doc_before_save()
+    if before is None:
+        return True  # nothing to compare with: fail closed
+    return any(
+        _normalised_money_value(mandate, fieldname, mandate.get(fieldname))
+        != _normalised_money_value(mandate, fieldname, before.get(fieldname))
+        for fieldname in MANDATE_MONEY_FIELDS
+    )
+
+
+def _normalised_money_value(mandate, fieldname, value):
+    """Reduce a value to what would be STORED, so "equal" means the stored value stays the same.
+
+    Only a representation Frappe itself casts or the controller rewrites may be treated as equal:
+    a Check/Int as an int, a Date as a date, a Currency/Float as an UNROUNDED float (the raw value
+    is saved, so rounding the comparison would let 0.004 through), and an empty value as "". The
+    IBAN alone is also compared de-spaced and upper-cased, because ``validate_iban`` rewrites the
+    stored IBAN to that canonical form. Every other text field (mandate id, BIC, holder name, the
+    Selects, the Link) is compared exactly: nothing re-normalises them before storage, so a trailing
+    space or a changed case there IS a change.
+    """
+    fieldtype = mandate.meta.get_field(fieldname).fieldtype
+    if fieldtype in ("Check", "Int"):
+        return cint(value)
+    if fieldtype in ("Currency", "Float", "Percent"):
+        return flt(value)
+    if fieldtype == "Date":
+        return str(getdate(value)) if value not in (None, "") else None
+    text = cstr(value)
+    if fieldname == "iban":
+        text = text.strip().replace(" ", "").upper()
+    return text
+
+
+def _caller_has_money_field_authority(mandate) -> bool:
+    user = frappe.session.user
+    if user == "Administrator" or user_is_staff():
+        return True
+    from verenigingen.permissions import _is_member_in_chapters, get_user_member_write_chapters_cached
+
+    # The STORED member: the field is locked, so the caller's in-memory value cannot be trusted.
+    stored_member = frappe.db.get_value("SEPA Mandate", mandate.name, "member")
+    write_chapters = get_user_member_write_chapters_cached(user)
+    return bool(stored_member and write_chapters and _is_member_in_chapters(stored_member, write_chapters))

@@ -758,13 +758,17 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # surfaced 6 findings / 5 keys (Procurios + DeleteAuditControl fault injections, 4 in
         # test_db_attr_restore_4232.py, whose subject is the helper itself); each carries a
         # per-site `# Mock justified:` marker, so the totals do NOT move (243 / 215).
-        # 243 -> 240 findings, 215 -> 212 keys (dead-code removal of the unused debug/test
+        # 243 -> 242 findings, 215 -> 214 keys: test_dues_schedule_sync.py no longer sets
+        # `schedule._ignore_permissions = True` (that attribute has no effect any more) and
+        # enters `server_context(DUES_SCHEDULE_IGNORE_PERMISSIONS)` instead. The enforcer does
+        # not read server_context as a bypass; the test still relaxes the same check.
+        # 242 -> 239 findings, 214 -> 211 keys (dead-code removal of the unused debug/test
         # endpoints): the two DATABASE MOCK keys of TestRunTerminationDiagnostics (a whole
         # test class that only exercised run_termination_diagnostics) and the PERMISSION BYPASS
         # key of TestClassifierWhitelistedAPIs._strip_admin_roles went with the tests that
         # exercised the deleted functions. Their baseline lines went with them; none was added.
-        self.assertEqual(240, len(self.findings), "finding count moved")
-        self.assertEqual(212, len(tqe.counts_of(self.findings)), "key count moved")
+        self.assertEqual(239, len(self.findings), "finding count moved")
+        self.assertEqual(211, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them
@@ -2120,6 +2124,79 @@ class SecurityTierClassificationTest(unittest.TestCase):
         self.assertEqual(
             tqe.TestTier.UNIT, self._tier("verenigingen/tests/unit/test_donor_core_unit.py")
         )
+
+
+class ParseOncePerFileTest(unittest.TestCase):
+    """A file is parsed once however many rules and helpers read it, and a result
+    cached for one file's content is never served for another's."""
+
+    _PATTERNS = (
+        'patch("frappe.db.get_value")',
+        'patch.object(frappe, "get_all")',
+        "frappe.get_doc = spy",
+        'patch_db_attr("sql", fake)',
+    )
+
+    def _source(self, marker: str) -> str:
+        body = "\n".join(f"        {pat}" for pat in self._PATTERNS)
+        return (
+            "import frappe\nfrom unittest.mock import patch\n"
+            f"# {marker}\n\nclass T:\n    def test_a(self):\n{body}\n"
+        )
+
+    def _count_parses(self, src: str, name: str = "test_parse_once.py"):
+        from unittest import mock
+
+        real_parse = tqe.ast.parse
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / name
+            p.write_text(src)
+            enforcer = tqe.TestQualityEnforcer()
+            with mock.patch.object(tqe.ast, "parse", side_effect=real_parse) as spy:
+                enforcer.validate_file(str(p))
+        return spy.call_count, enforcer.findings
+
+    def test_a_file_with_several_patterns_is_parsed_once(self):
+        count, findings = self._count_parses(self._source("parse-once-unique-A"))
+        self.assertGreaterEqual(len(findings), 3, "the sample must exercise several rules")
+        self.assertEqual(1, count)
+
+    def test_the_result_for_one_content_is_not_served_for_another(self):
+        with_patterns = self._source("distinct-content-B")
+        _, first = self._count_parses(with_patterns)
+        clean = "import frappe\n# distinct-content-C\n\nclass T:\n    def test_a(self):\n        pass\n"
+        # Same length, so a cache keyed on anything cheaper than the content shows here.
+        clean += "#" * (len(with_patterns) - len(clean) - 1) + "\n"
+        self.assertEqual(len(with_patterns), len(clean))
+        _, second = self._count_parses(clean)
+        _, third = self._count_parses(with_patterns)
+        self.assertTrue(first)
+        self.assertEqual([], second, "findings of the previous content leaked into this one")
+        self.assertEqual([(f.lineno, f.kind) for f in first], [(f.lineno, f.kind) for f in third])
+
+    def test_the_same_content_is_still_judged_by_the_tier_of_its_path(self):
+        src = 'from unittest.mock import patch\n\nclass T:\n    def test_a(self):\n        with patch("app.mod.helper"):\n            pass\n'
+        found = {}
+        for tier in ("unit", "security"):
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "tests" / tier / "test_same_content.py"
+                p.parent.mkdir(parents=True)
+                p.write_text(src)
+                enforcer = tqe.TestQualityEnforcer()
+                enforcer.validate_file(str(p))
+            found[tier] = [f.kind for f in enforcer.findings]
+        self.assertEqual({"unit": [], "security": ["MOCK"]}, found)
+
+    def test_a_caller_mutating_a_result_cannot_change_the_next_answer(self):
+        src = self._source("mutation-isolation-D")
+        first = tqe._patch_targets(src)
+        self.assertTrue(first)
+        first.clear()
+        self.assertTrue(tqe._patch_targets(src))
+        spans = tqe._protected_spans(src)
+        spans.clear()
+        self.assertEqual(tqe._protected_spans(src), tqe._protected_spans(src))
+        self.assertTrue(tqe._protected_spans(src))
 
 
 if __name__ == "__main__":

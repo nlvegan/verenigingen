@@ -26,6 +26,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     self_service_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.verenigingen_payments.services.sepa_mandate_identity_service import (
     sepa_mandate_identity_service,
@@ -66,6 +67,9 @@ def get_active_sepa_mandate(member: str, iban: str = None):
     import warnings
 
     from verenigingen.services.payment.sepa_mandate_manager import get_sepa_mandate_manager
+
+    # #965: the tier is not an ownership check; this hands out a member's IBAN.
+    require_record_permission("Member", member)
 
     warnings.warn(
         "get_active_sepa_mandate() is deprecated. Use SEPAMandateManager.get_active_mandates() instead.",
@@ -332,7 +336,11 @@ def setup_sepa_direct_debit(
         get_current_user_member_name_required,
         validate_member_ownership,
     )
-    from verenigingen.utils.validation.iban_validator import derive_bic_from_iban, validate_iban
+    from verenigingen.utils.validation.iban_validator import (
+        derive_bic_from_iban,
+        normalize_iban,
+        validate_sepa_iban,
+    )
 
     # Server-side consent gate (#2464). First, so a refusal is the same whatever else is
     # wrong with the request, and nothing below has been written yet.
@@ -347,7 +355,7 @@ def setup_sepa_direct_debit(
         account_holder_name = frappe.local.form_dict.get("account_holder_name", "")
 
     # Clean input
-    iban = iban.replace(" ", "").upper().strip() if iban else ""
+    iban = normalize_iban(iban)
     account_holder_name = account_holder_name.strip() if account_holder_name else ""
 
     # Validate required fields
@@ -357,7 +365,7 @@ def setup_sepa_direct_debit(
         return {"success": False, "error": _("Account holder name is required")}
 
     # Validate IBAN format
-    validation_result = validate_iban(iban)
+    validation_result = validate_sepa_iban(iban)
     if not validation_result.get("valid"):
         return {"success": False, "error": validation_result.get("message", _("Invalid IBAN format"))}
 

@@ -186,6 +186,7 @@ import itertools
 import json
 import random
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Dict
 
@@ -214,6 +215,7 @@ from verenigingen.tests.utils.outgoing_mail_guard import (
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBERSHIP_CSV_IMPORT, server_context
 from verenigingen.utils.timestamp_normalization import strip_whole_second_suffix
 
 from .field_validator import FieldValidationError, FieldValidator
@@ -1221,14 +1223,14 @@ class EnhancedTestDataFactory:
             }
         )
         # Keep backdated Active memberships Active (see the status-conditional
-        # _is_csv_import note in EnhancedTestCase.create_test_membership).
-        if requested_status == "Active" and frappe.utils.getdate(start_date) < frappe.utils.getdate(
-            frappe.utils.today()
-        ):
-            membership._is_csv_import = True
-        membership.insert()
-        self.track_document("Membership", membership.name, priority=5)
-        membership.submit()
+        # membership_csv_import note in EnhancedTestCase.create_test_membership).
+        keep_active = requested_status == "Active" and frappe.utils.getdate(
+            start_date
+        ) < frappe.utils.getdate(frappe.utils.today())
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT) if keep_active else nullcontext():
+            membership.insert()
+            self.track_document("Membership", membership.name, priority=5)
+            membership.submit()
         return membership
 
     def create_test_membership_type(self, membership_type_name=None, amount=100.0, **kwargs):
@@ -2675,7 +2677,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # CURRENT-YEAR FISCAL YEAR: ensure the FY covering today() applies to ALL
         # companies, once per test session. erpnext's global test setup
         # (make_test_records("Company") in before_test_setup, which runs AFTER our
-        # before_tests hook) restricts the current FY to _Test Company, so any test
+        # before_tests hook) restricts the current FY to _Test Company (inherited claim, unverified), so any test
         # posting a dated document against another company (e.g. _Test Company 2)
         # fails with "Date <today> is not in any active Fiscal Year". That global
         # setup runs once, so one committed clear here (after it) sticks for the
@@ -4794,9 +4796,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             # Use the actual test company to avoid company mismatch errors
             test_company = self._get_test_company()
 
-            from verenigingen.e_boekhouden.utils.consolidated.date_utils import (
-                ensure_fiscal_year_exists,
-            )
+            from verenigingen.tests.setup import ensure_unrestricted_fiscal_year
 
             # Ensure an UNRESTRICTED Fiscal Year covers the current and next year so
             # dated documents for ANY company submit. Delegate to the single
@@ -4814,13 +4814,11 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             for year_offset in [0, 1]:
                 target = date(current_date.year + year_offset, 6, 15)
                 # Unguarded. The un-restriction and its commit run only after
-                # `ensure_fiscal_year_exists` returns, so a swallow here could
+                # `ensure_unrestricted_fiscal_year` returns, so a swallow here could
                 # leave a company-RESTRICTED FY behind -- worse than none, and
                 # the cause of the order-dependent "Posting Date ... not in any
                 # active Fiscal Year" cascade described above (#309).
-                fy_name = ensure_fiscal_year_exists(target, test_company)
-                if frappe.db.exists("Fiscal Year Company", {"parent": fy_name}):
-                    frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+                ensure_unrestricted_fiscal_year(target, test_company)
                 frappe.db.commit()
 
             # Don't set default fiscal year on company - ERPNext handles this automatically
@@ -5370,29 +5368,29 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # Backdated test start_dates (common in coverage/billing tests) would
         # otherwise compute a past renewal_date, so Membership.set_status() marks
         # the membership Expired and on_submit skips dues schedule creation. Mirror
-        # the production backdated-start path (membership_creation_service sets
-        # _is_csv_import): compute renewal_date from today so the membership stays
-        # Active. Only when the caller wants an Active membership — tests that
+        # the production backdated-start path (membership_creation_service enters the
+        # membership_csv_import server context): compute renewal_date from today so the membership
+        # stays Active. Only when the caller wants an Active membership — tests that
         # explicitly request Expired/Cancelled keep their backdated dates so
         # set_status() still derives the non-Active status they're exercising.
-        if membership_data.get("status", "Active") == "Active" and frappe.utils.getdate(
+        keep_active = membership_data.get("status", "Active") == "Active" and frappe.utils.getdate(
             start_date
-        ) < frappe.utils.getdate(frappe.utils.today()):
-            membership._is_csv_import = True
+        ) < frappe.utils.getdate(frappe.utils.today())
         if skip_dues_schedule:
             membership.flags.skip_dues_schedule_creation = True
-        membership.insert()
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT) if keep_active else nullcontext():
+            membership.insert()
 
-        # Track for cleanup in tearDown
-        self._track_test_document("Membership", membership.name, priority=5)
+            # Track for cleanup in tearDown
+            self._track_test_document("Membership", membership.name, priority=5)
 
-        # Sync member_since on the Member document to match start_date
-        # This ensures realistic test data where the member's join date
-        # aligns with their membership start
-        if sync_member_since:
-            frappe.db.set_value("Member", member_name, "member_since", start_date, update_modified=False)
+            # Sync member_since on the Member document to match start_date
+            # This ensures realistic test data where the member's join date
+            # aligns with their membership start
+            if sync_member_since:
+                frappe.db.set_value("Member", member_name, "member_since", start_date, update_modified=False)
 
-        membership.submit()
+            membership.submit()
         return membership
 
     def link_member_to_customer(self, member_doc):

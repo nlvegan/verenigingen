@@ -133,7 +133,8 @@ frappe.ui.form.on('Event Contact Campaign', {
 		frappe.call({
 			method: 'verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.get_contactable_members',
 			args: {
-				chapter: frm.doc.chapter
+				chapter: frm.doc.chapter,
+				campaign: frm.doc.name
 			},
 			callback(r) {
 				if (r.message) {

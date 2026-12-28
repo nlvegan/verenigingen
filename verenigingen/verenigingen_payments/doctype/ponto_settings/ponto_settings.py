@@ -22,6 +22,7 @@ from frappe.utils import get_url, now_datetime
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.single_check_defaults import apply_safe_default, ponto_has_live_credentials
 from verenigingen.utils.single_writer_fields import keep_stored_single_fields, stored_child_rows
+from verenigingen.utils.stored_row import reload_from_stored_row
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.ponto.services.configuration_service import (
     IMPORT_REFUSED,
@@ -58,10 +59,32 @@ class PontoSettings(Document):
         """Validate settings before save."""
         keep_stored_single_fields(self, BACKGROUND_OWNED_FIELDS)
         self._keep_background_mapping_state()
+        self.warn_mtls_without_client_key()
         self.validate_credentials_configured()
         self.validate_no_test_credentials()
         self.validate_sync_interval()
         self.update_webhook_url()
+
+    def warn_mtls_without_client_key(self):
+        """Say so when mTLS is ticked but the certificate or private key is missing.
+
+        Every Ponto connection is REFUSED in that state (PontoMTLSConfigurationError, raised
+        before any request): the client never falls back to the plain endpoint. A warning, not
+        an error, on purpose: this document is also saved by code that must keep working while
+        the key is being fixed (``PontoOAuth2Service.revoke_tokens`` is the one that does). The
+        key itself is never read here, only whether the field is set (a stored key reads back as
+        a mask); a key that is set but unusable is reported when a connection is attempted.
+        """
+        if not self.use_ibanity_mtls or (self.ibanity_certificate and self.ibanity_private_key):
+            return
+        frappe.msgprint(
+            _(
+                "mTLS is enabled but the client certificate or private key is not set. Ponto "
+                "connections are REFUSED until both are set, or mTLS is switched off."
+            ),
+            title=_("mTLS key missing"),
+            indicator="orange",
+        )
 
     def _keep_background_mapping_state(self):
         """Never write a stale copy of the mapping rows' sync state back (#2792).
@@ -703,6 +726,9 @@ class PontoSettings(Document):
             dict: Result with user info and activation status
         """
         from frappe.utils import now_datetime
+
+        # No row lock: the Ponto call below can be slow and must not hold it.
+        reload_from_stored_row(self, lock=False)
 
         try:
             from verenigingen.verenigingen_payments.ponto.core.ponto_client import PontoClient

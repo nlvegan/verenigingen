@@ -77,7 +77,6 @@ DocType at `vereinigingen_payments/doctype/mollie_settings/`:
 **Other:**
 
 - `unified_idempotency_manager.py` -- Prevents duplicate processing
-- `handlers/refund_handler.py` -- Per-refund-ID idempotency (replaced cumulative amountRefunded)
 - `handlers/donation_lookup.py` -- Donation record lookup
 
 ### Utils Layer (`mollie/utils/`)
@@ -134,7 +133,7 @@ DocType at `vereinigingen_payments/doctype/mollie_settings/`:
 
 #### Idempotency
 
-`unified_idempotency_manager.py` prevents duplicate processing of webhooks and payments. Refund handling uses per-refund-ID idempotency via `refund_handler.py`, replacing the earlier cumulative amountRefunded approach.
+`unified_idempotency_manager.py` prevents duplicate processing of webhooks and payments. Refund handling uses per-refund-ID idempotency (reference key `{payment_id}_refund_{refund_id}`), replacing the earlier cumulative amountRefunded approach. (`handlers/refund_handler.py` was deleted in #4469: it had no production caller.)
 
 ### Document Event Hooks
 

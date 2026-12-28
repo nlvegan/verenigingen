@@ -1,47 +1,25 @@
 """
 Additional real-DB coverage for ``member_id_manager.py``.
 
-The base suite (``test_member_id_manager.py``) covers the counter core, the
-validate hook, and the whitelisted endpoints' happy paths. This file fills:
+The base suite (``test_member_id_manager.py``) covers the counter core and the
+validate hook. This file fills the ``generate_member_id`` hook (assigns / skips
+counter-system / skips when set). The whitelisted Member Counter endpoints and
+their tests were deleted in #4604.
 
-- ``generate_member_id`` hook (assigns / skips counter-system / skips when set)
-- the whitelisted endpoints' permission/role guard branches (run as Guest)
-- ``reset_counter`` conflict-warning branch (a member id already at/above the
-  reset value)
-- ``get_member_id_statistics`` no-numeric-data gap branch
-
-Run as Administrator except where a guard branch needs a non-privileged user.
 No business logic is mocked.
 """
 
 
 import frappe
-from frappe.utils import cint
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.verenigingen.doctype.member.member_id_manager import (
-    MemberIDManager,
-    generate_member_id,
-    get_member_id_statistics,
-    get_next_member_id_preview,
-    migrate_member_id_counter,
-    reset_member_id_counter,
-)
-
-DOCTYPE = "Verenigingen Settings"
-FIELD = "last_member_id"
+from verenigingen.verenigingen.doctype.member.member_id_manager import generate_member_id
 
 
 class TestMemberIDManagerCoverage(EnhancedTestCase):
     # as_user() removed (#496): it shadowed EnhancedTestCase.as_user(user_email),
     # and was equivalent to it (restore-on-exit via a context manager). Deleted
     # rather than renamed since there was nothing local about it to preserve.
-
-    def _make_member_with_id(self, member_id):
-        member = self.create_test_member()
-        member.db_set("member_id", str(member_id), update_modified=False)
-        member.reload()
-        return member
 
     # ------------------------------------------------------------ generate_member_id hook
 
@@ -66,34 +44,3 @@ class TestMemberIDManagerCoverage(EnhancedTestCase):
         generate_member_id(doc)
         # Existing id is untouched.
         self.assertEqual(doc.member_id, "999888")
-
-    # ------------------------------------------------------------ permission guards
-
-    def test_preview_blocks_without_read_permission(self):
-        with self.as_user("Guest"):
-            with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
-                get_next_member_id_preview()
-
-    def test_statistics_blocks_without_read_permission(self):
-        with self.as_user("Guest"):
-            with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
-                get_member_id_statistics()
-
-    def test_migrate_blocks_without_write_permission(self):
-        with self.as_user("Guest"):
-            with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
-                migrate_member_id_counter()
-
-    # ------------------------------------------------------------ statistics no-data branch
-
-    def test_statistics_gap_branch_present(self):
-        # With at least one numeric id present, the gap-analysis branch runs and
-        # returns the gap keys; assert their shape rather than exact values.
-        MemberIDManager.get_next_member_id()
-        target = MemberIDManager._get_max_numeric_member_id() + 12345
-        self._make_member_with_id(target)
-        stats = get_member_id_statistics()
-        self.assertIn("gaps", stats)
-        self.assertIn("gap_count", stats)
-        self.assertIsInstance(stats["gaps"], list)
-        self.assertGreaterEqual(stats["gap_count"], 0)

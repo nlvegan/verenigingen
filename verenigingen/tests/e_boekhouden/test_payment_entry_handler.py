@@ -370,22 +370,14 @@ def _ensure_current_fiscal_year():
     """
     from frappe.utils import getdate, today
 
-    from verenigingen.tests.setup import ensure_test_fiscal_year_for_all_companies
+    from verenigingen.tests.setup import (
+        ensure_test_fiscal_year_for_all_companies,
+        unrestrict_current_fiscal_years,
+    )
 
     ensure_test_fiscal_year_for_all_companies()
 
-    d = getdate(today())
-    covering = frappe.db.sql(
-        """
-        SELECT name FROM `tabFiscal Year`
-        WHERE %s BETWEEN year_start_date AND year_end_date AND disabled = 0
-        """,
-        (d,),
-        pluck=True,
-    )
-    for fy_name in covering:
-        if frappe.db.exists("Fiscal Year Company", {"parent": fy_name}):
-            frappe.db.delete("Fiscal Year Company", {"parent": fy_name})
+    unrestrict_current_fiscal_years()
     frappe.db.commit()  # fixture must outlive per-test rollback
     # get_fiscal_years() memoizes per company; drop it so the now-unrestricted
     # current FY is picked up during submit().

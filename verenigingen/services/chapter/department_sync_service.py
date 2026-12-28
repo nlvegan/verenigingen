@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Optional
 import frappe
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.settings_utils import resolve_company
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -84,10 +85,7 @@ class DepartmentSyncService(StatelessService):
         """
         try:
             # Get company first to check for existing department
-            company = frappe.db.get_single_value("Verenigingen Settings", "company")
-            if not company:
-                # Fallback to global default if not set
-                company = frappe.db.get_single_value("Global Defaults", "default_company")
+            company = resolve_company(required=False)
 
             # Check if department exists with current chapter name and company
             # Note: Department autoname creates "{department_name} - {company_abbr}",

@@ -12,6 +12,14 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import (
+    require_record_permission,
+    scope_condition_for_alias,
+)
+
+# The one status that means "running": Draft is not started, Completed and Cancelled are over. Only a
+# running team-owned campaign serves its chapter's contact list to its team (ruling 2026-12-22).
+RUNNING_STATUS = "Active"
 
 
 class EventContactCampaign(Document):
@@ -19,12 +27,40 @@ class EventContactCampaign(Document):
         self.update_progress_stats()
         self.validate_dates()
         self.set_default_owner()
+        self.validate_chapter_entitlement()
 
     def validate_dates(self):
         """Validate that end_date is after start_date."""
         if self.start_date and self.end_date:
             if self.end_date < self.start_date:
                 frappe.throw(_("Outreach End Date cannot be before Start Date"))
+
+    def validate_chapter_entitlement(self):
+        """Only someone entitled to a chapter's roster may name it on a campaign, or re-point one (#965).
+
+        A team-owned campaign hands its team the chapter's contact list (name, email, phone) in
+        ``get_contactable_members``. That is only safe if ``chapter`` can never be set by anyone but
+        staff or a board member of that chapter, so the check sits here, at the source, and runs when
+        the campaign is new or its chapter or owner changed. Later edits that leave all three alone
+        (renaming, progress, the contact list) are not re-checked. System saves
+        (``flags.ignore_permissions``) are exempt; staff pass through ``can_view_chapter_roster``.
+        """
+        if self.flags.ignore_permissions or not self.chapter:
+            return
+        # Moving a campaign to Active is what opens the contact list to its team, so it counts as well.
+        reactivated = self.status == RUNNING_STATUS and self.has_value_changed("status")
+        if not (
+            self.is_new()
+            or reactivated
+            or any(self.has_value_changed(f) for f in ("chapter", "owner_type", "owner_reference"))
+        ):
+            return
+        from verenigingen.permissions import can_view_chapter_roster
+
+        if not can_view_chapter_roster(self.chapter):
+            frappe.throw(
+                _("You do not have permission to run a campaign for this chapter"), frappe.PermissionError
+            )
 
     def set_default_owner(self):
         """Set default owner_reference based on owner_type if not set."""
@@ -103,9 +139,15 @@ class EventContactCampaign(Document):
         """
 
 
+def _admits_owning_team_member(chapter=None, campaign=None, **_ignored) -> bool:
+    """Tier bypass for ``get_contactable_members``: ONLY an active member of the team that owns the
+    running campaign named, for that campaign's own chapter. Anyone else is judged by the tier."""
+    return _caller_is_on_owning_team(campaign, chapter)
+
+
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
-def get_contactable_members(chapter: str) -> list[dict]:
+@high_security_api(operation_type=OperationType.MEMBER_DATA, alternative_admission=_admits_owning_team_member)
+def get_contactable_members(chapter: str, campaign: str | None = None) -> list[dict]:
     """
     Get all contactable members for a chapter.
 
@@ -113,12 +155,25 @@ def get_contactable_members(chapter: str) -> list[dict]:
     - Member is active in the chapter (Chapter Member.status = 'Active', enabled = 1)
     - Member's overall status is 'Active'
     - Member has accepted optional communications (accepts_optional_communications = 1 or NULL)
+
+    Only members the caller may read are listed (#965), except for one case (ruling 2026-12-22):
+    a caller on the TEAM that owns ``campaign`` gets that campaign's chapter members, with member,
+    name, email and phone and nothing else, even where they could not read those Member records.
     """
     if not chapter:
         frappe.throw(_("Please select a chapter first"))
+    if not _is_plain_name(chapter):
+        return []  # a chapter name that cannot be a chapter lists nobody, like an unknown one
+
+    # Raw SQL never reaches permission_query_conditions: only members the caller may read (#965).
+    # A chapter the caller has no seat on lists nobody, exactly like an unknown chapter.
+    member_scope = scope_condition_for_alias("Member", "m")
+    if _caller_is_on_owning_team(campaign, chapter):
+        member_scope = ""
+    scope_filter = f"AND {member_scope}" if member_scope else ""
 
     members = frappe.db.sql(
-        """
+        f"""
         SELECT DISTINCT
             m.name as member,
             m.full_name as member_name,
@@ -132,6 +187,7 @@ def get_contactable_members(chapter: str) -> list[dict]:
             AND cm.enabled = 1
             AND m.status = 'Active'
             AND (m.accepts_optional_communications = 1 OR m.accepts_optional_communications IS NULL)
+            {scope_filter}
         ORDER BY m.full_name
         """,
         {"chapter": chapter},
@@ -153,6 +209,8 @@ def import_contactable_members(docname: str) -> dict:
     Returns:
         dict with status and count of members added
     """
+    # Before the load: a foreign and an unknown campaign refuse alike (#965).
+    require_record_permission("Event Contact Campaign", docname)
     doc = frappe.get_doc("Event Contact Campaign", docname)
 
     if not doc.chapter:
@@ -162,7 +220,7 @@ def import_contactable_members(docname: str) -> dict:
     existing_members = {row.member for row in doc.contact_list}
 
     # Get contactable members
-    members = get_contactable_members(doc.chapter)
+    members = get_contactable_members(doc.chapter, campaign=docname)
 
     # Filter out already existing members
     new_members = [m for m in members if m["member"] not in existing_members]
@@ -401,6 +459,43 @@ def _is_chapter_board_member(volunteer: str, chapter: str) -> bool:
     from verenigingen.services.chapter.chapter_permission_service import volunteer_has_active_board_seat
 
     return volunteer_has_active_board_seat(volunteer, chapter)
+
+
+def _is_plain_name(value) -> bool:
+    """A document name that can be looked up: a string the database driver can encode.
+
+    Anything else (another type, a lone surrogate) cannot name a record, so callers treat it as
+    "no such record" before any lookup instead of letting the driver raise.
+    """
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _caller_is_on_owning_team(campaign: str | None, chapter: str) -> bool:
+    """Is the session user an ACTIVE member of the team that owns the RUNNING ``campaign``, for its chapter?
+
+    Anything else (no campaign, an unknown one, a chapter- or unowned campaign, a Draft, Completed or
+    Cancelled one, another chapter, a user on no team or on another team) is False, so the caller falls back to the ordinary row scope.
+    """
+    if not (campaign and _is_plain_name(campaign) and _is_plain_name(chapter)):
+        return False
+    row = frappe.db.get_value(
+        "Event Contact Campaign",
+        campaign,
+        ["owner_type", "owner_reference", "chapter", "status"],
+        as_dict=True,
+    )
+    if not row or row.owner_type != "Team" or not row.owner_reference or row.chapter != chapter:
+        return False
+    if row.status != RUNNING_STATUS:
+        return False
+    volunteer = _get_user_volunteer(frappe.session.user)
+    return bool(volunteer) and _is_team_member(volunteer, row.owner_reference)
 
 
 def _is_team_member(volunteer: str, team: str) -> bool:

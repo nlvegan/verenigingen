@@ -997,8 +997,14 @@ def get_volunteers_with_filters(category=None, skill=None, min_level=None, max_r
     except (ValueError, TypeError):
         max_results = 50
 
-    conditions = ["v.status = 'Active'"]
-    params = {"max_results": max_results}
+    # Same visibility as the Volunteer list: get_list applies the doctype permission and the Volunteer
+    # permission query, so a volunteer gets their own row, a board seat or team lead their scope, staff all.
+    visible = frappe.get_list("Volunteer", filters={"status": "Active"}, pluck="name", limit_page_length=0)
+    if not visible:
+        return []
+
+    conditions = ["v.status = 'Active'", "v.name IN %(visible)s"]
+    params = {"max_results": max_results, "visible": tuple(visible)}
 
     join_clause = ""
     if skill or category or min_level:

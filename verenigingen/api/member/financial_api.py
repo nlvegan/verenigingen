@@ -21,6 +21,8 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.permission_existence_guard import require_record_permission
+from verenigingen.utils.status_transition_guard import MEMBER_SYSTEM_UPDATE, server_context
 
 
 @frappe.whitelist()
@@ -41,8 +43,8 @@ def sync_member_dues_rate(member_name: str):
             # dues_rate mirror writer).
             member_doc = frappe.get_doc("Member", member_name)
             member_doc.dues_rate = schedule.dues_rate
-            member_doc._system_update = True
-            member_doc.save()
+            with server_context(MEMBER_SYSTEM_UPDATE, subject=member_doc.name):
+                member_doc.save()
             return {
                 "success": True,
                 "message": f"Synced dues rate: {schedule.dues_rate}",
@@ -59,6 +61,7 @@ def sync_member_dues_rate(member_name: str):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_current_dues_schedule_details(member: str):
     """Get current dues schedule details for a member"""
+    require_record_permission("Member", member)  # #965: tier is not ownership
     try:
         # Get active dues schedule using repository
         repo = DuesScheduleRepository()
