@@ -16,6 +16,7 @@ from verenigingen.utils.security.api_security_framework import (
     self_service_api,
 )
 from verenigingen.utils.settings_utils import populate_income_calculator_context
+from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 # Default fallback fee amount in EUR
@@ -490,8 +491,8 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
         # If effective date is today and amendment is approved, apply it immediately
         if effective_date == getdate(today()) and amendment.status == "Approved":
             try:
-                amendment._force_apply = True
-                apply_result = amendment.apply_amendment()
+                with server_context(AMENDMENT_FORCE_APPLY):
+                    apply_result = amendment.apply_amendment()
                 if apply_result.get("status") == "success":
                     amendment.reload()  # Reload to get updated status
             except Exception as e:

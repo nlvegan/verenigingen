@@ -94,18 +94,19 @@ class TerminationSweep4846Base(TeamRoles4821Base):
         self.mandate = self.create_test_sepa_mandate(member_name=self.member.name).name
         self.create_test_dues_schedule(member=self.member.name)
         self.member.reload()
-        self._submitted_invoice_4846()
-        future = self._submitted_invoice_4846()
-        frappe.db.set_value("Sales Invoice", future, "custom_coverage_start_date", add_months(today(), 1))
+        self._submitted_dues_invoice_4846(today())
+        self._submitted_dues_invoice_4846(add_months(today(), 1))
         self.request = self._approved_request_4846()
         frappe.db.commit()
         self.addCleanup(frappe.db.commit)
 
-    def _submitted_invoice_4846(self):
+    def _submitted_dues_invoice_4846(self, covered_from):
+        """A termination cancels only what it can tell is an invoice for this member's dues (#4648)."""
         invoice = self.create_test_sales_invoice(self.member.customer)
         if invoice.docstatus == 0:
             invoice.submit()
-        return invoice.name
+        dues = {"member": self.member.name, "custom_coverage_start_date": covered_from}
+        frappe.db.set_value("Sales Invoice", invoice.name, dues)
 
     def _approved_request_4846(self):
         request = frappe.get_doc(
@@ -271,6 +272,10 @@ class TestAfterTheConflict4846(TerminationSweep4846Base):
             self.assertIn("The termination was not carried out", text)
             self.assertIn("execute it again", text)
         self._undo_4846()
+        # The rollback of the web request takes the entry away, and it is stored again after that (#4795)
+        kept = frappe.get_doc("Membership Termination Request", self.request)
+        self.assertEqual(kept.status, "Approved")
+        self.assertEqual([r.details for r in kept.audit_trail if r.action == "Execution Failed"], failed)
 
     def test_a_lost_audit_row_of_the_whole_call_is_told_in_plain_words(self):
         _done, run = self._deadlock_at_4846("API Audit Log")

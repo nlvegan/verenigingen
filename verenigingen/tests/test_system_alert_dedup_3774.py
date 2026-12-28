@@ -20,6 +20,7 @@ import frappe
 from frappe.utils import add_to_date, get_datetime, now, now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.db_advisory_lock import get_lock, is_lock_held, release_lock
 from verenigingen.verenigingen.doctype.system_alert import system_alert as system_alert_module
 from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
 
@@ -166,10 +167,10 @@ class TestSystemAlertDedup3774(EnhancedTestCase):
             frappe.init(site=site, sites_path=sites_path)
             frappe.connect()
             try:
-                frappe.db.sql("SELECT GET_LOCK(%s, 5)", (lock_name,))
+                get_lock(lock_name, 5)
                 held.set()
                 release.wait(30)
-                frappe.db.sql("SELECT RELEASE_LOCK(%s)", (lock_name,))
+                release_lock(lock_name)
             finally:
                 frappe.destroy()
                 done.set()
@@ -190,7 +191,7 @@ class TestSystemAlertDedup3774(EnhancedTestCase):
         self.assertTrue(done.is_set())
 
         self.assertIsNotNone(SystemAlert.create_alert(alert_type, "HIGH", "m"))
-        self.assertTrue(frappe.db.sql("SELECT IS_USED_LOCK(%s)", (lock_name,))[0][0])
+        self.assertTrue(is_lock_held(lock_name))
         frappe.db.rollback()
-        self.assertIsNone(frappe.db.sql("SELECT IS_USED_LOCK(%s)", (lock_name,))[0][0])
+        self.assertFalse(is_lock_held(lock_name))
 

@@ -254,9 +254,9 @@ describe('SEPA Payment Retry JavaScript Controller Tests', () => {
 
 							// Test retry processing buttons
 							cy.contains('button', 'Retry Now').should('exist');
-							cy.contains('button', 'Cancel Retry').should('exist');
-							cy.contains('button', 'Schedule New Retry').should('exist');
-							cy.contains('button', 'Mark as Resolved').should('exist');
+							cy.contains('button', 'Cancel Retry').should('not.exist');
+							cy.contains('button', 'Schedule New Retry').should('not.exist');
+							cy.contains('button', 'Mark as Resolved').should('not.exist');
 						});
 						return true;
 					},

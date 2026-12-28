@@ -460,10 +460,10 @@ class TestPaymentPlanSystem(VereningingenTestCase):
         payment_plan.save()
 
         # Run scheduled processing
-        updated_count = process_overdue_installments()
+        result = process_overdue_installments()
 
         # Should have processed our overdue installment
-        self.assertGreaterEqual(updated_count, 1)
+        self.assertGreaterEqual(result["updated"], 1)
 
         # Verify installment is now overdue
         payment_plan.reload()
