@@ -27,6 +27,7 @@ from verenigingen.tests.payment.test_payment_plan_pe_failure_alert_1330 import (
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.reminder_mail_state import clear_email_cooldowns, ensure_outgoing_email_account
+from verenigingen.utils.db_advisory_lock import database_lock_name
 from verenigingen.verenigingen_payments.ing_checkout.api import webhook as webhook_api
 from verenigingen.verenigingen_payments.services import payment_plan_finalization as finalization
 from verenigingen.verenigingen_payments.services.payment_plan_finalization import (
@@ -303,7 +304,10 @@ class TestRefusedPaymentAlert3076(VereningingenTestCase):
         return other
 
     def _refused_lock_name_3076(self):
-        return "ppp-refused-" + finalization._payment_id_line(self.order_id).rsplit(" ", 1)[-1]
+        """The name on the server: the second connection below bypasses the lock helper."""
+        return database_lock_name(
+            "ppp-refused-" + finalization._payment_id_line(self.order_id).rsplit(" ", 1)[-1]
+        )
 
     def test_a_busy_named_lock_is_waited_for_logged_and_the_alert_is_sent_anyway(self):
         """#3076 review round 3 F1+F3: the named lock is the serializer. A SECOND real connection

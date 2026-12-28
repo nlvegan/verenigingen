@@ -241,6 +241,12 @@ def before_tests():
     # spurious failure (#309, #314).
     _seed_default_team_roles()
 
+    # A fresh CI site never runs the setup wizard, so the install defers the webhook user (#4730).
+    # Modules that authenticate a webhook still expect the site to carry one.
+    from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
+
+    ensure_webhook_service_user()
+
     # Last, so it sees the fully seeded site and cannot report a link that one of
     # the seeders above was about to create.
     report_stale_single_links()
