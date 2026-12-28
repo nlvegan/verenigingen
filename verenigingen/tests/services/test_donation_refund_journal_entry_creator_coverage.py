@@ -26,6 +26,7 @@ import frappe
 from frappe.utils import flt, getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.company_sources import pinned_company_sources
 from verenigingen.tests.support.system_timezone import system_timezone
 from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.verenigingen_payments.services.donation_refund_journal_entry_creator import (
@@ -345,24 +346,24 @@ class TestDonationRefundJournalEntryCreator(_RefundFixtureMixin, EnhancedTestCas
         self.assertTrue(links, "Idempotent re-call must reconcile the late-arriving BT")
 
     # -------------------------------------------------------- error paths
-    def test_missing_company_returns_none(self):
+    def test_missing_company_is_refused(self):
+        """No company on the donation and none in any of the app's sources: refused, no JE."""
         amount = 10.00
         donation = self._make_donation(self._make_donor(), amount)
         donation.company = None
         creator = DonationRefundJournalEntryCreator()  # no injected config
-        orig = frappe.db.get_single_value("Verenigingen Settings", "company")
-        try:
-            frappe.db.set_single_value("Verenigingen Settings", "company", "")
-            result = creator.create_refund_journal_entry(
-                refund_id=f"re_{frappe.generate_hash(length=8)}",
-                refund_amount=amount,
-                refund_date=None,
-                donation_doc=donation,
-                original_payment_id=f"tr_{frappe.generate_hash(length=8)}",
-            )
-            self.assertIsNone(result)
-        finally:
-            frappe.db.set_single_value("Verenigingen Settings", "company", orig)
+        refund_id = f"re_{frappe.generate_hash(length=8)}"
+        with pinned_company_sources():
+            with self.assertRaisesRegex(frappe.ValidationError, "No company configured"):
+                creator.create_refund_journal_entry(
+                    refund_id=refund_id,
+                    refund_amount=amount,
+                    refund_date=None,
+                    donation_doc=donation,
+                    original_payment_id=f"tr_{frappe.generate_hash(length=8)}",
+                )
+        # cheque_no is the reversal key, which ends in the refund id.
+        self.assertFalse(frappe.db.exists("Journal Entry", {"cheque_no": ("like", f"%{refund_id}")}))
 
     def test_config_error_returns_none(self):
         amount = 10.00
