@@ -83,8 +83,15 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
 import frappe
-from frappe.utils.password import get_decrypted_password, set_encrypted_password
+from frappe.utils.password import (
+    get_decrypted_password,
+    remove_encrypted_password,
+    set_encrypted_password,
+)
 
+# At module level, not inside `restore()`: the first import runs ERPNext's `BootStrapTestData()`, which
+# commits, and in `restore()` that persisted a half-restored Single (#4679).
+from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
 from verenigingen.tests.harness_logger import get_harness_logger
 
 # Cache-clearing methods to call after a restore, per doctype.
@@ -151,6 +158,7 @@ class _SingletonBackupBase:
         self.doctype_names = doctype_names
         self._backups: Dict[str, Dict[str, Any]] = {}
         self._password_backups: Dict[str, Dict[str, str]] = {}
+        self._empty_password_fields: Dict[str, List[str]] = {}
         self._child_backups: Dict[str, Dict[str, Any]] = {}
 
     def backup(self) -> None:
@@ -176,6 +184,8 @@ class _SingletonBackupBase:
 
     def _backup_singleton(self, doctype_name: str) -> None:
         """Backup a single singleton DocType."""
+        # A reused object must not keep an earlier answer if this backup fails half way (#4679).
+        self._empty_password_fields.pop(doctype_name, None)
         try:
             doc = frappe.get_single(doctype_name)
             meta = frappe.get_meta(doctype_name)
@@ -187,6 +197,8 @@ class _SingletonBackupBase:
             for field in meta.fields:
                 if field.fieldtype == "Password":
                     password_fields.append(field.fieldname)
+                    # The `***` placeholder in `tabSingles`, which `if doc.<field>` reads (#4679).
+                    field_values[field.fieldname] = getattr(doc, field.fieldname, None)
                 elif field.fieldtype not in (
                     "Section Break",
                     "Column Break",
@@ -217,6 +229,13 @@ class _SingletonBackupBase:
                     pass
 
             self._password_backups[doctype_name] = password_values
+
+            # Empty means NO `__Auth` row. `get_decrypted_password` also answers None for a value it
+            # cannot decrypt, and restore() must not delete that one (#4679).
+            stored = frappe.db.sql_list(
+                "select fieldname from `__Auth` where doctype=%s and name=%s", (doctype_name, doctype_name)
+            )
+            self._empty_password_fields[doctype_name] = [f for f in password_fields if f not in stored]
 
             # Last, and on its own: a failure capturing a child table must not cost the
             # password backup above (the restore would then skip those fields).
@@ -259,8 +278,8 @@ class _SingletonBackupBase:
             # `Mollie Settings.validate` calls the Mollie API. A teardown must do
             # none of that. The one thing worth keeping from `on_update` is the
             # cache invalidation, done explicitly below. Password fields are
-            # restored below too -- they live in `__Auth` and never enter
-            # `field_values`.
+            # restored below too -- they live in `__Auth`; only their `***`
+            # placeholder is in `field_values`.
             #
             # `set_single_value` runs values through `sbool`, which converts
             # exactly "true"/"1"/"false"/"0" (case-insensitive) and leaves
@@ -274,8 +293,6 @@ class _SingletonBackupBase:
             field_values = self._backups[doctype_name]
             if field_values:
                 frappe.db.set_single_value(doctype_name, dict(field_values))
-
-            self._restore_child_tables(doctype_name)
 
             # Restore password fields
             password_values = self._password_backups.get(doctype_name, {})
@@ -307,6 +324,13 @@ class _SingletonBackupBase:
                         type(e).__name__,
                     )
 
+            for fieldname in self._empty_password_fields.get(doctype_name, []):
+                remove_encrypted_password(doctype_name, doctype_name, fieldname)
+
+            # Before the child tables: if their restore raises, no test secret may stay behind (#4679).
+            self._persist()
+
+            self._restore_child_tables(doctype_name)
             self._persist()
 
             self._clear_derived_caches(doctype_name)
@@ -361,14 +385,11 @@ class _SingletonBackupBase:
         captured-insert drain would otherwise claim the restored rows as "created by this test" and
         delete them at teardown, leaving the table EMPTY (measured: 88 rows -> 0 after one test).
         """
-        from verenigingen.tests.fixtures.enhanced_test_factory import suspend_insert_capture
-
         for fieldname, (child_doctype, rows) in self._child_backups.get(doctype_name, {}).items():
             frappe.db.delete(child_doctype, _child_filters(doctype_name, fieldname))
             # Also by NAME: a captured row that a test moved to another parentfield/parent is not
             # matched by the filter above, and re-inserting its name would raise IntegrityError
-            # after the delete, leaving the table half restored (and, since the error aborts
-            # `_restore_singleton`, the scalar and password restore skipped).
+            # after the delete, leaving the table half restored.
             if rows:
                 frappe.db.delete(child_doctype, {"name": ("in", [r["name"] for r in rows])})
             with suspend_insert_capture():
@@ -400,6 +421,10 @@ class CommittingSingletonBackup(_SingletonBackupBase):
     The cost: the commit also makes permanent anything else left uncommitted, and any
     incomplete restore for the rest of the shard (#2029, #2091). Where nothing commits, use
     `SingletonSnapshot`, which reddens the causing test instead.
+
+    WARNING: call `backup()` on COMMITTED state. After blanking a stored password uncommitted, `backup()`
+    records the field as empty; a rollback brings the real password back, and `restore()` then deletes
+    it and commits. The same holds for any other field: what is restored is what `backup()` saw.
     """
 
     def _persist(self) -> None:

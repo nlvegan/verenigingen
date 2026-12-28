@@ -12,6 +12,7 @@ from frappe.utils import cint, flt, getdate, now_datetime
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
 from verenigingen.utils.validation_utilities import DateRangeValidator, QueryBuilder
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -371,6 +372,7 @@ class MembershipGoal(Document):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def update_all_goals() -> dict:
     """Daily job: recalculate every goal without a final status.
 

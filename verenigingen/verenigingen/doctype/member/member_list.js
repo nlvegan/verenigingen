@@ -594,7 +594,7 @@ function render_merge_dialog(preview, listview) {
 			<div class="alert alert-warning" style="margin-bottom: 15px;">
 				<strong>⚠️ Important Warnings:</strong>
 				<ul style="margin-bottom: 0; margin-top: 8px;">
-					${warnings.map((w) => `<li>${w}</li>`).join('')}
+					${warnings.map((w) => `<li>${frappe.utils.escape_html(w)}</li>`).join('')}
 				</ul>
 			</div>
 		`;
@@ -604,28 +604,34 @@ function render_merge_dialog(preview, listview) {
 	const fields_html = fields
 		.map((field) => {
 			// Format display values with context
-			const format_value = (value, fieldname) => {
+			const format_value = (value, fieldname, fieldtype) => {
 				if (!value) {
 					return '<em>(empty)</em>';
 				}
 
 				// Format date fields for readability
 				if (fieldname === 'birth_date' && value) {
-					return frappe.datetime.str_to_user(value);
+					return verenigingen.utils.escapeTextOnce(frappe.datetime.str_to_user(value));
 				}
 
-				return value;
+				if (fieldtype === 'Text Editor') {
+					return `<span style="white-space: pre-wrap;">${verenigingen.utils.editorTextAsEscapedText(
+						value
+					)}</span>`;
+				}
+
+				return verenigingen.utils.escapeTextOnce(value);
 			};
 
-			const source_display = format_value(field.source_value, field.fieldname);
-			const target_display = format_value(field.target_value, field.fieldname);
+			const source_display = format_value(field.source_value, field.fieldname, field.fieldtype);
+			const target_display = format_value(field.target_value, field.fieldname, field.fieldtype);
 			const has_conflict = field.has_conflict;
 			const suggested = field.suggested || 'target';
 
 			return `
 			<div class="merge-field-row" style="margin-bottom: 12px; padding: 10px; background: ${has_conflict ? '#fff3cd' : '#f8f9fa'}; border-radius: 4px; border-left: 3px solid ${has_conflict ? '#ffc107' : '#e9ecef'};">
 				<div style="margin-bottom: 6px;">
-					<strong>${field.label}</strong>
+					<strong>${frappe.utils.escape_html(field.label)}</strong>
 					${has_conflict ? '<span class="badge badge-warning" style="margin-left: 8px;">Conflict</span>' : ''}
 				</div>
 				<div style="display: flex; gap: 15px; align-items: center;">
@@ -655,15 +661,15 @@ function render_merge_dialog(preview, listview) {
 						<div style="display: flex; gap: 20px; margin-top: 10px;">
 							<div style="flex: 1; padding: 12px; background: #fff3cd; border-radius: 6px;">
 								<strong>🗑️ Source (Will be Deleted)</strong><br>
-								<code>${source.name}</code><br>
-								${source.full_name}<br>
-								<small>${source.email || ''}</small>
+								<code>${frappe.utils.escape_html(source.name)}</code><br>
+								${verenigingen.utils.escapeTextOnce(source.full_name)}<br>
+								<small>${verenigingen.utils.escapeTextOnce(source.email || '')}</small>
 							</div>
 							<div style="flex: 1; padding: 12px; background: #d4edda; border-radius: 6px;">
 								<strong>✅ Target (Will be Kept)</strong><br>
-								<code>${target.name}</code><br>
-								${target.full_name}<br>
-								<small>${target.email || ''}</small>
+								<code>${frappe.utils.escape_html(target.name)}</code><br>
+								${verenigingen.utils.escapeTextOnce(target.full_name)}<br>
+								<small>${verenigingen.utils.escapeTextOnce(target.email || '')}</small>
 							</div>
 						</div>
 					</div>

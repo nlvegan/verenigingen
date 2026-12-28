@@ -13,6 +13,7 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
 )
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
+from verenigingen.utils.stored_row import reload_from_stored_row
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
@@ -175,7 +176,8 @@ class ExpulsionReportEntry(Document):
     @frappe.whitelist()
     @critical_api(operation_type=OperationType.ADMIN)
     def reverse_expulsion(self, reversal_reason):
-        """Reverse the expulsion entry"""
+        """Reverse the stored expulsion entry"""
+        reload_from_stored_row(self)
         if self.status == "Reversed":
             frappe.throw(_("Expulsion has already been reversed"))
 

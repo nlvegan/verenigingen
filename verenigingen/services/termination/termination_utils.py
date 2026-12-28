@@ -51,6 +51,7 @@ def validate_termination_readiness(member_name: str):
                 "sepa_mandates": 0,
                 "board_positions": 0,
                 "outstanding_invoices": 0,
+                "cancellable_invoices": 0,
                 "active_subscriptions": 0,
                 "volunteer_records": 0,
                 "pending_volunteer_expenses": 0,
@@ -77,6 +78,10 @@ def validate_termination_readiness(member_name: str):
         # Check Mollie mandates
         mollie_mandate_id = frappe.db.get_value("Member", member_name, "mollie_mandate_id")
         readiness["impact"]["mollie_mandates"] = 1 if mollie_mandate_id else 0
+        readiness["impact"]["mollie_subscriptions"] = int(
+            bool(member.mollie_subscription_id)
+            and member.subscription_status not in ("canceled", "completed")
+        )
 
         # Check board positions - look for both volunteer-linked and direct member-linked positions
         board_positions = 0
@@ -119,6 +124,12 @@ def validate_termination_readiness(member_name: str):
                 },
             )
             readiness["impact"]["outstanding_invoices"] = outstanding_invoices
+
+            # What the cancel would actually do (#4648): the same rule, not a second copy of it
+            from verenigingen.services.termination.termination_integration import plan_invoice_cancellation
+
+            plan = plan_invoice_cancellation(member.customer, member.name)
+            readiness["impact"]["cancellable_invoices"] = len(plan["cancel"])
 
             active_dues_schedules = frappe.db.count(
                 "Membership Dues Schedule",
