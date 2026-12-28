@@ -213,22 +213,29 @@ class TestInterruptedRetry4732(_Interrupted4732):
         self.assertEqual((rec.status, rec.last_error), ("Retried", None))
         self.assertEqual(self._drafts_and_live(), ([], [result["data"]["batch"]]))
 
-    def test_a_deadlock_that_the_audit_log_hides_is_not_reported_as_a_success(self):
-        """The audit row is written after the file, and a failure to write it is only logged."""
+    def test_a_deadlock_in_the_audit_row_of_the_file_reopens_the_retry(self):
+        """The audit row is written after the file. A deadlock there undoes the submit, and is not hidden (#4922)."""
         rec = self._committed_record_4732()
         self._interrupt(rec, "1213", "INSERT INTO `tabAPI Audit Log`")
-        self._assert_reopened(rec, "undid the submit")
+        self._assert_reopened(rec, "1213")
 
     def test_a_deadlock_after_the_retry_does_not_undo_it(self):
-        """The second audit row is that of the retry itself, written after it returned."""
+        """The second audit row is that of the retry itself, written after it returned and was committed.
+
+        The error is passed on (#4922), so staff see an error although the invoice is collected.
+        """
         rec = self._committed_record_4732()
         with driver_fault(1213, match="INSERT INTO `tabAPI Audit Log`", skip=1, rollback_sql="ROLLBACK") as fired:
-            result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
+            with self.assertRaises(frappe.QueryDeadlockError):
+                frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
         self.assertTrue(fired)
         frappe.db.rollback()
         rec.reload()
-        self.assertIs(result["success"], True)
-        self.assertEqual((rec.status, self._drafts_and_live()), ("Retried", ([], [result["data"]["batch"]])))
+        drafts, live = self._drafts_and_live()
+        self.assertEqual((rec.status, drafts, len(live)), ("Retried", [], 1))
+        # Staff who press the button again do not collect it twice.
+        self.assertIs(self._press_retry_now(rec)["success"], False)
+        self.assertEqual(self._drafts_and_live(), ([], live))
 
     def test_a_timeout_while_the_sepa_settings_are_read(self):
         """It used to arrive as "'NoneType' object has no attribute 'get'"."""
