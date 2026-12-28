@@ -863,8 +863,8 @@ class SEPAMandateManager(StatelessService):
         if not member_iban:
             return
 
-        # Every Active mandate: the IBAN/name comparison below is about whichever
-        # accounts the member has registered, whatever each is used for.
+        # Every Active mandate: the account holder comparison below is for all of them, whatever
+        # each is used for. The IBAN comparison is not (see there).
         # One past its end date is no longer in use, so it counts as missing (#4905).
         from verenigingen.verenigingen_payments.utils.mandate_candidates import mandate_past_end_date
 
@@ -904,8 +904,9 @@ class SEPAMandateManager(StatelessService):
             mandate_iban = normalize_iban(mandate.iban)
             current_iban = normalize_iban(member_iban)
 
-            # Check IBAN mismatch
-            if mandate_iban != current_iban:
+            # Check IBAN mismatch. Member.iban is the account for the dues, so only a mandate that
+            # collects dues has to match it: a member may donate from another account (#4802).
+            if mandate.used_for_memberships and mandate_iban != current_iban:
                 discrepancy = {
                     "member": member_name,
                     "member_name": member_data.full_name,

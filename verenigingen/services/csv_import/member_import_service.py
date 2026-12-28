@@ -35,7 +35,11 @@ from verenigingen.utils.csv.data_transformers import clean_phone_number
 from verenigingen.utils.csv_import_processor import ensure_bulk_import_members_set
 from verenigingen.utils.member_import_provenance import mark_member_imported
 from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
-from verenigingen.utils.status_transition_guard import mark_doc_in_status_flow
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_CSV_IMPORT,
+    mark_doc_in_status_flow,
+    server_context,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Advisory lock configuration defaults (can be overridden via site_config)
@@ -79,6 +83,15 @@ def _failure_status(error: Exception) -> str:
     """Build a 'failed: <reason>' status string from an exception."""
     reason = " ".join(str(error).split())[:_FAILURE_REASON_MAX_LENGTH]
     return f"failed: {reason}" if reason else "failed"
+
+
+@contextmanager
+def _import_save_contexts(member_name):
+    """The save of an existing member by an import: fee checks and the application-status default are
+    skipped, for that member only. The fee readers honour member_csv_import on its own (a CSV import
+    never changes ``dues_rate``), so no second context is entered."""
+    with server_context(MEMBER_CSV_IMPORT, subject=member_name):
+        yield
 
 
 class MemberImportService(StatelessService):
@@ -169,11 +182,10 @@ class MemberImportService(StatelessService):
             create_volunteer_records: Whether to create volunteer records
         """
         # Set system flags first to bypass workflow validation
+        # The fee-check and status-default shortcuts of an import are server contexts entered around
+        # the save (see _import_save_contexts), never attributes of the document.
         member_doc.flags.ignore_workflow = True
-        member_doc._system_update = True
-        member_doc._csv_import = True
         member_doc._skip_workflow_validation = True
-        member_doc._skip_status_validation = True
         member_doc.flags.ignore_validate = False
         member_doc.flags.ignore_mandatory = False
 
@@ -403,8 +415,8 @@ class MemberImportService(StatelessService):
             )
 
             self.update_member_fields(member, row_data, import_doc_name, create_volunteer_records)
-            member._system_update = True
-            member.save()
+            with _import_save_contexts(member.name):
+                member.save()
             frappe.db.commit()
 
             return "updated", member.name
@@ -588,8 +600,10 @@ class MemberImportService(StatelessService):
             self.update_member_fields(member, row_data, import_doc_name, create_volunteer_records)
 
             member.flags.ignore_validate = False
-            member._csv_import = True
 
+            # No import context for the insert: the importer sets no dues_rate on a new member (the
+            # custom fee travels in csv_import_custom_fee) and the application status takes the same
+            # field default as any other insert, so nothing here depends on one.
             member.insert()
 
             # IMPORTANT: Release lock BEFORE commit to ensure same connection
