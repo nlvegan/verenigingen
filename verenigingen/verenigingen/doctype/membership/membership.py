@@ -53,7 +53,15 @@ LOCKED_ROW_PAUSE = 0.5
 
 # A submitted membership with another status is live.
 ENDED_STATUSES = ("Cancelled", "Expired")
-MEMBERSHIP_FIELDS = ["name", "membership_type", "docstatus", "status", "start_date", "creation"]
+MEMBERSHIP_FIELDS = [
+    "name",
+    "membership_type",
+    "docstatus",
+    "status",
+    "start_date",
+    "creation",
+    "amended_from",
+]
 
 
 class Membership(Document):

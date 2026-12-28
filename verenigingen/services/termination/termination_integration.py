@@ -334,6 +334,8 @@ def update_invoice_safe(invoice_name, termination_note):
         return False
 
 
+# Starts the note on every invoice that a termination cancels; the retry of a first invoice looks for it.
+TERMINATION_INVOICE_NOTE = "Cancelled due to membership termination"
 _OPEN_INVOICE_STATUSES = ["Unpaid", "Overdue", "Partly Paid", "Partially Paid"]
 _INVOICE_FIELDS = [
     "name",
@@ -513,9 +515,7 @@ def _cancel_one_invoice(invoice_name, termination_reason):
     try:
         invoice = frappe.get_doc("Sales Invoice", invoice_name)
         if termination_reason:
-            append_to_text_field(
-                invoice, "remarks", f"Cancelled due to membership termination: {termination_reason}"
-            )
+            append_to_text_field(invoice, "remarks", f"{TERMINATION_INVOICE_NOTE}: {termination_reason}")
         invoice.cancel()
         frappe.db.release_savepoint(savepoint_name)
     except NON_RESUMABLE_DB_ERRORS:
