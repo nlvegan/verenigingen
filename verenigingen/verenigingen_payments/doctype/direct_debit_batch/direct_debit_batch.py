@@ -57,6 +57,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import getdate, now_datetime, today
 
+from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     can_clear_security_level,
@@ -64,6 +65,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, in_server_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -83,12 +85,51 @@ class DirectDebitBatch(Document):
     def validate(self):
         """Validation logic - runs on save"""
         # All document-modifying logic runs here during save
+        self.validate_no_terminated_members()  # first: it names the real reason (#4648)
         self.validate_no_duplicate_invoices()
         self.validate_invoices_not_in_another_open_batch()
         self.validate_invoices()
         self.validate_row_mandates_belong_to_row_members()
         self.validate_sequence_types()
         self.calculate_totals()
+
+    def validate_no_terminated_members(self):
+        """Refuse a row whose member has quit, died or been banned (#4648, R7-F4).
+
+        Every loader leaves such a member out, but a draft saved BEFORE the termination, a hand-typed row
+        and ``create_sepa_batch_validated`` bypass the loaders. The member is resolved from the row AND from
+        the invoice's own dues schedule (the row's member field can be typed over the invoice's).
+
+        ``validate`` runs for a new batch, a draft save and the submit transition, and NOT for an update after
+        submit, so a batch already with the bank keeps saving (processing, reconciliation) when a member in it
+        quits later.
+        """
+        for row in self.invoices or []:
+            members = self.members_of_row_4648(row)
+            statuses = {
+                m.name: m.status
+                for m in frappe.get_all(
+                    "Member", filters={"name": ["in", members]}, fields=["name", "status"]
+                )
+            }
+            for member, status in statuses.items():
+                if is_terminated_member_status(status):
+                    frappe.throw(
+                        _(
+                            "Row {0} (invoice {1}): {2} is terminated ({3}); remove the row from the batch"
+                        ).format(row.idx, row.invoice, member, status)
+                    )
+
+    @staticmethod
+    def members_of_row_4648(row):
+        members = {row.member} if row.member else set()
+        schedule = row.invoice and frappe.db.get_value(
+            "Sales Invoice", row.invoice, "membership_dues_schedule_display"
+        )
+        owner = schedule and frappe.db.get_value("Membership Dues Schedule", schedule, "member")
+        if owner:
+            members.add(owner)
+        return list(members) or [""]
 
     def validate_no_duplicate_invoices(self):
         """Reject a batch that lists the same Sales Invoice more than once (#606).
@@ -117,7 +158,7 @@ class DirectDebitBatch(Document):
         So one check here covers the class rather than one dedup per producer, and
         it fails the batch loudly instead of quietly collecting twice.
 
-        WHY IT THROWS EVEN UNDER `_automated_processing`, and the cost. The
+        WHY IT THROWS EVEN UNDER THE automated_batch_processing CONTEXT, and the cost. The
         sequence-type criticals below are recorded on the document and acted on by
         `sepa_batch_notifications.handle_automated_batch_validation`, which flips
         the batch to status "Failed" and notifies. `dd_batch_optimizer.
@@ -333,7 +374,7 @@ class DirectDebitBatch(Document):
         `validate_sequence_types` only asks that SOME Active mandate carries the row's
         `mandate_reference`; the row's IBAN and mandate id end up verbatim in the SEPA
         XML, so a row naming member A with member B's mandate debits B for A's invoice.
-        Always throws, including under `_automated_processing`: that flag downgrades
+        Always throws, including under the automated_batch_processing server context: that context downgrades
         sequence-type criticals to a recorded status nothing reads, and a debit of the
         wrong person must never take that route. Runs on every save and so on submit
         (Frappe runs `validate` inside `submit`).
@@ -529,7 +570,7 @@ class DirectDebitBatch(Document):
 
             # In automated context, we'll handle this gracefully
             # In manual context, throw error immediately
-            if not getattr(self, "_automated_processing", False):
+            if not in_server_context(AUTOMATED_BATCH_PROCESSING):
                 error_messages = []
                 for error in critical_errors:
                     error_messages.append(f"Invoice {error['invoice']}: {error['issue']}")
