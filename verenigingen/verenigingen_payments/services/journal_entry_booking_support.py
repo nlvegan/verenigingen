@@ -18,6 +18,7 @@ from typing import Optional
 import frappe
 from frappe.utils import flt
 
+from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.bank_transaction_status import RECONCILED, record_pool_outcome
 
@@ -366,3 +367,12 @@ def reconcile_bank_transaction_with_journal_entry(
             message=f"Journal Entry {journal_entry_name} posted but its Bank Transaction "
             f"{bank_transaction_name} could not be reconciled: {e}",
         )
+
+
+def resolve_donation_company(donation_doc) -> str:
+    """The company a donation's Journal Entry books to: the donation's own, else the app default.
+
+    Raises (``frappe.ValidationError``) when neither names a company, so the donation is visibly
+    not booked. It used to log and return None, and the logger line is not readable in production.
+    """
+    return getattr(donation_doc, "company", None) or resolve_company()

@@ -49,6 +49,7 @@ from verenigingen.verenigingen_payments.ponto.core.submitted_rows import (
     persist_cancelled_status,
     refuse_unless_system_update,
 )
+from verenigingen.verenigingen_payments.ponto.utils.secure_cert_manager import refusal_message_for
 
 
 class PontoCreateError(frappe.ValidationError):
@@ -121,9 +122,9 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
             return
 
         # Canonical validator (country length, BBAN shape, mod-97): money is sent to this IBAN (#3900)
-        from verenigingen.utils.validation.iban_validator import validate_iban
+        from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 
-        iban = self.creditor_iban.replace(" ", "").upper()
+        iban = normalize_iban(self.creditor_iban)
         result = validate_iban(iban)
         if not result["valid"]:
             frappe.throw(
@@ -285,7 +286,7 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
                 message=str(e),
             )
             frappe.throw(
-                _("Failed to create payment link in Ponto: {0}").format(str(e)),
+                refusal_message_for(e, _("Failed to create payment link in Ponto: {0}").format(str(e))),
                 title=_("Ponto API Error"),
                 exc=PontoCreateError,
             )
@@ -350,6 +351,8 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
             new_status = map_link_status((request.status or "").lower()) or self.status
             if new_status == "Executed" and alert_executed_on_cancelled_row(self, self.ponto_request_id):
                 return {"status": self.status}  # cancelled row: finance alerted, doc untouched (#1848)
+            if self._executed_blocked_by_payment_entry(new_status):
+                return {"status": self.status}  # booked or ambiguous: doc untouched (#4711)
             if is_refused_move(self.status, new_status):
                 new_status = self.status
 
@@ -442,6 +445,9 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
             create_ponto_payment_entry,
         )
 
+        if self._link_existing_payment_entry():
+            return
+
         pe_name = create_ponto_payment_entry(self, self.sales_invoice)
         if not pe_name:
             return
@@ -451,6 +457,47 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
         # write must not be refused, or the retry guard never latches.
         self.save(ignore_permissions=True)
         frappe.logger().info(f"Created Payment Entry {pe_name} for Ponto Payment Link {self.name}")
+
+    def _executed_blocked_by_payment_entry(self, new_status) -> bool:
+        """Ponto says EXECUTED and a Payment Entry already exists for this link: the same guard
+        the Ponto Payment Request has (#4711). True = leave the document as it is (already
+        booked by another path, or ambiguous and staff alerted); decided BEFORE the status moves,
+        like the request's, so no raise rolls the alert back."""
+        if new_status != "Executed" or self.status == "Executed" or self.payment_entry:
+            return False
+        from verenigingen.verenigingen_payments.ponto.services.payment_entry_service import (
+            alert_if_link_executed_blocked,
+        )
+
+        return alert_if_link_executed_blocked(self)
+
+    def _link_existing_payment_entry(self) -> bool:
+        """Point this link at the Payment Entry that already settles it instead of booking
+        another (#4711). Ambiguous entries were alerted before the status moved
+        (``_executed_blocked_by_payment_entry``); meeting one here means a race, so it is
+        refused rather than booked beside. Runs before the outstanding-amount check so a link
+        whose entry already settled the invoice still ends with its entry."""
+        from verenigingen.verenigingen_payments.ponto.services.payment_entry_service import (
+            link_payment_entry_verdict,
+        )
+
+        verdict = link_payment_entry_verdict(self)
+        if verdict.action == "none":
+            return False
+        if verdict.action == "conflict":
+            frappe.throw(
+                _(
+                    "Payment Entry {0} already carries {1} as its Reference No but conflicts: {2}. "
+                    "Not booking again; correct or cancel it first."
+                ).format(", ".join(verdict.entries), self.name, verdict.reason),
+                title=_("Payment Entry Conflict"),
+            )
+        self.payment_entry = verdict.entries[0]
+        # Security: reached from a verified webhook as well as from the desk; the link write must
+        # not be refused, or the retry guard never latches (same as process_payment_received).
+        self.save(ignore_permissions=True)
+        frappe.logger().info(f"Linked existing Payment Entry {self.payment_entry} to {self.name}")
+        return True
 
     @as_system_update
     def update_status_from_webhook(self, new_status: str, debtor_info: dict = None):
@@ -472,6 +519,9 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
         """
         if new_status == "Executed" and alert_executed_on_cancelled_row(self, self.ponto_request_id):
             return False  # cancelled row: finance alerted, doc untouched (#1848)
+
+        if self._executed_blocked_by_payment_entry(new_status):
+            return False  # booked or ambiguous: doc untouched (#4711)
 
         if new_status == self.status or is_refused_move(self.status, new_status):
             return False

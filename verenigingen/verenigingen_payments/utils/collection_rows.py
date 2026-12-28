@@ -34,6 +34,18 @@ operators. It is also what makes the bound real: if this is ever softened into
 
 import frappe
 
+
+class InvoiceInAnotherOpenBatch(frappe.ValidationError):
+    """An invoice is already in another open Direct Debit Batch (#1222).
+
+    Raised by `DirectDebitBatch` validation. `holders` is a list of `(invoice, batch)` pairs.
+    A subclass of ValidationError so every existing caller still sees a refusal; a caller
+    that can skip one batch (the optimizer) catches this class and nothing wider.
+    """
+
+    holders = ()
+
+
 # The fields a refusal must name for an operator to act on it: what the duplicated
 # rows disagree about, and what the SEPA XML would have debited. The last three are
 # `dd_batch_api.DEBIT_DECIDING_FIELDS` -- the same set #613 refuses a de-duplication
