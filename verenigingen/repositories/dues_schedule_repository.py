@@ -44,12 +44,19 @@ Replaces patterns in:
 Line reduction: ~840 lines across 159 files
 """
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
 import frappe
 from frappe.utils import flt, getdate, today
+
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_IGNORE_PERMISSIONS,
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    server_context,
+)
 
 
 class ScheduleStatus(Enum):
@@ -524,7 +531,6 @@ class DuesScheduleRepository:
 
             # Standard cancellation
             schedule.flags.ignore_validate_update_after_submit = True
-            schedule._skip_membership_validation = True
             schedule.status = "Cancelled"
 
             # Add cancellation comment for audit trail
@@ -532,7 +538,8 @@ class DuesScheduleRepository:
 
             # Try standard save first
             try:
-                schedule.save()
+                with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=schedule_name):
+                    schedule.save()
                 schedule.add_comment(text=comment_text)
                 frappe.logger().info(f"Cancelled schedule {schedule_name} using standard save")
                 return CancellationResult(
@@ -651,9 +658,9 @@ class DuesScheduleRepository:
                 )
 
             schedule.flags.ignore_validate_update_after_submit = True
-            schedule._skip_membership_validation = True
             schedule.status = "Paused"
-            schedule.save()
+            with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=schedule_name):
+                schedule.save()
             schedule.add_comment(text=f"Paused: {reason}")
 
             return CancellationResult(
@@ -765,14 +772,6 @@ class DuesScheduleRepository:
                 )
 
             schedule = frappe.get_doc(self.doctype, schedule_name)
-            if ignore_permissions:
-                # Security: the Membership Dues Schedule controller runs a
-                # custom validate()-level permission gate
-                # (DuesSchedulePermissionService) that save(ignore_permissions=...)
-                # does NOT skip. _ignore_permissions is the per-document hook
-                # that service explicitly honours. Set only when the caller
-                # already opted into ignore_permissions (trusted system code).
-                schedule._ignore_permissions = True
             old_rate = flt(schedule.dues_rate)
 
             if old_rate == new_rate:
@@ -797,7 +796,17 @@ class DuesScheduleRepository:
                 f"{schedule.notes or ''}\n" f"[{today()}] Rate: {old_rate} → {new_rate}. {reason}"
             ).strip()
 
-            schedule.save(ignore_permissions=ignore_permissions)
+            # Security: the Membership Dues Schedule controller runs a custom validate()-level
+            # permission gate (DuesSchedulePermissionService) that save(ignore_permissions=...)
+            # does NOT skip. The server context is the hook that service explicitly honours,
+            # entered only when the caller already opted into ignore_permissions (trusted system
+            # code). It is not an attribute of the document: a request can put any on a document.
+            with (
+                server_context(DUES_SCHEDULE_IGNORE_PERMISSIONS, subject=schedule_name)
+                if ignore_permissions
+                else nullcontext()
+            ):
+                schedule.save(ignore_permissions=ignore_permissions)
 
             frappe.logger().info(
                 "Updated schedule %s rate: %s → %s (%s)",

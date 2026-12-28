@@ -5,7 +5,9 @@ import json
 from datetime import datetime, timedelta
 
 import frappe
-from frappe.utils import add_months, flt, fmt_money, getdate, now_datetime, today
+from frappe import _
+from frappe.utils import add_months, cint, flt, fmt_money, getdate, now_datetime, today
+from xlsxwriter.worksheet import Worksheet
 
 from verenigingen.services.member.utils.member_age_service import calculate_member_age
 from verenigingen.utils.constants import (
@@ -13,6 +15,7 @@ from verenigingen.utils.constants import (
     build_billing_frequency_multiplier_sql,
     get_year_date_range,
 )
+from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -25,6 +28,7 @@ from verenigingen.utils.settings_utils import (
     parse_dues_keywords,
     payments_settings_unavailable_message,
 )
+from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -231,9 +235,9 @@ def get_current_year_revenue(year):
     and estimated remaining revenue (pro-rated for members without invoices yet
     generated for the rest of the year).
 
-    This function executes 4 SQL queries:
+    This function executes these SQL queries:
     1. All membership invoices (invoiced_amount)
-    2. Direct payments via Mollie not linked to invoices
+    2. Dues payments, or the part of them, not linked to invoices
     3. Outstanding (unpaid) invoices
     4. Estimated ungenerated dues based on coverage gaps
 
@@ -280,61 +284,13 @@ def get_current_year_revenue(year):
         invoiced_amount = frappe.db.sql(invoiced_amount_query, (year_start, year_end), as_dict=True)[0].total
 
         # 2. Get direct dues payments not linked to invoices
-        # Get dues keywords and income account from Payments Settings
         payments_settings = get_payments_settings()
         if not payments_settings:
             # Keyword filter and income account both come from settings; a figure built
             # without them would be silently wrong, so report the documented error shape (#4165).
             return _get_error_response(payments_settings_unavailable_message())
-        dues_keywords = parse_dues_keywords(payments_settings.dues_keywords)
-        dues_income_account = payments_settings.dues_income_account
-
-        # Build direct payment query considering both keywords and GL account allocation
-        # Case 1: Payment Entry with dues keywords in remarks
-        # Case 2: Payment Entry with allocation to dues income account
-        direct_payments_query = """
-            SELECT COALESCE(SUM(pe.paid_amount), 0) as total
-            FROM `tabPayment Entry` pe
-            LEFT JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
-            LEFT JOIN `tabMember` m ON pe.party = m.name
-            WHERE pe.docstatus = 1
-                AND pe.posting_date BETWEEN %s AND %s
-                AND pe.payment_type = 'Receive'
-                AND per.name IS NULL
-                AND (
-                    (m.name IS NOT NULL AND ({keyword_conditions}))
-                    {account_condition}
-                )
-        """
-
-        # Build keyword matching conditions
-        keyword_conditions = " OR ".join(["LOWER(pe.remarks) LIKE %s" for _ in dues_keywords])
-
-        # Build account condition if dues_income_account is configured
-        account_condition = ""
-        # Placeholder order in the SQL: dates, keyword LIKEs, then the GL account.
-        # The keyword is a bound parameter, so it is NOT run through frappe.db.escape (that
-        # returns the value WITH quotes and the pattern then matched nothing); only the LIKE
-        # wildcards inside it are escaped so that "%" and "_" match literally.
-        keyword_params = [f"%{_escape_like_wildcards(kw)}%" for kw in dues_keywords]
-        params = [year_start, year_end, *keyword_params]
-        if dues_income_account:
-            account_condition = """OR EXISTS (
-                SELECT 1 FROM `tabGL Entry` gl
-                WHERE gl.voucher_type = 'Payment Entry'
-                    AND gl.voucher_no = pe.name
-                    AND gl.account = %s
-                    AND gl.is_cancelled = 0
-            )"""
-            params.append(dues_income_account)
-
-        # Format the query with conditions
-        direct_payments_query = direct_payments_query.format(
-            keyword_conditions=keyword_conditions, account_condition=account_condition
-        )
-
-        direct_payments_result = frappe.db.sql(direct_payments_query, tuple(params), as_dict=True)
-        direct_payments = direct_payments_result[0].total if direct_payments_result else 0
+        direct_by_payer = _get_direct_dues_payments(year_start, year_end, payments_settings)
+        direct_payments = sum(direct_by_payer.values())
 
         # 3. Get outstanding (unpaid) membership invoices
         outstanding_invoices_query = f"""
@@ -373,6 +329,8 @@ def get_current_year_revenue(year):
             )
             ungenerated_dues_query = f"""
             SELECT
+                    MIN(NULLIF(m.customer, '')) as customer,
+                    MIN(m.name) as member,
                     SUM(
                         CASE
                             -- Calculate days in year not covered by invoices
@@ -399,24 +357,28 @@ def get_current_year_revenue(year):
                 AND mds.is_template = 0
                 AND m.status = 'Active'
                 AND (m.member_end_date IS NULL OR m.member_end_date > %s)
+            GROUP BY COALESCE(NULLIF(m.customer, ''), m.name)
         """
-            ungenerated_dues = (
-                frappe.db.sql(
-                    ungenerated_dues_query,
-                    (
-                        year_start,
-                        year_start,
-                        year_end,  # for GREATEST/COALESCE checks (coverage_end default, member_since default, year_end comparison)
-                        year_end,
-                        year_start,
-                        year_start,
-                        days_in_year,
-                        year,  # for filtering invoices by year
-                        year_end,  # for member_end_date check
-                    ),
-                    as_dict=True,
-                )[0].total
-                or 0
+            expected_by_payer = frappe.db.sql(
+                ungenerated_dues_query,
+                (
+                    year_start,
+                    year_start,
+                    year_end,  # for GREATEST/COALESCE checks (coverage_end default, member_since default, year_end comparison)
+                    year_end,
+                    year_start,
+                    year_start,
+                    days_in_year,
+                    year,  # for filtering invoices by year
+                    year_end,  # for member_end_date check
+                ),
+                as_dict=True,
+            )
+            # Dues already received without an invoice are no longer expected (#4857). Per
+            # payer, so that one member's payment never lowers what another still owes.
+            ungenerated_dues = sum(
+                max(flt(row.total) - direct_by_payer.get(_dues_payer(row.customer, row.member), 0), 0)
+                for row in expected_by_payer
             )
 
         # Actual revenue = all invoiced amounts (whether paid or not) + direct payments
@@ -445,9 +407,92 @@ def get_current_year_revenue(year):
         return _get_error_response(str(e))
 
 
-def _escape_like_wildcards(keyword: str) -> str:
-    """Escape ``\\``, ``%`` and ``_`` so a keyword is matched literally by LIKE."""
-    return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def _get_direct_dues_payments(year_start, year_end, payments_settings):
+    """Dues received in the period that no invoice accounts for, per payer (#4857).
+
+    Returns {payer: amount in company currency}; see _dues_payer for the key.
+
+    Two parts of a received Payment Entry, which never overlap:
+    1. What is still unallocated on the member's customer, when the remarks contain a dues
+       keyword. The allocated part counts through its invoice, if that is a dues invoice.
+    2. What the payment itself books as income (a deduction row): ERPNext leaves that out of
+       unallocated_amount. With a dues income account set, only that account counts, also
+       without a keyword. Without one, a keyword makes every income account count.
+    """
+    period = {"year_start": year_start, "year_end": year_end}
+    keywords = parse_dues_keywords(payments_settings.dues_keywords)
+    keyword_params = {f"kw{i}": f"%{escape_sql_like_wildcards(kw)}%" for i, kw in enumerate(keywords)}
+    keyword_conditions = " OR ".join(f"LOWER(pe.remarks) LIKE %({key})s" for key in keyword_params)
+    # EXISTS, not JOIN: a customer can belong to more than one member.
+    is_dues_payment = f"""
+        pe.docstatus = 1
+        AND pe.payment_type = 'Receive'
+        AND pe.posting_date BETWEEN %(year_start)s AND %(year_end)s
+        AND ({keyword_conditions})
+        AND (
+            (pe.party_type = 'Customer'
+                AND EXISTS (SELECT 1 FROM `tabMember` m WHERE m.customer = pe.party))
+            OR pe.party_type = 'Member'
+        )
+    """
+    rows = frappe.db.sql(
+        f"""
+            SELECT pe.party_type, pe.party, SUM(pe.unallocated_amount * pe.source_exchange_rate) AS amount
+            FROM `tabPayment Entry` pe
+            WHERE {is_dues_payment}
+            GROUP BY pe.party_type, pe.party
+        """,
+        {**period, **keyword_params},
+        as_dict=True,
+    )
+
+    if payments_settings.dues_income_account:
+        # GREATEST: a write-off against an invoice debits the account; that is no payment.
+        rows += frappe.db.sql(
+            """
+                SELECT pe.party_type, pe.party, GREATEST(SUM(gl.credit - gl.debit), 0) AS amount
+                FROM `tabGL Entry` gl
+                JOIN `tabPayment Entry` pe ON pe.name = gl.voucher_no
+                WHERE gl.voucher_type = 'Payment Entry'
+                    AND gl.account = %(dues_income_account)s
+                    AND gl.is_cancelled = 0
+                    AND pe.docstatus = 1
+                    AND pe.payment_type = 'Receive'
+                    AND pe.posting_date BETWEEN %(year_start)s AND %(year_end)s
+                GROUP BY pe.name, pe.party_type, pe.party
+            """,
+            {**period, "dues_income_account": payments_settings.dues_income_account},
+            as_dict=True,
+        )
+    else:
+        # ERPNext does not subtract an exchange gain from unallocated_amount: it is no payment.
+        rows += frappe.db.sql(
+            f"""
+                SELECT pe.party_type, pe.party, GREATEST(-SUM(ped.amount), 0) AS amount
+                FROM `tabPayment Entry` pe
+                JOIN `tabPayment Entry Deduction` ped ON ped.parent = pe.name
+                JOIN `tabAccount` acc ON acc.name = ped.account
+                WHERE {is_dues_payment}
+                    AND acc.root_type = 'Income'
+                    AND ped.is_exchange_gain_loss = 0
+                GROUP BY pe.name, pe.party_type, pe.party
+            """,
+            {**period, **keyword_params},
+            as_dict=True,
+        )
+
+    by_payer = {}
+    for row in rows:
+        payer = (row.party_type, row.party)
+        if row.party_type == "Member":
+            payer = _dues_payer(frappe.db.get_value("Member", row.party, "customer"), row.party)
+        by_payer[payer] = by_payer.get(payer, 0) + flt(row.amount)
+    return by_payer
+
+
+def _dues_payer(customer, member):
+    """Who pays a member's dues: the customer, which members can share, or else the member."""
+    return ("Customer", customer) if customer else ("Member", member)
 
 
 def _get_error_response(error_message):
@@ -1592,25 +1637,53 @@ def _get_yearly_cohorts(earliest_date):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
-def export_dashboard_data(year=None, period="year", format="excel"):
-    """Export dashboard data in various formats"""
-    data = get_dashboard_data(year, period)
+def export_dashboard_data(
+    year=None,
+    period="year",
+    format="excel",
+    cohort_interval="monthly",
+    filters: dict | str | None = None,
+):
+    """Export the figures of the page, for the same choices, as a file"""
+    if format == "pdf":
+        # The page opens this in a tab, where an exception shows only "Uncaught Exception".
+        return frappe.respond_as_web_page(
+            _("PDF export is not available"), _("Choose Excel or CSV."), http_status_code=417
+        )
+
+    data = get_dashboard_data(year, period, cohort_interval=cohort_interval, filters=filters)
 
     if format == "excel":
         return export_to_excel(data)
-    elif format == "pdf":
-        return export_to_pdf(data)
     elif format == "csv":
         return export_to_csv(data)
     else:
         return data
 
 
+class _Heading(list):
+    """A row of headings in an export: bold."""
+
+
+class _Percent(float):
+    """A share in an export (0.125): a number that Excel shows as 12.5%."""
+
+
+class _TextWorksheet(Worksheet):
+    """Text stays text. xlsxwriter turns "{=1+1}" into a formula and "http://..." into a link."""
+
+    def __init__(self):
+        super().__init__()
+        self.add_write_handler(str, lambda sheet, *cell: sheet.write_string(*cell))
+
+
 def export_to_excel(data):
-    """Export data to Excel format"""
+    """Export data to one workbook with four sheets"""
+    from io import BytesIO
+
+    import xlsxwriter
     from frappe.utils.xlsxutils import make_xlsx
 
-    # Prepare data for Excel
     sheets = {
         "Summary": prepare_summary_sheet(data),
         "Growth Trend": prepare_growth_sheet(data),
@@ -1618,82 +1691,95 @@ def export_to_excel(data):
         "Cohort Analysis": prepare_cohort_sheet(data),
     }
 
-    xlsx_data = make_xlsx(sheets, "Membership Analytics")
+    output = BytesIO()
+    workbook = xlsxwriter.Workbook(output)
+    workbook.worksheet_class = _TextWorksheet
+    for name, rows in sheets.items():
+        make_xlsx(rows, name, wb=workbook, column_widths=_column_widths(rows), styles=_cell_styles(rows))
+    # make_xlsx closes only a workbook that it made itself.
+    workbook.close()
 
-    frappe.response["filename"] = f"membership_analytics_{frappe.utils.today()}.xlsx"
-    frappe.response["filecontent"] = xlsx_data.getvalue()
+    frappe.response["filename"] = f"membership_analytics_{today()}.xlsx"
+    frappe.response["filecontent"] = output.getvalue()
     frappe.response["type"] = "binary"
 
 
-def export_to_pdf(data):
-    """Export data to PDF format"""
-    # For now, return a message that PDF export is under development
-    # In a full implementation, you would use reportlab or similar
-    frappe.throw("PDF export is under development")
+def _column_widths(rows):
+    """Widths that fit the text of each column; a title alone on its row may run over."""
+    widths = {}
+    for row in rows:
+        if len(row) > 1:
+            for column, value in enumerate(row):
+                widths[column] = max(widths.get(column, 12), min(len(str(value)) + 2, 50))
+    return list(widths.values())
+
+
+def _cell_styles(rows):
+    """Styles for make_xlsx: bold headings, percentages, and two decimals for amounts (floats)."""
+    bold, percent, amount = 0, 1, 2
+    cells = {}
+    for row_index, row in enumerate(rows):
+        for column, value in enumerate(row):
+            if isinstance(value, float):
+                cells[(row_index, column)] = [percent if isinstance(value, _Percent) else amount]
+    return {
+        "styles": [{"bold": True}, {"num_format": "0.0%"}, {"num_format": "#,##0.00"}],
+        "row_styles": {index: [bold] for index, row in enumerate(rows) if isinstance(row, _Heading)},
+        "cell_styles": cells,
+    }
 
 
 def export_to_csv(data):
-    """Export summary data to CSV format"""
+    """Export the summary and the growth trend to CSV format"""
     import csv
     from io import StringIO
 
+    def cell(value):
+        return f"{value:.1%}" if isinstance(value, _Percent) else neutralise_csv_cell(value)
+
     output = StringIO()
     writer = csv.writer(output)
+    for rows in (
+        [["Membership Analytics Summary"], ["Generated on", frappe.utils.now()], []],
+        prepare_summary_sheet(data),
+        [[], ["Growth Trend"]],
+        prepare_growth_sheet(data),
+    ):
+        writer.writerows([cell(value) for value in row] for row in rows)
 
-    # Write summary data
-    writer.writerow(["Membership Analytics Summary"])
-    writer.writerow(["Generated on", frappe.utils.now()])
-    writer.writerow([])
-
-    summary = data.get("summary", {})
-    writer.writerow(["Metric", "Value"])
-    writer.writerow(["Total Members", summary.get("total_members", 0)])
-    writer.writerow(["New Members", summary.get("new_members", 0)])
-    writer.writerow(["Lost Members", summary.get("lost_members", 0)])
-    writer.writerow(["Net Growth", summary.get("net_growth", 0)])
-    writer.writerow(["Growth Rate", f"{summary.get('growth_rate', 0):.1f}%"])
-    writer.writerow(["Projected Revenue", summary.get("projected_revenue", 0)])
-    writer.writerow([])
-
-    # Growth trend
-    writer.writerow(["Growth Trend"])
-    writer.writerow(["Period", "New Members", "Lost Members", "Net Growth"])
-    for item in data.get("growth_trend", []):
-        writer.writerow(
-            [
-                item.get("period"),
-                item.get("new_members", 0),
-                item.get("lost_members", 0),
-                item.get("net_growth", 0),
-            ]
-        )
-
-    frappe.response["filename"] = f"membership_analytics_{frappe.utils.today()}.csv"
+    frappe.response["filename"] = f"membership_analytics_{today()}.csv"
     frappe.response["filecontent"] = output.getvalue()
     frappe.response["type"] = "download"
 
 
 def prepare_summary_sheet(data):
-    """Prepare summary data for Excel export"""
+    """Rows of the summary: the cards of the page"""
     summary = data.get("summary", {})
+    revenue = data.get("current_year_revenue") or {}
+
+    def revenue_figure(key):
+        # The page shows "Error" too: a 0 would look like a real figure.
+        return "Error" if revenue.get("error") else flt(revenue.get(key), 2)
+
     return [
-        ["Metric", "Value"],
+        _Heading(["Metric", "Value"]),
+        ["Period", summary.get("period")],
         ["Total Members", summary.get("total_members", 0)],
         ["New Members", summary.get("new_members", 0)],
         ["Lost Members", summary.get("lost_members", 0)],
         ["Net Growth", summary.get("net_growth", 0)],
-        ["Growth Rate", f"{summary.get('growth_rate', 0):.1f}%"],
-        ["Projected Revenue", summary.get("projected_revenue", 0)],
+        ["Growth Rate", _Percent(summary.get("growth_rate", 0) / 100)],
+        ["Current Year Revenue", revenue_figure("actual_revenue")],
+        ["Estimated for Uncovered Periods", revenue_figure("estimated_remaining")],
+        ["Projected Revenue (Next Year)", flt(summary.get("projected_revenue"), 2)],
     ]
 
 
 def prepare_growth_sheet(data):
-    """Prepare growth trend data for Excel export"""
-    growth = data.get("growth_trend", [])
-    headers = ["Period", "New Members", "Lost Members", "Net Growth"]
-    rows = [headers]
+    """Rows of the growth trend"""
+    rows = [_Heading(["Period", "New Members", "Lost Members", "Net Growth"])]
 
-    for item in growth:
+    for item in data.get("growth_trend", []):
         rows.append(
             [
                 item.get("period"),
@@ -1707,46 +1793,43 @@ def prepare_growth_sheet(data):
 
 
 def prepare_segmentation_sheet(data):
-    """Prepare segmentation data for Excel export"""
+    """Rows of the segmentation: one table below the other"""
     seg = data.get("segmentation", {})
-    rows = [["Segmentation Analysis"]]
 
-    # By Chapter
-    rows.extend([[], ["By Chapter"], ["Chapter", "Total Members", "New Members", "Avg Fee"]])
+    rows = [_Heading(["By Chapter"]), _Heading(["Chapter", "Total Members", "New Members", "Avg Fee"])]
     for item in seg.get("by_chapter", []):
-        rows.append(
-            [
-                item.get("name"),
-                item.get("total_members", 0),
-                item.get("new_members", 0),
-                item.get("avg_fee", 0),
-            ]
-        )
+        # The database returns sums and averages as Decimal.
+        rows.append([item["name"], item["total_members"], cint(item["new_members"]), flt(item["avg_fee"], 2)])
 
-    # By Region
-    rows.extend([[], ["By Region"], ["Region", "Total Members", "New Members"]])
-    for item in seg.get("by_region", []):
-        rows.append([item.get("name"), item.get("total_members", 0), item.get("new_members", 0)])
+    rows += [[], _Heading(["By Age Group"]), _Heading(["Age", "Total Members", "Avg Fee"])]
+    for item in seg.get("by_age", []):
+        rows.append([item["name"], item["total_members"], flt(item["avg_fee"], 2)])
+
+    rows += [
+        [],
+        _Heading(["Volunteer Participation by Chapter"]),
+        _Heading(["Chapter", "Volunteers", "Non-Volunteers", "Total Members"]),
+    ]
+    for item in seg.get("volunteer_participation_by_chapter", []):
+        rows.append(
+            [item["chapter"], cint(item["volunteers"]), cint(item["non_volunteers"]), item["total_members"]]
+        )
 
     return rows
 
 
 def prepare_cohort_sheet(data):
-    """Prepare cohort data for Excel export"""
+    """Rows of the cohort analysis: the share of each cohort that stayed, per period"""
     cohorts = data.get("cohort_analysis", [])
-    if not cohorts:
-        return [["No cohort data available"]]
 
-    # Create header row
-    max_months = max(len(c.get("retention", [])) for c in cohorts)
-    headers = ["Cohort", "Initial Count"] + [f"Month {i}" for i in range(max_months)]
-    rows = [headers]
+    # Each period is {"month"|"quarter"|"year": 0.., "rate": .., "count": ..}
+    longest = max((cohort["retention"] for cohort in cohorts), key=len, default=[])
+    unit = next((key for key in ("quarter", "year") if longest and key in longest[0]), "month").title()
 
-    # Add cohort data
+    rows = [_Heading(["Cohort", "Initial Count"] + [f"{unit} {i}" for i in range(len(longest))])]
     for cohort in cohorts:
-        row = [cohort.get("cohort"), cohort.get("initial", 0)]
-        for ret in cohort.get("retention", []):
-            row.append(f"{ret.get('rate', 0):.1f}%")
-        rows.append(row)
+        rows.append(
+            [cohort["cohort"], cohort["initial"]] + [_Percent(r["rate"] / 100) for r in cohort["retention"]]
+        )
 
     return rows
