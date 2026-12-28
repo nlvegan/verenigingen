@@ -10,7 +10,12 @@ import frappe
 from frappe import _
 from frappe.utils import cstr, flt, formatdate, getdate, today
 
-from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE, batch_is_submitted
+from verenigingen.utils.status_transition_guard import flow_is_running, status_flow
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    NON_LOCKING_BATCH_STATUSES,
+    ROW_NOT_IN_FILE_CODE,
+    batch_is_submitted,
+)
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
 
 BATCH = "Direct Debit Batch"
@@ -224,6 +229,78 @@ def _bank_used_the_file(batch_name) -> bool:
         or frappe.db.exists("Payment Entry", {"reference_no": batch_name, "docstatus": ["!=", 0]})
         or frappe.db.exists("Bank Transaction", {"custom_sepa_batch": batch_name, "docstatus": ["!=", 2]})
     )
+
+
+def _not_collected_flow(batch_name) -> str:
+    return f"direct_debit_not_collected:{batch_name}"
+
+
+def refuse_cancel_while_the_bank_may_collect(batch_name) -> None:
+    """A cancelled batch lets its invoices go, so a second file could ask for them too (#4836).
+
+    For every route: the form, the list, the API and other code. Only `cancel_batch_not_collected` gets past
+    it. A Rolled Back batch holds no invoices any more, so cancelling it frees nothing.
+    """
+    stored = lock_batch(batch_name)
+    if (
+        not stored
+        or not (stored.sepa_file_generated or stored.submitted_on)
+        or stored.status in NON_LOCKING_BATCH_STATUSES
+    ):
+        return
+    if _bank_used_the_file(batch_name):
+        frappe.throw(
+            _(
+                "Batch {0} cannot be cancelled: a payment, a return or a deposit is recorded for it, so the bank "
+                "used its SEPA file. Did the bank return a debit? Then process the return on this batch. After "
+                "that, the invoice can go in a new batch."
+            ).format(batch_name)
+        )
+    if not flow_is_running(_not_collected_flow(batch_name)):
+        frappe.throw(
+            _(
+                "Batch {0} is not cancelled: it has a SEPA file, and the bank may collect it. After a cancel, its "
+                "invoices can go in a new batch, and members could be debited twice. Was the file withdrawn or "
+                "refused at the bank? Then a treasurer can open the batch, choose Cancel and confirm that the "
+                "bank will not collect it."
+            ).format(batch_name)
+            + (
+                ""
+                if stored.submitted_on
+                else " "
+                + _(
+                    "Was the file not sent at all? Then a treasurer can choose 'The file was not sent to the "
+                    "bank' first. After that, the batch can be cancelled."
+                )
+            )
+        )
+
+
+def refuse_a_status_that_frees_the_invoices(before, after) -> None:
+    """`status` can change after a submit. Only cancelling and rolling back set these two, with ``db_set``."""
+    if after.status in NON_LOCKING_BATCH_STATUSES and before and before.status != after.status:
+        frappe.throw(
+            _("The status of batch {0} cannot be changed to {1} by hand.").format(after.name, _(after.status))
+        )
+
+
+def cancel_batch_not_collected(batch_name) -> None:
+    """Somebody confirmed that the bank will not collect the file: it was withdrawn or refused there."""
+    stored = lock_batch(batch_name)
+    if not stored or stored.docstatus != 1:
+        frappe.throw(_("Batch {0} is not submitted, so it cannot be cancelled.").format(batch_name))
+    batch = frappe.get_doc(BATCH, batch_name)
+    batch.batch_log = stored.batch_log
+    if stored.sepa_file_generated or stored.submitted_on:
+        BatchLoggingUtilities.add_to_document_batch_log(
+            batch,
+            _(
+                "{0} confirmed that the bank will not collect the SEPA file with message number {1}: it was "
+                "withdrawn or refused there."
+            ).format(frappe.session.user, stored.sepa_message_id or "-"),
+        )
+    with status_flow(_not_collected_flow(batch_name)):
+        batch.cancel()
 
 
 def take_file_back(batch_name) -> None:

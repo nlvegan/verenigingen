@@ -167,6 +167,15 @@ def delete_role_and_grants(role_name: str) -> None:
     frappe.delete_doc("Role", role_name, force=True, ignore_permissions=True)
 
 
+def forget_batch_file(doctype, name):
+    """The app refuses to cancel a Direct Debit Batch that the bank may still collect (#4836). A teardown
+    removes the batch itself, so take away what says that there is a file."""
+    if doctype == "Direct Debit Batch":
+        frappe.db.set_value(
+            doctype, name, {"sepa_file_generated": 0, "submitted_on": None}, update_modified=False
+        )
+
+
 def release_single_links_to_chapter(chapter_name: str) -> None:
     """Clear every Single's Link field that names ``chapter_name`` (#2745).
 

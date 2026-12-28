@@ -83,6 +83,7 @@ class DirectDebitBatch(Document):
     def validate(self):
         """Validation logic - runs on save"""
         self.refuse_a_changed_file_record()
+        sepa_batch_file.refuse_a_status_that_frees_the_invoices(self.get_doc_before_save(), self)
         sepa_batch_file.refuse_changes_to_the_file(self.get_doc_before_save(), self)
         # All document-modifying logic runs here during save
         with sepa_batch_file.advice_for_a_draft_with_a_file(self):
@@ -752,11 +753,13 @@ class DirectDebitBatch(Document):
 
     def before_cancel(self):
         self.refuse_a_changed_file_record()
+        sepa_batch_file.refuse_cancel_while_the_bank_may_collect(self.name)
 
     def before_update_after_submit(self):
         """#3074: a Rolled Back batch stays Rolled Back. `status` is allow_on_submit, so a plain
         save (e.g. frappe.client.set_value) would otherwise reopen it for processing."""
         self.refuse_a_changed_file_record()
+        sepa_batch_file.refuse_a_status_that_frees_the_invoices(self.get_doc_before_save(), self)
         if self.status != "Rolled Back":
             batch_processing_service.refuse_if_rolled_back(self.name, _("reopened"))
 
@@ -1073,6 +1076,18 @@ def sepa_file_was_not_sent(batch_name: str, confirmed: int | str = 0):
             _("Please confirm that the file of batch {0} was not sent to the bank.").format(batch_name)
         )
     sepa_batch_file.take_file_back(batch_name)
+
+
+@frappe.whitelist()
+@critical_api(operation_type=OperationType.FINANCIAL)
+def cancel_batch_not_collected(batch_name: str, confirmed: int | str = 0):
+    """Cancel a batch with a file that the bank will not collect (#4836)."""
+    frappe.get_doc("Direct Debit Batch", batch_name).check_permission("cancel")
+    if not cint(confirmed):
+        frappe.throw(
+            _("Please confirm that the bank will not collect the file of batch {0}.").format(batch_name)
+        )
+    sepa_batch_file.cancel_batch_not_collected(batch_name)
 
 
 @frappe.whitelist()

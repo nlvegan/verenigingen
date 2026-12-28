@@ -111,6 +111,45 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 		expect(shown({ sepa_file_generated: 0 })).toContain('€50,00');
 	});
 
+	describe('Cancel (#4836)', () => {
+		function cancel(fields) {
+			const frm = refreshed({ docstatus: 1, status: 'Submitted', ...fields });
+			global.frappe.call.mockClear();
+			global.frappe.validated = true;
+			testFormEvent('Direct Debit Batch', 'before_cancel', frm, { 'Direct Debit Batch': batchHandlers });
+			return frm;
+		}
+
+		it('asks whether the bank will collect the file, and cancels after yes', () => {
+			for (const fields of [{}, { sepa_file_generated: 0, submitted_on: '2026-12-26 10:00:00' }]) {
+				global.frappe.confirm.mockClear();
+				const frm = cancel(fields);
+				expect(global.frappe.validated).toBe(false);
+				expect(global.frappe.call).not.toHaveBeenCalled();
+
+				const [question, yes] = global.frappe.confirm.mock.calls[0];
+				expect(question).toContain('the bank will not collect');
+				expect(question).toContain('process the return');
+				yes();
+				const request = global.frappe.call.mock.calls[0][0];
+				expect(request.method).toBe(
+					'verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch.cancel_batch_not_collected'
+				);
+				expect(request.args).toEqual({ batch_name: 'BATCH-4918', confirmed: 1 });
+				request.callback({});
+				expect(frm.reload_doc).toHaveBeenCalled();
+			}
+		});
+
+		it('leaves a batch without a file, or a rolled back one, to the standard cancel', () => {
+			for (const fields of [{ sepa_file_generated: 0 }, { status: 'Rolled Back' }]) {
+				cancel(fields);
+				expect(global.frappe.validated).toBe(true);
+				expect(global.frappe.confirm).not.toHaveBeenCalled();
+			}
+		});
+	});
+
 	it('asks for a confirmation first, and then reloads the batch', () => {
 		const frm = refreshed({});
 		const [, click] = frm.add_custom_button.mock.calls.find((call) => call[0] === NOT_SENT);

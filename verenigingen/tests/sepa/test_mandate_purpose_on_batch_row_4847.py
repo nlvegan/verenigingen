@@ -24,6 +24,7 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
 )
 from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
@@ -436,7 +437,7 @@ class TestExistingBatch4847(MandatePurposeBase4847):
 
     def test_cancelling(self):
         _chain, name = self._old_sent_4847("OldCancel")
-        frappe.get_doc("Direct Debit Batch", name).cancel()
+        cancel_batch_not_collected(name)
         self.assertEqual(frappe.db.get_value("Direct Debit Batch", name, ["docstatus", "status"]), (2, "Cancelled"))
 
     def test_an_edit_after_the_submit(self):

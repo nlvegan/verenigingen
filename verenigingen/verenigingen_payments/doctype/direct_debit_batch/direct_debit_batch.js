@@ -205,6 +205,14 @@ frappe.ui.form.on('Direct Debit Batch', {
 		}
 	},
 
+	// The standard Cancel. The server refuses it for a batch that the bank may collect (#4836), so ask first.
+	before_cancel(frm) {
+		const has_file = frm.doc.sepa_file_generated || frm.doc.submitted_on;
+		if (!has_file || frm.doc.status === 'Rolled Back') return;
+		frappe.validated = false;
+		confirm_not_collected(frm);
+	},
+
 	onload(frm) {
 		// Set field properties when form loads
 		set_field_properties(frm);
@@ -840,6 +848,26 @@ function confirm_file_not_sent(frm) {
 		() => {
 			frappe.call({
 				method: 'verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch.sepa_file_was_not_sent',
+				args: { batch_name: frm.doc.name, confirmed: 1 },
+				freeze: true,
+				callback() {
+					frm.reload_doc();
+				}
+			});
+		}
+	);
+}
+
+// Cancelling a batch with a file (#4836). The server checks who may do it, and whether it still can.
+function confirm_not_collected(frm) {
+	frappe.confirm(
+		__(
+			'Are you sure that the bank will not collect the SEPA file of {0}, because it was withdrawn or refused there? If the bank does collect it, members can be debited twice. Did the bank return debits? Then choose No, and process the return on this batch.',
+			[frm.doc.name]
+		),
+		() => {
+			frappe.call({
+				method: 'verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch.cancel_batch_not_collected',
 				args: { batch_name: frm.doc.name, confirmed: 1 },
 				freeze: true,
 				callback() {

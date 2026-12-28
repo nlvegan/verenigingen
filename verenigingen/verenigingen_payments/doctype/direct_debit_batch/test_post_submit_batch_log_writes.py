@@ -47,6 +47,7 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.sepa_test_configuration import apply_sepa_test_configuration
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 
 
 class TestPostSubmitBatchLogWrites(EnhancedTestCase):
@@ -94,7 +95,7 @@ class TestPostSubmitBatchLogWrites(EnhancedTestCase):
         after db_update() with no second save() to persist them."""
         batch = self._make_submitted_batch()
 
-        batch.cancel()
+        cancel_batch_not_collected(batch.name)
 
         batch.reload()
         self.assertEqual(batch.docstatus, 2)
@@ -124,7 +125,7 @@ class TestPostSubmitBatchLogWrites(EnhancedTestCase):
         )
 
         batch = self._make_submitted_batch()
-        batch.cancel()
+        cancel_batch_not_collected(batch.name)
         batch.reload()
 
         self.assertIn(

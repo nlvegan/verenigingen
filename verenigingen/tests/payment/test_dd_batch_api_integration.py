@@ -35,6 +35,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestDataFa
 from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase, _next_weekday
 from verenigingen.verenigingen_payments.api.dd_batch_api import get_eligible_invoices
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import get_eligible_invoices_for_batching
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 
 MEMBERSHIP_IBAN_4204 = "NL91ABNA0417164300"
 FAR_DUE_DATE_4204 = 400  # days; the factory's SEPA payment terms put due_date at +14
@@ -134,7 +135,8 @@ class DDEligibilityFixture4204(SepaBatchUITestBase):
             batch.db_set("sepa_file_generated", 1)
             batch.save()
             batch.submit()
-            batch.cancel()
+            cancel_batch_not_collected(batch.name)
+            batch.reload()
         return batch
 
 

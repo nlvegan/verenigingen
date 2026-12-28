@@ -128,6 +128,7 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
 
         # Or a new batch.
         self.assertIn(f"or cancel batch {name} and collect its invoices in a new batch", not_used)
+        sepa_file_was_not_sent(name, confirmed=1)
         frappe.get_doc("Direct Debit Batch", name).cancel()
         broken["mandate"].reload()
         self._another_batch_4741(broken, 25)

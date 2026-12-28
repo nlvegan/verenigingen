@@ -20,6 +20,7 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
     sepa_file_was_not_sent,
 )
 from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 BATCH = "Direct Debit Batch"
@@ -514,7 +515,8 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
 
     def test_not_for_a_cancelled_batch(self):
         _chains, batch, _asked = self._draft_and_file_4918("Cancelled")
-        self._submit_4918(batch).cancel()
+        self._submit_4918(batch)
+        cancel_batch_not_collected(batch.name)
         self._refused_4918(batch, lambda: sepa_file_was_not_sent(batch.name, confirmed=1), "is cancelled")
 
     def test_it_asks_for_a_confirmation(self):

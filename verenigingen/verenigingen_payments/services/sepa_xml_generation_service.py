@@ -71,6 +71,10 @@ class SEPAXMLGenerationService:
         batch_processing_service.refuse_if_rolled_back(batch_doc.name, _("regenerated"))
         stored = sepa_batch_file.lock_batch(batch_doc.name)
         if stored:
+            if stored.docstatus == 2:  # its invoices may be in another batch (#4836)
+                frappe.throw(
+                    _("Batch {0} is cancelled, so no SEPA file is made for it.").format(batch_doc.name)
+                )
             sepa_batch_file.refuse_if_file_is_final(
                 stored, _("So it is not made again: every member in it could be debited twice.")
             )

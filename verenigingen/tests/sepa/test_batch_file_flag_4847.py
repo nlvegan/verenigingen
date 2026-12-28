@@ -6,6 +6,7 @@ import frappe
 
 from verenigingen.tests.sepa.test_mandate_purpose_on_batch_row_4847 import MandatePurposeBase4847
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch import direct_debit_batch
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 
 
 class TestTheRecordOfTheFile4847(MandatePurposeBase4847):
@@ -107,7 +108,7 @@ class TestTheRecordOfTheFile4847(MandatePurposeBase4847):
             doc.cancel()
 
         self._save_is_refused_4847(cancel_without_the_mark, "already has a SEPA file")
-        frappe.get_doc("Direct Debit Batch", batch.name).cancel()
+        cancel_batch_not_collected(batch.name)
         self.assertEqual(self._flag_4847(batch), 1)
 
     def test_a_new_batch(self):
