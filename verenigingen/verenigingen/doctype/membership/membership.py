@@ -18,6 +18,12 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.constant_time import safe_compare_digest
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_SYSTEM_UPDATE,
+    MEMBERSHIP_CSV_IMPORT,
+    in_server_context,
+    server_context,
+)
 from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
@@ -27,6 +33,17 @@ from verenigingen.utils.validation_utilities import DateRangeValidator
 
 
 class Membership(Document):
+    def before_insert(self) -> None:
+        """Serialise inserts per member, so two sessions cannot both pass validate_existing_memberships (#4630).
+
+        Here and not next to the check, because naming runs in between and locks the `tabSeries` counter
+        until commit: application approval locks the Member first and inserts afterwards, so Member before
+        series is the only order that cannot deadlock with it. on_submit writes the Member row anyway; this
+        only takes the lock earlier. Lock errors (1205/1213) are deliberately not caught.
+        """
+        if self.member:
+            frappe.db.get_value("Member", self.member, "name", for_update=True)
+
     def validate(self) -> None:
         self._membership_type_doc = None  # Reset per-validate cache
         self.validate_dates()
@@ -285,18 +302,18 @@ class Membership(Document):
         """Update member record with dues schedule link, retrying on timestamp mismatch."""
         member = frappe.get_doc("Member", self.member)
         member.current_dues_schedule = schedule_name
-        # Mark as system update to bypass fee override validation
+        # Saved in the system-update context to bypass fee override validation
         # (dues_rate was just set by schedule creation)
-        member._system_update = True
 
         # Handle timestamp mismatch by reloading and retrying once
         try:
-            member.save()
+            with server_context(MEMBER_SYSTEM_UPDATE, subject=self.member):
+                member.save()
         except frappe.TimestampMismatchError:
             member.reload()
             member.current_dues_schedule = schedule_name
-            member._system_update = True
-            member.save()
+            with server_context(MEMBER_SYSTEM_UPDATE, subject=self.member):
+                member.save()
 
     def _handle_dues_schedule_error(self, error, operation="create", schedule_name=None):
         """Enhanced error handling for dues schedule operations (simplified - retry handled by service)"""
@@ -354,16 +371,18 @@ class Membership(Document):
     def validate_existing_memberships(self):
         """Check if there are any existing active memberships for this member"""
         if self.is_new() and self.member:
-            existing_memberships = frappe.get_all(
+            # A locking read: under REPEATABLE READ a plain one answers from the snapshot taken before
+            # before_insert waited for the Member lock, and misses what the other session committed
+            # (#4630). `member` is indexed; without that index this would lock the whole table.
+            submitted = frappe.db.get_values(
                 "Membership",
-                filters={
-                    "member": self.member,
-                    "status": ["not in", ["Cancelled", "Expired"]],
-                    "docstatus": 1,
-                    "name": ["!=", self.name],
-                },
-                fields=["name", "membership_type", "start_date", "renewal_date", "status"],
+                {"member": self.member, "docstatus": 1, "name": ["!=", self.name or ""]},
+                ["name", "membership_type", "start_date", "renewal_date", "status"],
+                as_dict=True,
+                order_by="modified desc",
+                for_update=True,
             )
+            existing_memberships = [m for m in submitted if m.status not in ("Cancelled", "Expired")]
 
             # Check for overlapping memberships
             if existing_memberships and self.start_date:
@@ -494,7 +513,8 @@ class Membership(Document):
                     # For CSV imports with historic start_date, calculate renewal from today
                     # to ensure Active status rather than Expired
                     reference_date = self.start_date
-                    if getattr(self, "_is_csv_import", False) and getdate(self.start_date) < getdate(today()):
+                    csv_import = in_server_context(MEMBERSHIP_CSV_IMPORT, self.member)
+                    if csv_import and getdate(self.start_date) < getdate(today()):
                         reference_date = today()
                         frappe.logger().info(
                             f"[MEMBERSHIP] CSV import with historic start_date {self.start_date}, "
@@ -528,7 +548,8 @@ class Membership(Document):
                     # This allows the 1-year cancellation rule to be enforced
                     # For CSV imports with historic start_date, calculate from today
                     reference_date = self.start_date
-                    if getattr(self, "_is_csv_import", False) and getdate(self.start_date) < getdate(today()):
+                    csv_import = in_server_context(MEMBERSHIP_CSV_IMPORT, self.member)
+                    if csv_import and getdate(self.start_date) < getdate(today()):
                         reference_date = today()
 
                     self.renewal_date = add_to_date(reference_date, months=12)
@@ -756,8 +777,6 @@ class Membership(Document):
         try:
             member_doc = frappe.get_doc("Member", self.member)
             member_doc.current_membership_plan = self.name
-            # Mark as system update to bypass fee override validation
-            member_doc._system_update = True
 
             # Also update current_dues_schedule to match the member's dues schedule
             dues_schedule_name = frappe.db.get_value(
@@ -768,7 +787,9 @@ class Membership(Document):
             if dues_schedule_name:
                 member_doc.current_dues_schedule = dues_schedule_name
 
-            member_doc.save()
+            # System update: bypasses fee override validation
+            with server_context(MEMBER_SYSTEM_UPDATE, subject=self.member):
+                member_doc.save()
             frappe.logger().info(
                 f"Updated current_membership_plan for member {self.member} to {self.name}"
                 + (f" and current_dues_schedule to {dues_schedule_name}" if dues_schedule_name else "")
@@ -802,9 +823,9 @@ class Membership(Document):
             result = update_member_duration_fields(member_doc)
 
             if result.success:
-                # Mark as system update to bypass fee override validation
-                member_doc._system_update = True
-                member_doc.save()
+                # System update: bypasses fee override validation
+                with server_context(MEMBER_SYSTEM_UPDATE, subject=self.member):
+                    member_doc.save()
                 duration = result.data.get("duration") if result.data else None
                 frappe.logger().info(f"Updated membership duration for {self.member}: {duration}")
             release_savepoint_if_present(savepoint)

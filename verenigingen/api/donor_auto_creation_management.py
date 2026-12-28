@@ -423,46 +423,6 @@ def simulate_auto_creation(
 
 
 @frappe.whitelist()
-@standard_api(operation_type=OperationType.UTILITY)
-def get_recent_error_logs() -> OperationResult[Dict[str, Any]]:
-    """
-    Get recent error logs for debugging
-
-    Returns:
-        OperationResult: Recent error logs
-    """
-    try:
-        recent_errors = frappe.db.get_all(
-            "Error Log",
-            filters={"creation": [">", frappe.utils.add_days(frappe.utils.now(), -1)]},
-            fields=["name", "error", "creation"],
-            order_by="creation desc",
-            limit=3,
-        )
-
-        detailed_errors = []
-        for error_info in recent_errors:
-            detailed_errors.append(
-                {"name": error_info.name, "creation": error_info.creation, "error": error_info.error}
-            )
-
-        return OperationResult.ok(
-            {"errors": detailed_errors}, message=_("Recent error logs retrieved successfully")
-        )
-
-    except Exception as e:
-        frappe.log_error(
-            f"Error getting recent error logs: {str(e)}\n{traceback.format_exc()}",
-            "Error Logs Retrieval Error",
-        )
-        return OperationResult.fail(
-            _("Failed to retrieve error logs"),
-            errors=[str(e)],
-            context={"operation": "get_recent_error_logs"},
-        )
-
-
-@frappe.whitelist()
 @utility_api(operation_type=OperationType.UTILITY)
 def check_test_accounts() -> OperationResult[Dict[str, Any]]:
     """
