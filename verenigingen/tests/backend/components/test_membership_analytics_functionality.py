@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta
 from frappe.utils import getdate, add_months, now_datetime, add_days, flt
 from verenigingen.tests.test_utils import BaseTestCase
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBERSHIP_CSV_IMPORT, server_context
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 import unittest
 
@@ -132,7 +133,7 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
         # status="Draft" while docstatus==0, so a freshly-inserted (unsubmitted)
         # membership is NOT "Active" no matter what status we pass — the analytics
         # breakdown query filters on status="Active" and would see nothing. We
-        # therefore submit the memberships; with _is_csv_import keeping the
+        # therefore submit the memberships; with the membership_csv_import context keeping the
         # renewal_date in the future, set_status() resolves to "Active".
         start_date = add_months(getdate(), -12)
         for i, member_name in enumerate(self.test_members):
@@ -144,9 +145,9 @@ class TestMembershipAnalyticsFunctionality(BaseTestCase):
                 "membership_type": membership_types[i % 3],
                 "start_date": start_date,
             })
-            membership._is_csv_import = True  # keep backdated membership Active
-            membership.insert()
-            membership.submit()
+            with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT):  # keep backdated membership Active
+                membership.insert()
+                membership.submit()
             self.track_test_record("Membership", membership.name)
 
     def create_test_terminations(self):
@@ -595,7 +596,7 @@ class TestPredictiveAnalytics(BaseTestCase):
                 # while docstatus==0, so an unsubmitted membership is never
                 # "Active" regardless of the status we pass. The revenue/seasonal
                 # forecast queries filter on ms.status='Active', so we must submit
-                # (with _is_csv_import keeping renewal_date in the future, the
+                # (with the membership_csv_import context keeping renewal_date in the future, the
                 # submitted membership resolves to "Active").
                 membership = frappe.get_doc({
                     "doctype": "Membership",
@@ -603,9 +604,9 @@ class TestPredictiveAnalytics(BaseTestCase):
                     "membership_type": "TEST_Standard",
                     "start_date": join_date,
                 })
-                membership._is_csv_import = True  # keep backdated membership Active
-                membership.insert()
-                membership.submit()
+                with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT):  # keep backdated membership Active
+                    membership.insert()
+                    membership.submit()
                 self.track_test_record("Membership", membership.name)
     
     def test_member_growth_forecast(self):

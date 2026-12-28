@@ -11,6 +11,7 @@ from frappe.model.document import Document
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class MollieAuditLog(Document):
@@ -121,6 +122,9 @@ class MollieAuditLog(Document):
                     f"Failed to create audit log: {'; '.join(result.errors)}", "Mollie Audit Log Security"
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Log error but don't fail the main operation
             frappe.log_error(f"Failed to create audit log: {str(e)}", "Mollie Audit Log")
