@@ -255,10 +255,13 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
             ("Membership Type Change", "_update_member_role_profile"),
             ("Membership Type Change", "update_schedule_for_type_change"),
             ("Fee Change", "cancel_schedule"),
+            ("Fee Change", "update_member_current_dues_schedule"),
             ("Fee Change", "_update_member_fee_fields"),
         )
+        # A timeout there is made good by the save of the member; a deadlock has undone everything
+        only_a_deadlock = (("Membership Type Change", "update_member_dues_rate"),)
         for code in (1205, 1213):
-            for amendment_type, place in places:
+            for amendment_type, place in places + (only_a_deadlock if code == 1213 else ()):
                 with self.subTest(code=code, place=place):
                     self.setUp()
                     user = self._with_a_login_4933()
@@ -270,7 +273,11 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
                     frappe.db.commit()  # the job rolls back its transaction, not what was there before
                     before = self._stored_4933(doc.name)
                     self.expectErrorLog("Amendment Processing Lock Error")
-                    with driver_fault(code, frames={place}, write_only=True, rollback_sql="ROLLBACK") as fired:
+                    # Its first write is for the old schedule, the second one for the new
+                    skip = int(place == "update_member_current_dues_schedule")
+                    with driver_fault(
+                        code, frames={place}, write_only=True, skip=skip, rollback_sql="ROLLBACK"
+                    ) as fired:
                         told = self._hourly_jobs_4933(1)
                     self.assertTrue(fired, "the fault was never reached")
                     self.assertEqual(self._stored_4933(doc.name), before)

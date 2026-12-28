@@ -77,6 +77,8 @@ class FeeChangeTrackingService(StatelessService):
             frappe.db.set_value("Member", schedule_doc.member, "dues_rate", schedule_doc.dues_rate)
             self.logger.info(f"Updated member {schedule_doc.member} dues rate to {schedule_doc.dues_rate}")
 
+        except frappe.QueryDeadlockError:
+            raise  # the server has undone the schedule as well; a caller that goes on saves half
         except Exception as e:
             self.logger.error(f"Error updating member dues rate: {str(e)}")
             frappe.log_error(
