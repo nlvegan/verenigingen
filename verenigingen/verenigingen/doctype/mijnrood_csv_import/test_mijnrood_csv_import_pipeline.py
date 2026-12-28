@@ -48,6 +48,7 @@ from verenigingen.utils.csv_import_processor import (  # noqa: E402
     is_import_running,
     queue_csv_import_processing,
 )
+from verenigingen.utils.db_advisory_lock import get_lock, release_lock  # noqa: E402
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (  # noqa: E402
     get_import_template,
     process_import_background,
@@ -787,19 +788,19 @@ def _run_in_flight_elsewhere(doctype, import_doc_name):
         frappe.init(site=site, force=True)
         frappe.connect()
         try:
-            acquired.append(frappe.db.sql("SELECT GET_LOCK(%s, 0)", (lock_name,))[0][0])
+            acquired.append(get_lock(lock_name, 0))
             held.set()
             release.wait(30)
             # Release explicitly: closing the connection returns before the server has dropped its
             # named locks, so an immediate IS_USED_LOCK still saw it held (#4673: 221 of 2000 probes).
-            frappe.db.sql("SELECT RELEASE_LOCK(%s)", (lock_name,))
+            release_lock(lock_name)
         finally:
             held.set()
             frappe.destroy()
 
     thread = threading.Thread(target=other_worker)
     thread.start()
-    if not held.wait(10) or acquired != [1]:
+    if not held.wait(10) or acquired != [True]:
         release.set()
         thread.join(30)
         raise AssertionError(f"the stand-in worker did not take the run lock (GET_LOCK result: {acquired})")

@@ -23,12 +23,21 @@ raw SQL would bypass the audit trail (there are no such writes to
 
 Audit writes are best-effort: a failure to log must never block the mandate
 operation itself, and the underlying ``log_sepa_event`` already swallows and
-logs its own errors. The IBAN is masked by ``log_mandate_creation`` before it is
-persisted (GDPR); status-change details carry only the masked IBAN.
+logs its own errors. The exception is a deadlock or lock timeout, which both
+layers re-raise, so the save fails (#4699). After a 1213 the server has rolled
+the transaction back, mandate included. A 1205 undoes only the audit INSERT: the
+mandate row is still there, so a caller that catches the error and does not let
+the request fail must roll the mandate back itself. By contrast,
+``SEPAMandateMemberIntegrationService._create_sepa_audit_log`` deliberately
+keeps a 1205 best-effort (#2869).
+
+The IBAN is masked by ``log_mandate_creation`` before it is persisted (GDPR);
+status-change details carry only the masked IBAN.
 """
 
 import frappe
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.doctype.sepa_audit_log.sepa_audit_log import SEPAAuditLog
 
 
@@ -50,6 +59,9 @@ def log_mandate_created(doc, method=None):
             bic=doc.get("bic"),
             success=True,
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         # Audit logging must never break mandate creation.
         frappe.log_error(f"SEPA mandate creation audit logging failed for {doc.name}: {str(e)}")
@@ -91,5 +103,8 @@ def log_mandate_status_change(doc, method=None):
                 "sensitive_data": True,
             },
         )
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(f"SEPA mandate status-change audit logging failed for {doc.name}: {str(e)}")

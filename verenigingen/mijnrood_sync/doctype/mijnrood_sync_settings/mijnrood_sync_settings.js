@@ -5,7 +5,7 @@ frappe.ui.form.on('MijnRood Sync Settings', {
 			method: 'verenigingen.utils.document_categories.get_document_category_options',
 			callback(r) {
 				if (r.message) {
-					frm.fields_dict.document_folder_mappings?.grid?.update_docfield_property(
+					frm.fields_dict.document_folder_mapping?.grid?.update_docfield_property(
 						'document_type',
 						'options',
 						`\n${r.message}`
@@ -42,6 +42,9 @@ frappe.ui.form.on('MijnRood Sync Settings', {
 		const needs_first_time_setup = !frm.doc.status_mapping?.length || !frm.doc.role_mapping?.length;
 		if (needs_first_time_setup) {
 			frm.add_custom_button(__('First-time setup'), () => {
+				if (!verenigingen.utils.requireSavedForm(frm)) {
+					return;
+				}
 				frappe.confirm(
 					__(
 						'This creates the default teams (Landelijk Beheer + Secretariaat) and populates any empty status/role mapping tables with recommended defaults. Existing data is preserved. Continue?'
@@ -135,6 +138,9 @@ frappe.ui.form.on('MijnRood Sync Settings', {
 			frm.add_custom_button(
 				__('Load Defaults'),
 				() => {
+					if (!verenigingen.utils.requireSavedForm(frm)) {
+						return;
+					}
 					frappe.call({
 						method: 'populate_default_status_mapping',
 						doc: frm.doc,
@@ -160,6 +166,9 @@ frappe.ui.form.on('MijnRood Sync Settings', {
 			frm.add_custom_button(
 				__('Load Defaults'),
 				() => {
+					if (!verenigingen.utils.requireSavedForm(frm)) {
+						return;
+					}
 					frappe.call({
 						method: 'populate_default_role_mapping',
 						doc: frm.doc,

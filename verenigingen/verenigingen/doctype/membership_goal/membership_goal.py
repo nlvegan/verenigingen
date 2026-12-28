@@ -13,6 +13,7 @@ from frappe.utils import flt, getdate, now_datetime
 from verenigingen.utils.api_response import api_response_handler
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.validation_utilities import DateRangeValidator, QueryBuilder
 
 
@@ -125,7 +126,10 @@ class MembershipGoal(Document):
 
     def calculate_member_growth(self) -> int:
         """Calculate net member growth"""
-        filters = {"member_since": ["between", [self.start_date, self.end_date]]}
+        filters = {
+            "member_since": ["between", [self.start_date, self.end_date]],
+            "status": ["!=", "Rejected"],
+        }
 
         # Apply scope filters
         chapter_member_names = None
@@ -309,11 +313,20 @@ class MembershipGoal(Document):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 @api_response_handler
 def update_all_goals() -> str:
     """Update achievement for all active goals"""
     goals = QueryBuilder.get_all_active_records(
-        "Membership Goal", filters={"status": ["in", ["Active", "In Progress"]]}
+        "Membership Goal",
+        filters={
+            "status": ["in", ["Active", "In Progress"]],
+            # HELD (#4734): deliberately matches no goal (never submittable), so this job stays the
+            # no-op it has always been. The scoring must be settled first: zero churn scores 0% and
+            # ends Missed, churn above target scores Achieved, and a running goal (e.g. Retention
+            # Rate) becomes Achieved early and is never rechecked.
+            "docstatus": 1,
+        },
     )
 
     for goal in goals:

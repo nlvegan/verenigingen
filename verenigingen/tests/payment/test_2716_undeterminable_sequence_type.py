@@ -10,6 +10,7 @@ mandate only), below ``get_mandate_sequence_type``. The victim's real type is RC
 type is FRST, so a leftover guess or a swapped row cannot pass.
 """
 
+import traceback
 from unittest.mock import patch
 
 import frappe
@@ -47,6 +48,24 @@ def _s2716_fail_usage_lookup_for(mandate_name):
     return patch.object(DatabaseQuery, "execute", _s2716_execute)
 
 
+def _s2716_fail_usage_lookup_in_batch_validation_for(mandate_name):
+    """Like `_s2716_fail_usage_lookup_for`, but only for the lookup made while the batch validates its
+    rows (`validate_sequence_types`): the builder's own lookups succeed, the validation's does not."""
+
+    def _s2716_execute(query, *args, **kwargs):
+        filters = kwargs.get("filters")
+        if (
+            query.doctype == "SEPA Mandate Usage"
+            and isinstance(filters, dict)
+            and filters.get("parent") == mandate_name
+            and any(frame.name == "validate_sequence_types" for frame in traceback.extract_stack())
+        ):
+            raise RuntimeError("transient usage lookup failure during batch validation (#2716)")
+        return _s2716_real_execute(query, *args, **kwargs)
+
+    return patch.object(DatabaseQuery, "execute", _s2716_execute)
+
+
 # `create_dd_batch_document` commits, which makes the whole fixture chain permanent; the mixin
 # removes the batches and usage rows first so the drain can delete the Members (the leak was
 # "This document can not be deleted right now as it's being modified by another user").
@@ -59,7 +78,9 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
     def setUp(self):
         super().setUp()
         self.sepa_factory = SEPATestDataFactory(seed=2716, use_faker=True)
-        scenario = self.sepa_factory.create_sepa_test_scenario(scenario_name="s2716", member_count=2)
+        scenario = self.sepa_factory.create_sepa_test_scenario(
+            scenario_name="s2716", member_count=2, create_batch=False
+        )
         self.victim_mandate, self.ok_mandate = scenario["mandates"]
         self.victim_invoice, self.ok_invoice = scenario["invoices"]
         self.scenario = scenario
@@ -86,7 +107,6 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
         batch.batch_type = "CORE"
         batch.currency = "EUR"
         batch.status = "Draft"
-        batch._automated_processing = True
         return batch
 
     def _s2716_usage_rows(self, invoice):
@@ -174,12 +194,56 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
                 (self.ok_invoice, self.ok_mandate),
             )
         ]
+        self._s2716_release_factory_batch([self.victim_invoice, self.ok_invoice])
         with _s2716_fail_usage_lookup_for(self.victim_mandate.name):
             batch = dd_batch_optimizer.create_dd_batch_document(rows, today(), 1, {})
         batch.reload()
         self._s2716_assert_victim_left_out(batch)
         self.assertEqual(batch.entry_count, 1)
         self.assertEqual(batch.total_amount, self.ok_invoice.grand_total)
+
+    def test_dd_batch_optimizer_records_a_critical_validation_error_on_the_batch_instead_of_raising(self):
+        """A critical error found while the optimizer inserts its batch is recorded on the batch (the
+        automated-processing context); the same error on a manual save raises."""
+        self.expectErrorLog("Error determining sequence type", "SEPA Batch - Sequence Type Undeterminable")
+        row = {
+            "invoice": self.ok_invoice.name,
+            "membership": self._s2716_membership(self.ok_invoice),
+            "member": self.ok_mandate.member,
+            "member_name": "M",
+            "amount": self.ok_invoice.grand_total,
+            "currency": self.ok_invoice.currency,
+            "iban": self.ok_mandate.iban,
+            "mandate_reference": self.ok_mandate.mandate_id,
+        }
+        with _s2716_fail_usage_lookup_in_batch_validation_for(self.ok_mandate.name):
+            batch = dd_batch_optimizer.create_dd_batch_document([row], today(), 1, {})
+        batch.reload()
+        self.assertEqual(batch.validation_status, "Critical Errors")
+        self.assertIn(self.ok_invoice.name, batch.validation_errors)
+        self.assertEqual([r.invoice for r in batch.invoices], [self.ok_invoice.name])
+
+    def test_control_the_same_critical_validation_error_raises_on_a_manual_save(self):
+        """CONTROL: the failure injected above is a real critical error, refused outside the context."""
+        batch = self._s2716_new_batch()
+        m = self.ok_mandate
+        batch.append(
+            "invoices",
+            {
+                "invoice": self.ok_invoice.name,
+                "membership": self._s2716_membership(self.ok_invoice),
+                "member": m.member,
+                "member_name": "M",
+                "amount": self.ok_invoice.grand_total,
+                "currency": self.ok_invoice.currency,
+                "iban": m.iban,
+                "mandate_reference": m.mandate_id,
+                "sequence_type": "FRST",
+            },
+        )
+        with _s2716_fail_usage_lookup_in_batch_validation_for(m.name):
+            with self.assertRaises(frappe.ValidationError):
+                batch.validate_sequence_types()
 
     def test_dd_batch_optimizer_row_without_a_mandate_is_not_guessed_either(self):
         """The 'No mandate found, defaulting to FRST' branch is the same guess."""
@@ -207,6 +271,7 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
             "mandate_reference": self.ok_mandate.mandate_id,
         }
         self.assertNotEqual(self.ok_mandate.member, self.victim_mandate.member)
+        self._s2716_release_factory_batch([self.victim_invoice, self.ok_invoice])
         batch = dd_batch_optimizer.create_dd_batch_document([row, ok], today(), 1, {})
         batch.reload()
         self.assertEqual([r.invoice for r in batch.invoices], [self.ok_invoice.name])
@@ -230,7 +295,6 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
         """A row saved with a blank sequence_type used to be auto-assigned the guess."""
         self.expectErrorLog("Error determining sequence type")
         batch = self._s2716_new_batch()
-        batch._automated_processing = False
         m = self.victim_mandate
         batch.append(
             "invoices",
@@ -265,13 +329,20 @@ class Test2716UndeterminableSequenceType(ReleasesWhatTheBatcherCommitted, Enhanc
         rec.insert()
         # The scenario factory parks every invoice in a Draft batch; the retry's
         # open-batch guard would answer before the code under test is reached.
+        self._s2716_release_factory_batch([self.victim_invoice])
+        return rec
+
+    def _s2716_release_factory_batch(self, invoices):
+        """Delete the factory's Draft batch holding these invoices. A new batch for the same
+        invoices is otherwise refused: an invoice is in at most one open batch (#1222)."""
         for parent in set(
             frappe.get_all(
-                "Direct Debit Batch Invoice", filters={"invoice": self.victim_invoice.name}, pluck="parent"
+                "Direct Debit Batch Invoice",
+                filters={"invoice": ["in", [inv.name for inv in invoices]]},
+                pluck="parent",
             )
         ):
             frappe.delete_doc("Direct Debit Batch", parent, force=1)
-        return rec
 
     def _s2716_batch_rows(self):
         return frappe.get_all(

@@ -40,6 +40,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.utils.clock_race import assert_written_today
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.doctype.sepa_mandate_usage.sepa_mandate_usage import (
     create_mandate_usage_record,
     get_mandate_sequence_type,
@@ -567,9 +568,6 @@ class TestSequenceTypeDerivationBranches(_SEPASeqBase):
                 "sequence_type": "RCUR",
             }
         )
-        # Automated flag: record the validation result instead of throwing so we can
-        # assert on validation_status / validation_errors.
-        batch._automated_processing = True
         batch.append(
             "invoices",
             {
@@ -588,7 +586,10 @@ class TestSequenceTypeDerivationBranches(_SEPASeqBase):
         )
         batch.total_amount = 25.0
         batch.entry_count = 1
-        batch.insert()
+        # Automated context: record the validation result instead of throwing so we can
+        # assert on validation_status / validation_errors.
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch.insert()
         self._track("Direct Debit Batch", batch.name)
 
         self.assertEqual(
