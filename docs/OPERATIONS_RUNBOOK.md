@@ -175,6 +175,9 @@ If it cannot be tried again, "Last Error" says what to do. The status is then `E
 retry left a draft batch with a SEPA file or message number: that retry stays `Retried`, because the file may be
 at the bank. Check the batch that is named, and do not collect by hand before that.
 
+When the invoice of an `Error` retry is paid in full, the retry becomes `Resolved`. It stays `Error` when a batch may
+collect the invoice as well: "Last Error" then names the payment and the batch.
+
 ### Bank Transaction Reconciliation
 
 Bank transactions are matched to invoices daily via `bank_transaction_reconciliation.reconcile_bank_transactions`.

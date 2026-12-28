@@ -23,9 +23,15 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
     exception_chain,
     reraise_if_job_timeout,
 )
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
-from verenigingen.verenigingen_payments.utils.sepa_constants import stranded_batch_exclusion
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    batch_status_locks_invoices,
+    row_left_out_of_file,
+    row_returned_by_bank,
+    stranded_batch_exclusion,
+)
 
 
 class PaymentRetryManager:
@@ -413,6 +419,56 @@ def _open_batch_of_invoice(invoice_name, other_than=""):
         as_dict=True,
     )
     return batches[0] if batches else None
+
+
+def batches_that_may_also_collect(invoice_name, payment_entry_name) -> list:
+    """The batches that may still collect an invoice which this payment settled in full (#4997).
+
+    ``_open_batch_of_invoice`` does not fit: it gives one batch, and it leaves out a draft with only a message
+    number once its date has passed. A batch whose own booking is this payment, or that was booked in full
+    before, collects nothing more.
+    """
+    rows = frappe.get_all(
+        "Direct Debit Batch Invoice",
+        filters={"invoice": invoice_name, "docstatus": ["!=", 2]},
+        fields=["name", "parent", "invoice", "amount", "status", "result_code"],
+        order_by="parent",
+    )
+    batches = []
+    for row in rows:
+        if row_left_out_of_file(row.status, row.result_code) or row_returned_by_bank(
+            row.status, row.result_code
+        ):
+            continue
+        batch = frappe.db.get_value(
+            "Direct Debit Batch",
+            row.parent,
+            [
+                "name",
+                "docstatus",
+                "status",
+                "sepa_file_generated",
+                "sepa_file",
+                "sepa_message_id",
+                "submitted_on",
+            ],
+            as_dict=True,
+        )
+        if (
+            not batch
+            or batch.docstatus == 2
+            or not batch_status_locks_invoices(batch.status, batch.docstatus)
+        ):
+            continue
+        if batch.docstatus == 0 and not _may_be_at_the_bank(batch):
+            continue
+        booked_by, certain = batch_processing_service.payment_entries_that_collected(row)
+        if certain and payment_entry_name in booked_by:
+            continue
+        if batch_processing_service.row_is_booked_in_full(row):
+            continue
+        batches.append(batch.name)
+    return batches
 
 
 # Cap for one daily sweep. See the comment at the query for why an unbounded
