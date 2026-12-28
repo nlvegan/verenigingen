@@ -18,9 +18,13 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
+from frappe.utils import getdate
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
-from verenigingen.verenigingen_payments.utils.mandate_candidates import members_with_ambiguous_mandate
+from verenigingen.verenigingen_payments.utils.mandate_candidates import (
+    mandate_in_force_sql,
+    members_with_ambiguous_mandate,
+)
 
 
 class BatchPerformanceOptimizer:
@@ -30,12 +34,15 @@ class BatchPerformanceOptimizer:
         self.cache_stats = {"hits": 0, "misses": 0, "cache_size": 0}
         self.query_stats = {"total_queries": 0, "optimized_queries": 0, "time_saved_ms": 0}
 
-    def get_members_with_mandates_bulk(self, member_names: List[str]) -> Dict[str, Dict[str, Any]]:
+    def get_members_with_mandates_bulk(
+        self, member_names: List[str], collection_date=None
+    ) -> Dict[str, Dict[str, Any]]:
         """
         Get member data with mandate information in bulk (eliminates N+1 queries)
 
         Args:
             member_names: List of member names to fetch
+            collection_date: a mandate that ended before this date (default: today) is not used (#4905)
 
         Returns:
             Dict mapping member_name -> {member_data, mandate_data}
@@ -48,7 +55,7 @@ class BatchPerformanceOptimizer:
         # Single query to get all member data with active mandates
         # Using proper JOIN without assuming active_mandate field exists on Member
         members_with_mandates = frappe.db.sql(
-            """
+            f"""
             SELECT
                 m.name as member_name,
                 m.full_name as member_full_name,
@@ -66,15 +73,16 @@ class BatchPerformanceOptimizer:
             LEFT JOIN `tabSEPA Mandate` sm ON (
                 sm.member = m.name
                 AND sm.status = 'Active'
-                -- Purpose filter (#597). `result[member_name] = {...}` below is
+                -- Purpose filter (#597). `result[member_name] = {{...}}` below is
                 -- last-wins with no ORDER BY, so without this a member's donation
                 -- mandate could become their dues mandate_data arbitrarily.
                 AND sm.used_for_memberships = 1
+                AND {mandate_in_force_sql("sm")}
             )
             WHERE m.name IN %(member_names)s
             AND m.status = 'Active'
         """,
-            {"member_names": member_names},
+            {"member_names": member_names, "mandate_date": getdate(collection_date)},
             as_dict=True,
         )
 
@@ -125,7 +133,7 @@ class BatchPerformanceOptimizer:
         # that is exactly the "sibling field, same defect" shape this app has
         # already been bitten by more than once.
         ambiguous_members = members_with_ambiguous_mandate(
-            member_names, "Bulk mandate lookup: ambiguous membership mandate"
+            member_names, "Bulk mandate lookup: ambiguous membership mandate", on_date=collection_date
         )
         for member_name in ambiguous_members:
             if member_name in result:
@@ -190,7 +198,7 @@ class BatchPerformanceOptimizer:
             LEFT JOIN `tabMembership` mem ON m.membership = mem.name
             WHERE si.name IN %(invoice_names)s
             AND si.docstatus = 1
-            AND si.status IN ('Unpaid', 'Overdue')
+            AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
         """,
             {"invoice_names": invoice_names},
             as_dict=True,
@@ -333,7 +341,9 @@ class BatchPerformanceOptimizer:
         config_manager = get_sepa_config_manager()
         return config_manager.get_bank_specific_config(bic_code)
 
-    def process_batch_invoices_optimized(self, invoice_names: List[str]) -> List[Dict[str, Any]]:
+    def process_batch_invoices_optimized(
+        self, invoice_names: List[str], collection_date=None
+    ) -> List[Dict[str, Any]]:
         """
         Process batch invoices with optimized data fetching
 
@@ -347,6 +357,7 @@ class BatchPerformanceOptimizer:
 
         Args:
             invoice_names: List of invoice names to process
+            collection_date: the date of the batch (default: today)
 
         Returns:
             List of processed invoice data ready for SEPA XML generation
@@ -358,7 +369,7 @@ class BatchPerformanceOptimizer:
 
         # Step 2: Extract member names and get member+mandate data in bulk
         member_names = [inv["member"] for inv in invoices_data.values() if inv["member"]]
-        members_data = self.get_members_with_mandates_bulk(member_names)
+        members_data = self.get_members_with_mandates_bulk(member_names, collection_date)
 
         # Step 3: Get structured addresses for all members in bulk
         addresses_data = self.get_member_addresses_bulk(member_names)
@@ -489,6 +500,7 @@ class BatchPerformanceOptimizer:
 
         Args:
             member_names: List of member names to fetch
+            collection_date: a mandate that ended before this date (default: today) is not used (#4905)
 
         Returns:
             Dict mapping member_name -> {member_data, mandates, payment_history, etc.}

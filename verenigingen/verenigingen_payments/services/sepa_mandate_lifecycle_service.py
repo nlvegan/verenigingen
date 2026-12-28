@@ -24,6 +24,7 @@ from frappe.utils import getdate, today
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.utils.mandate_candidates import mandate_past_end_date
 
 # =============================================================================
 # Operational Metrics
@@ -313,8 +314,18 @@ class SEPAMandateLifecycleService:
         try:
             new_status = mandate_doc.status
 
-            # Validate transition is allowed
-            if old_status and not self._is_valid_status_transition(old_status, new_status):
+            # Validate transition is allowed. A passed end date makes a Draft or Suspended mandate Expired
+            # too: what the dates decide is exempt from the map (#3179), here as in the save itself (#4927).
+            by_end_date = (
+                new_status == "Expired"
+                and old_status in ("Draft", "Suspended")
+                and mandate_past_end_date(mandate_doc.expiry_date)
+            )
+            if (
+                old_status
+                and not by_end_date
+                and not self._is_valid_status_transition(old_status, new_status)
+            ):
                 transition_result["errors"].append(
                     _("Invalid status transition from {0} to {1}").format(old_status, new_status)
                 )

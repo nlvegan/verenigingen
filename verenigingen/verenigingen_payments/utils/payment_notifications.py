@@ -1,6 +1,8 @@
 import frappe
+from frappe.utils import flt
 
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 def on_payment_submit(doc, method):
@@ -27,12 +29,17 @@ def on_payment_submit(doc, method):
         # 1213/1205: the transaction is dead or half-applied; propagate (#4114)
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
+        reraise_if_connection_lost(e)
         # Log error but don't block payment submission
         frappe.log_error(f"Failed to send payment notification: {str(e)}", "Payment Notification Error")
 
 
 def check_and_resolve_payment_retries(payment_entry, member):
-    """Check if this payment resolves any failed payment retries"""
+    """Resolve the open retries of the invoices this payment settled in full.
+
+    A partial payment leaves the retry as it is: the rest is still to be collected (#4741).
+    """
 
     # Find open payment retries for this member
     open_retries = frappe.get_all(
@@ -46,6 +53,10 @@ def check_and_resolve_payment_retries(payment_entry, member):
         if payment_entry.references:
             for ref in payment_entry.references:
                 if ref.reference_doctype == "Sales Invoice" and ref.reference_name == retry.invoice:
+                    outstanding = frappe.db.get_value("Sales Invoice", retry.invoice, "outstanding_amount")
+                    if flt(outstanding, 2) > 0:
+                        break
+
                     # Mark retry as resolved
                     retry_doc = frappe.get_doc("SEPA Payment Retry", retry.name)
                     retry_doc.status = "Resolved"

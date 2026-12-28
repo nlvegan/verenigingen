@@ -223,7 +223,9 @@ class BatchRowBankDataFromMandateMixin:
         )  # probe shortcut: status flipped directly instead of the cancel flow
         result = self._create_with_rows([self._row_payload(chain)])
         self.assertFalse(result.get("success"), result)
-        self.assertIn("No active SEPA mandate", " ".join(result.get("errors", [])))
+        # The reason names the mandate of this member and what happened to it (#4927).
+        reason = f"SEPA mandate {chain['mandate'].mandate_id} was cancelled"
+        self.assertIn(reason, " ".join(result.get("errors", [])))
         self.assertFalse(frappe.db.exists("Direct Debit Batch Invoice", {"invoice": chain["invoice"].name}))
 
     def test_member_with_two_active_membership_mandates_is_refused(self):

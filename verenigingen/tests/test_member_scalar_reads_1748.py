@@ -253,12 +253,12 @@ class TestSepaAddInvoiceToBatch1748(_CountsMemberReads, EnhancedTestCase):
         member = self.create_test_member(first_name="Sepa1748")
         processor = SEPABatchProcessor()
         mandate = SimpleNamespace(name="MND-1748", iban="NL91ABNA0417164300", mandate_id="M1748", sign_date=None)
-        invoice = SimpleNamespace(name="SINV-1748", grand_total=12.5, currency="EUR")
+        invoice = SimpleNamespace(name="SINV-1748", grand_total=12.5, outstanding_amount=12.5, currency="EUR")
         seq = "verenigingen.verenigingen_payments.doctype.sepa_mandate_usage.sepa_mandate_usage.get_mandate_sequence_type"
 
         def run(member_name):
             rows = []
-            batch = SimpleNamespace(append=lambda table, row: rows.append(row))
+            batch = SimpleNamespace(batch_date=None, append=lambda table, row: rows.append(row))
             schedule = SimpleNamespace(name="SCH", member=member_name, membership="MS-1748")
             # Stand-ins: mandate lookup, sequence-type lookup and usage-record write are
             # the neighbouring steps; only the Member read is under test.
