@@ -19,6 +19,7 @@ import frappe
 from frappe.utils import add_days, add_months, flt, get_url_to_form, today
 
 from verenigingen.services.billing import dues_schedule_auto_creator as creator
+from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
 from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
 from verenigingen.services.billing.dues_schedule_health_manager import DuesScheduleHealthManager
 from verenigingen.services.billing.dues_schedule_lifecycle_service import get_dues_schedule_lifecycle_service
@@ -496,7 +497,7 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
         self.assert_schedule_4903(member, 140, "Annual")
         self.assertEqual(
             self._live_4903(member)[0].next_invoice_date,
-            frappe.utils.getdate(creator._calculate_next_invoice_date("Annual")),
+            frappe.utils.getdate(calculate_next_invoice_date("Annual")),
         )
 
     def test_a_custom_frequency_keeps_its_length_on_every_route(self):
@@ -636,7 +637,8 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
         frappe.db.set_value("Member", member, application)
         self.assertFalse(self._retry_4903(member, now)[0].success)
 
-        frappe.db.set_value("Member", member, "selected_membership_type", now.name)
+        applied_again = {"selected_membership_type": now.name, "application_date": frappe.utils.now()}
+        frappe.db.set_value("Member", member, applied_again)
         self.assertTrue(self._retry_4903(member, now)[0].success)
         self.assert_schedule_4903(member, 31)
 
