@@ -96,6 +96,32 @@ def _sanitize_error_message(message: str) -> str:
     )
 
 
+class ImportRun:
+    """What one run of the import remembers from its rows until its end.
+
+    The job makes it and passes it on. It is not kept on the import document, because a request can put
+    any key on a document (#4915).
+    """
+
+    def __init__(self):
+        self.problems: Dict[str, List[Tuple[str, str]]] = {}  # per kind of problem: (member, text)
+        self.joined_again: List[Tuple[Dict, str]] = []  # (row, member) of who was Quit
+        # Rows of members who left, for whom no request ends the chapter membership and employee record
+        self.left_without_request: List[Tuple[Dict, str]] = []
+        # Members who have left by the file but keep their status here for now: no account, no volunteer
+        self.awaiting_termination: set = set()
+
+    def report(self, problem: str, row_data: Dict, text: str) -> None:
+        """Remember a problem of one row for the result of the import."""
+        self.problems.setdefault(problem, []).append((staff_name_of(row_data), text))
+
+
+def staff_name_of(row_data: Dict) -> str:
+    """How the report calls the member of a row."""
+    number = row_data.get("member_id")
+    return f"Lidnr {number}" if number else f"Row {row_data.get('row_number', '?')}"
+
+
 class MijnroodCSVImport(Document):
     """DocType for importing member data from CSV files with validation and preview.
 
@@ -317,7 +343,9 @@ class MijnroodCSVImport(Document):
         """Parse date string to YYYY-MM-DD format."""
         return parse_date(date_str)
 
-    def _process_single_member(self, row: Dict, error_log: List[str]) -> tuple:
+    def _process_single_member(
+        self, row: Dict, error_log: List[str], run: Optional[ImportRun] = None
+    ) -> tuple:
         """Process a single member with proper error handling and transaction isolation.
 
         Uses MemberImportService for member creation/update and orchestrates
@@ -327,11 +355,12 @@ class MijnroodCSVImport(Document):
             get_member_import_service,
         )
 
+        run = run or ImportRun()
         try:
             refusal = self._reason_to_refuse(row)
             if refusal:
-                self._report_to_staff(self.REFUSED_ROW, row, refusal)
-                return "skipped", html.escape(f"{self._staff_name_of(row)}: {refusal}", quote=False)
+                run.report(self.REFUSED_ROW, row, refusal)
+                return "skipped", html.escape(f"{staff_name_of(row)}: {refusal}", quote=False)
             to_report = self._plan_leaving(row)
 
             # Use MemberImportService for member creation/update
@@ -348,19 +377,19 @@ class MijnroodCSVImport(Document):
             # Create related records if member was successfully created/updated
             if result in ("created", "updated") and member_name:
                 if row.get("keep_status") and row["has_left"]:
-                    self._members_awaiting_termination().add(member_name)
+                    run.awaiting_termination.add(member_name)
                 for problem, text in to_report:
-                    self._report_to_staff(problem, row, text)
+                    run.report(problem, row, text)
                 if row.get("phone_problem"):
-                    self._report_to_staff(self.PHONE_PROBLEM, row, row["phone_problem"])
+                    run.report(self.PHONE_PROBLEM, row, row["phone_problem"])
                 if row.get("joined_again"):
-                    self._joined_again_members().append((row, member_name))
+                    run.joined_again.append((row, member_name))
                 if (
                     row.get("has_left")
                     and not row.get("keep_status")
                     and self.REQUEST_OPEN not in dict(to_report)
                 ):
-                    self._left_without_request().append((row, member_name))
+                    run.left_without_request.append((row, member_name))
                 related_failures = self._create_related_records_via_services(member_name, row)
                 if related_failures:
                     self._append_to_error_log(
@@ -443,15 +472,17 @@ class MijnroodCSVImport(Document):
         created_members: List[str] = None,
         updated_members: List[str] = None,
         skipped_members: List[str] = None,
+        run: Optional[ImportRun] = None,
     ):
         """Finalize import results and update document status."""
+        run = run or ImportRun()
         self.members_created = created_count
         self.members_updated = updated_count
         self.members_skipped = skipped_count
 
         # Combine all members for bulk operations
         processed_members = (created_members or []) + (updated_members or [])
-        present_members = [m for m in processed_members if m not in self._members_awaiting_termination()]
+        present_members = [m for m in processed_members if m not in run.awaiting_termination]
 
         # Bulk operations flag should already be set from _process_import
         # Verify it's still set for the finalization phase
@@ -576,7 +607,7 @@ class MijnroodCSVImport(Document):
                 error_log, max_lines=50, full_log_filename=filename
             )
 
-        report_summary, report_details = self._staff_report_texts()
+        report_summary, report_details = self._staff_report_texts(run)
         if report_details:
             self.import_summary += report_summary
             self.error_log = f"{self.error_log}\n\n{report_details}" if self.error_log else report_details
@@ -1395,12 +1426,6 @@ class MijnroodCSVImport(Document):
         )
         return not existing
 
-    def _members_awaiting_termination(self) -> set:
-        """Members who have left by the file but keep their status here for now: no account, no volunteer."""
-        if not hasattr(self, "_awaiting_termination"):
-            self._awaiting_termination = set()
-        return self._awaiting_termination
-
     @staticmethod
     def _mark_repeated_numbers(rows: List[Dict]) -> None:
         """Set `refusal` in rows that share a member number: all of them if the statuses differ, else all but one."""
@@ -1722,28 +1747,6 @@ class MijnroodCSVImport(Document):
     JOINED_AGAIN = "{0} member(s) active again after leaving"
     PHONE_PROBLEM = "{0} phone number(s) to check"
 
-    def _report_to_staff(self, problem: str, row_data: Dict, text: str) -> None:
-        """Remember a problem of one row for the result of the import."""
-        if not hasattr(self, "_staff_report"):
-            self._staff_report = {}
-        self._staff_report.setdefault(problem, []).append((self._staff_name_of(row_data), text))
-
-    @staticmethod
-    def _staff_name_of(row_data: Dict) -> str:
-        number = row_data.get("member_id")
-        return f"Lidnr {number}" if number else f"Row {row_data.get('row_number', '?')}"
-
-    def _joined_again_members(self) -> List[Tuple[Dict, str]]:
-        if not hasattr(self, "_joined_again"):
-            self._joined_again = []
-        return self._joined_again
-
-    def _left_without_request(self) -> List[Tuple[Dict, str]]:
-        """Rows of members who left, for whom no request ends the chapter membership and employee record."""
-        if not hasattr(self, "_left_members"):
-            self._left_members = []
-        return self._left_members
-
     @staticmethod
     def _what_to_check_after_joining_again(member_name: str) -> str:
         """What a member who was Quit has and lacks now: the termination ended it, and the import makes only a part."""
@@ -1768,27 +1771,25 @@ class MijnroodCSVImport(Document):
             text += f". Check {names_of(still_open)}"
         return f"{text}. Missing: {', '.join(missing)}" if missing else text
 
-    def _staff_report_texts(self) -> Tuple[str, str]:
+    def _staff_report_texts(self, run: ImportRun) -> Tuple[str, str]:
         """The reported problems, as text for the import summary and for the error log.
 
         Escaped, because it can have text from the file and the form shows both fields as HTML.
         """
         # Read now and not per row, so that it names only what is stored, also after an import that stopped
-        for row, member_name in self._joined_again_members():
-            self._report_to_staff(
-                self.JOINED_AGAIN, row, self._what_to_check_after_joining_again(member_name)
-            )
-        self._joined_again = []
-        for row, member_name in self._left_without_request():
+        for row, member_name in run.joined_again:
+            run.report(self.JOINED_AGAIN, row, self._what_to_check_after_joining_again(member_name))
+        run.joined_again = []
+        for row, member_name in run.left_without_request:
             status = frappe.db.get_value("Member", member_name, "status")
             remaining = left_in_chapter_or_employed(member_name) if status in self.LEFT_STATUSES else []
             if remaining:
                 text = f"{status}, but still there: {names_of(remaining)}. End these by hand"
-                self._report_to_staff(self.LEFT_SOMETHING, row, text)
-        self._left_members = []
+                run.report(self.LEFT_SOMETHING, row, text)
+        run.left_without_request = []
 
         summary, details = "", []
-        for problem, entries in getattr(self, "_staff_report", {}).items():
+        for problem, entries in run.problems.items():
             title = problem.format(len(entries))
             names = [member for member, _text in entries]
             more = f" and {len(names) - 20} more (see Error Log)" if len(names) > 20 else ""
@@ -2367,10 +2368,12 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
             import_doc_name=import_doc_name, doctype="Mijnrood CSV Import"
         )
 
+        run = ImportRun()
+
         # Define row processing callback
         def process_row(row: Dict, error_log: List[str]) -> tuple:
             """Process a single member row."""
-            return import_doc._process_single_member(row, error_log)
+            return import_doc._process_single_member(row, error_log, run)
 
         # Define finalization callback
         def finalize_import(
@@ -2391,6 +2394,7 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
                 created_members,
                 updated_members,
                 skipped_members,
+                run,
             )
 
         # Process the import in batches
@@ -2403,7 +2407,7 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
         )
 
         if not result["success"]:  # it aborted, so finalize was not called
-            _, report_details = import_doc._staff_report_texts()
+            _, report_details = import_doc._staff_report_texts(run)
             if report_details:
                 error_log = frappe.db.get_value("Mijnrood CSV Import", import_doc_name, "error_log")
                 frappe.db.set_value(

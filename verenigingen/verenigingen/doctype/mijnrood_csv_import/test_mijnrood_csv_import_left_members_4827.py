@@ -5,6 +5,7 @@
 Every test runs the real import job on a real file, unless it says otherwise.
 """
 
+import copy
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -1200,6 +1201,41 @@ class TestWhatStaffSees4827(_LeftMembersCase):
         for text in (doc.import_summary, doc.error_log, doc.notes):
             self.assertNotIn("<b>", text)
             self.assertNotIn("<i>", text)
+
+    def test_what_a_client_puts_on_the_import_document_has_no_effect(self):
+        """A request can set any key on a document, so the import keeps its own notes elsewhere (#4915)."""
+        refused, current = self._file_row("<unknown>"), self._file_row("Lid")
+        member = self._known_member(current)
+        left = self._known_member(self._file_row("Opgezegd"), "Quit")
+        self.add_member_to_test_chapter(left.name, self.create_test_chapter().name)
+        supplied = {
+            "_staff_report": {"{0} planted problem(s)": [("Lidnr PLANTED1", "planted text")]},
+            "_joined_again": [({"member_id": "PLANTED2"}, member.name)],
+            "_left_members": [({"member_id": "PLANTED3"}, left.name)],
+            "_awaiting_termination": {member.name},
+        }
+        get_doc, marked = frappe.get_doc, []
+
+        def get_doc_with_client_keys(*args, **kwargs):
+            doc = get_doc(*args, **kwargs)
+            if args and args[0] == "Mijnrood CSV Import":
+                doc.__dict__.update(copy.deepcopy(supplied))
+                marked.append(doc)
+            return doc
+
+        with (
+            patch("frappe.get_doc", side_effect=get_doc_with_client_keys),
+            patch.object(
+                MijnroodCSVImport, "_process_bulk_volunteer_creation", autospec=True, return_value=""
+            ) as volunteers,
+        ):
+            doc = self._import_rows(refused, current, create_volunteer_records=1)
+        self.assertTrue(marked, "the job never got a document with the keys of a client")
+        self.assertEqual(doc.import_status, "Completed", msg=doc.error_log)
+        for text in (doc.import_summary, doc.error_log):
+            self.assertNotIn("planted", text.lower())
+        self.assertIn(f"1 row(s) not imported: Lidnr {refused['Lidnr.']}", doc.import_summary)
+        self.assertEqual(volunteers.call_args.args[1], [member.name])
 
     def test_text_from_the_file_is_escaped_in_a_refused_file(self):
         row = self._file_row("Lid", IBAN="<b>NL1</b>")
