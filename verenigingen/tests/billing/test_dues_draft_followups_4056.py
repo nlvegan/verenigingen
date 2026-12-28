@@ -124,6 +124,21 @@ class TestDuplicateCoverageRefusalIsInfoNotError4056(_BlockedPeriodMixin4056, Ve
 
         self.assertIsNone(second, "the blocked period must not be billed again")
 
+    def test_generate_over_a_draft_of_another_member_on_a_shared_customer_writes_no_error_log(self):
+        """The customer-wide refusal that is left once a member's own draft is chained past: another member's
+        draft of the same period on a Customer they share (the second member is put on it by a direct row
+        write, a probe shortcut). It protects the "duplicate coverage prevented" classification as info."""
+        pin_setting(self, "auto_submit_membership_invoices", 0)
+        member_a, schedule_a = self._make_dues_schedule_4056()
+        self.assertIsNotNone(self._generate_4056(schedule_a), "precondition: first run bills")
+        member_b, schedule_b = self._make_dues_schedule_4056()
+        frappe.db.set_value("Member", member_b.name, "customer", member_a.customer, update_modified=False)
+
+        with self.assertNoErrorLog():
+            second = self._generate_4056(schedule_b)
+
+        self.assertIsNone(second, "the period the other member's draft holds must not be billed again")
+
     def test_control_a_genuine_refusal_is_still_logged(self):
         pin_setting(self, "auto_submit_membership_invoices", 0)
         _member, schedule_name = self._make_dues_schedule_4056()

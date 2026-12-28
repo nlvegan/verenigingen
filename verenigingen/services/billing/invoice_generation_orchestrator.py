@@ -70,7 +70,7 @@ class InvoiceGenerationOrchestrator(StatelessService):
         # 0. A route that did not check the cutoff first refuses while a draft holds the period it would
         # bill or a later one (#4023): it must not stack drafts ahead of an open one. A forced (manual)
         # run is told why; an unforced one is an expected skip, like any duplicate-coverage refusal.
-        open_draft_message = self._open_draft_message()
+        open_draft_message = self.open_draft_message()
         if open_draft_message:
             if force:
                 frappe.throw(open_draft_message)
@@ -113,7 +113,7 @@ class InvoiceGenerationOrchestrator(StatelessService):
         finally:
             self._release_lock(lock_acquired, redis_conn, lock_key)
 
-    def _open_draft_message(self):
+    def open_draft_message(self):
         """The refusal naming the draft, when this route does not step over drafts and one is open."""
         from verenigingen.services.billing.coverage_calculator import CoverageCalculator
 
@@ -232,7 +232,7 @@ class InvoiceGenerationOrchestrator(StatelessService):
         from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 
         # Calculate coverage period
-        coverage_start, coverage_end = self.schedule.calculate_next_coverage_period(include_drafts=True)
+        coverage_start, coverage_end = self.schedule.calculate_next_coverage_period()
 
         # Get member document
         member_doc = frappe.get_doc("Member", self.schedule.member)

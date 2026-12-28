@@ -482,6 +482,14 @@ class MembershipDuesSchedule(Document):
         (manual button, forced run, first invoice of an application) refuses while a draft is open."""
         return bool(self.flags.get("step_over_drafts"))
 
+    def open_draft_refusal(self):
+        """The sentence naming the draft that makes a route without a cutoff check refuse, or None."""
+        from verenigingen.services.billing.invoice_generation_orchestrator import (
+            InvoiceGenerationOrchestrator,
+        )
+
+        return InvoiceGenerationOrchestrator(self).open_draft_message()
+
     def calculate_next_coverage_period(self, force_date=None, include_drafts=None):
         """
         Calculate next coverage period using sequential logic for gap-free coverage.
