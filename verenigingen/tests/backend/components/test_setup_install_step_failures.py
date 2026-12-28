@@ -173,8 +173,7 @@ class TestInstallStepsSurfaceTheirFailures(FrappeTestCase):
     def test_termination_settings(self):
         """A settings doc whose save is refused (real Document.save raising)."""
         settings = frappe.get_single("Verenigingen Settings")
-        for field in ("enable_termination_system", "appeal_deadline_days"):
-            setattr(settings, field, 0)
+        settings.auto_cancel_sepa_mandates = 0  # an unset seeded field, so the setup must save
         with mock.patch.object(frappe.db, "get_singles_dict", return_value={"company": "x"}):
             with mock.patch(
                 "verenigingen.utils.settings_utils.get_verenigingen_settings", return_value=settings

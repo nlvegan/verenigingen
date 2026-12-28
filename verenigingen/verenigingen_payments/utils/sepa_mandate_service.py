@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 import frappe
 from frappe.utils import getdate, today
 
+from verenigingen.utils.constants import terminated_member_statuses_sql
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.collection_rows import (
@@ -260,6 +261,8 @@ class SEPAMandateService:
                 -- that field, so it matched 0 schedules (#1465, maintainer ruling
                 -- 2026-12-04).
                 AND mem.payment_method = 'SEPA Direct Debit'
+                -- A member who has quit, died or been banned is not collected from (#4648)
+                AND mem.status NOT IN ({terminated})
                 -- SEPA Core Direct Debit is EUR-only (#1218, #1286). This is the
                 -- automated monthly collection path -- no operator reviews the
                 -- list before submission -- so a non-EUR invoice slipping through
@@ -283,7 +286,8 @@ class SEPAMandateService:
                 si.grand_total DESC
             LIMIT 1000  -- Pagination limit
         """.format(
-                stranded=stranded_batch_exclusion("ddb")
+                stranded=stranded_batch_exclusion("ddb"),
+                terminated=terminated_member_statuses_sql(),
             ),
             {"lookback_date": lookback_date, "today": getdate(today())},
             as_dict=True,
