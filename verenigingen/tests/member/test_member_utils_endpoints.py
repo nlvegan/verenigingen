@@ -16,6 +16,11 @@ from frappe.utils import add_days, add_months, get_datetime, getdate, now_dateti
 
 from verenigingen.tests.support.termination_request import execute_real_termination
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import (
+    MEMBER_TERMINATION_FINAL_STATUS,
+    server_context,
+    status_flow,
+)
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.verenigingen.doctype.member import member_utils as mu
 
@@ -153,15 +158,13 @@ class TestMemberUtilsEndpoints(VereningingenTestCase):
     def test_check_and_handle_sepa_mandate_use_existing_then_none_needed(self):
         mandate = self.create_test_sepa_mandate(member=self.member.name, iban=IBAN_TEST)
         # The SEPA Mandate after_insert hook links the mandate as current. Flip the
-        # existing link to not-current so check_and_handle has to promote it.
-        member_doc = frappe.get_doc("Member", self.member.name)
-        linked = False
-        for link in member_doc.sepa_mandates:
-            if link.sepa_mandate == mandate.name:
-                link.is_current = 0
-                linked = True
-        self.assertTrue(linked, "factory after_insert should have linked the mandate to the member")
-        member_doc.save()
+        # existing link to not-current so check_and_handle has to promote it. In the
+        # database: a save of the Member would repair the mark itself (#4813).
+        link = frappe.db.get_value(
+            "Member SEPA Mandate Link", {"parent": self.member.name, "sepa_mandate": mandate.name}
+        )
+        self.assertTrue(link, "factory after_insert should have linked the mandate to the member")
+        frappe.db.set_value("Member SEPA Mandate Link", link, "is_current", 0)
 
         result = mu.check_and_handle_sepa_mandate(self.member.name, IBAN_TEST)
         self.assertEqual(result["action"], "use_existing")
@@ -358,12 +361,30 @@ class TestMemberUtilsEndpoints(VereningingenTestCase):
 
     def test_update_termination_status_display_in_progress_short_circuit(self):
         member_doc = frappe.get_doc("Member", self.member.name)
+        member_doc.status = "Active"
+        with status_flow("member_termination"), server_context(
+            MEMBER_TERMINATION_FINAL_STATUS, subject=member_doc.name, value="Banned"
+        ):
+            mu.update_termination_status_display(member_doc)
+        # Short-circuit path forces status to the final status without a DB query.
+        self.assertEqual(member_doc.status, "Banned")
+
+    def test_update_termination_status_display_ignores_a_final_status_on_the_document(self):
+        """CONTROL: the former document attributes no longer pin a status (a request can set them)."""
+        member_doc = frappe.get_doc("Member", self.member.name)
         member_doc._termination_in_progress = True
         member_doc._termination_final_status = "Banned"
         member_doc.status = "Active"
         mu.update_termination_status_display(member_doc)
-        # Short-circuit path forces status to the final status without a DB query.
-        self.assertEqual(member_doc.status, "Banned")
+        self.assertEqual(member_doc.status, "Active")
+
+    def test_update_termination_status_display_context_is_scoped_to_its_member(self):
+        """CONTROL: a final status pinned for another member does not rewrite this one."""
+        member_doc = frappe.get_doc("Member", self.member.name)
+        member_doc.status = "Active"
+        with server_context(MEMBER_TERMINATION_FINAL_STATUS, subject="Some-Other-Member", value="Banned"):
+            mu.update_termination_status_display(member_doc)
+        self.assertEqual(member_doc.status, "Active")
 
     def test_update_termination_status_display_no_termination_keeps_status(self):
         member_doc = frappe.get_doc("Member", self.member.name)

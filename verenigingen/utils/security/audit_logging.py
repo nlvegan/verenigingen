@@ -7,6 +7,8 @@ monitoring for all SEPA operations with configurable retention and alerting.
 
 import json
 import time
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
 
@@ -23,7 +25,8 @@ from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import high_security_api
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
 from verenigingen.utils.security.types import AuditEventType, AuditSeverity, OperationType
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 # Simple development-only decorator to avoid circular dependency
@@ -51,6 +54,31 @@ __all__ = [
     "weekly_security_health_check",
     "setup_audit_logging",
 ]
+
+
+# Retention cleanup (#4691). The budget stays well under the 300 s timeout of the queue the daily job
+# runs on, so a run normally ends by itself; a batch is what is lost when it is killed anyway.
+CLEANUP_BATCH_SIZE = 50
+CLEANUP_BUDGET_SECONDS = 240
+_monotonic = time.monotonic  # replaced by a fake clock in tests
+
+
+@dataclass
+class _ExpiredLogBacklog:
+    """The expired rows of one audit table and severity, and what this run did with them."""
+
+    doctype: str
+    severity: str
+    cutoff_date: str
+    filters: Dict[str, str]
+    deleted: int = 0
+    failed: int = 0
+    error: Optional[str] = None
+    finished: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return self.finished and not self.error
 
 
 class SEPAAuditLogger:
@@ -805,91 +833,113 @@ class SEPAAuditLogger:
         return reverse_mapping.get(compliance_status, "info")
 
     def cleanup_old_logs(self):
-        """Clean up old audit logs from both tables based on retention policies"""
+        """Delete the audit rows that are past their retention period, in committed batches (#4691).
+
+        The backlogs take turns, one batch each, so a large INFO backlog cannot starve the severities
+        after it. Whatever does not fit in the budget is left for the next run. A job timeout, a
+        1213 or a 1205 propagates; the batches committed before it stay deleted and are still recorded.
+        """
+        backlogs = self._expired_log_backlogs()
+        pending = deque(backlogs)
+        deadline = _monotonic() + CLEANUP_BUDGET_SECONDS
         try:
-            for severity, retention_days in self.RETENTION_POLICIES.items():
-                cutoff_date = add_days(today(), -retention_days)
+            while pending and _monotonic() < deadline:
+                backlog = pending.popleft()
+                self._delete_batch_or_give_up(backlog)
+                if not backlog.finished:
+                    pending.append(backlog)
+        finally:
+            # Only an interrupted batch is still uncommitted here.
+            frappe.db.rollback()
+            self._record_cleanup(backlogs)
+            frappe.db.commit()
 
-                # Clean up SEPA Audit Log
-                sepa_deleted = self._cleanup_sepa_logs(severity.value, cutoff_date)
-
-                # Clean up API Audit Log
-                api_deleted = self._cleanup_api_logs(severity.value, cutoff_date)
-
-                if sepa_deleted > 0 or api_deleted > 0:
-                    self.log_event(
-                        "configuration_change",
-                        AuditSeverity.INFO,
-                        details={
-                            "operation": "audit_log_cleanup",
-                            "severity": severity.value,
-                            "sepa_deleted_count": sepa_deleted,
-                            "api_deleted_count": api_deleted,
-                            "total_deleted": sepa_deleted + api_deleted,
-                            "cutoff_date": str(cutoff_date),
-                        },
-                    )
-
-        except Exception as e:
-            log_error(
-                e,
-                context={"retention_policies": self.RETENTION_POLICIES},
-                module="verenigingen.utils.security.audit_logging",
+    def _expired_log_backlogs(self) -> List[_ExpiredLogBacklog]:
+        backlogs = []
+        for severity, retention_days in self.RETENTION_POLICIES.items():
+            level, cutoff = severity.value, add_days(today(), -retention_days)
+            status = self._map_severity_for_sepa(level)
+            backlogs.append(
+                _ExpiredLogBacklog("SEPA Audit Log", level, cutoff, {"compliance_status": status})
             )
+            backlogs.append(_ExpiredLogBacklog("API Audit Log", level, cutoff, {"severity": level}))
+        return backlogs
 
-    def _cleanup_sepa_logs(self, severity: str, cutoff_date: str) -> int:
-        """Clean up old SEPA audit logs"""
+    def _delete_batch_or_give_up(self, backlog: _ExpiredLogBacklog):
+        """Delete one batch; an unexpected error ends this backlog's run, not the other backlogs'."""
         try:
-            # Map severity to SEPA compliance status
-            compliance_status = self._map_severity_for_sepa(severity)
-
-            old_logs = frappe.get_all(
-                "SEPA Audit Log",
-                filters={"compliance_status": compliance_status, "timestamp": ["<", cutoff_date]},
-                pluck="name",
-            )
-
-            deleted_count = 0
-            if old_logs:
-                for log_name in old_logs:
-                    # Security: Audit log cleanup is a system maintenance operation.
-                    # Only logs past retention period are deleted. Cleanup is triggered
-                    # by scheduled job, not user action. Preserves compliance requirements.
-                    frappe.delete_doc("SEPA Audit Log", log_name, ignore_permissions=True)
-                    deleted_count += 1
-
-                frappe.db.commit()
-
-            return deleted_count
-
+            self._delete_batch(backlog)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
-            frappe.log_error(f"Failed to cleanup SEPA audit logs: {str(e)}", "SEPA Audit Cleanup Error")
-            return 0
+            reraise_if_job_timeout(e)
+            frappe.db.rollback()
+            backlog.error = backlog.error or frappe.get_traceback()
+            backlog.finished = True
 
-    def _cleanup_api_logs(self, severity: str, cutoff_date: str) -> int:
-        """Clean up old API audit logs"""
+    def _delete_batch(self, backlog: _ExpiredLogBacklog):
+        """Delete and commit the oldest CLEANUP_BATCH_SIZE expired rows of one backlog."""
+        names = frappe.get_all(
+            backlog.doctype,
+            filters={**backlog.filters, "timestamp": ["<", backlog.cutoff_date]},
+            pluck="name",
+            order_by="timestamp asc, name asc",
+            # Rows that failed earlier in this run are still there, and are the oldest ones left.
+            offset=backlog.failed,
+            limit=CLEANUP_BATCH_SIZE,
+        )
+        deleted = sum(self._delete_expired_log(backlog, name) for name in names)
+        frappe.db.commit()
+        backlog.deleted += deleted
+        backlog.finished = len(names) < CLEANUP_BATCH_SIZE
+
+    def _delete_expired_log(self, backlog: _ExpiredLogBacklog, name: str) -> bool:
+        """Delete one row whole or not at all; a row that fails is counted, and the others go on."""
+        savepoint = "audit_log_cleanup"
+        frappe.db.savepoint(savepoint)
         try:
-            old_logs = frappe.get_all(
-                "API Audit Log",
-                filters={"severity": severity, "timestamp": ["<", cutoff_date]},
-                pluck="name",
-            )
-
-            deleted_count = 0
-            if old_logs:
-                for log_name in old_logs:
-                    # Security: Same pattern as SEPA logs - scheduled cleanup of
-                    # expired audit records based on retention policy.
-                    frappe.delete_doc("API Audit Log", log_name, ignore_permissions=True)
-                    deleted_count += 1
-
-                frappe.db.commit()
-
-            return deleted_count
-
+            # Security: Audit log cleanup is a system maintenance operation.
+            # Only logs past retention period are deleted. Cleanup is triggered
+            # by scheduled job, not user action. Preserves compliance requirements.
+            # delete_doc and not a bulk DELETE: it keeps a Deleted Document of every audit row
+            # and runs the on_trash guard of SEPA Audit Log.
+            return frappe.delete_doc(backlog.doctype, name, ignore_permissions=True) is not False
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
-            frappe.log_error(f"Failed to cleanup API audit logs: {str(e)}", "API Audit Cleanup Error")
-            return 0
+            reraise_if_job_timeout(e)
+            rollback_to_savepoint(savepoint)
+            backlog.failed += 1
+            backlog.error = backlog.error or f"{name}\n{frappe.get_traceback()}"
+            return False
+
+    def _record_cleanup(self, backlogs: List[_ExpiredLogBacklog]):
+        """One audit event per severity that had something to do, one Error Log per failing backlog."""
+        for sepa, api in zip(backlogs[::2], backlogs[1::2]):
+            complete = sepa.complete and api.complete
+            if sepa.deleted or api.deleted or not complete:
+                self.log_event(
+                    "configuration_change",
+                    AuditSeverity.INFO,
+                    details={
+                        "operation": "audit_log_cleanup",
+                        "severity": api.severity,
+                        "sepa_deleted_count": sepa.deleted,
+                        "api_deleted_count": api.deleted,
+                        "total_deleted": sepa.deleted + api.deleted,
+                        "failed_count": sepa.failed + api.failed,
+                        "complete": complete,
+                        "cutoff_date": str(api.cutoff_date),
+                    },
+                )
+
+        for backlog in backlogs:
+            if backlog.error:
+                frappe.log_error(
+                    title=f"{backlog.doctype} cleanup failed",
+                    message=f"Severity {backlog.severity}: {backlog.deleted} expired rows deleted, "
+                    f"{backlog.failed} could not be deleted. First error:\n{backlog.error}",
+                )
 
 
 # Global audit logger instance

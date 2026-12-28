@@ -516,11 +516,9 @@ class BulkInvoiceGenerationService(StatefulService):
 
     def _validate_accounting_configuration(self):
         """Validate that accounting is properly configured before generating invoices."""
-        from verenigingen.utils.settings_utils import get_default_company
+        from verenigingen.utils.settings_utils import resolve_company
 
-        company = get_default_company()
-        if not company:
-            frappe.throw("No default company configured in Verenigingen Settings")
+        company = resolve_company()
 
         missing_configs = []
         company_doc = frappe.get_cached_doc("Company", company)
