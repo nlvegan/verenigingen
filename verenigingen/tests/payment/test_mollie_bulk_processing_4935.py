@@ -488,6 +488,21 @@ class TestBulkDonation4935(_Bulk4935Mixin, _donation.TestMollieDonationFinancial
         self.assertTrue(self._detail_4935(data, self.fake_payment)["booked"])
         self.assertEqual(self._journal_4935(), [1])
 
+    def _assert_complete_without_audit_row_4935(self, fault):
+        """#4699: the booking is stored just before that row, and nothing comes back for the rest."""
+        data = self._process_donation_4935({**fault, "match": "financial_entries_created"})
+        self._assert_counts_4935(data, processed=3)
+        self.assertFalse(data.get("stopped"))
+        self.assertEqual(self._journal_4935(), [1])
+        rows = frappe.get_all("Donation Payment", {"mollie_payment_id": self.payment_id})
+        self.assertEqual(len(rows), 1, "the payment row of the donation")
+
+    def test_a_deadlock_on_the_audit_row_after_the_booking_does_not_stop_the_donation(self):
+        self._assert_complete_without_audit_row_4935(DEADLOCK_4935)
+
+    def test_a_lock_wait_on_the_audit_row_after_the_booking_does_not_stop_the_donation(self):
+        self._assert_complete_without_audit_row_4935(LOCK_WAIT_4935)
+
     def test_an_ordinary_error_leaves_no_half_donation(self):
         data = self._process_donation_4935({**ORDINARY_4935, "match": "INSERT INTO `tabJournal Entry`"})
         self._assert_counts_4935(data, processed=2, errors=1)

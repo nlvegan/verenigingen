@@ -60,9 +60,25 @@ class _OpenPayment:
         except Exception:
             return False
 
+    def go_on(self):
+        """A deadlock undid nothing of this payment, so watch it from here again."""
+        frappe.db.savepoint(self.SAVEPOINT)
+        self.savepoint_is_set = True
+
     def store(self):
         self.finished = True
         frappe.db.commit()
+
+
+def only_an_audit_row_was_lost():
+    """Called by code that commits, then loses an audit row to a lock error, and goes on (#4699).
+
+    Without this a deadlock there reads as "the database undid the open payment", and the steps that
+    follow the booking are undone. Outside ``book_payments`` it does nothing.
+    """
+    open_payment = getattr(frappe.local, "open_mollie_payment", None)
+    if open_payment:
+        open_payment.go_on()
 
 
 def _undo() -> bool:
@@ -80,13 +96,15 @@ def _book_one_payment(router, payment_id: str) -> Tuple[Dict[str, Any], Optional
     """Store this payment or undo it. Returns the result, and the reason to stop if there is one."""
     open_payment, result, error = None, {}, None
     try:
-        open_payment = _OpenPayment()
+        open_payment = frappe.local.open_mollie_payment = _OpenPayment()
         result = router.route_payment(payment_id, raise_errors=True)
         if not open_payment.check() and result.get("status") in KEPT_STATUSES:
             open_payment.store()
             return result, None
     except Exception as e:
         error, trace = e, frappe.get_traceback()
+    finally:
+        frappe.local.open_mollie_payment = None
 
     undone = open_payment and open_payment.is_undone()
     connected = _undo()
