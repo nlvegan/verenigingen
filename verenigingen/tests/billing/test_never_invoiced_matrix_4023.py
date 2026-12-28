@@ -110,8 +110,19 @@ class _Matrix4023m(_Case4023r):
         print(f"MATRIX|{scenario}|{route}|first={first}|last={last}|invoices={len(new)}|listed={listed}|periods_listed={listed_periods}")
         return new, after
 
-    def _accounted_4023n(self, scenario, start, after, listed_periods):
-        """Past periods (start before today) that are billed by some invoice or counted on the list."""
+    def _offered_4023n(self, member, start):
+        """[(start, end)] the report's catch-up offers the treasurer for this member."""
+        analysis = report.calculate_coverage_timeline(
+            member.name, min(start, add_days(self.today, -WINDOW_BACK)), today()
+        )
+        return [(getdate(p["start"]), getdate(p["end"])) for p in analysis["catchup"]["periods"]]
+
+    def _accounted_4023n(self, scenario, start, after, listed_periods, offered=()):
+        """Past periods (start before today) that are billed by some invoice or counted on the list.
+
+        `offered` (daily route only): a past period that is still unbilled but is offered by the report's
+        catch-up stands on the treasurer's list too; the daily run does not take it (the anchor floors it)
+        and the button does. It is counted here as listed, and printed, so the cell says so."""
         past = _starts_before_4023r(start, self.today)
         # a draft is not a bill: its period is on the list while it is a draft, unless it holds the period
         # of a member who has no anchor (then no list can carry it and the draft stands for it)
@@ -121,7 +132,10 @@ class _Matrix4023m(_Case4023r):
             for p in past
             if any(i.docstatus in taken and getdate(i.start) <= p <= getdate(i.end) for i in after)
         ]
-        return len(past), len(billed), listed_periods
+        waiting = [p for p in past if p not in billed and any(a <= p <= b for a, b in offered)]
+        if waiting:
+            print(f"MATRIX|{scenario}|offered by the catch-up, not billed|{len(waiting)}")
+        return len(past), len(billed), listed_periods + len(waiting)
 
     def _daily_runs_4023n(self, scenario, schedule):
         """What the scheduler does, repeated until it has nothing more to bill; the number of runs.
@@ -183,7 +197,8 @@ def _make_tests_4023n():
                 self.assertEqual(
                     [i for i in new if getdate(i.start) < getdate(anchor)], [], "billed before the anchor"
                 )
-            total, billed, listed_count = self._accounted_4023n(scenario, start, after, periods)
+            offered = self._offered_4023n(member, start)
+            total, billed, listed_count = self._accounted_4023n(scenario, start, after, periods, offered)
             self.assertEqual(
                 total, billed + listed_count, f"{scenario}: a period is neither billed nor listed (daily)"
             )
