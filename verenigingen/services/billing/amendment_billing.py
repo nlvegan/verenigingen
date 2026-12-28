@@ -5,6 +5,9 @@
 
 An amendment without a frequency keeps the one the member has (#1937). If its type is normally billed at
 another one, the person who makes the amendment has to say which one is meant: the amount alone does not.
+
+Nothing is guessed. If it is not known how often an amount is billed, or if that changed after the approval,
+the amendment is not applied and staff decide.
 """
 
 import frappe
@@ -13,7 +16,7 @@ from frappe.utils import flt, fmt_money
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.agreed_dues import template_terms
-from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
+from verenigingen.services.billing.billing_period_calculator import frequency_from_membership_type
 
 
 def per_period(period):
@@ -33,29 +36,50 @@ def per_period(period):
     return labels.get(frequency) or _(frequency)
 
 
+def _known(period):
+    """The period, or None if it does not say how often: no frequency, or Custom without a length."""
+    return period if period and period[0] and (period[0] != "Custom" or period[1]) else None
+
+
 def present_period(member):
     """What the member is billed on now, on the schedule that an amendment changes; None without one."""
     schedule = DuesScheduleRepository().get_active_or_paused_schedule(member, fields=["name"])
-    return template_terms(schedule.name)[0] if schedule else None
+    return _known(template_terms(schedule.name)[0]) if schedule else None
+
+
+def _period_of_new_schedule(membership_type):
+    """What a member without a schedule gets: the period of the template, else of the type. None if unknown.
+
+    A lifetime type without a template is None: a schedule cannot bill once.
+    """
+    template, period, months = frappe.db.get_value(
+        "Membership Type",
+        membership_type,
+        ["dues_schedule_template", "billing_period", "billing_period_in_months"],
+    )
+    of_template = _known(template_terms(template)[0]) if template else None
+    return of_template or frequency_from_membership_type(period, months)
 
 
 def usual_period(membership_type):
-    """What the type is normally billed on: its template, else its billing period. None if it says neither.
+    """What the type is normally billed on; None if it does not say.
 
     A schedule has no frequency for a lifetime type, so there the template says nothing about it.
     """
-    template, period = frappe.db.get_value(
-        "Membership Type", membership_type, ["dues_schedule_template", "billing_period"]
+    if frappe.db.get_value("Membership Type", membership_type, "billing_period") == "Lifetime":
+        return ("Lifetime", None, None)
+    return _period_of_new_schedule(membership_type)
+
+
+def period_to_bill(request):
+    """What the request bills if it is applied now: the choice, else what the member has, else the type's."""
+    new_type = request.requested_membership_type if changes_type(request) else None
+    if new_type and request.replacement_billing_frequency:
+        return (request.replacement_billing_frequency, None, None)
+    membership_type = new_type or request.current_membership_type
+    return present_period(request.member) or (
+        _period_of_new_schedule(membership_type) if membership_type else None
     )
-    if template and period != "Lifetime":
-        return template_terms(template)[0]
-    return (BILLING_PERIOD_TO_FREQUENCY.get(period, period), None, None) if period else None
-
-
-def _period_of_first_schedule(membership_type):
-    """What a member without a schedule gets: the template's, also for a lifetime type."""
-    template = frappe.db.get_value("Membership Type", membership_type, "dues_schedule_template")
-    return template_terms(template)[0] if template else usual_period(membership_type)
 
 
 def frequency_choices(member, membership_type):
@@ -78,12 +102,44 @@ def choice_options(choices):
     return [{"value": period[0], "label": per_period(period)} for period in periods]
 
 
-def frequency_to_keep(request):
-    """The frequency that an approved request without one bills, to write into it; None if it cannot be."""
-    if not changes_type(request):
-        return None
-    present = present_period(request.member)
-    return present[0] if present and _can_be_filled_in(present) else None
+def _as_text(period):
+    return " ".join(str(part) for part in period if part)
+
+
+def record_approved_period(request):
+    """Write into the request what is approved: later the schedule or the type can be billed otherwise."""
+    period = period_to_bill(request)
+    request.approved_billing_period = _as_text(period) if period else None
+    if period and changes_type(request) and _can_be_filled_in(period):
+        request.replacement_billing_frequency = period[0]
+
+
+def require_approved_period(request, period):
+    """The ``period`` that the approved amount is going to be billed on, if it is known and the approved one.
+
+    A request that was approved before #4933 does not say which one: it keeps what the member has (#1937).
+    """
+    if not period:
+        frappe.throw(_not_known(request))
+    approved = request.approved_billing_period
+    if approved and approved != _as_text(period):
+        frequency, number, unit = (*approved.split(" "), None, None)[:3]
+        frappe.throw(
+            _(
+                "This amount was approved {0}, but it would now be billed {1}. Correct the dues schedule or the "
+                "membership type, or ask a System Manager to delete this amendment and make a new one."
+            ).format(per_period((frequency, number, unit)), per_period(period))
+        )
+    return period
+
+
+def _not_known(request):
+    return _(
+        "It is not known how often {0} is billed for {1}. Choose it in Replacement Billing Frequency."
+    ).format(
+        fmt_money(flt(request.requested_amount), currency="EUR"),
+        request.requested_membership_type or request.current_membership_type,
+    )
 
 
 def changes_type(request):
@@ -110,9 +166,7 @@ def amendment_billing(request):
     amount = fmt_money(flt(amount), currency="EUR")
 
     chosen = new_type and request.replacement_billing_frequency
-    period = (chosen, None, None) if chosen else present_period(request.member)
-    if not period:
-        period = _period_of_first_schedule(new_type or request.current_membership_type)
+    period = period_to_bill(request)
     choices = frequency_choices(request.member, new_type) if new_type else None
     usual = usual_period(new_type) if new_type else None
     return {
@@ -128,11 +182,18 @@ def amendment_billing(request):
     }
 
 
+def require_known_frequency(request):
+    """Refuse a change of type with an amount if nothing says how often it is billed."""
+    if changes_type(request) and request.requested_amount and not period_to_bill(request):
+        frappe.throw(_not_known(request))
+
+
 def require_frequency(request):
     """Refuse if nobody said how often the amount of the new type is billed.
 
     A Custom frequency cannot be filled in, so a member who has one is not refused; the form still asks.
     """
+    require_known_frequency(request)
     billing = amendment_billing(request)
     if billing and billing["must_choose"]:
         frappe.throw(

@@ -21,9 +21,12 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
-from verenigingen.services.billing.agreed_dues import template_terms
-from verenigingen.services.billing.amendment_billing import amendment_billing
-from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
+from verenigingen.services.billing.agreed_dues import billing_period
+from verenigingen.services.billing.amendment_billing import (
+    amendment_billing,
+    period_to_bill,
+    require_approved_period,
+)
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import (
@@ -329,6 +332,7 @@ class ContributionAmendmentApprovalService(StatefulService):
     def _update_existing_schedule(self) -> None:
         """Update the existing dues schedule with new fee amount."""
         schedule_doc = frappe.get_doc("Membership Dues Schedule", self.request.current_dues_schedule)
+        require_approved_period(self.request, billing_period(schedule_doc))
         schedule_doc.dues_rate = self.request.requested_amount
         # Keep existing contribution_mode (Fixed/Income-Based/Flexible)
         # uses_custom_amount tracks that the amount was amended
@@ -429,6 +433,7 @@ class ContributionAmendmentApprovalService(StatefulService):
             )
 
             if existing_schedule_info:
+                self._replacement_billing_period()  # refuses if it is not the approved one
                 update_result = repo.update_schedule_for_type_change(
                     schedule_name=existing_schedule_info.name,
                     new_membership_type=self.request.requested_membership_type,
@@ -526,6 +531,8 @@ class ContributionAmendmentApprovalService(StatefulService):
             if not membership:
                 frappe.throw(_("No active membership found for creating dues schedule"))
 
+            period = self._replacement_billing_period()  # the schedule that is cancelled below decides
+
             # Deactivate existing active or paused dues schedule
             repo = DuesScheduleRepository()
             existing_schedule_info = repo.get_active_or_paused_schedule(self.request.member, fields=["name"])
@@ -565,7 +572,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                 dues_schedule.billing_frequency,
                 dues_schedule.custom_frequency_number,
                 dues_schedule.custom_frequency_unit,
-            ) = self._replacement_billing_period(existing_schedule_info, dues_schedule.membership_type)
+            ) = period
             dues_schedule.status = "Active"
             dues_schedule.auto_generate = 1
             dues_schedule.test_mode = 0
@@ -600,37 +607,16 @@ class ContributionAmendmentApprovalService(StatefulService):
             )
             frappe.throw(_("Error creating dues schedule: {0}").format(str(e)))
 
-    def _replacement_billing_period(self, replaced_schedule, membership_type_name: str) -> tuple:
-        """(frequency, custom number, custom unit) for a schedule that replaces `replaced_schedule` (#1937).
+    def _replacement_billing_period(self) -> tuple:
+        """(frequency, custom number, custom unit) for the schedule that the amendment bills on (#1937).
 
-        The amendment's explicit request wins, then the member's own cadence. The Membership
-        Type's template only decides when there is no schedule being replaced.
+        The amendment's explicit request wins, then the member's own cadence. The Membership Type only decides
+        when there is no schedule. Never a guess, and never another one than was approved (#4933).
         """
+        period = period_to_bill(self.request)
         if self.request.replacement_billing_frequency:
-            return (self.request.replacement_billing_frequency, None, None)
-        kept = replaced_schedule and template_terms(replaced_schedule.name)[0]
-        return kept if kept and kept[0] else self._get_billing_period(membership_type_name)
-
-    def _get_billing_period(self, membership_type_name: str) -> tuple:
-        """Get (frequency, custom number, custom unit) for a membership type."""
-        monthly = ("Monthly", None, None)
-        if not membership_type_name:
-            return monthly
-
-        try:
-            membership_type_doc = frappe.get_doc("Membership Type", membership_type_name)
-            if membership_type_doc.dues_schedule_template:
-                period = template_terms(membership_type_doc.dues_schedule_template)[0]
-                return period if period[0] else monthly
-            else:
-                billing_period = getattr(membership_type_doc, "billing_period", None)
-                if not billing_period:
-                    return monthly
-                return (BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Monthly"), None, None)
-        except NON_RESUMABLE_DB_ERRORS:
-            raise
-        except Exception:
-            return monthly
+            return period
+        return require_approved_period(self.request, period)
 
     # ====== Conflict Handling ======
 

@@ -13,7 +13,10 @@ import frappe
 from frappe.utils import add_days, flt, getdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
-from verenigingen.services.approval import ContributionAmendmentApprovalService
+from verenigingen.services.approval import (
+    ContributionAmendmentApprovalService,
+    contribution_amendment_approval_service,
+)
 from verenigingen.templates.pages import membership_adjustment
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
@@ -237,7 +240,7 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
 
     def test_a_lock_error_is_not_swallowed_and_changes_nothing(self):
         for amendment_type, broken in (
-            ("Fee Change", (ContributionAmendmentApprovalService, "_replacement_billing_period")),
+            ("Fee Change", (contribution_amendment_approval_service, "secure_document_operation")),
             ("Membership Type Change", (DuesScheduleRepository, "update_schedule_for_type_change")),
         ):
             with self.subTest(amendment_type):
@@ -271,6 +274,99 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         self._set_schedule_4933(billing_frequency="Annual")
         self._hourly_jobs_4933()
         self.assertEqual(self._invoice_of_live_4933(), (120.0, 1))
+
+    # ------------------------------------------------------------------ never a guess
+
+    def assert_not_applied_4933(self, doc, *words):
+        """Nothing changed, and staff hear why."""
+        before = self._live_4933()
+        (told,) = self._hourly_jobs_4933()
+        for word in words:
+            self.assertIn(word, told["message"])
+        self.assertEqual(self._live_4933(), before)
+        self.assertEqual(frappe.db.get_value(CAR, doc.name, "status"), "Approved")
+
+    def test_a_custom_frequency_that_changed_after_the_approval_is_not_billed(self):
+        self._every_two_months_4933()
+        doc = self._insert_4933()
+        doc.approve_amendment()
+        self._set_schedule_4933(custom_frequency_number=3)
+        self.assert_not_applied_4933(doc, "every 2 months", "every 3 months")
+        self._set_schedule_4933(custom_frequency_number=2)
+        self._hourly_jobs_4933()
+        self.assertEqual(self._invoice_of_live_4933(), (120.0, 2))
+
+    def test_only_the_amount_changes_but_the_schedule_got_another_frequency(self):
+        doc = self._insert_4933(amendment_type="Fee Change", requested_membership_type=None)
+        self.assertEqual(doc.status, "Approved")
+        self._set_schedule_4933(billing_frequency="Annual")
+        self.assert_not_applied_4933(doc, "per month", "per year")
+
+    def test_without_a_schedule_the_frequency_that_the_approver_saw_is_billed(self):
+        self._set_schedule_4933(status="Cancelled")
+        doc = self._insert_4933()
+        doc.approve_amendment()
+        template = frappe.db.get_value("Membership Type", self.yearly, "dues_schedule_template")
+        frappe.db.set_value(SCHEDULE, template, "billing_frequency", "Monthly")
+        self._hourly_jobs_4933()
+        self.assertEqual(self._invoice_of_live_4933(), (120.0, 12))
+
+    def test_without_a_schedule_a_custom_template_that_changed_is_not_billed(self):
+        self._set_schedule_4933(status="Cancelled")
+        two_months = self._type_4933("Custom", billing_period="Monthly")
+        doc = self._insert_4933(two_months)
+        doc.approve_amendment()
+        template = frappe.db.get_value("Membership Type", two_months, "dues_schedule_template")
+        frappe.db.set_value(SCHEDULE, template, "custom_frequency_number", 3)
+        self.assert_not_applied_4933(doc, "every 2 months", "every 3 months")
+
+    def _type_without_template_4933(self, **values):
+        frappe.db.set_value("Membership Type", self.yearly, {"dues_schedule_template": None, **values})
+        frappe.clear_document_cache("Membership Type", self.yearly)
+
+    def test_if_nothing_says_how_often_it_must_be_filled_in(self):
+        self._set_schedule_4933(status="Cancelled")
+        for period in (None, "Lifetime"):
+            with self.subTest(period):
+                self._type_without_template_4933(billing_period=period)
+                self.assert_refused_4933(self._new_4933().insert, self.yearly, "Replacement Billing Frequency")
+        doc = self._insert_4933(replacement_billing_frequency="Annual")
+        self.assertEqual(self._invoice_4933(doc), (120.0, 12))
+
+    def test_an_older_amendment_of_which_nothing_says_how_often(self):
+        self._set_schedule_4933(status="Cancelled")
+        pending = self._insert_4933()
+        self._type_without_template_4933(billing_period=None)
+        self.assert_refused_4933(pending.approve_amendment, "Replacement Billing Frequency")
+        # approved before this rule: nothing is made, not a monthly schedule
+        frappe.db.set_value(CAR, pending.name, "status", "Approved")
+        self.assert_not_applied_4933(pending, "Replacement Billing Frequency")
+        self.assertEqual(self._live_4933(), [])
+
+    def test_a_type_without_a_template_that_is_billed_every_two_months(self):
+        self._type_without_template_4933(billing_period="Custom", billing_period_in_months=2)
+        self.assert_refused_4933(self._new_4933().insert, "per month", "every 2 months")
+        self._set_schedule_4933(status="Cancelled")
+        self.assertEqual(self._invoice_4933(self._insert_4933()), (120.0, 2))
+
+    def test_what_a_client_sends_as_the_approved_frequency_has_no_effect(self):
+        self._every_two_months_4933()
+        doc = self._insert_4933(approved_billing_period="every 3 months")
+        self.assertFalse(doc.approved_billing_period)
+        doc.approve_amendment()
+        self.assertEqual(doc.approved_billing_period, "Custom 2 Months")
+        doc.approved_billing_period = "Custom 3 Months"
+        doc.save()
+        self.assertEqual(doc.approved_billing_period, "Custom 2 Months")
+
+    def test_saving_an_older_approved_request_does_not_approve_the_present_frequency(self):
+        doc = self._insert_4933(self._type_4933("Monthly"))
+        frappe.db.set_value(CAR, doc.name, "status", "Approved")
+        self._set_schedule_4933(billing_frequency="Annual")
+        doc.reload()
+        doc.internal_notes = "a note"
+        doc.save()
+        self.assertFalse(doc.replacement_billing_frequency)
 
     def test_a_request_that_moves_to_another_member_is_asked_again(self):
         doc = self._insert_4933(self._type_4933("Annual"), replacement_billing_frequency="Annual")

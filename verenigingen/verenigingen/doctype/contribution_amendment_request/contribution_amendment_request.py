@@ -8,8 +8,9 @@ from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.amendment_billing import (
     amendment_billing,
-    frequency_to_keep,
+    record_approved_period,
     require_frequency,
+    require_known_frequency,
 )
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
@@ -81,9 +82,16 @@ class ContributionAmendmentRequest(Document):
             self.set_default_effective_date()
             self.set_requested_by()
         self.validate_frequency_is_named()
-        if self.status == "Approved":
-            # Bill what was approved, also if the schedule gets another frequency before it is applied
-            self.replacement_billing_frequency = self.replacement_billing_frequency or frequency_to_keep(self)
+        self.set_approved_billing_period()
+
+    def set_approved_billing_period(self):
+        """Bill what was approved, also if the schedule gets another frequency before it is applied."""
+        if self.status == "Approved" and self.has_value_changed("status"):  # always so for a new one
+            require_known_frequency(self)
+            record_approved_period(self)
+        else:  # not what a client sends
+            before = self.get_doc_before_save()
+            self.approved_billing_period = before.approved_billing_period if before else None
 
     def validate_frequency_is_named(self):
         """Only when somebody makes or changes the request: approving one from before #4933 must work."""
