@@ -186,6 +186,7 @@ import itertools
 import json
 import random
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, Dict
 
@@ -214,6 +215,7 @@ from verenigingen.tests.utils.outgoing_mail_guard import (
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBERSHIP_CSV_IMPORT, server_context
 from verenigingen.utils.timestamp_normalization import strip_whole_second_suffix
 
 from .field_validator import FieldValidationError, FieldValidator
@@ -1221,14 +1223,14 @@ class EnhancedTestDataFactory:
             }
         )
         # Keep backdated Active memberships Active (see the status-conditional
-        # _is_csv_import note in EnhancedTestCase.create_test_membership).
-        if requested_status == "Active" and frappe.utils.getdate(start_date) < frappe.utils.getdate(
-            frappe.utils.today()
-        ):
-            membership._is_csv_import = True
-        membership.insert()
-        self.track_document("Membership", membership.name, priority=5)
-        membership.submit()
+        # membership_csv_import note in EnhancedTestCase.create_test_membership).
+        keep_active = requested_status == "Active" and frappe.utils.getdate(
+            start_date
+        ) < frappe.utils.getdate(frappe.utils.today())
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT) if keep_active else nullcontext():
+            membership.insert()
+            self.track_document("Membership", membership.name, priority=5)
+            membership.submit()
         return membership
 
     def create_test_membership_type(self, membership_type_name=None, amount=100.0, **kwargs):
@@ -5366,29 +5368,29 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # Backdated test start_dates (common in coverage/billing tests) would
         # otherwise compute a past renewal_date, so Membership.set_status() marks
         # the membership Expired and on_submit skips dues schedule creation. Mirror
-        # the production backdated-start path (membership_creation_service sets
-        # _is_csv_import): compute renewal_date from today so the membership stays
-        # Active. Only when the caller wants an Active membership — tests that
+        # the production backdated-start path (membership_creation_service enters the
+        # membership_csv_import server context): compute renewal_date from today so the membership
+        # stays Active. Only when the caller wants an Active membership — tests that
         # explicitly request Expired/Cancelled keep their backdated dates so
         # set_status() still derives the non-Active status they're exercising.
-        if membership_data.get("status", "Active") == "Active" and frappe.utils.getdate(
+        keep_active = membership_data.get("status", "Active") == "Active" and frappe.utils.getdate(
             start_date
-        ) < frappe.utils.getdate(frappe.utils.today()):
-            membership._is_csv_import = True
+        ) < frappe.utils.getdate(frappe.utils.today())
         if skip_dues_schedule:
             membership.flags.skip_dues_schedule_creation = True
-        membership.insert()
+        with server_context(MEMBERSHIP_CSV_IMPORT, subject=ANY_DOCUMENT) if keep_active else nullcontext():
+            membership.insert()
 
-        # Track for cleanup in tearDown
-        self._track_test_document("Membership", membership.name, priority=5)
+            # Track for cleanup in tearDown
+            self._track_test_document("Membership", membership.name, priority=5)
 
-        # Sync member_since on the Member document to match start_date
-        # This ensures realistic test data where the member's join date
-        # aligns with their membership start
-        if sync_member_since:
-            frappe.db.set_value("Member", member_name, "member_since", start_date, update_modified=False)
+            # Sync member_since on the Member document to match start_date
+            # This ensures realistic test data where the member's join date
+            # aligns with their membership start
+            if sync_member_since:
+                frappe.db.set_value("Member", member_name, "member_since", start_date, update_modified=False)
 
-        membership.submit()
+            membership.submit()
         return membership
 
     def link_member_to_customer(self, member_doc):

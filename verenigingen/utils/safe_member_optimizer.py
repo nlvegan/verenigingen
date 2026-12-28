@@ -402,9 +402,9 @@ class SafeMemberOptimizer:
 
             # Layer 4: Use only Frappe's safe methods (no raw SQL)
             try:
-                # Use Frappe's get_all - this is parameterized internally
-                valid_doctypes = frappe.get_all("DocType", fields=["name"], pluck="name")
-                return doctype in valid_doctypes
+                # One parameterized primary-key lookup. The == matters: MariaDB also matches another
+                # case or a trailing space, so compare with the name that is actually stored.
+                return frappe.db.exists("DocType", doctype) == doctype
             except Exception as e:
                 frappe.log_error(
                     f"DocType existence check failed: {str(e)}", "Safe Member Optimizer Security"

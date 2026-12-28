@@ -427,12 +427,6 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
         request.append("audit_trail", {"timestamp": frappe.utils.now(), "action": f"Act965 {self.uid[:6]}",
                                        "user": "Administrator", "details": f"Det965 {self.uid[:6]}"})
         request.save()
-        # Probe shortcut: get_audit_trail_details filters child rows on docstatus=1 and this parent is
-        # not submittable (rows are docstatus 0), so on develop the endpoint answers [] to everybody.
-        # Flip the row so the test can see what the endpoint would hand out. Not a real flow.
-        frappe.db.sql(
-            "UPDATE `tabTermination Audit Entry` SET docstatus = 1 WHERE parent = %s", request.name
-        )
         self._assert_scoped_965(
             "verenigingen.verenigingen.report.termination_audit_report.termination_audit_report."
             "get_audit_trail_details",

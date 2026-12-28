@@ -347,7 +347,11 @@ def update_mollie_bank_account(iban: str = None, account_holder_name: str = None
     Returns:
         Dict with status, message, and masked IBAN on success
     """
-    from verenigingen.utils.validation.iban_validator import derive_bic_from_iban, validate_iban
+    from verenigingen.utils.validation.iban_validator import (
+        derive_bic_from_iban,
+        normalize_iban,
+        validate_sepa_iban,
+    )
 
     # Get form data if not provided as parameters
     if not iban:
@@ -356,7 +360,7 @@ def update_mollie_bank_account(iban: str = None, account_holder_name: str = None
         account_holder_name = frappe.local.form_dict.get("account_holder_name", "")
 
     # Clean input
-    iban = iban.replace(" ", "").upper().strip() if iban else ""
+    iban = normalize_iban(iban)
     account_holder_name = account_holder_name.strip() if account_holder_name else ""
 
     # Validate required fields
@@ -368,7 +372,7 @@ def update_mollie_bank_account(iban: str = None, account_holder_name: str = None
         return {"status": "error", "message": _("Account holder name must not exceed 70 characters")}
 
     # Validate IBAN format
-    validation_result = validate_iban(iban)
+    validation_result = validate_sepa_iban(iban)
     if not validation_result.get("valid"):
         return {"status": "error", "message": validation_result.get("message", _("Invalid IBAN format"))}
 
