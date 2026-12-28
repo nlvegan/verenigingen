@@ -24,6 +24,7 @@ import frappe
 from frappe.utils import escape_html, today
 
 from verenigingen.utils.notification_helpers import notify_administrators, was_delivered
+from verenigingen.utils.staff_alert_events import problem_reference
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -150,7 +151,11 @@ def _alert_staff(failed):
             subject=f"Board seats past their end date could not be ended ({len(items)} chapter(s))",
             message=_alert_message(items),
             notification_key=NOTIFICATION_KEY,  # literal: key discovery greps for it
-            event_reference=NOTIFICATION_KEY,
+            event_reference=problem_reference(
+                NOTIFICATION_KEY,
+                # key=str: an orphan seat has no chapter, and None does not compare with a name
+                *sorted(((chapter, sorted(rows), reason) for chapter, rows, reason in items), key=str),
+            ),
             # staff alerts never go to Administrator (the delivery layer also excludes it)
             exclude_users=["Administrator"],
             staff_alert=True,

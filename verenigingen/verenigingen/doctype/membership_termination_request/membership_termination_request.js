@@ -374,7 +374,7 @@ function submit_for_approval(frm) {
 		error(r) {
 			frappe.msgprint({
 				title: __('Submission Failed'),
-				message: r.message || __('Failed to submit request. Please try again.'),
+				message: r?.message || __('Failed to submit request. Please try again.'),
 				indicator: 'red'
 			});
 		}
@@ -455,7 +455,7 @@ function approve_request(frm, decision) {
 
 					frappe.msgprint({
 						title: __('Operation Failed'),
-						message: r.message || __('Failed to process approval. Please try again.'),
+						message: r?.message || __('Failed to process approval. Please try again.'),
 						indicator: 'red'
 					});
 				}
@@ -504,9 +504,18 @@ function execute_termination(frm) {
 				error(r) {
 					frappe.msgprint({
 						title: __('Execution Failed'),
-						message: r.message || __('Failed to execute termination. Please try again or contact support.'),
+						message:
+							r?.message || __('Failed to execute termination. Please try again or contact support.'),
 						indicator: 'red'
 					});
+				},
+				always(r) {
+					// A failed attempt is stored on the request, so this form is out of date and the next
+					// click would be refused (#4795). Not in error(): Frappe does not call it for a lock
+					// error. Unsaved changes are left alone: Frappe then shows its own "Refresh" banner.
+					if (!r?.message && !frm.is_dirty()) {
+						frm.reload_doc();
+					}
 				}
 			});
 		}
@@ -661,7 +670,17 @@ frappe.membership_termination.show_dialog = function (member_id, member_name) {
 						secondary_approver: termination_data.secondary_approver
 					},
 					callback(r) {
-						if (r.message) {
+						if (r.message && !r.message.success) {
+							// A refusal is a normal answer, not an error(): the dialog stays open so that
+							// what was typed is not lost (#4782).
+							frappe.msgprint({
+								title: __('Creation Failed'),
+								message:
+									frappe.utils.escape_html(r.message.error || '') ||
+									__('Failed to create termination request. Please try again.'),
+								indicator: 'red'
+							});
+						} else if (r.message) {
 							dialog.hide();
 							frappe.set_route('Form', 'Membership Termination Request', r.message.request_id);
 						} else {
@@ -670,17 +689,19 @@ frappe.membership_termination.show_dialog = function (member_id, member_name) {
 								message: __('Request processed but no confirmation received.'),
 								indicator: 'orange'
 							});
-							dialog.enable_primary_action();
-							dialog.set_primary_action(__('Create Termination Request'));
 						}
 					},
-					error(r) {
+					always() {
+						// Not in error(): Frappe handles a lock error (deadlock, lock timeout) itself
+						// and does not call it, which left the dialog on "Creating..." (#4630).
 						dialog.enable_primary_action();
 						dialog.set_primary_action(__('Create Termination Request'));
-
+					},
+					error(r) {
 						frappe.msgprint({
 							title: __('Creation Failed'),
-							message: r.message || __('Failed to create termination request. Please try again.'),
+							// Frappe passes no response for most HTTP errors.
+							message: r?.message || __('Failed to create termination request. Please try again.'),
 							indicator: 'red'
 						});
 					}
