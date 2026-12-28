@@ -14,6 +14,7 @@ from frappe import _
 from frappe.utils import now_datetime
 
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class MollieAuditLogger:
@@ -397,6 +398,9 @@ class MollieAuditLogger:
                     f"Mollie {event_type}",
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Fallback to system logging if audit log creation fails
             frappe.log_error(

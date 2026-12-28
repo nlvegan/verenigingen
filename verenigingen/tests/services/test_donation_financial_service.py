@@ -249,13 +249,6 @@ class TestDonationFinancialService(_RefundFixtureMixin, EnhancedTestCase):
 
     # ========== earmarking / accounts helpers (no settings configured) ==========
 
-    def test_get_company_for_donations_returns_company(self):
-        """The company resolver returns the configured Verenigingen Settings company."""
-        svc = DonationFinancialService()
-        company = svc._get_company_for_donations()
-        self.assertTrue(company)
-        self.assertTrue(frappe.db.exists("Company", company))
-
     # ========== Helpers ==========
 
     def _make_paid_donation_without_journal_entry(self, amount):

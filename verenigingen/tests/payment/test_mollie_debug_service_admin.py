@@ -180,6 +180,10 @@ class FakeMollieClient:
         """Wrapper seam MollieDebugService now reads mandates through (#3921); the fake SDK has one page."""
         return list(self.sdk_client.customers.get(customer_id).mandates.list())
 
+    def list_subscriptions(self, customer_id):
+        """Wrapper seam admin_revoke_mandate reads subscriptions through (#4859)."""
+        return list(self.sdk_client.customers.get(customer_id).subscriptions.list())
+
     def get_webhook_url(self):
         return "https://example.com/mollie_payment_webhook"
 
