@@ -119,7 +119,6 @@ class RowInFileBase4900(SecondDebitBase4741):
         """As staff do with a draft: ``change`` gets the batch, then it is saved."""
         doc = frappe.get_doc("Direct Debit Batch", name)
         change(doc)
-        doc._automated_processing = True  # the sequence type is not the subject, as in _another_batch_4741
         doc.save()
 
     def _point_row_at_4900(self, row, chain):
