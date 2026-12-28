@@ -75,8 +75,10 @@ class MembershipTerminationRequest(Document):
 
         TerminationAuditService().log_document_update(self)
 
-    def after_insert(self):
-        """UPDATED: Now uses TerminationAuditService.log_request_created()"""
+    def before_insert(self):
+        """UPDATED: Now uses TerminationAuditService.log_request_created()
+
+        Not after_insert: the child rows are already written then, so the entry was never stored (#4781)."""
         from verenigingen.services.termination import TerminationAuditService
 
         TerminationAuditService().log_request_created(self)
@@ -732,11 +734,12 @@ def initiate_disciplinary_termination(
         # Save the request as Draft. Submission for approval is a separate step on the
         # request form: it requires a secondary approver (governance rule) and runs the
         # approval-notification workflow, which is out of scope for "initiate".
-        termination_request.insert()
+        # The audit entry comes before the insert: one added after it is never stored (#4781).
         termination_request.add_audit_entry(
             "Disciplinary Procedure Initiated",
             f"Disciplinary termination initiated by {frappe.session.user}. Reason: {reason}",
         )
+        termination_request.insert()
 
         # Notify the member if required by policy
         # TODO: Add notify_member_of_disciplinary_action field to Verenigingen Settings doctype

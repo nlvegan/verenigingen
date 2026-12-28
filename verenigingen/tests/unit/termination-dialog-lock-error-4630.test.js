@@ -4,6 +4,8 @@
  * For a QueryDeadlockError / QueryTimeoutError Frappe shows its own message and returns WITHOUT
  * calling the caller's `error()`; only `always()` runs. The shipped controller is evaluated in a vm
  * with the framework edge stubbed, and the dialog's own primary action is driven.
+ *
+ * Also here: a refusal (`{success: false, error}`) and a call that fails without a response (#4782).
  */
 const fs = require('fs');
 const vm = require('vm');
@@ -15,7 +17,7 @@ const SRC = fs.readFileSync(
 );
 
 function submitDisciplinaryDialog() {
-	const state = { enabled: true, label: null, hidden: false, call: null, route: null };
+	const state = { enabled: true, label: null, hidden: false, call: null, route: null, messages: [] };
 	class Dialog {
 		constructor(opts) {
 			this.opts = opts;
@@ -46,7 +48,10 @@ function submitDisciplinaryDialog() {
 			call: (opts) => {
 				state.call = opts;
 			},
-			msgprint: () => {},
+			msgprint: (message) => {
+				state.messages.push(message);
+			},
+			utils: { escape_html: (text) => String(text).replace(/</g, '&lt;').replace(/>/g, '&gt;') },
 			set_route: (...route) => {
 				state.route = route;
 			}
@@ -65,6 +70,7 @@ function submitDisciplinaryDialog() {
 		disciplinary_documentation: 'Statement',
 		secondary_approver: 'y@example.com'
 	});
+	state.ctx = ctx;
 	return state;
 }
 
@@ -91,5 +97,64 @@ describe('Disciplinary termination dialog after the server call (#4630)', () => 
 		state.call.callback(response);
 		expect(state.hidden).toBe(true);
 		expect(state.route).toEqual(['Form', 'Membership Termination Request', 'TERM-REQ-1']);
+	});
+});
+
+describe('Disciplinary termination dialog when no request was created (#4782)', () => {
+	const FALLBACK = 'Failed to create termination request. Please try again.';
+
+	function expectUsableDialog(state) {
+		state.call.always();
+		expect(state.hidden).toBe(false);
+		expect(state.route).toBeNull();
+		expect(state.enabled).toBe(true);
+		expect(state.label).toBe('Create Termination Request');
+	}
+
+	test('a refusal shows the reason, escaped, and keeps the dialog open', () => {
+		const state = submitDisciplinaryDialog();
+		state.call.callback({ message: { success: false, error: 'Already pending for <b>Member</b>' } });
+		expect(state.messages).toHaveLength(1);
+		expect(state.messages[0].message).toBe('Already pending for &lt;b&gt;Member&lt;/b&gt;');
+		expect(state.messages[0].indicator).toBe('red');
+		expectUsableDialog(state);
+	});
+
+	test('a refusal without a reason still says that it failed', () => {
+		const state = submitDisciplinaryDialog();
+		state.call.callback({ message: { success: false, error: '' } });
+		expect(state.messages.map((m) => m.message)).toEqual([FALLBACK]);
+		expectUsableDialog(state);
+	});
+
+	test('control: a created request shows no failure message', () => {
+		const state = submitDisciplinaryDialog();
+		state.call.callback({ message: { success: true, request_id: 'TERM-REQ-1' } });
+		expect(state.messages).toEqual([]);
+	});
+
+	// Frappe calls error() without an argument for a 403, 404, 500, 502, 504 and 508.
+	test('a failed call without a response shows the fallback message', () => {
+		const state = submitDisciplinaryDialog();
+		state.call.error();
+		expect(state.messages.map((m) => m.message)).toEqual([FALLBACK]);
+		expectUsableDialog(state);
+	});
+
+	test.each([
+		['submit_for_approval', [], 'Failed to submit request. Please try again.'],
+		['approve_request', ['approved'], 'Failed to process approval. Please try again.'],
+		['execute_termination', [], 'Failed to execute termination. Please try again or contact support.']
+	])('the form button %s does the same', (button, args, fallback) => {
+		const state = submitDisciplinaryDialog();
+		state.ctx.frappe.confirm = (_question, yes) => yes();
+		const outer_dialog = state.dialog;
+		state.ctx[button]({ doc: { termination_type: 'Voluntary' } }, ...args);
+		if (state.dialog !== outer_dialog) {
+			state.dialog.opts.primary_action({ notes: '' });
+		}
+		expect(state.call.method).toBe(button);
+		state.call.error();
+		expect(state.messages.map((m) => m.message)).toEqual([fallback]);
 	});
 });
