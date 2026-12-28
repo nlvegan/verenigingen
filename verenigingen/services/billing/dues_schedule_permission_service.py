@@ -26,6 +26,7 @@ from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.status_transition_guard import DUES_SCHEDULE_IGNORE_PERMISSIONS, in_server_context
 
 if TYPE_CHECKING:
     from frappe.model.document import Document
@@ -93,7 +94,10 @@ class DuesSchedulePermissionService(StatelessService):
             frappe.ValidationError: If permission check fails and should stop save
         """
         # Skip permission check if ignore_permissions flag is set
-        if getattr(schedule_doc, "_ignore_permissions", False) or frappe.flags.ignore_permissions:
+        if (
+            in_server_context(DUES_SCHEDULE_IGNORE_PERMISSIONS, schedule_doc.name)
+            or frappe.flags.ignore_permissions
+        ):
             return PermissionResult(True, "Permissions explicitly ignored", "admin")
 
         if not schedule_doc.is_new() and schedule_doc.has_value_changed("is_template"):

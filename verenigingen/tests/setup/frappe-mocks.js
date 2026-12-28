@@ -550,7 +550,9 @@ function setupTestMocks() {
 		}),
 		isFailureResult: jest.fn((message) => {
 			return message && typeof message === 'object' && 'success' in message && !message.success;
-		})
+		}),
+		// saved-form-guard.js; the real one is loaded by the tests that exercise it
+		requireSavedForm: jest.fn((frm) => !(frm.is_dirty && frm.is_dirty()))
 	};
 
 	// Global shortcuts for operation result helpers (used by member.js)

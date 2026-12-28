@@ -237,8 +237,6 @@ class VerenigingenSettings(Document):
         Note: financial_admin_emails moved to Verenigingen Payments Settings.
         """
         deprecated_fields = {
-            "send_termination_notifications": "termination_overdue",
-            "send_chapter_assignment_notifications": "chapter_assignment",
             "stuck_schedule_notification_emails": "system_stuck_schedules",
         }
 
