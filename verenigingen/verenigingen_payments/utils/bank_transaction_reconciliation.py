@@ -451,7 +451,7 @@ class PaymentReconciliationManager:
         booked = [("Bank Transaction", transaction["name"])]
         if match.get("reference"):
             booked.append((match["type"], match["reference"]))
-        return [_site_lock_name("btr_book", kind, name) for kind, name in booked]
+        return [f"btr_book:{kind}:{name}" for kind, name in booked]
 
     def _named_invoices(self, description):
         """[(name, docstatus)] of the DISTINCT Sales Invoices the description names after an
@@ -3697,16 +3697,9 @@ def get_reconciliation_summary(from_date=None, to_date=None):
     return summary
 
 
-def _site_lock_name(prefix, *parts):
-    """GET_LOCK names are shared by every site on the server and at most 64 characters long."""
-    key = "|".join((frappe.local.site, *parts))
-    return f"{prefix}:{hashlib.sha256(key.encode()).hexdigest()[:40]}"
-
-
 def reconcile_bank_transactions(bank_account=None, from_date=None, to_date=None):
     """Module-level function for scheduled job to reconcile bank transactions"""
-    lock_name = _site_lock_name("btr_job")
-    if not get_lock(lock_name, timeout=0):
+    if not get_lock("sched_reconcile_bank_transactions", timeout=0):
         frappe.logger().info("reconcile_bank_transactions already running, skipping")
         return None
 
@@ -3714,4 +3707,4 @@ def reconcile_bank_transactions(bank_account=None, from_date=None, to_date=None)
         manager = PaymentReconciliationManager(commit_each_deposit=True)
         return manager.reconcile_bank_transactions(bank_account, from_date, to_date)
     finally:
-        release_lock(lock_name)
+        release_lock("sched_reconcile_bank_transactions")

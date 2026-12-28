@@ -311,23 +311,15 @@ class TestTwoRunsAtOnce4816(_SettlementJobBase4816):
         self.assertEqual(self.results["second"]["total_transactions"], 1, "premise: it was in the pool")
         self.assertEqual(self.results["second"]["matched"], 0)
 
-    def test_every_lock_name_holds_the_site(self):
-        """GET_LOCK is server-wide: another site's job must not stop this one, nor hold its deposits."""
-
-        def names(site):
-            taken = []
-            # The other site has no log folder to report the refusal in.
-            with patch.object(frappe.local, "site", site), patch.object(frappe, "logger"):
-                with patch.object(btr, "get_lock", lambda name, timeout: taken.append(name)):
-                    self.assertIsNone(self._job_4816(), "premise: the lock of the job was refused")
-                return taken + btr.PaymentReconciliationManager._booking_lock_names(
-                    {"name": self.deposit}, {"type": "mollie_settlement", "reference": self.settlement_id}
-                )
-
-        here, elsewhere = names(frappe.local.site), names("another-site.example")
-        self.assertEqual(len(set(here)), 3, "the job, the deposit and its settlement")
-        self.assertEqual(set(here) & set(elsewhere), set())
-        self.assertLessEqual(max(map(len, here)), 64, "the limit of GET_LOCK")
+    def test_the_job_the_deposit_and_its_settlement_each_have_a_lock(self):
+        """``get_lock`` adds the site and fits the length (#4631); test_db_advisory_lock covers that."""
+        taken = []
+        with patch.object(btr, "get_lock", lambda name, timeout: taken.append(name)):
+            self.assertIsNone(self._job_4816(), "premise: the lock of the job was refused")
+        taken += btr.PaymentReconciliationManager._booking_lock_names(
+            {"name": self.deposit}, {"type": "mollie_settlement", "reference": self.settlement_id}
+        )
+        self.assertEqual(len(set(taken)), 3)
 
     def test_a_second_deposit_of_a_busy_settlement_stays_for_the_next_run(self):
         yesterday = add_days(today(), -1)
