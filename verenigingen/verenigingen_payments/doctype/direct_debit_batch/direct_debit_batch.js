@@ -668,6 +668,7 @@ function validate_mandates(frm) {
 
 	frappe.show_progress(__('Validating'), 0, frm.doc.invoices.length);
 	let processed = 0;
+	const failures = [];
 	const clientValidationErrors = [];
 
 	// First do client-side IBAN validation if available
@@ -700,6 +701,7 @@ function validate_mandates(frm) {
 	}
 
 	frm.doc.invoices.forEach((inv, idx) => {
+		let succeeded = false;
 		frappe.call({
 			method: 'verenigingen.verenigingen_payments.api.sepa_batch_ui.validate_invoice_mandate',
 			args: {
@@ -709,8 +711,7 @@ function validate_mandates(frm) {
 				batch_name: frm.is_new() ? undefined : frm.doc.name
 			},
 			callback(r) {
-				processed++;
-				frappe.show_progress(__('Validating'), processed, frm.doc.invoices.length);
+				succeeded = true;
 
 				// Unwrap OperationResult format
 				const data = unwrapOperationResult(r.message);
@@ -742,12 +743,36 @@ function validate_mandates(frm) {
 						frappe.model.set_value(inv.doctype, inv.name, 'result_message', data.error);
 					}
 				}
+			},
+			// Not `error`: frappe skips it for a deadlock, a timed-out query and some 403s.
+			// `always` runs for every outcome, and after `callback` (#4664).
+			always(body) {
+				processed++;
+				frappe.show_progress(__('Validating'), processed, frm.doc.invoices.length);
+				if (!succeeded) {
+					// `_error_message` is frappe's own text for a permission error
+					const reason = verenigingen.utils.getHttpErrorMessage(
+						body?._error_message ? { message: body._error_message } : body,
+						__('Unknown error')
+					);
+					failures.push(`${frappe.utils.escape_html(inv.invoice)}: ${frappe.utils.escape_html(reason)}`);
+				}
 
 				if (processed === frm.doc.invoices.length) {
 					frappe.hide_progress();
 					frm.refresh_field('invoices');
 					add_batch_summary(frm);
 					update_filter_counts(frm);
+					if (failures.length) {
+						frappe.msgprint({
+							title: __('Validate Mandates'),
+							message: `${__('{0} done, {1} failed', [
+								processed - failures.length,
+								failures.length
+							])}<br><br>${failures.join('<br>')}`,
+							indicator: 'orange'
+						});
+					}
 				}
 			}
 		});
