@@ -32,6 +32,7 @@ import contextlib
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, shared_fixture
+from verenigingen.tests.support.attr_patching import patch_db_attr
 
 
 class TestSecureOperationsCoverage(EnhancedTestCase):
@@ -260,11 +261,9 @@ class TestSecureOperationsCoverage(EnhancedTestCase):
                 queries.append(args[0] if args else kwargs.get("query"))
                 return real_sql(*args, **kwargs)
 
-            frappe.db.sql = counting_sql  # Mock justified: counts the real queries, replaces nothing
-            try:
+            # Mock justified: counts the real queries, replaces nothing
+            with patch_db_attr("sql", counting_sql):
                 return verify_document_integrity(doc, ["link_validation"]), len(queries)
-            finally:
-                del frappe.db.sql
 
         _violations_and_queries_4655(1)  # warm the meta cache
         one_row, one_row_queries = _violations_and_queries_4655(1)
