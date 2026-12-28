@@ -407,7 +407,7 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
             self.assertEqual(frappe.db.get_value("Sales Invoice", who.invoice, "status"), "Partly Paid")
         for picker in (sepa_batch_ui.load_unpaid_invoices, sepa_batch_ui_secure.load_unpaid_invoices_secure):
             with self.subTest(picker.__name__):
-                answer = picker(date_range="all")
+                answer = picker(date_range="all", limit=None)
                 rows = answer if isinstance(answer, list) else answer.get("data") or answer["invoices"]
                 rows = rows if isinstance(rows, list) else rows["invoices"]
                 self.assert_only_active_offered_4648(people, {r["invoice"] for r in rows}, picker.__name__)
