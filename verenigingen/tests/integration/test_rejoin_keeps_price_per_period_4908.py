@@ -58,6 +58,9 @@ class Rejoin4908(ApprovalCase):
                 "dues_rate": standard,
                 "suggested_amount": standard,
                 "minimum_amount": minimum,
+                # The form refuses an amount that the plan does not offer (#4961)
+                "contribution_mode": "Flexible",
+                "allow_custom_amount": 1,
                 **template_values,
             }
         )
@@ -78,7 +81,8 @@ class Rejoin4908(ApprovalCase):
                 "suggested_amount": rate,
                 "minimum_amount": 5,
                 "membership_type": membership_type.name,
-                "contribution_mode": "Fixed",
+                "contribution_mode": "Flexible",
+                "allow_custom_amount": 1,
             },
         )
 
