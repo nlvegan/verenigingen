@@ -87,7 +87,6 @@ REASONS = {
     "_pending_financial_departures": "per-controller work list written by the board manager itself",
     "_pending_volunteer_members": "work list of the import controller, written by the import itself",
     "_dues_rate_warnings": "warning list of the import controller, written by the import itself",
-    "_need_attention": "report lines of the import controller, written by the import itself; only text in its result",
     "_BACKGROUND_METHOD": "class constant naming the background method, not per-document data",
     "_parser_instance": "private cache of the import helper",
     "_meta_queries_optimized": "marks that a read optimisation already ran on this object; no validation outcome",

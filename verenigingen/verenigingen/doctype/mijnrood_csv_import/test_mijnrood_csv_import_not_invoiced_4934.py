@@ -119,6 +119,15 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         self.assert_success_4934(doc)
         self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (12.5, 1))
 
+    def test_a_client_cannot_add_lines_to_the_result(self):
+        """The lines belong to one run. A field of the same name on a sent document does nothing."""
+        doc = self._make_import_doc([], create_volunteer_records=0, create_user_accounts=0)
+        sent = frappe.get_doc({**doc.as_dict(), "_need_attention": ["Row 1 sent by a client"]})
+        self.assertEqual(sent._need_attention, ["Row 1 sent by a client"])  # so it did arrive
+        sent._finalize_import_results(0, 0, 0, [])
+        doc.reload()
+        self.assert_success_4934(doc)
+
     def test_an_expired_member_who_gets_another_type_needs_attention(self):
         schedule = self._expired_member_4934(self._type_4934("A"))
         new_type = self._type_4934("B")
