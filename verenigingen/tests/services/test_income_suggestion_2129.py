@@ -43,7 +43,6 @@ class TestIncomeSuggestion2129(VereningingenTestCase):
         template.suggested_amount = 30
         for key, value in fields.items():
             setattr(template, key, value)
-        template._skip_template_validation = True
         template.save()
         template.reload()
         return template
