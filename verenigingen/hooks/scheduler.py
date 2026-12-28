@@ -37,6 +37,8 @@ scheduler_events = {
         # Termination system maintenance
         "verenigingen.services.termination.termination_utils.process_overdue_termination_requests",
         "verenigingen.services.termination.termination_utils.audit_termination_compliance",
+        # Mollie subscriptions of members who left that could not be cancelled yet (#4861)
+        "verenigingen.services.termination.mollie_subscription_cancellation.retry_open_cancellations",
         # SEPA mandate management
         "verenigingen.verenigingen.doctype.member.mixins.sepa_mixin.check_sepa_mandate_discrepancies",
         "verenigingen.verenigingen_payments.api.sepa_mandate_management.periodic_sepa_mandate_child_table_sync",

@@ -34,11 +34,16 @@ describe('contribution calculator', () => {
 		expect(calculator.compute(PERCENTAGE, 'Flexible', 2000, 'monthly')).toBeNull();
 	});
 
-	test('a billing frequency maps to its interval, an unknown one to the full form default', () => {
+	test('a billing frequency maps to its interval, and one the calculator does not know to none', () => {
 		expect(calculator.intervalFor('Quarterly')).toBe('quarterly');
 		expect(calculator.intervalFor('Semi-Annual')).toBe('semiannually');
 		expect(calculator.intervalFor('Annual')).toBe('annually');
-		expect(calculator.intervalFor('Weekly')).toBe('quarterly');
+		for (const unknown of ['Weekly', 'Daily', 'Custom', '', undefined]) {
+			expect(calculator.intervalFor(unknown)).toBeNull();
+		}
+		for (const unknown of [null, '', 'weekly']) {
+			expect(calculator.compute(PERCENTAGE, 'Income-Based', 3000, unknown)).toBeNull();
+		}
 	});
 
 	test('render shows the matching result and hides the other', () => {
