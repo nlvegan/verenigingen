@@ -9,11 +9,14 @@ import html
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_months, add_years, flt, getdate, today
+from frappe.utils import flt, today
 from markupsafe import Markup
 
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, agreed_dues_rate, billing_period
-from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
+from verenigingen.services.billing.billing_period_calculator import (
+    calculate_next_invoice_date,
+    frequency_for_new_schedule,
+)
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
@@ -30,27 +33,6 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 
 # One predicate for "the member already has a schedule" (#4015): any live status, not only Active.
 LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
-
-
-def _calculate_next_invoice_date(billing_frequency, custom_number=None, custom_unit=None):
-    """Calculate next invoice date based on billing frequency"""
-    if billing_frequency == "Custom" and custom_number:
-        return calculate_next_invoice_date(billing_frequency, today(), custom_number, custom_unit)
-    if billing_frequency == "Daily":
-        return add_days(today(), 1)
-    elif billing_frequency == "Weekly":
-        return add_days(today(), 7)
-    elif billing_frequency == "Monthly":
-        return add_months(today(), 1)
-    elif billing_frequency == "Quarterly":
-        return add_months(today(), 3)
-    elif billing_frequency == "Semi-Annual":
-        return add_months(today(), 6)
-    elif billing_frequency == "Annual":
-        return add_years(today(), 1)
-    else:
-        # Default to monthly for other frequencies
-        return add_months(today(), 1)
 
 
 def _get_template_dues_rate(template):
@@ -116,30 +98,33 @@ def _apply_terms(dues_schedule, terms):
             "billing_frequency": terms.billing_frequency,
             "custom_frequency_number": terms.custom_frequency_number,
             "custom_frequency_unit": terms.custom_frequency_unit,
-            "next_invoice_date": _calculate_next_invoice_date(
-                terms.billing_frequency, terms.custom_frequency_number, terms.custom_frequency_unit
+            "next_invoice_date": calculate_next_invoice_date(
+                terms.billing_frequency, None, terms.custom_frequency_number, terms.custom_frequency_unit
             ),
         }
     )
 
 
 def _standard_terms(membership_type_doc):
-    """What the template of the membership type says; Monthly and EUR where it says nothing.
+    """The standard amount of the membership type with its own frequency, and the currency.
+
+    The rate and its period come from the same source. A type with a template takes the template's rate, so
+    the template's frequency (Monthly when it names none); a type with no template takes its own minimum
+    amount, priced for the type's billing_period, else Monthly.
 
     A template that cannot be read is an error for this member. Going on with Monthly could bill the amount
     of a year every month.
     """
-    terms = frappe._dict(template_rate=0, billing_frequency="Monthly", currency="EUR")
-    if not membership_type_doc.dues_schedule_template:
-        return terms
-    template = frappe.get_doc("Membership Dues Schedule", membership_type_doc.dues_schedule_template)
-    terms.update(
-        billing_frequency=(template.billing_frequency or "").strip() or "Monthly",
-        custom_frequency_number=template.custom_frequency_number,
-        custom_frequency_unit=template.custom_frequency_unit,
-        currency=template.currency or "EUR",
-        template_rate=_get_template_dues_rate(template),
-    )
+    terms = frappe._dict(template_rate=0, currency="EUR")
+    if membership_type_doc.dues_schedule_template:
+        template = frappe.get_doc("Membership Dues Schedule", membership_type_doc.dues_schedule_template)
+        terms.update(currency=template.currency or "EUR", template_rate=_get_template_dues_rate(template))
+        frequency = frequency_for_new_schedule(template)
+    else:
+        frequency = frequency_for_new_schedule(
+            None, membership_type_doc.billing_period, membership_type_doc.billing_period_in_months
+        )
+    terms.billing_frequency, terms.custom_frequency_number, terms.custom_frequency_unit = frequency
     return terms
 
 
