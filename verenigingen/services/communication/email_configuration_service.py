@@ -29,7 +29,7 @@ from weakref import WeakValueDictionary
 
 import frappe
 import redis
-from frappe.utils import get_datetime, now_datetime
+from frappe.utils import extract_email_id, get_datetime, now_datetime
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -447,17 +447,17 @@ class EmailConfigurationService:
         if not config or not getattr(config, "respect_user_preferences", False):
             return list(recipients)
 
-        # Normalize for lookup (Frappe stores emails as entered, but match is
-        # typically case-insensitive in practice)
         candidates = [r for r in recipients if r]
         if not candidates:
             return candidates
+        # The database matches any spelling and returns the stored one, so compare in lower case below (#4779).
+        addresses = [extract_email_id(r).lower() for r in candidates]
 
         # 1) Global unsubscribes
         unsubscribed = set(
             frappe.get_all(
                 "Email Unsubscribe",
-                filters={"email": ["in", candidates], "global_unsubscribe": 1},
+                filters={"email": ["in", addresses], "global_unsubscribe": 1},
                 pluck="email",
             )
         )
@@ -468,7 +468,7 @@ class EmailConfigurationService:
                 frappe.get_all(
                     "Email Unsubscribe",
                     filters={
-                        "email": ["in", candidates],
+                        "email": ["in", addresses],
                         "reference_doctype": reference_doctype,
                         "reference_name": reference_name,
                     },
@@ -479,7 +479,7 @@ class EmailConfigurationService:
         # 3) User-level unsubscribed flag
         unsubscribed_users = frappe.get_all(
             "User",
-            filters={"email": ["in", candidates], "unsubscribed": 1},
+            filters={"email": ["in", addresses], "unsubscribed": 1},
             pluck="email",
         )
         unsubscribed.update(unsubscribed_users)
@@ -487,7 +487,8 @@ class EmailConfigurationService:
         if not unsubscribed:
             return candidates
 
-        return [r for r in candidates if r not in unsubscribed]
+        unsubscribed = {email.lower() for email in unsubscribed}
+        return [r for r, address in zip(candidates, addresses) if address not in unsubscribed]
 
     def _is_suppressed(self) -> bool:
         """Check if notifications are suppressed by flags.

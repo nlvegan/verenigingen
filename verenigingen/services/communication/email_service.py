@@ -5,17 +5,26 @@ Consolidates all email functionality from various modules into a single,
 consistent service with proper error handling, logging, and security.
 """
 
+import hashlib
+import re
 import time
 import warnings
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Union
+from email.utils import getaddresses
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import frappe
 from frappe import _
 from frappe.email.doctype.email_queue.email_queue import QueueBuilder
 from frappe.model.document import Document
 from frappe.translate import print_language
-from frappe.utils import get_datetime, get_formatted_email
+from frappe.utils import (
+    extract_email_id,
+    get_datetime,
+    get_formatted_email,
+    split_emails,
+    validate_email_address,
+)
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.email_utils import get_association_name
@@ -23,6 +32,10 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.service_error_handler import handle_service_error
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.utils.webhook_ack import first_in_window
+
+INVALID_ADDRESS_LOG_TITLE = "Invalid email address left out of a mail"
+ADDRESS_FIELDS = ("recipients", "cc", "bcc")
 
 
 class BoundedLRUCache:
@@ -220,12 +233,14 @@ class EmailService(StatelessService):
                         if isinstance(result.data, dict)
                         else False,
                         "message": "Email queued successfully",
-                    }
+                    },
+                    **result.metadata,
                 )
             else:
                 return OperationResult.fail(
                     result.error_message or "Email queueing failed",
                     errors=result.errors,
+                    **result.metadata,
                 )
 
         # A deadlock (1213) has rolled the whole transaction back and a lock timeout (1205) has
@@ -507,6 +522,11 @@ class EmailService(StatelessService):
             bypass_cooldown: Optional. Skips ONLY the cooldown check, for an urgent send. The enable
                              switch and user opt-outs still apply. It does not record the cooldown
                              either, so it never uses up a rate-limited sender's slot.
+
+        An invalid address (also in cc or bcc) is left out and the rest is mailed; ``metadata
+        ["invalid_recipients"]`` of the result names it. With no valid recipient left it is a failure (#4778).
+        Not so for a key handed to a Frappe Notification: that resolves and checks its own recipients, and
+        Frappe still refuses its whole mail over one invalid address.
         """
         try:
             # Check Verenigingen Email Configuration if available
@@ -543,6 +563,29 @@ class EmailService(StatelessService):
                         # delegate_result is None when we couldn't resolve a doc;
                         # fall through to direct sending so the email still goes out.
 
+            if recipients is None:
+                return OperationResult.fail("No recipients provided")
+
+            # Frappe refuses the whole mail when one address in it is invalid (#4778).
+            recipients, invalid = self._split_invalid_addresses(recipients)
+            recipient_lost = bool(invalid)  # an invalid copy does not make a skipped mail a failure
+            for field in ("cc", "bcc"):
+                if field in options:
+                    options[field], invalid_copies = self._split_invalid_addresses(options[field])
+                    invalid += invalid_copies
+            left_out = {"invalid_recipients": invalid} if invalid else {}
+            nobody_left = OperationResult.fail(
+                "Email not queued: nobody is left to mail without the invalid address(es) "
+                f"(see the Error Log '{INVALID_ADDRESS_LOG_TITLE}')",
+                **left_out,
+            )
+            if invalid:
+                self._log_invalid_addresses(invalid, notification_key, reference_doctype, reference_name)
+                if recipient_lost and not recipients:
+                    return nobody_left
+
+            if config_service:
+                if notification_key:
                     # Check cooldown for each recipient
                     recipients_to_send = []
                     for recipient in recipients:
@@ -554,7 +597,11 @@ class EmailService(StatelessService):
                             self.logger.debug(f"Skipping {recipient} for '{notification_key}' - in cooldown")
 
                     if not recipients_to_send:
-                        return OperationResult.ok({"skipped": True, "reason": "All recipients in cooldown"})
+                        return OperationResult.ok(
+                            {"skipped": True, "reason": "All recipients in cooldown"}, **left_out
+                        )
+                    if len(recipients_to_send) < len(recipients):
+                        recipient_lost = False  # one had the mail already
                     recipients = recipients_to_send
 
                 # Honor user-level opt-outs (Email Unsubscribe + User.unsubscribed)
@@ -569,8 +616,11 @@ class EmailService(StatelessService):
                         f"Skipping {len(skipped)} recipient(s) due to user preferences: {sorted(skipped)}"
                     )
                 if not filtered:
+                    if recipient_lost:
+                        return nobody_left
                     return OperationResult.ok(
-                        {"skipped": True, "reason": "All recipients opted out via user preferences"}
+                        {"skipped": True, "reason": "All recipients opted out via user preferences"},
+                        **left_out,
                     )
                 recipients = filtered
 
@@ -621,25 +671,30 @@ class EmailService(StatelessService):
             filtered_options = {k: v for k, v in options.items() if k in supported_keys}
             email_args.update(filtered_options)
 
+            self._drop_unsubscribed(email_args)
+            mailed = email_args["recipients"]
+            if not mailed:  # a cc or bcc alone is not the mail the caller asked for
+                if recipient_lost:
+                    return nobody_left
+                return OperationResult.ok(
+                    {
+                        "skipped": True,
+                        "reason": "Frappe does not mail the remaining recipients (unsubscribed, .invalid or empty address)",
+                    },
+                    **left_out,
+                )
+
             # Queue the email via frappe.sendmail
             queued = frappe.sendmail(**email_args)
-            accepted = self._addresses_frappe_mails(queued, email_args)
 
-            # [] means no mail at all. None does not: a job queues a mail to more than 100 recipients (#4752).
+            # [] means no mail at all: an invalid sender or reply-to makes Frappe refuse it for everybody.
+            # None does not: a job queues a mail to more than 100 recipients (#4752).
             if queued == []:
-                if not accepted:
-                    return OperationResult.ok(
-                        {
-                            "skipped": True,
-                            "reason": "Frappe does not mail the remaining recipients (unsubscribed, .invalid or empty address)",
-                        }
-                    )
-                # Nobody opted out: one invalid address makes Frappe refuse the mail for everybody.
                 return OperationResult.fail(
                     "Email not queued: the sender, reply-to or a recipient is an invalid address "
-                    "(see the Error Log 'Invalid email address')"
+                    "(see the Error Log 'Invalid email address')",
+                    **left_out,
                 )
-            mailed = [r for r in recipients if r and r.strip() in accepted]
 
             # NOTE: We don't create Communication records for queued emails because:
             # 1. Frappe's Email Queue system creates its own "Email Queue" records with proper status tracking
@@ -654,13 +709,17 @@ class EmailService(StatelessService):
                 email_queue = queued.name if isinstance(queued, Document) else None
                 self._record_cooldown(notification_key, mailed, cooldown_scope, email_queue)
 
+            message = f"Email queued for {len(mailed)} recipient(s)"
+            if invalid:
+                message += f"; {len(invalid)} invalid address(es) left out"
             return OperationResult.ok(
                 {
                     "queued": True,
                     "recipients_count": len(mailed),
-                    "message": f"Email queued for {len(mailed)} recipient(s)",
+                    "message": message,
                     "tracking": "Check Email Queue for delivery status",
-                }
+                },
+                **left_out,
             )
 
         except NON_RESUMABLE_DB_ERRORS:
@@ -674,17 +733,81 @@ class EmailService(StatelessService):
             return OperationResult.fail(f"Failed to queue email: {str(e)}")
 
     @staticmethod
-    def _addresses_frappe_mails(queued: Any, email_args: Dict[str, Any]) -> set:
-        """The addresses (cc and bcc too) Frappe did not drop as unsubscribed or ``.invalid`` (#4752).
+    def _split_invalid_addresses(addresses: Union[str, List[str], None]) -> Tuple[List[str], List[str]]:
+        """``(usable, invalid)``. Invalid is what makes ``frappe.sendmail`` refuse the whole mail (#4778).
 
-        Read from the Email Queue row; without one, from the filter ``frappe.sendmail`` itself applies.
+        An entry may hold several addresses, separated by commas or newlines; each is judged by itself.
+        Empty entries and Administrator/Guest are Frappe's own to drop.
         """
-        if isinstance(queued, Document):
-            return {row.recipient for row in queued.recipients}
-        keys = ("recipients", "cc", "bcc", "reference_doctype", "reference_name")
-        builder = QueueBuilder(**{key: email_args.get(key) for key in keys})
-        kept = builder.final_recipients() + builder.final_cc() + builder.final_bcc()
-        return {address.strip() for address in kept}
+        usable, invalid = [], []
+        for entry in [addresses] if isinstance(addresses, str) else addresses or []:
+            parts = [entry]
+            if isinstance(entry, str) and re.search(r"[,\r\n]", entry):
+                lines = re.split(r"[\r\n]+", entry)  # split_emails takes a newline for a space
+                parts = [part for line in lines for part in split_emails(line)] or [entry]
+            for address in parts:
+                if (
+                    not address
+                    or address in frappe.STANDARD_USERS
+                    # The validator skips an invalid part, so the entry must hold nothing but the one address.
+                    or (validate_email_address(address) and len(getaddresses([address])) == 1)
+                ):
+                    usable.append(address)
+                elif address not in invalid:
+                    invalid.append(address)
+        return usable, invalid
+
+    @staticmethod
+    def _log_invalid_addresses(
+        invalid: List[str],
+        notification_key: str = None,
+        reference_doctype: str = None,
+        reference_name: str = None,
+    ) -> None:
+        """One Error Log row for the addresses not reported yet for this notification in the last 24 hours.
+
+        Not one per mail: the error rate alert counts these rows and is itself mailed through here, so an
+        invalid address among its recipients would keep it going.
+        """
+        new = []
+        for address in invalid:
+            digest = hashlib.sha256(address.lower().encode()).hexdigest()[:12]
+            if first_in_window(f"invalid_email_address:{notification_key or ''}:{digest}", 86400):
+                new.append(address)
+        if not new:
+            return
+        about = f"{reference_doctype} {reference_name}" if reference_doctype else "-"
+        frappe.log_error(
+            title=INVALID_ADDRESS_LOG_TITLE,
+            message=f"Not an email address: {'; '.join(new)}\n"
+            f"Notification: {notification_key or '-'}\nAbout: {about}\n\n"
+            "Valid recipients still get the mail. Correct the address where it is stored: in Verenigingen Email "
+            "Configuration (the Fixed Recipients of this notification, or an address list there), in Verenigingen "
+            "Settings or Verenigingen Payments Settings, or on the person's own record (Member, Volunteer, Chapter "
+            "Board Member, Donor, User).\n"
+            "Reported at most once a day per address and notification.",
+            reference_doctype=reference_doctype,
+            reference_name=reference_name,
+        )
+
+    @staticmethod
+    def _drop_unsubscribed(email_args: Dict[str, Any]) -> None:
+        """Take the addresses Frappe does not mail (unsubscribed, ``.invalid``) out of ``email_args``.
+
+        ``frappe.sendmail`` drops them too, but only when the unsubscribe is spelled with the same capitals
+        (#4779). The database matches any spelling; it also matches accents, hence the comparison here.
+        """
+        builder = QueueBuilder(
+            **{key: email_args.get(key) for key in (*ADDRESS_FIELDS, "reference_doctype", "reference_name")}
+        )
+        unsubscribed = {address.lower() for address in builder.get_unsubscribed_user_emails()}
+        for field in ADDRESS_FIELDS:
+            if field in email_args:
+                email_args[field] = [
+                    address
+                    for address in email_args[field]
+                    if address and extract_email_id(address).lower() not in unsubscribed
+                ]
 
     def _create_communication_record(
         self,
