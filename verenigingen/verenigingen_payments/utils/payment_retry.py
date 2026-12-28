@@ -3,11 +3,19 @@ from datetime import timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, flt, getdate, now_datetime, today
+from frappe.utils import add_days, flt, formatdate, getdate, now_datetime, strip_html, today
 
-from verenigingen.utils.constants import Roles
+from verenigingen.utils.constants import Roles, is_terminated_member_status
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
-from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.operation_result import OperationResult
+from verenigingen.utils.security.api_security_framework import (
+    OperationType,
+    SecurityLevel,
+    api_security_framework,
+    critical_api,
+    high_security_api,
+)
+from verenigingen.utils.security.authorization_engine import get_authorization_engine
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
@@ -250,7 +258,8 @@ class PaymentRetryManager:
             return
         try:
             member = frappe.get_doc("Member", retry_record.member)
-            if not member.email:
+            # A collection submitted before the termination can still bounce after it (#4648)
+            if not member.email or is_terminated_member_status(member.status):
                 return
             from verenigingen.services.communication.email_service import get_email_service
 
@@ -426,14 +435,91 @@ def _defer_retry_for_undeterminable_sequence_type(retry_doc, invoice_name, manda
     retry_doc.save()
 
 
+def _retry_error_result(batch_name, error):
+    """Say what an unexpectedly failed retry left behind, read back from the database (#4659).
+
+    The failure can come before the batch exists, inside its submit (the fence already committed the
+    draft), or after a commit inside the submit, when the batch stays submitted.
+    """
+    reason = strip_html(str(error)) or type(error).__name__
+    docstatus = frappe.db.get_value("Direct Debit Batch", batch_name, "docstatus") if batch_name else None
+    if docstatus is None:
+        message = _("The retry failed and no Direct Debit Batch was created. Reason: {0}").format(reason)
+        return OperationResult.fail(message, error_code="RETRY_ERROR_NO_BATCH")
+    if docstatus == 0:
+        message = _(
+            "The retry failed: Direct Debit Batch {0} was created but not submitted, and is left as a draft. "
+            "Reason: {1}"
+        ).format(batch_name, reason)
+        return OperationResult.fail(message, error_code="RETRY_ERROR_DRAFT_BATCH", batch=batch_name)
+    message = _(
+        "An error occurred, but Direct Debit Batch {0} is no longer a draft and may be collected. "
+        "Check that batch before retrying. Reason: {1}"
+    ).format(batch_name, reason)
+    return OperationResult.fail(message, error_code="RETRY_ERROR_BATCH_SUBMITTED", batch=batch_name)
+
+
+def _admits_staff_profile(**_ignored) -> bool:
+    """Tier bypass for ``execute_payment_retry`` only: the Staff Role Profile (ruling on #4742).
+
+    The profile and not the role, because a bare role never clears CRITICAL. It names the caller;
+    write access to the record is checked in the endpoint, for every caller.
+    """
+    profiles = get_authorization_engine().get_user_role_profiles(frappe.session.user, raise_on_error=True)
+    return Roles.VERENIGINGEN_STAFF in profiles
+
+
+# critical_api plus the Staff exception; every other CRITICAL protection still applies to Staff.
 @frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(
+    security_level=SecurityLevel.CRITICAL,
+    operation_type=OperationType.FINANCIAL,
+    audit_level="detailed",
+    alternative_admission=_admits_staff_profile,
+)
 def execute_payment_retry(retry_record=None):
-    """Execute a scheduled payment retry"""
+    """Execute a scheduled payment retry and report what was done.
+
+    Returns an OperationResult that succeeds only when a batch was submitted; every other outcome
+    is a failure with its own `error_code` (#4659). The daily sweep and the queued job ignore it.
+    """
     if not retry_record:
         return
 
     retry_doc = frappe.get_doc("SEPA Payment Retry", retry_record)
+    retry_doc.check_permission("write")
+
+    # A member who has quit, died or been banned is not collected from, however the retry got
+    # scheduled (#4648). Only a retry that could still collect is rewritten: Pending (waiting to be
+    # scheduled), Scheduled (the sweep takes it) and Error (can be re-armed). Retried, Failed,
+    # Escalated and Resolved are finished and keep their status.
+    if is_terminated_member_status(frappe.db.get_value("Member", retry_doc.member, "status")):
+        if retry_doc.status not in ("Pending", "Scheduled", "Error"):
+            return OperationResult.fail(
+                _("Not retried: the member is terminated. This retry is {0} and was left as it is.").format(
+                    _(retry_doc.status)
+                ),
+                error_code="RETRY_MEMBER_TERMINATED",
+            )
+        retry_doc.status = "Failed"
+        retry_doc.add_comment(
+            "Comment", "Member is terminated; the retry was not collected and no batch was created."
+        )
+        retry_doc.save()
+        return OperationResult.fail(
+            _("Not retried: the member is terminated. The retry is now marked Failed."),
+            error_code="RETRY_MEMBER_TERMINATED",
+        )
+
+    # The sweep selects Scheduled records only, but a form opened earlier still offers "Retry Now"
+    # after the record was resolved or escalated, and that must not collect.
+    if retry_doc.status != "Scheduled":
+        return OperationResult.fail(
+            _("Nothing was done: only a scheduled retry can be carried out. Its status is {0}.").format(
+                _(retry_doc.status)
+            ),
+            error_code="RETRY_NOT_SCHEDULED",
+        )
 
     # Not yet due. The guard is one-sided on purpose: a retry must never run
     # BEFORE its scheduled date, but an OVERDUE one must still run. The daily
@@ -442,12 +528,23 @@ def execute_payment_retry(retry_record=None):
     # test here would silently drop exactly the records the sweep exists to
     # rescue, which is #622 narrowed rather than fixed.
     if getdate(retry_doc.next_retry_date) > getdate(today()):
-        return
+        return OperationResult.fail(
+            _("Nothing was done: this retry is not due until {0}.").format(
+                formatdate(retry_doc.next_retry_date)
+            ),
+            error_code="RETRY_NOT_DUE",
+        )
 
     # Check if already processed today
     if retry_doc.last_retry_date and getdate(retry_doc.last_retry_date) == getdate(today()):
-        return
+        return OperationResult.fail(
+            _("Nothing was done: this retry was already processed today. Its status is {0}.").format(
+                _(retry_doc.status)
+            ),
+            error_code="RETRY_ALREADY_PROCESSED_TODAY",
+        )
 
+    batch = None
     try:
         # Get invoice and create new direct debit batch
         invoice = frappe.get_doc("Sales Invoice", retry_doc.invoice)
@@ -479,7 +576,21 @@ def execute_payment_retry(retry_record=None):
                 else "No active SEPA mandate found",
             )
             retry_doc.save()
-            return
+            if choice.is_ambiguous:
+                return OperationResult.fail(
+                    _(
+                        "Not retried: the member has more than one active SEPA mandate for memberships. "
+                        "Cancel all but one. The retry is now marked Failed."
+                    ),
+                    error_code="RETRY_AMBIGUOUS_MANDATE",
+                )
+            return OperationResult.fail(
+                _(
+                    "Not retried: the member has no active SEPA mandate for memberships. "
+                    "The retry is now marked Failed."
+                ),
+                error_code="RETRY_NO_MANDATE",
+            )
 
         mandate = frappe.get_doc("SEPA Mandate", choice.mandate["name"])
 
@@ -500,7 +611,13 @@ def execute_payment_retry(retry_record=None):
                 "skipped retry to avoid a double charge.",
             )
             retry_doc.save()
-            return
+            return OperationResult.fail(
+                _(
+                    "Not retried: the invoice is already in an open Direct Debit Batch, and retrying could "
+                    "charge the member twice. The retry is now marked Failed."
+                ),
+                error_code="RETRY_INVOICE_IN_OPEN_BATCH",
+            )
 
         # Derive the SEPA sequence type from the mandate's collection history
         # instead of hardcoding RCUR: a retry of an invoice whose mandate has
@@ -513,7 +630,13 @@ def execute_payment_retry(retry_record=None):
         sequence_info = get_mandate_sequence_type(mandate.name, invoice.name)
         if sequence_info.get("error"):
             _defer_retry_for_undeterminable_sequence_type(retry_doc, invoice.name, mandate.name)
-            return
+            return OperationResult.fail(
+                _(
+                    "Not retried: the SEPA sequence type of the mandate could not be determined. "
+                    "The retry is postponed to {0}; see the Error Log."
+                ).format(formatdate(retry_doc.next_retry_date)),
+                error_code="RETRY_DEFERRED",
+            )
         sequence_type = sequence_info["sequence_type"]
 
         # Create single invoice batch for retry
@@ -587,6 +710,18 @@ def execute_payment_retry(retry_record=None):
         retry_doc.status = "Error"
         retry_doc.last_error = str(e)
         retry_doc.save()
+        return _retry_error_result(batch.name if batch else None, e)
+
+    # Outside the `try`: once the batch is submitted, a failure to report it must not mark it Error.
+    message = _("Payment retried: Direct Debit Batch {0} was created and submitted.").format(batch.name)
+    has_file = bool(batch.sepa_file_generated)
+    if not has_file:
+        # DirectDebitBatch.on_submit leaves the file to a CRITICAL profile when Staff submits (#1224).
+        message += " " + _(
+            "The SEPA file was not generated, so nothing is collected yet. "
+            "Ask someone who may generate SEPA files to do that in the batch."
+        )
+    return OperationResult.ok({"batch": batch.name, "sepa_file_generated": has_file}, message=message)
 
 
 def execute_scheduled_payment_retries():
