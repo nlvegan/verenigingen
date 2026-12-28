@@ -54,6 +54,30 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
         self.assertEqual(self._live_4450(member), [], "precondition: no schedule")
         return member, membership_type
 
+    def _bare_mixed_member_4450(self):
+        """Active Annual AND Lifetime memberships, no schedule (probe shortcut: schedule hook skipped)."""
+        member = self._member_4450()
+        frappe.flags.allow_multiple_memberships = True
+        try:
+            self._submitted_4450(member, self._type_4450("Lifetime"), with_schedule_hook=False)
+            self._submitted_4450(member, self._type_4450("Annual"), with_schedule_hook=False)
+        finally:
+            frappe.flags.allow_multiple_memberships = False
+        self.assertEqual(self._live_4450(member), [], "precondition: no schedule")
+        return member
+
+    def _lifetime_draft_after_an_annual_term_4450(self):
+        """The member's Annual term has ended (probe shortcut: status written directly) and a Lifetime
+        membership waits as a draft. Returns (draft membership name, running schedule name)."""
+        member = self._member_4450()
+        first = self._submitted_4450(member, self._type_4450("Annual"))
+        running = self._live_4450(member)[0].name
+        frappe.db.set_value("Membership", first.name, "status", "Expired")
+        draft = self.create_test_membership(
+            member=member.name, membership_type=self._type_4450("Lifetime").name
+        )
+        return draft.name, running
+
     # ------------------------------------------------------------ Membership.on_submit
     def test_submitting_a_lifetime_membership_creates_no_schedule(self):
         member = self._member_4450()
@@ -245,6 +269,15 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
         self.assertIn(annual_member.name, listed, "control: a member who lacks a schedule is still listed")
         self.assertNotIn(lifetime_member.name, listed)
 
+    def test_the_report_still_lists_a_member_with_a_lifetime_and_an_annual_membership(self):
+        from verenigingen.verenigingen.report.members_without_dues_schedule import (
+            members_without_dues_schedule as report,
+        )
+
+        mixed_member = self._bare_mixed_member_4450()
+        listed = {row["member_id"] for row in report.get_data({})}
+        self.assertIn(mixed_member.name, listed, "the Annual membership still needs its schedule")
+
     # ------------------------------------------------------------ changing type
     def test_a_lifetime_membership_ends_the_running_schedule_of_the_earlier_type(self):
         # Probe shortcut: the first membership is set to Expired directly, standing in for
@@ -379,6 +412,10 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
         self._bare_member_4450("Annual")
         after = counts()
         self.assertEqual(after, (before[0] + 1, before[1] + 1), "control: an Annual member is counted")
+        self._bare_mixed_member_4450()
+        self.assertEqual(
+            counts(), (after[0] + 1, after[1] + 1), "a member with a Lifetime AND an Annual membership is missing one"
+        )
 
     def test_an_amendment_that_would_create_a_lifetime_schedule_is_refused_before_cancelling(self):
         from verenigingen.services.approval import ContributionAmendmentApprovalService
@@ -403,6 +440,66 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
         with self.assertRaises(frappe.ValidationError):
             ContributionAmendmentApprovalService(amendment).create_dues_schedule_for_amendment()
         self.assertEqual(frappe.db.get_value("Membership Dues Schedule", running, "status"), "Active")
+
+    # ------------------------------------------------------------ orphan mail, board member, health check
+    def test_the_daily_orphaned_records_mail_leaves_out_lifetime_memberships(self):
+        from verenigingen.verenigingen.doctype.membership.scheduler import _get_orphaned_records_data
+
+        member, _lt = self._bare_member_4450("Lifetime")
+        annual_member, _at = self._bare_member_4450("Annual")
+        lifetime_membership = frappe.db.get_value("Membership", {"member": member.name, "docstatus": 1})
+        annual_membership = frappe.db.get_value("Membership", {"member": annual_member.name, "docstatus": 1})
+
+        listed = {row["document"] for row in _get_orphaned_records_data()}
+
+        self.assertIn(annual_membership, listed, "control: a billable membership without a schedule is listed")
+        self.assertNotIn(lifetime_membership, listed)
+
+    def test_a_schedule_that_cannot_be_ended_blocks_the_submit_of_a_lifetime_membership(self):
+        from unittest.mock import patch
+
+        from verenigingen.repositories.dues_schedule_repository import CancellationResult, DuesScheduleRepository
+
+        draft, running = self._lifetime_draft_after_an_annual_term_4450()
+        failed = CancellationResult(
+            success=False,
+            schedule_name=running,
+            message="write refused",
+            method_used="none",
+            errors=["write refused"],
+        )
+        frappe.db.savepoint("lifetime_4450")  # a request would roll back on the raise; stand in for it
+        try:
+            with patch.object(DuesScheduleRepository, "cancel_schedule", return_value=failed):
+                with self.assertRaises(frappe.ValidationError) as caught:
+                    frappe.get_doc("Membership", draft).submit()
+        finally:
+            frappe.db.rollback(save_point="lifetime_4450")
+        self.assertIn(running, str(caught.exception))
+        self.assertEqual(frappe.db.get_value("Membership", draft, "docstatus"), 0)
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", running, "status"), "Active")
+
+    def test_the_health_check_builds_the_schedule_from_the_billable_membership_of_a_mixed_member(self):
+        from verenigingen.services.billing.dues_schedule_health_manager import DuesScheduleHealthManager
+
+        member = self._bare_mixed_member_4450()
+        # The Lifetime membership is the older one: a "first Active membership wins" pick lands on it.
+        lifetime_membership = frappe.db.get_value(
+            "Membership", {"member": member.name, "docstatus": 1}, "name", order_by="creation asc"
+        )
+        self.assertTrue(
+            frappe.db.get_value("Membership", lifetime_membership, "membership_type")
+            in frappe.get_all("Membership Type", {"billing_period": "Lifetime"}, pluck="name"),
+            "precondition: the older membership is the Lifetime one",
+        )
+        frappe.db.set_value("Member", member.name, "dues_rate", 12.0)  # rate source for the rebuild
+
+        schedule = DuesScheduleHealthManager().reconstruct_dues_schedule(member.name)
+
+        self.assertTrue(schedule, "the Annual membership gets its schedule")
+        self.assertEqual(len(self._live_4450(member)), 1)
+        annual_type = frappe.db.get_value("Membership Dues Schedule", schedule, "membership_type")
+        self.assertEqual(frappe.db.get_value("Membership Type", annual_type, "billing_period"), "Annual")
 
     # ------------------------------------------------------------ the coverage report
     def test_the_coverage_report_proposes_nothing_for_a_lifetime_member_after_the_first_year(self):

@@ -128,6 +128,24 @@ class DuesScheduleHealthManager:
             "error": "No dues rate found in any priority source",
         }
 
+    @staticmethod
+    def _active_membership_to_bill(member_name):
+        """The member's Active membership a schedule is built from: a billable one first (#4450).
+
+        A Lifetime membership has no schedule, so when it sits next to a billable one it must not be
+        the one picked.
+        """
+        active = frappe.get_all(
+            "Membership",
+            filters={"member": member_name, "status": "Active"},
+            fields=["name", "membership_type"],
+            order_by="creation asc",
+        )
+        for membership in active:
+            if not membership_type_has_no_dues_schedule(membership.membership_type):
+                return membership.name
+        return active[0].name if active else None
+
     def reconstruct_missing_membership(self, member_name):
         """
         Reconstruct missing membership record from available data
@@ -135,9 +153,7 @@ class DuesScheduleHealthManager:
         member_doc = frappe.get_doc("Member", member_name)
 
         # Check if member already has active membership
-        existing_membership = frappe.db.get_value(
-            "Membership", {"member": member_name, "status": "Active"}, "name"
-        )
+        existing_membership = self._active_membership_to_bill(member_name)
         if existing_membership:
             # Update current_membership_plan if not set
             if not member_doc.current_membership_plan:

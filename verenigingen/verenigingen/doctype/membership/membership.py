@@ -282,9 +282,11 @@ class Membership(Document):
             self.member, self.name, f"Membership {self.name} is of Lifetime type {self.membership_type}"
         )
         if result and not result.success:
-            frappe.log_error(
-                title=f"Could not end dues schedule {result.schedule_name} of Lifetime membership",
-                message="; ".join(result.errors or [result.message]),
+            # Fail the submit rather than leave the earlier schedule invoicing a Lifetime member.
+            frappe.throw(
+                _("The running dues schedule {0} of this member could not be ended: {1}").format(
+                    result.schedule_name, "; ".join(result.errors or [result.message])
+                )
             )
 
     def _reuse_cancelled_dues_schedule(self, custom_fee):
