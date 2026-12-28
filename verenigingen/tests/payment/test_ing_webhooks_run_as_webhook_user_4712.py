@@ -49,6 +49,12 @@ class TestIngWebhooksRunAsWebhookUser4712(EnhancedTestCase):
 
     # -- fixtures ---------------------------------------------------------------------------
 
+    def track_doc(self, doctype, name, depends_on=None):
+        """Remove payments first, then invoices, then customers: an invoice cannot be cancelled once its
+        customer is gone, and the factory removes documents of equal priority in the order they were made."""
+        priority = {"Payment Entry": 7, "Sales Invoice": 6, "Customer": 3}.get(doctype, 0)
+        return self.factory.track_document(doctype, name, priority=priority)
+
     def _restore_settings(self):
         for field in ("webhook_user", "ing_checkout_bank_account"):
             previous = frappe.db.get_single_value(SETTINGS, field)
