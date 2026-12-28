@@ -14173,21 +14173,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "create_missing_sepa_mandates",
-  "operation_name": "create_missing_sepa_mandates",
-  "operation_type": "admin",
-  "description": "Create new missing sepa mandates",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "SEPA payment processing and European banking compliance operations",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 100,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard"
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "detect_sepa_mandate_inconsistencies",
   "operation_name": "detect_sepa_mandate_inconsistencies",
   "operation_type": "reporting",

@@ -1276,6 +1276,26 @@ class TestStartImportType0OpeningBalances(_StartImportBase):
         joined = "\n".join(result["stats"]["errors"])
         self.assertIn("Failed to fetch opening balances", joined)
 
+    def test_type0_error_that_repeats_the_text_of_a_mutation(self):
+        """The detailed errors show only the length of that text (#4878)."""
+        doc = self._make_migration(migrate_transactions=0)
+        text = "J. Testpersoon beginsaldo"
+        fake = _FakeIterator(per_type={0: [{"id": 1, "type": 0, "description": text}]})
+        api = self._ob_api(success=False, status_code=500, error=f"refused {text}")
+        filters = {"method": ["like", "%Opening Balances - Detailed Errors%"]}
+        before = frappe.get_all("Error Log", filters=filters, pluck="name")
+
+        with patch(ITERATOR_TARGET, new=fake), patch(self.OB_API_TARGET, return_value=api):
+            start_full_rest_import(doc.name, mutation_types=[0])
+
+        (row,) = [
+            row
+            for row in frappe.get_all("Error Log", filters=filters, fields=["name", "error"])
+            if row.name not in before
+        ]
+        self.assertIn("refused", row.error)
+        self.assertNotIn("Testpersoon", row.error)
+
     def test_type0_is_exempt_from_date_filtering(self):
         """Type 0 is NOT date-filtered: an OB mutation dated OUTSIDE the window
         still routes to the OB import (a non-zero type would be filtered out)."""

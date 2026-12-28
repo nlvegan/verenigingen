@@ -534,7 +534,6 @@ Note: `daily_batch_optimization()` is a scheduled task (not whitelisted), called
 
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
-| `create_missing_sepa_mandates(dry_run)` | Login | -- | Creates SEPA mandates for members that lack them |
 | `periodic_sepa_mandate_child_table_sync()` | Login | -- | Syncs SEPA mandate child table records |
 | `detect_sepa_mandate_inconsistencies()` | Login | -- | Detects inconsistencies in SEPA mandate data |
 

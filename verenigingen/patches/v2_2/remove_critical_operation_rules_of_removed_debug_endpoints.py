@@ -52,7 +52,6 @@ DEAD_RULES = [
     "fix_existing_employee_user_links",
     "fix_expense_approver_issues",
     "fix_missing_assignment_history",
-    "fix_specific_member_sepa_mandate",
     "fix_stuck_dues_schedule_diagnose_stuck_schedule",
     "fix_workspace_order",
     "generate_migration_report",

@@ -9,6 +9,7 @@ import frappe
 from frappe.utils import getdate, today
 
 from verenigingen.utils.csv_safety import neutralise_csv_cell
+from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
@@ -482,7 +483,7 @@ def find_party_by_iban_or_name(
             # Fail loudly - party matching is critical for financial reconciliation
             frappe.log_error(
                 title="MT940 Party Matching Failed",
-                message=f"IBAN: {iban}, Name: {counterparty_name}, Error: {str(e)}",
+                message=f"IBAN: {mask_iban(iban)}, Name: {counterparty_name}, Error: {str(e)}",
             )
             raise
 
@@ -522,7 +523,7 @@ def _ensure_bank_account_link(iban: str, party: str, party_type: str) -> None:
         # Fail loudly - bank account linking is important for payment matching
         frappe.log_error(
             title="MT940 Bank Account Creation Failed",
-            message=f"IBAN: {iban}, Party: {party_type} {party}, Error: {str(e)}",
+            message=f"IBAN: {mask_iban(iban)}, Party: {party_type} {party}, Error: {str(e)}",
         )
         raise
 
