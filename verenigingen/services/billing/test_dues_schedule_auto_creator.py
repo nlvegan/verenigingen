@@ -3,7 +3,7 @@
 Integration tests for verenigingen/services/billing/dues_schedule_auto_creator.py
 
 Covers:
-  - pure helpers: _calculate_next_invoice_date, _get_template_dues_rate,
+  - pure helpers: _get_template_dues_rate,
     _validate_final_dues_rate, _get_validated_dues_rate
   - core logic: _auto_create_missing_dues_schedules_impl,
     _process_dues_schedule_retry_queue (deprecated no-op),
@@ -39,10 +39,11 @@ EMAIL BOUNDARY:
 import unittest
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, get_datetime, getdate, today
+from frappe.utils import add_days, add_months, get_datetime, getdate, today
 from freezegun import freeze_time
 
 from verenigingen.services.billing import dues_schedule_auto_creator as dsac
+from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 
@@ -78,7 +79,9 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
     def _as_admin(self):
         frappe.set_user("Administrator")
 
-    def _make_membership_type(self, minimum_amount=12.0, with_template=True):
+    def _make_membership_type(
+        self, minimum_amount=12.0, with_template=True, billing_period=None, billing_period_in_months=None
+    ):
         """Create an active Membership Type. By default its after_insert hook
         auto-creates a dues-schedule template aligned to minimum_amount."""
         # Own the shipped profile or skip; never adopt whichever Role Profile exists (#3318).
@@ -92,6 +95,9 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         mt.contribution_mode = "Fixed Amount"
         mt.minimum_amount = minimum_amount
         mt.role_profile = role_profile
+        if billing_period:
+            mt.billing_period = billing_period
+            mt.billing_period_in_months = billing_period_in_months
         mt.save()
         self._committed_docs.append(("Membership Type", mt.name))
 
@@ -198,63 +204,22 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         return rows[0] if rows else None
 
     # ==================================================================
-    # Pure helper: _calculate_next_invoice_date
+    # Next invoice date: the creators use the ONE canonical calculator
     # ==================================================================
-    def test_next_invoice_date_daily(self):
-        self.assertEqual(dsac._calculate_next_invoice_date("Daily"), add_days(today(), 1))
+    def test_the_private_next_date_copy_is_gone(self):
+        self.assertFalse(hasattr(dsac, "_calculate_next_invoice_date"))
 
-    def test_next_invoice_date_monthly(self):
-        self.assertEqual(dsac._calculate_next_invoice_date("Monthly"), add_months(today(), 1))
-
-    def test_next_invoice_date_quarterly(self):
-        self.assertEqual(dsac._calculate_next_invoice_date("Quarterly"), add_months(today(), 3))
-
-    def test_next_invoice_date_semi_annual(self):
-        self.assertEqual(dsac._calculate_next_invoice_date("Semi-Annual"), add_months(today(), 6))
-
-    def test_next_invoice_date_annual(self):
-        self.assertEqual(dsac._calculate_next_invoice_date("Annual"), add_years(today(), 1))
-
-    def test_next_invoice_date_unknown_defaults_monthly(self):
-        # "Custom"/unknown frequencies fall back to monthly.
-        self.assertEqual(dsac._calculate_next_invoice_date("Custom"), add_months(today(), 1))
-        self.assertEqual(dsac._calculate_next_invoice_date(None), add_months(today(), 1))
-
-    def test_every_declared_frequency_has_its_own_branch(self):
-        """Assert the branch table against the SCHEMA, not against a hand-written list.
-
-        The enumerated tests above only cover the frequencies someone remembered to
-        add one at a time, so a frequency that is missing from the table is also
-        missing from its test and nothing fails. "Weekly" sat in exactly that hole:
-        it took the `else` and was billed MONTHLY, and the second copy of this same
-        table in dues_schedule_health_manager was additionally missing "Semi-Annual".
-
-        Reading the options off the Select means the next frequency added to the
-        schema cannot fall through unnoticed -- this test fails until the branch
-        exists.
-        """
+    def test_every_declared_frequency_is_accepted_by_the_canonical_calculator(self):
+        """Read the options off the SCHEMA, so a frequency added to the Select later cannot
+        be missing from the calculator without this failing (Weekly once sat in that hole)."""
         options = frappe.get_meta("Membership Dues Schedule").get_field("billing_frequency").options
         declared = [o.strip() for o in (options or "").split("\n") if o.strip()]
-        # Guard the guard: if the Select is ever emptied or renamed, an empty list
-        # would make every assertion below vacuous.
         self.assertIn("Semi-Annual", declared, "billing_frequency Select is not shaped as expected")
-
-        monthly = add_months(today(), 1)
-        # "Custom" carries its interval elsewhere and is documented above as
-        # deliberately falling back to monthly. Every other declared frequency
-        # must produce an interval of its own.
-        falls_back_by_design = {"Monthly", "Custom"}
+        monthly = add_months(getdate("2025-01-15"), 1)
         for freq in declared:
-            got = dsac._calculate_next_invoice_date(freq)
-            if freq in falls_back_by_design:
-                self.assertEqual(got, monthly, f"{freq} should use the monthly default")
-            else:
-                self.assertNotEqual(
-                    got,
-                    monthly,
-                    f"{freq!r} is offered by the Select but has no branch in "
-                    f"_calculate_next_invoice_date -- it silently bills monthly",
-                )
+            got = calculate_next_invoice_date(freq, "2025-01-15", 1, "Months")  # raises if unknown
+            if freq not in ("Monthly", "Custom"):
+                self.assertNotEqual(got, monthly, f"{freq!r} is offered by the Select but bills monthly")
 
     # ==================================================================
     # Pure helper: _get_template_dues_rate
@@ -581,8 +546,227 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         self.assertNotIn(member.name, names)
 
     # ==================================================================
+    # Frequency, interval and first invoice date come from the template (default Monthly)
+    # ==================================================================
+    def _template_terms(self, membership_type, **terms):
+        """Set the type's template terms directly (fixture shortcut: a blank frequency cannot be
+        saved through the doctype, which is exactly why the creators must still cope with one)."""
+        frappe.db.set_value("Membership Dues Schedule", membership_type.dues_schedule_template, terms)
+
+    def _created_schedule(self, member):
+        self._track_created_schedules_for(member.name)
+        schedule = self._schedule_for(member.name)
+        self.assertIsNotNone(schedule, f"no schedule was created for {member.name}")
+        return frappe.db.get_value(
+            "Membership Dues Schedule",
+            schedule["name"],
+            [
+                "billing_frequency",
+                "custom_frequency_number",
+                "custom_frequency_unit",
+                "next_invoice_date",
+                "dues_rate",
+            ],
+            as_dict=True,
+        )
+
+    def _selective_create(self, **terms):
+        mt = self._make_membership_type(minimum_amount=21.0)
+        if terms:
+            self._template_terms(mt, **terms)
+        member = self._make_member()
+        self._make_membership_without_schedule(member, mt)
+        self._as_admin()
+        result = dsac.create_dues_schedules_for_members(frappe.as_json([member.name]), send_emails=False)
+        self.assertEqual(result["errors"], [], result)
+        return self._created_schedule(member)
+
+    def test_selective_creator_follows_the_template_frequency(self):
+        for frequency in ("Annual", "Quarterly", "Weekly"):
+            with self.subTest(frequency=frequency):
+                created = self._selective_create(billing_frequency=frequency)
+                self.assertEqual(created.billing_frequency, frequency, "it used to be Monthly for all")
+                self.assertEqual(getdate(created.next_invoice_date), calculate_next_invoice_date(frequency))
+
+    def test_selective_creator_copies_a_custom_template_interval(self):
+        created = self._selective_create(
+            billing_frequency="Custom", custom_frequency_number=3, custom_frequency_unit="Weeks"
+        )
+        self.assertEqual(
+            (created.billing_frequency, created.custom_frequency_number, created.custom_frequency_unit),
+            ("Custom", 3, "Weeks"),
+        )
+        self.assertEqual(getdate(created.next_invoice_date), add_days(getdate(today()), 21))
+
+    def test_selective_creator_defaults_to_monthly_when_the_template_names_no_frequency(self):
+        for blank in ("", "  ", None):
+            with self.subTest(blank=blank):
+                created = self._selective_create(billing_frequency=blank)
+                self.assertEqual(created.billing_frequency, "Monthly")
+                self.assertEqual(getdate(created.next_invoice_date), add_months(getdate(today()), 1))
+
+    def test_bulk_creator_copies_a_custom_template_interval(self):
+        """Red before: the Custom schedule was created without its number and unit and was
+        refused by the schedule's own validation, so the member stayed without a schedule."""
+        mt = self._make_membership_type(minimum_amount=21.0)
+        self._template_terms(
+            mt, billing_frequency="Custom", custom_frequency_number=3, custom_frequency_unit="Weeks"
+        )
+        member = self._make_member()
+        self._make_membership_without_schedule(member, mt)
+        self._as_admin()
+
+        result = dsac.auto_create_missing_dues_schedules_enhanced(preview_mode=False, send_emails=False)
+
+        mine = [e for e in result["errors"] if member.name in e]
+        self.assertEqual(mine, [], result["errors"])
+        created = self._created_schedule(member)
+        self.assertEqual(
+            (created.billing_frequency, created.custom_frequency_number, created.custom_frequency_unit),
+            ("Custom", 3, "Weeks"),
+        )
+        self.assertEqual(getdate(created.next_invoice_date), add_days(getdate(today()), 21))
+
+    def test_bulk_creator_defaults_to_monthly_when_the_template_names_no_frequency(self):
+        mt = self._make_membership_type(minimum_amount=21.0)
+        self._template_terms(mt, billing_frequency="")
+        member = self._make_member()
+        self._make_membership_without_schedule(member, mt)
+        self._as_admin()
+
+        dsac.auto_create_missing_dues_schedules_enhanced(preview_mode=False, send_emails=False)
+
+        created = self._created_schedule(member)
+        self.assertEqual(created.billing_frequency, "Monthly")
+        self.assertEqual(getdate(created.next_invoice_date), add_months(getdate(today()), 1))
+
+    # ==================================================================
     # auto_create_missing_dues_schedules_enhanced - preview mode
     # ==================================================================
+    # ------------------------------------------------------------------
+    # a Membership Type that names a billing_period, with no template frequency
+    # ------------------------------------------------------------------
+    def _type_without_template_frequency(
+        self, billing_period, billing_period_in_months=None, minimum_amount=60.0
+    ):
+        mt = self._make_membership_type(minimum_amount=minimum_amount)
+        self._template_terms(mt, billing_frequency="")
+        frappe.db.set_value(
+            "Membership Type",
+            mt.name,
+            {"billing_period": billing_period, "billing_period_in_months": billing_period_in_months or 0},
+        )
+        return mt
+
+    def _type_without_template(self, billing_period, billing_period_in_months=None):
+        """A type with no template: its rate is the type's own minimum, priced for its period."""
+        mt = self._make_membership_type(minimum_amount=60.0, with_template=False)
+        frappe.db.set_value(
+            "Membership Type",
+            mt.name,
+            {"billing_period": billing_period, "billing_period_in_months": billing_period_in_months or 0},
+        )
+        return mt
+
+    def _create_for(self, mt, route):
+        member = self._make_member()
+        self._make_membership_without_schedule(member, mt)
+        self._as_admin()
+        if route == "selective":
+            result = dsac.create_dues_schedules_for_members(frappe.as_json([member.name]), send_emails=False)
+        else:
+            result = dsac.auto_create_missing_dues_schedules_enhanced(preview_mode=False, send_emails=False)
+        self.assertEqual([e for e in result["errors"] if member.name in e], [], result["errors"])
+        return self._created_schedule(member)
+
+    def test_a_blank_template_frequency_keeps_the_templates_rate_per_month_whatever_the_type_bills(self):
+        """The rate comes from the template, so its period must not come from the type: a template
+        rate of 30 under a Quarterly type was 120 a year here and 360 on develop (Monthly).
+        Red before: the type's period was used next to the template's rate."""
+        for type_period in ("Quarterly", "Annual", "Weekly"):
+            for route in ("selective", "bulk"):
+                with self.subTest(type_period=type_period, route=route):
+                    mt = self._type_without_template_frequency(type_period, minimum_amount=30.0)
+                    created = self._create_for(mt, route)
+                    self.assertEqual(created.dues_rate, 30.0)
+                    self.assertEqual(created.billing_frequency, "Monthly")
+                    self.assertEqual(created.dues_rate * 12, 360.0, "the amount per year develop charges")
+
+    def test_the_types_period_is_used_when_no_template_supplies_the_rate(self):
+        """Control with a real row for an 'always Monthly' wrong fix to find: with no template the rate
+        is the type's own minimum, which is priced for the type's period."""
+        for type_period, per_year in (("Quarterly", 120.0), ("Annual", 30.0)):
+            for route in ("selective", "bulk"):
+                with self.subTest(type_period=type_period, route=route):
+                    mt = self._make_membership_type(minimum_amount=30.0, with_template=False)
+                    frappe.db.set_value("Membership Type", mt.name, "billing_period", type_period)
+                    created = self._create_for(mt, route)
+                    self.assertEqual(created.dues_rate, 30.0)
+                    self.assertEqual(created.billing_frequency, type_period)
+                    periods = {"Quarterly": 4, "Annual": 1}[type_period]
+                    self.assertEqual(created.dues_rate * periods, per_year)
+
+    def test_an_annual_type_with_no_template_is_not_billed_per_month(self):
+        """Red before: both creators looked only at the template and billed 60 per MONTH."""
+        mt = self._type_without_template("Annual")
+        for route in ("selective", "bulk"):
+            with self.subTest(route=route):
+                created = self._create_for(mt, route)
+                self.assertEqual(created.billing_frequency, "Annual")
+                self.assertEqual(getdate(created.next_invoice_date), calculate_next_invoice_date("Annual"))
+
+    def test_a_custom_type_period_supplies_the_number_and_unit(self):
+        mt = self._type_without_template("Custom", 2)
+        for route in ("selective", "bulk"):
+            with self.subTest(route=route):
+                created = self._create_for(mt, route)
+                self.assertEqual(
+                    (
+                        created.billing_frequency,
+                        created.custom_frequency_number,
+                        created.custom_frequency_unit,
+                    ),
+                    ("Custom", 2, "Months"),
+                )
+
+    def test_the_templates_own_frequency_wins_over_the_type(self):
+        """Control: the type says Annual, the template says Quarterly; Quarterly it is."""
+        mt = self._type_without_template_frequency("Annual")
+        self._template_terms(mt, billing_frequency="Quarterly")
+        self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Quarterly")
+
+    def test_a_type_that_names_no_period_still_gives_monthly(self):
+        """Control: Lifetime has no running period, so the Monthly default applies."""
+        mt = self._type_without_template("Lifetime")
+        self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Monthly")
+
+    def test_the_preview_follows_the_type_like_creation_does(self):
+        mt = self._type_without_template("Annual")
+        member = self._make_member()
+        self._make_membership_without_schedule(member, mt)
+        self._as_admin()
+        result = dsac.auto_create_missing_dues_schedules_enhanced(preview_mode=True, send_emails=False)
+        mine = [s for s in result["created_schedules"] if s["member"] == member.name]
+        self.assertEqual([s["billing_frequency"] for s in mine], ["Annual"])
+
+    # ------------------------------------------------------------------
+    # the template builders that write an explicit Annual
+    # ------------------------------------------------------------------
+    def test_the_auto_created_template_is_the_same_whatever_period_the_type_names(self):
+        """The template builders keep their own Annual frequency next to their fixed suggested amount
+        (see the blank-frequency module for the amount): a per-period frequency there would change what
+        people pay."""
+        for period in (None, "Daily", "Monthly", "Quarterly", "Biannual", "Annual"):
+            with self.subTest(billing_period=period):
+                mt = self._make_membership_type(billing_period=period)
+                template = frappe.db.get_value(
+                    "Membership Dues Schedule",
+                    {"is_template": 1, "membership_type": mt.name},
+                    ["billing_frequency"],
+                    as_dict=True,
+                )
+                self.assertEqual(template.billing_frequency, "Annual")
+
     def test_enhanced_preview_mode_does_not_create(self):
         mt = self._make_membership_type(minimum_amount=33.0)
         member = self._make_member()
@@ -598,7 +782,12 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         mine = [s for s in result["created_schedules"] if s["member"] == member.name]
         self.assertEqual(len(mine), 1)
         self.assertEqual(mine[0]["dues_rate"], 33.0)
-        self.assertEqual(mine[0]["billing_frequency"], "Monthly")
+        # The preview says what creation would do: the type's template names the frequency.
+        template_frequency = frappe.db.get_value(
+            "Membership Dues Schedule", mt.dues_schedule_template, "billing_frequency"
+        )
+        self.assertTrue(template_frequency)
+        self.assertEqual(mine[0]["billing_frequency"], template_frequency)
 
     # ==================================================================
     # auto_create_missing_dues_schedules_enhanced - real creation
@@ -625,7 +814,7 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         self.assertEqual(sched["billing_frequency"], template_freq)
         self.assertEqual(
             getdate(sched["next_invoice_date"]),
-            getdate(dsac._calculate_next_invoice_date(template_freq)),
+            getdate(calculate_next_invoice_date(template_freq)),
         )
         # Currency is populated (mandatory field) and is EUR for the association.
         self.assertEqual(
