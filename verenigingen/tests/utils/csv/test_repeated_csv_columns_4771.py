@@ -163,14 +163,27 @@ class TestParserRefusesRepeatedColumns4771(EnhancedTestCase):
     def test_the_procurios_lists_hold_exactly_the_columns_that_map_row_reads(self):
         """A column that map_row reads but the list omits would be picked silently again."""
         dates = {"Datum van ondertekening", "Opzegdatum", "Ingangsdatum"}
-        for validator, columns in (
-            (ProcuriosMandateValidator(), MANDATE_COLUMNS),
-            (ProcuriosMembershipValidator(), MEMBERSHIP_COLUMNS),
+        # The period and the amounts are only read for an active membership (#4934).
+        cancelled = {}
+        active = {
+            "Opgezegd": "",
+            "Einddatum": "",
+            "Looptijd": "1 Maand",
+            "Normale prijs (type)": "2,50",
+            "Normale prijs (abonnement)": "2,50",
+        }
+        for validator, columns, variants in (
+            (ProcuriosMandateValidator(), MANDATE_COLUMNS, ({},)),
+            (ProcuriosMembershipValidator(), MEMBERSHIP_COLUMNS, (cancelled, active)),
         ):
             with self.subTest(type(validator).__name__):
-                row = _RecordingRow({c: "2024-01-01" if c in dates else "x" for c in columns})
-                validator.map_row(row, 1)
-                self.assertEqual(row.looked_up, columns)
+                looked_up = set()
+                for variant in variants:
+                    row = _RecordingRow({c: "2024-01-01" if c in dates else "x" for c in columns})
+                    row.update({c: value for c, value in variant.items() if c in columns})
+                    validator.map_row(row, 1)
+                    looked_up |= row.looked_up
+                self.assertEqual(looked_up, columns)
 
     def test_mijnrood_and_vip_know_which_columns_they_read(self):
         for reads, read, unread in (

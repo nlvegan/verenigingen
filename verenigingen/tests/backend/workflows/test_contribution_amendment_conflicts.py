@@ -154,7 +154,9 @@ class TestContributionAmendmentConflicts(EnhancedTestCase):
                 "membership": self.test_membership_name,
                 "member": self.test_member_name,
                 "amendment_type": "Fee Change",
-                "requested_amount": 100.0,
+                # Differs from the current rate (100): approval validates the STORED request, so
+                # an in-memory ignore_validate flag on this object no longer reaches that save.
+                "requested_amount": 110.0,
                 "reason": "Second amendment",
                 "effective_date": add_days(today(), 30),
                 "status": "Draft"}
