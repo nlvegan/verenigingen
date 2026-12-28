@@ -72,9 +72,6 @@ class TestContributionModeTemplateIntegration(VereningingenTestCase):
         for k, v in fields.items():
             setattr(template, k, v)
 
-        # Use _skip_template_validation to prevent get_template_values self-reference
-        # from re-applying defaults during save
-        template._skip_template_validation = True
         template.save()
 
         # Reload to get final DB state

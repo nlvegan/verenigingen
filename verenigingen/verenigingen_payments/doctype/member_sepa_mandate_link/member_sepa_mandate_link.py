@@ -17,13 +17,10 @@ class MemberSEPAMandateLink(Document):
     dating to "always" is what #584 (a duplicate-Active-mandate defect) traced
     this dead code to in the first place.
 
-    Not moved to the parent: is_current is actively maintained by the real write
-    sites instead -- SEPAMandateMemberIntegrationService._sync_mandate_link()
-    (verenigingen_payments/services/sepa_mandate_member_integration_service.py)
-    sets is_current from the mandate's own Active status on every mandate change,
-    and member_utils.py's mandate-selection/replacement flows explicitly clear
-    every sibling link's is_current before setting the new one. Combined with
-    #584's SEPAMandate.validate_single_active_mandate (only one Active mandate
-    per member can exist at all), there is no remaining path this dead code could
-    have been the only guard against.
+    Not moved to the parent, because the rule itself was wrong: a member may hold one
+    Active mandate PER PURPOSE (SEPAMandate.validate_single_active_mandate_per_purpose),
+    so two current links are normal. `is_current` only repeats the linked mandate's
+    `is_active` (#4813): SEPAMandateMemberIntegrationService writes it on every save of
+    the mandate and `fetch_from` on every save of the Member. It does not say which
+    mandate collects what; choose on the mandate's status and `used_for_*` for that.
     """

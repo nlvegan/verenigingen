@@ -1,0 +1,62 @@
+# Whitelisted endpoints that carry no security decorator, recorded when the audit began to scan
+# every file (#4643). Ratchet baseline for scripts/validation/api_security_audit.py. Format:
+#     <file>::<function or Class.method>::<count>
+#
+# UNREVIEWED, NOT APPROVED: a line here says only that the endpoint existed at that moment.
+# Nobody has judged whether it is safe. Do not add lines for new endpoints; give those a security
+# decorator. This file may only shrink: after a fix or a deletion, regenerate it with
+#     python3 scripts/validation/api_security_audit.py --update-baseline
+
+scripts/admin/role_analysis.py::get_role_optimization_recommendations::1
+scripts/admin/role_analysis.py::get_role_usage_report::1
+scripts/admin/role_cleanup.py::create_role_hierarchy_documentation::1
+scripts/admin/role_cleanup.py::validate_role_cleanup::1
+scripts/admin/role_renamer.py::get_current_role_status::1
+scripts/admin/role_renamer.py::verify_rename_success::1
+scripts/api_maintenance/fix_eboekhouden_import.py::analyze_import_issues::1
+scripts/debug/membership_dues_coverage_debugger.py::create_coverage_fields::1
+scripts/debug/membership_dues_coverage_debugger.py::quick_coverage_test::1
+scripts/debug/membership_dues_coverage_debugger.py::run_full_debug::1
+scripts/debug/remove_period_closing_vouchers.py::check_period_closing_vouchers::1
+scripts/deployment/validate_production_schema.py::validate_production_data::1
+scripts/deployment/validate_production_schema.py::validate_production_schema::1
+scripts/eboekhouden/simple_stock_test.py::test_stock_account_handling::1
+scripts/maintenance/rename_roles_with_prefix.py::get_current_role_status::1
+scripts/migration/create_period_closing_vouchers.py::check_p_and_l_impact::1
+scripts/migration/recalculate_opening_balance.py::recalculate_opening_balance_totals::1
+scripts/monitoring/zabbix_integration.py::get_metrics_for_zabbix::1
+scripts/monitoring/zabbix_integration.py::health_check::1
+scripts/monitoring/zabbix_integration.py::zabbix_webhook_receiver::1
+scripts/performance/performance_measurement_script.py::count_payment_mixin_complexity::1
+scripts/performance/performance_measurement_script.py::measure_database_query_patterns::1
+scripts/performance/performance_measurement_script.py::measure_payment_history_performance::1
+scripts/performance/performance_measurement_script.py::measure_test_suite_performance::1
+scripts/performance/performance_measurement_script.py::run_comprehensive_performance_analysis::1
+verenigingen/auth_hooks.py::get_member_home_page::1
+verenigingen/e_boekhouden/doctype/e_boekhouden_migration/e_boekhouden_migration.py::cleanup_chart_of_accounts::1
+verenigingen/e_boekhouden/utils/cleanup_utils.py::cleanup_chart_of_accounts::1
+verenigingen/monitoring/zabbix_integration.py::get_metrics_for_zabbix::1
+verenigingen/monitoring/zabbix_integration.py::health_check::1
+verenigingen/monitoring/zabbix_integration.py::zabbix_webhook_receiver::1
+verenigingen/services/volunteer/volunteer_approval_service.py::can_approve_volunteer_application::1
+verenigingen/utils/dutch_name_utils.py::format_dutch_full_name::1
+verenigingen/utils/security/core_client_permission_oracle.py::get_doc_permissions::1
+verenigingen/utils/security/core_client_permission_oracle.py::has_permission::1
+verenigingen/utils/security/permission_aware_open_count.py::get_open_count::1
+verenigingen/utils/validation/iban_validator.py::derive_bic_from_iban::1
+verenigingen/utils/validation/iban_validator.py::format_iban::1
+verenigingen/utils/validation/iban_validator.py::get_bank_from_iban::1
+verenigingen/utils/validation/iban_validator.py::validate_bic::1
+verenigingen/utils/validation/iban_validator.py::validate_iban::1
+verenigingen/verenigingen/doctype/account_creation_request/account_creation_request.py::cancel_account_creation_request::1
+verenigingen/verenigingen/doctype/account_creation_request/account_creation_request.py::queue_account_creation_request::1
+verenigingen/verenigingen/doctype/data_retention_settings/data_retention_settings.py::DataRetentionSettings.reset_category_policies::1
+verenigingen/verenigingen/doctype/expulsion_report_entry/member_query.py::get_members_with_executed_termination::1
+verenigingen/verenigingen/doctype/member/member.py::create_customer::1
+verenigingen/verenigingen/doctype/member/member.py::create_user::1
+verenigingen/verenigingen/doctype/member/member.py::ensure_member_id::1
+verenigingen/verenigingen/doctype/member/member.py::get_address_members_html::1
+verenigingen/verenigingen/doctype/member/member.py::get_current_membership_fee::1
+verenigingen/verenigingen/doctype/member/member.py::get_display_membership_fee::1
+verenigingen/verenigingen/doctype/member/member.py::update_membership_duration::1
+verenigingen/verenigingen/report/chapter_members/chapter_members.py::get_filterable_chapters::1
