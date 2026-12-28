@@ -101,7 +101,8 @@ class MijnRoodEventApplicationService(StatefulService):
             if result["success"]:
                 event.status = "Applied"
                 event.applied_at = now_datetime()
-                event.error_message = None
+                # "Error / Warning Message": something staff still have to look at
+                event.error_message = (result.get("warning") or "")[:500] or None
             else:
                 event.error_message = result.get("message", "")[:500]
 
