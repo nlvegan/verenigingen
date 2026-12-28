@@ -119,6 +119,15 @@ class ApprovalCase(ApplicationDoorMixin, EnhancedTestCase):
         frappe.local.request_ip = ip
         frappe.local.request = Request(EnvironBuilder(method=method, environ_overrides={"REMOTE_ADDR": ip}).get_environ())
 
+    def _let_applicant_choose(self, template, own_amount=True):
+        """Make a plan one where the applicant types an amount, or one with a fixed price: the submit
+        accepts only what the page offers for the plan (#4961)."""
+        was = frappe.db.get_value("Membership Dues Schedule", template, ["contribution_mode", "allow_custom_amount"])
+        fields = ("contribution_mode", "allow_custom_amount")
+        self.addCleanup(frappe.db.set_value, "Membership Dues Schedule", template, dict(zip(fields, was)))
+        now = ("Flexible", 1) if own_amount else ("Fixed", 0)
+        frappe.db.set_value("Membership Dues Schedule", template, dict(zip(fields, now)))
+
     def _stage_and_confirm(self, **overrides) -> str:
         """Submit the full form as Guest, then follow the emailed link as a POST."""
         data = self._full_form_data(**overrides)

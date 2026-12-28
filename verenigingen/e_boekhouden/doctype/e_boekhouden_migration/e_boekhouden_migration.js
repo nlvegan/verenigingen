@@ -2229,15 +2229,17 @@ function handle_import_single_mutation(frm) {
 				fieldtype: 'Check',
 				fieldname: 'overwrite_existing',
 				label: __('Overwrite if exists'),
-				default: 1,
-				description: __('Delete existing journal entry if it already exists')
+				default: 0,
+				description: __(
+					'Replace the document already imported for this mutation. Payments of other mutations booked against an invoice are cancelled and booked again from e-Boekhouden in the same step; refused (nothing changed) when one of them cannot be.'
+				)
 			}
 		],
 		primary_action(values) {
 			dialog.hide();
 
 			frappe.show_alert({
-				message: __('Importing mutation {0}...', [values.mutation_id]),
+				message: __('Importing mutation {0}...', [frappe.utils.escape_html(values.mutation_id)]),
 				indicator: 'blue'
 			});
 
@@ -2258,18 +2260,20 @@ function handle_import_single_mutation(frm) {
 						// Check if mutation was intentionally skipped
 						if (result.skipped) {
 							frappe.show_alert({
-								message: __('Mutation {0} was skipped (not a real transaction)', [values.mutation_id]),
+								message: __('Mutation {0} was skipped (not a real transaction)', [
+									frappe.utils.escape_html(values.mutation_id)
+								]),
 								indicator: 'blue'
 							});
 
 							let message = '<strong>Import Results:</strong><br>';
-							message += `Mutation ID: ${result.mutation_id}<br>`;
+							message += `Mutation ID: ${frappe.utils.escape_html(result.mutation_id)}<br>`;
 							message += '<strong>Status:</strong> Skipped (payment gateway adjustment)<br>';
 
 							if (result.debug_info && result.debug_info.length > 0) {
 								message += '<br><strong>Debug Info:</strong><br>';
 								result.debug_info.forEach((info) => {
-									message += `• ${info}<br>`;
+									message += `• ${frappe.utils.escape_html(info)}<br>`;
 								});
 							}
 
@@ -2286,20 +2290,30 @@ function handle_import_single_mutation(frm) {
 							frappe.msgprint(msgData);
 						} else {
 							frappe.show_alert({
-								message: __('Successfully imported mutation {0}', [values.mutation_id]),
+								message: __('Successfully imported mutation {0}', [
+									frappe.utils.escape_html(values.mutation_id)
+								]),
 								indicator: 'green'
 							});
 
 							let message = '<strong>Import Results:</strong><br>';
-							message += `Mutation ID: ${result.mutation_id || 'Unknown'}<br>`;
-							message += `Document Type: ${result.document_type || 'None'}<br>`;
-							message += `Document Name: ${result.document_name || 'None'}<br>`;
+							message += `Mutation ID: ${frappe.utils.escape_html(result.mutation_id || 'Unknown')}<br>`;
+							message += `Document Type: ${frappe.utils.escape_html(result.document_type || 'None')}<br>`;
+							message += `Document Name: ${frappe.utils.escape_html(result.document_name || 'None')}<br>`;
+
+							// Payments cancelled and booked again by an overwrite, and what that changed
+							if (result.rebook_notes && result.rebook_notes.length > 0) {
+								message += '<br><strong>Payments booked again differently:</strong><br>';
+								result.rebook_notes.forEach((note) => {
+									message += `• ${frappe.utils.escape_html(note)}<br>`;
+								});
+							}
 
 							// Always show debug info if available
 							if (result.debug_info && result.debug_info.length > 0) {
 								message += '<br><strong>Debug Info:</strong><br>';
 								result.debug_info.forEach((info) => {
-									message += `• ${info}<br>`;
+									message += `• ${frappe.utils.escape_html(info)}<br>`;
 								});
 							} else {
 								message += '<br><em>No debug information available</em><br>';
@@ -2320,14 +2334,16 @@ function handle_import_single_mutation(frm) {
 						}
 					} else {
 						frappe.show_alert({
-							message: __('Failed to import mutation {0}', [values.mutation_id]),
+							message: __('Failed to import mutation {0}', [
+								frappe.utils.escape_html(values.mutation_id)
+							]),
 							indicator: 'red'
 						});
 
 						if (r.message && r.message.error) {
 							frappe.msgprint({
 								title: __('Import Error'),
-								message: r.message.error,
+								message: frappe.utils.escape_html(r.message.error),
 								indicator: 'red'
 							});
 						}
@@ -2335,7 +2351,7 @@ function handle_import_single_mutation(frm) {
 				},
 				error(r) {
 					frappe.show_alert({
-						message: __('Error importing mutation {0}', [values.mutation_id]),
+						message: __('Error importing mutation {0}', [frappe.utils.escape_html(values.mutation_id)]),
 						indicator: 'red'
 					});
 				}

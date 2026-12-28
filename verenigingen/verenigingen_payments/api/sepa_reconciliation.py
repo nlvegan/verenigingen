@@ -590,7 +590,6 @@ def _create_payment_entry_atomic(
         "mode_of_payment": "SEPA Direct Debit",
         "custom_bank_transaction": bank_transaction.name,
         "custom_sepa_batch": sepa_batch.name,
-        "custom_sepa_batch_item": item.name,
         "references": [
             {
                 "reference_doctype": "Sales Invoice",
@@ -876,9 +875,6 @@ Action Required:
         }
     )
     task.insert()
-
-    # Mark bank transaction as processed but not reconciled
-    bank_transaction.custom_manual_review_task = task.name
 
     return {
         "type": "partial_success_review",
@@ -1831,7 +1827,6 @@ def create_manual_payment_entry(bank_transaction, batch_item):
             "reference_date": bank_transaction.date,
             "mode_of_payment": "SEPA Direct Debit",
             "custom_bank_transaction": bank_transaction.name,
-            "custom_manual_reconciliation": 1,
             "references": [
                 {
                     "reference_doctype": "Sales Invoice",

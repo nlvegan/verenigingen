@@ -27,10 +27,15 @@ import frappe
 from frappe.utils import today
 
 from verenigingen.tests.sepa.test_dd_batch_pipeline_coverage import _BatchPipelineBase
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 
 
 class _DuplicateInvoiceBase(_BatchPipelineBase):
-    def _unsaved_batch(self, rows, automated=False):
+    def _automated(self):
+        """The automated-processing server context: wrap the save/validation under test in it."""
+        return server_context(AUTOMATED_BATCH_PROCESSING)
+
+    def _unsaved_batch(self, rows):
         batch = frappe.new_doc("Direct Debit Batch")
         batch.batch_date = today()
         batch.batch_description = f"dup-guard {frappe.generate_hash(length=6)}"
@@ -38,8 +43,6 @@ class _DuplicateInvoiceBase(_BatchPipelineBase):
         batch.sequence_type = "FRST"
         batch.currency = "EUR"
         batch.status = "Draft"
-        if automated:
-            batch._automated_processing = True
         for row in rows:
             batch.append("invoices", dict(row))
         return batch
@@ -65,15 +68,15 @@ class TestDuplicateInvoiceRejected(_DuplicateInvoiceBase):
         self.assertIn("more than once", message.lower())
 
     def test_duplicate_is_rejected_in_automated_processing_too(self):
-        """`_automated_processing` downgrades sequence-type criticals to a recorded
+        """The automated-processing context downgrades sequence-type criticals to a recorded
         `validation_status`, which `handle_automated_batch_validation` then acts on.
         A duplicate must NOT take that route: `dd_batch_optimizer.create_dd_batch_document`
         inserts the batch and never reads `validation_status`, so a recorded-but-not-thrown
         duplicate would still be collected."""
         row = self._member_mandate_row()
-        batch = self._unsaved_batch([row, row], automated=True)
+        batch = self._unsaved_batch([row, row])
 
-        with self.assertRaises(frappe.ValidationError) as ctx:
+        with self._automated(), self.assertRaises(frappe.ValidationError) as ctx:
             batch.insert()
 
         # Assert the reason, not just the exception type: ValidationError is what
@@ -182,9 +185,10 @@ class TestMissingMandateReferenceIsCritical(_DuplicateInvoiceBase):
     def test_automated_context_records_a_critical_error(self):
         row = self._member_mandate_row()
         row["mandate_reference"] = None
-        batch = self._unsaved_batch([row], automated=True)
+        batch = self._unsaved_batch([row])
 
-        batch.validate_sequence_types()
+        with self._automated():
+            batch.validate_sequence_types()
 
         self.assertEqual(batch.validation_status, "Critical Errors")
         errors = frappe.parse_json(batch.validation_errors)

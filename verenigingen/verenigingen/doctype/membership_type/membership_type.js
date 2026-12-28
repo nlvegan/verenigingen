@@ -2,7 +2,7 @@
  * @fileoverview Membership Type DocType Controller - Membership Category Management and Configuration
  *
  * This module provides comprehensive management capabilities for membership types and categories,
- * including billing configuration, dues schedule integration, auto-renewal settings, and
+ * including billing configuration, dues schedule integration, and
  * administrative controls. Supports flexible membership structures with customizable billing
  * periods and automated template generation for streamlined membership administration.
  *
@@ -10,7 +10,6 @@
  * - Automated dues schedule template creation and integration
  * - Flexible billing period configuration (monthly, quarterly, yearly, custom)
  * - Default membership type designation with conflict resolution
- * - Auto-renewal capability management
  * - Membership navigation and reporting integration
  * - Real-time validation and business rule enforcement
  *
@@ -34,7 +33,6 @@
  * - Membership listing filtered by type
  * - Billing period validation and field management
  * - Default type conflict detection and resolution
- * - Auto-renewal requirement enforcement
  *
  * @author Verenigingen Development Team
  * @version 1.8.0
@@ -48,7 +46,6 @@
  * @example
  * // Configure standard annual membership
  * // Set billing_period: 'Yearly'
- * // Enable allow_auto_renewal: true
  * // Set default_for_new_members: true (will handle conflicts automatically)
  *
  * @see {@link verenigingen.verenigingen.doctype.membership_dues_schedule} Dues Schedule Integration
@@ -147,31 +144,6 @@ frappe.ui.form.on('Membership Type', {
 		// Clear the field if not custom
 		if (frm.doc.billing_period !== 'Custom') {
 			frm.set_value('billing_period_in_months', null);
-		}
-	},
-
-	/**
-	 * @method allow_auto_renewal
-	 * @description Enforces business rule relationship between auto-renewal and default status
-	 *
-	 * Implements critical business logic ensuring that default membership types
-	 * must support auto-renewal functionality. Prevents configuration conflicts
-	 * that could disrupt member onboarding and retention processes.
-	 *
-	 * Business Rules:
-	 * - Default membership types must allow auto-renewal
-	 * - Disabling auto-renewal automatically removes default status
-	 * - User notification explains the business requirement
-	 * - Maintains data consistency across membership configurations
-	 *
-	 * @param {Object} frm - Frappe form object
-	 * @since 1.2.0
-	 */
-	allow_auto_renewal(frm) {
-		// If auto renewal is disabled, uncheck default for new members
-		if (!frm.doc.allow_auto_renewal && frm.doc.default_for_new_members) {
-			frm.set_value('default_for_new_members', 0);
-			frappe.msgprint(__('Auto-renewal must be allowed for the default membership type'), __('Warning'));
 		}
 	},
 
