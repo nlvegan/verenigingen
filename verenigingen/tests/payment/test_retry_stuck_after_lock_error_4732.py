@@ -281,6 +281,24 @@ class TestInterruptedRetry4732(_Interrupted4732):
         self.assertIn(live, rec.last_error)
         self.assertIn("may be collected", rec.last_error)
 
+    def test_a_submit_that_the_database_undid_without_an_error_reopens_the_retry(self):
+        """Fault injection (stated): the generation of the file undoes the transaction and says nothing, as code
+        that hides a deadlock would. No such code is known; the check after the submit is there for it (#4997)."""
+        rec = self._committed_record_4732()
+        undone = []
+
+        def undo_silently(batch):
+            frappe.db.rollback()
+            undone.append(batch.name)
+
+        with patch(XML_GENERATION, side_effect=undo_silently):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
+        self.assertEqual(len(undone), 1)
+        frappe.db.rollback()
+        rec.reload()
+        self._assert_reopened(rec, "the database undid the submit")
+
     def test_a_failure_to_settle_does_not_replace_the_error_and_is_repaired_the_next_day(self):
         self.expectErrorLog("Interrupted payment retry not settled")
         rec = self._committed_record_4732()
