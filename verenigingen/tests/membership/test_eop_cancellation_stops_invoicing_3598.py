@@ -32,7 +32,12 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
         )
         self.membership_type.get_or_create_membership_item()
         application = self._stage_and_confirm(selected_membership_type=self.membership_type.name)
-        with freeze_time(add_months(today(), -months_ago)):
+        start = getdate(add_months(today(), -months_ago))
+        if billing_period == "Monthly":
+            # Periods that begin on the 29th to 31st move to the 28th after February (#4067), and then
+            # a 13th one begins before the end of the year. That is not what these tests are about.
+            start = start.replace(day=min(start.day, 28))
+        with freeze_time(start):
             result = self._approve_as(application, create_invoice=create_invoice)
         member = result["member"]
         membership = frappe.get_all("Membership", {"member": member, "docstatus": 1}, pluck="name")[0]
