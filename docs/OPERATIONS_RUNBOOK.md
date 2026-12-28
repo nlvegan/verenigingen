@@ -167,6 +167,14 @@ Failed Mollie payments are retried daily via
 Retry` in status `Scheduled` whose `next_retry_date` has arrived and runs
 `execute_payment_retry` per record.
 
+A retry that was interrupted (lock error, job timeout, killed worker) after its draft batch was made
+goes back to `Scheduled` with the reason in "Last Error", and its draft batch is cancelled. The daily run
+tries such a retry last, so that it cannot hold up the others.
+
+If it cannot be tried again, "Last Error" says what to do. The status is then `Error`, except when a killed
+retry left a draft batch with a SEPA file or message number: that retry stays `Retried`, because the file may be
+at the bank. Check the batch that is named, and do not collect by hand before that.
+
 ### Bank Transaction Reconciliation
 
 Bank transactions are matched to invoices daily via `bank_transaction_reconciliation.reconcile_bank_transactions`.
