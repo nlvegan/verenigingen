@@ -365,19 +365,90 @@ def alert_executed_unbookable(doc, reason):
     _alert_blocked_once(doc, _UNBOOKABLE_KIND, f"Ponto reports EXECUTED; blocked: {reason}", details)
 
 
+_VERDICT_FIELDS = ("name", "docstatus", "paid_amount")
+
+
+def payment_entry_verdict(references, expected, subject, max_amount=None):
+    """Classify the Payment Entries that carry one of ``references`` as Reference No (#2125, #4711).
+
+    The one rule for the Ponto Payment Request and the Ponto Payment Link; cancelled entries
+    are ignored. ``none`` (book), ``link`` (exactly one submitted entry that matches) or
+    ``conflict`` (a draft, several, or one that differs).
+
+    ``expected`` maps Payment Entry fields to the values the matching entry must have;
+    ``paid_amount`` there is compared as a number. ``max_amount`` replaces that for a document
+    that may book LESS than its amount (a link caps at the invoice's outstanding): the entry
+    must then be above zero and at most ``max_amount``. ``subject`` ("request" /
+    "link") only words the reasons.
+    """
+    entries = frappe.get_all(
+        "Payment Entry",
+        filters={"reference_no": ["in", list(references)], "docstatus": ["in", [0, 1]]},
+        fields=sorted({*_VERDICT_FIELDS, *expected}),
+        order_by="creation asc, name asc",
+    )
+    names = [e.name for e in entries]
+    if not entries:
+        return frappe._dict(action="none", entries=[])
+    if any(e.docstatus == 0 for e in entries):
+        return frappe._dict(
+            action="conflict",
+            entries=names,
+            reason=_(
+                "a draft Payment Entry carries this {0} as its Reference No; booking "
+                "beside it would double-book once the draft is submitted"
+            ).format(subject),
+        )
+    if len(entries) > 1:
+        return frappe._dict(
+            action="conflict",
+            entries=names,
+            reason=_("more than one submitted Payment Entry carries this {0} as its Reference No").format(
+                subject
+            ),
+        )
+    e = entries[0]
+    differs = any(flt(e[f]) != flt(v) if f == "paid_amount" else e[f] != v for f, v in expected.items()) or (
+        max_amount is not None and not 0 < flt(e.paid_amount) <= flt(max_amount)
+    )
+    if differs:
+        return frappe._dict(
+            action="conflict",
+            entries=names,
+            reason=_(
+                "the Payment Entry carrying this {0} as its Reference No differs in "
+                "party, paying bank account, amount, payment type, company or currency"
+            ).format(subject),
+        )
+    return frappe._dict(action="link", entries=names)
+
+
 def alert_payment_entry_conflict(doc, reason, entries):
     """Tell staff, once, that Ponto executed a payment whose Payment Entry situation is ambiguous
     (#2125): a same-Reference entry that differs, a draft, or several. Nothing is booked and the
-    row is not changed, so the hourly poll does not write a new Error Log row each time."""
+    row is not changed, so the hourly poll does not write a new Error Log row each time.
+
+    A row that is ALREADY Executed (the link, reached from the webhook job) is not polled again:
+    nothing retries it, so its text says so and names what staff must do instead."""
     names = ", ".join(entries)
+    ponto_id = doc.get("ponto_payment_id") or doc.get("ponto_request_id")
+    if doc.get("status") == "Executed":
+        outcome = (
+            f"No Payment Entry was made and the {doc.doctype} was not changed (it stays Executed with no "
+            "Payment Entry). Nothing retries it. Action required: open the Payment Entry named above "
+            "and correct it or cancel it, then book the payment against the invoice by hand."
+        )
+    else:
+        outcome = (
+            f"No Payment Entry was made and the {doc.doctype} was not changed. Action required: open the "
+            "Payment Entry named above and either correct it (party, amount, company, currency, "
+            "submit a draft) or cancel it, so exactly one matching entry carries this name as "
+            "its Reference No. The next status refresh then links it, or books one if none is left."
+        )
     details = (
         f"{CONFLICT_MARKER}: {doc.doctype} {doc.name} reported EXECUTED by Ponto "
-        f"(EUR {flt(doc.amount):,.2f}, Ponto id {doc.ponto_payment_id}), but it cannot be booked "
-        f"safely: {reason}. Conflicting Payment Entr{'y' if len(entries) == 1 else 'ies'}: {names}. "
-        "No Payment Entry was made and the request was not changed. Action required: open the "
-        "Payment Entry named above and either correct it (party, amount, company, currency, "
-        "submit a draft) or cancel it, so exactly one matching entry carries this request name as "
-        "its Reference No. The next status refresh then links it, or books one if none is left."
+        f"(EUR {flt(doc.amount):,.2f}, Ponto id {ponto_id}), but it cannot be booked "
+        f"safely: {reason}. Conflicting Payment Entr{'y' if len(entries) == 1 else 'ies'}: {names}. {outcome}"
     )
     _alert_blocked_once(doc, _CONFLICT_KIND, f"Ponto reports EXECUTED; blocked: {reason}", details)
 

@@ -252,12 +252,15 @@ def parse_date(date_str: str) -> Optional[str]:
 # Payment Period and Membership Type Utilities
 
 
-def map_payment_period_to_billing_frequency(payment_period: str) -> str:
+def map_payment_period_to_billing_frequency(
+    payment_period: str, unknown: str | None = "Annual"
+) -> str | None:
     """
     Map Dutch payment period terms to billing frequencies.
 
     Args:
         payment_period: Dutch payment period string (e.g., 'Maandelijks', 'Jaarlijks')
+        unknown: What to return for an empty or unknown period
 
     Returns:
         Billing frequency (Monthly, Quarterly, Semi-Annual, Annual)
@@ -288,11 +291,11 @@ def map_payment_period_to_billing_frequency(payment_period: str) -> str:
     }
 
     if not payment_period:
-        return "Annual"
+        return unknown
 
     # Normalize and lookup
     normalized = payment_period.lower().strip()
-    return payment_period_mapping.get(normalized, "Annual")
+    return payment_period_mapping.get(normalized, unknown)
 
 
 def determine_membership_type_for_csv_import(row_data: dict) -> str:
@@ -479,41 +482,3 @@ def determine_membership_type_from_payment_period(row_data: dict) -> str:
         "Use determine_membership_type_for_csv_import() instead."
     )
     return determine_membership_type_for_csv_import(row_data)
-
-
-def calculate_next_invoice_date(start_date, billing_frequency: str) -> str:
-    """
-    Calculate next invoice date based on start date and billing frequency.
-
-    Args:
-        start_date: Starting date for calculation (date object or string)
-        billing_frequency: Monthly, Quarterly, Semi-Annual, or Annual
-
-    Returns:
-        Next invoice date in YYYY-MM-DD format
-
-    Example:
-        calculate_next_invoice_date(date(2024, 1, 1), "Monthly")
-        → "2024-02-01"
-    """
-    from datetime import date
-
-    from dateutil.relativedelta import relativedelta
-
-    # Convert to date object if string
-    if isinstance(start_date, str):
-        start_date = getdate(start_date)
-
-    if billing_frequency == "Monthly":
-        next_date = start_date + relativedelta(months=1)
-    elif billing_frequency == "Quarterly":
-        next_date = start_date + relativedelta(months=3)
-    elif billing_frequency == "Semi-Annual":
-        next_date = start_date + relativedelta(months=6)
-    elif billing_frequency == "Annual":
-        next_date = start_date + relativedelta(months=12)
-    else:
-        # Default to annual
-        next_date = start_date + relativedelta(months=12)
-
-    return next_date.strftime("%Y-%m-%d")

@@ -1,20 +1,6 @@
 # E-Boekhouden to ERPNext field mapping configuration
 # This module provides comprehensive field mappings for proper data import
 
-# Basic invoice field mappings
-INVOICE_FIELD_MAP = {
-    # Basic fields
-    "date": "posting_date",
-    "invoiceNumber": "custom_eboekhouden_invoice_number",
-    "description": "remarks",
-    "Referentie": "po_no",  # Customer reference
-    "Betalingstermijn": "payment_days",  # For calculating due_date
-    # Fields requiring processing
-    "relationId": "party_lookup",  # Needs party resolution
-    "amount": "total_amount",  # Needs sign handling for returns
-    "id": "custom_eboekhouden_mutation_nr",  # Mutation tracking
-}
-
 # BTW (VAT) Code mapping for Dutch tax system
 BTW_CODE_MAP = {
     "HOOG_VERK_21": {
