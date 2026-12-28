@@ -53,12 +53,12 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
         self._assert_refused_without_other_member_data(ctx, row, other)
 
     def test_foreign_mandate_is_refused_in_automated_processing_too(self):
-        """`_automated_processing` downgrades sequence-type criticals to a recorded
+        """The automated-processing context downgrades sequence-type criticals to a recorded
         status that nothing reads; ownership must not take that route."""
         row, other = self._row_with_other_members_mandate()
-        batch = self._unsaved_batch([row], automated=True)
+        batch = self._unsaved_batch([row])
 
-        with self.assertRaises(frappe.ValidationError) as ctx:
+        with self._automated(), self.assertRaises(frappe.ValidationError) as ctx:
             batch.insert()
 
         self._assert_refused_without_other_member_data(ctx, row, other)
@@ -231,7 +231,7 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
             customer=member.name, company=self.eur_company, grand_total=22.0
         )
         member.reload()
-        batch = self._unsaved_batch([], automated=True)
+        batch = self._unsaved_batch([])
         self.processor.add_invoice_to_batch_with_sequence(
             batch,
             {
@@ -249,7 +249,8 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
             "FRST",
         )
 
-        batch.insert()
+        with self._automated():
+            batch.insert()
         self._track("Direct Debit Batch", batch.name)
 
         self.assertEqual(len(batch.invoices), 1)
@@ -284,8 +285,8 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
     def test_row_iban_edited_is_refused_in_automated_processing_too(self):
         row, mandate_iban = self._own_row_with_edited_iban()
 
-        with self.assertRaises(frappe.ValidationError) as ctx:
-            self._unsaved_batch([row], automated=True).insert()
+        with self._automated(), self.assertRaises(frappe.ValidationError) as ctx:
+            self._unsaved_batch([row]).insert()
 
         self._assert_iban_refusal(ctx, row, mandate_iban)
 
@@ -322,9 +323,10 @@ class TestRowMandateMustBelongToRowMember(_DuplicateInvoiceBase):
         row["mandate_reference"] = "NO-SUCH-MANDATE-3048"
         row["iban"] = self.OTHER_IBAN
 
-        batch = self._unsaved_batch([row], automated=True)
+        batch = self._unsaved_batch([row])
         try:
-            batch.insert()
+            with self._automated():
+                batch.insert()
         except frappe.ValidationError as e:
             self.assertNotIn("does not match the IBAN", str(e))
             self.assertNotIn("does not belong", str(e))

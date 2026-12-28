@@ -18,6 +18,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from verenigingen.patches.v2_2.clear_stale_membership_payment_history_links import clear_stale_links
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBER_SYSTEM_UPDATE, server_context
 
 
 class TestClearStaleMembershipPaymentHistoryLinks(FrappeTestCase):
@@ -40,8 +41,8 @@ class TestClearStaleMembershipPaymentHistoryLinks(FrappeTestCase):
         member.email = f"patch.link.{frappe.generate_hash(length=8)}@example.com"
         member.status = "Active"
         member.flags.ignore_workflow = True
-        member._system_update = True
-        member.insert(ignore_permissions=True)
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            member.insert(ignore_permissions=True)
         frappe.db.commit()
         return member
 
@@ -124,16 +125,15 @@ class TestClearStaleMembershipPaymentHistoryLinks(FrappeTestCase):
         self._insert_history_row(self.member.name, "Membership", "Schedule-Not-A-Membership-005")
 
         blocked = frappe.get_doc("Member", self.member.name)
-        blocked._system_update = True
-        with self.assertRaises(frappe.LinkValidationError):
+        with self.assertRaises(frappe.LinkValidationError), server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
             blocked.save()
         frappe.db.rollback()
 
         clear_stale_links(parent=self.member.name)
 
         repaired = frappe.get_doc("Member", self.member.name)
-        repaired._system_update = True
-        repaired.save()  # must not raise
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):
+            repaired.save()  # must not raise
         frappe.db.commit()
 
     def test_is_idempotent(self):

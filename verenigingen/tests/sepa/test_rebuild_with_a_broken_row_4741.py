@@ -16,6 +16,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.sepa.test_no_second_debit_4741 import SecondDebitBase4741
 from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENERATION_4741
 from verenigingen.tests.test_mail_body_escaping_2307 import MailBodyEscapingBase
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
     process_batch,
@@ -155,8 +156,8 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self.assertIn(BOOK_BY_HAND_4741.format(batch.name), may_be_used)
         frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", chain["mandate"].iban)
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
-        batch._automated_processing = True  # as in _another_batch_4741
-        batch.submit()
+        with server_context(AUTOMATED_BATCH_PROCESSING):  # as in _another_batch_4741
+            batch.submit()
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
 
     def test_the_way_out_when_rows_are_booked_or_returned(self):

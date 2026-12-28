@@ -551,6 +551,51 @@ sudo supervisorctl restart all
 bench --site prod.verenigingen.nl set-maintenance-mode off
 ```
 
+**The release with #4631 (site-scoped lock names): do not switch the code under running processes.**
+Old and new code use different names for the same lock, so they do not exclude each other. Two batch runs
+could then list the same invoice, and that is two debits. `restart all` after the migration is too late:
+a worker can load the new code as soon as the files change. Do this instead, outside the daily job window.
+`<bench>` is the prefix that `sudo supervisorctl status` shows, for example `frappe-bench`.
+
+1. On **every** site of the bench, stop new work. The web becomes read-only; running jobs continue.
+
+   ```bash
+   bench --site <site> scheduler pause
+   bench --site <site> set-maintenance-mode on
+   ```
+
+2. Wait until this prints `READY` for **every** site. It counts queued and running jobs. `bench doctor` lists
+   queued jobs only, so it looks empty while a batch still runs.
+
+   ```bash
+   bench --site <site> ready-for-migration
+   ```
+
+   A scheduled job that was still queued is refused in maintenance mode; it is due again after step 6.
+3. Stop the web and the workers (this group includes the scheduler). Not `stop all`: that also stops the
+   Redis that bench manages, and `bench migrate` exits without it.
+
+   ```bash
+   sudo supervisorctl stop <bench>-web: <bench>-workers:
+   ```
+
+4. Switch the code and run `bench --site <site> migrate` for every site. `bench update` does both, but it
+   pulls, migrates and builds before it restarts anything, so it is safe only after step 3.
+5. Start the processes:
+
+   ```bash
+   sudo supervisorctl start <bench>-web: <bench>-workers:
+   ```
+
+6. On **every** site, also after `bench update`, which does not undo step 1:
+
+   ```bash
+   bench --site <site> set-maintenance-mode off
+   bench --site <site> scheduler resume
+   ```
+
+A rollback past this release needs the same steps, for the same reason.
+
 ### 3. Smoke Tests
 
 ```python
@@ -570,6 +615,9 @@ for test in tests:
 ## Rollback Plan
 
 ### 1. Immediate Rollback (< 1 hour)
+
+Rolling back past the #4631 release: follow the numbered steps under [Launch Window](#2-launch-window-t-0)
+instead of `stop all` and `start all` below. Restore the database, the files and the old code in step 4.
 
 ```bash
 # Stop services

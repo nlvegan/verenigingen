@@ -8,6 +8,7 @@ import frappe
 
 from verenigingen.utils.secure_operations import is_duplicate_key_error, secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 
 
 def migrate_cost_centers_with_hierarchy(settings):
@@ -321,6 +322,7 @@ def ensure_root_cost_center(company):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
+@staff_only_global_operation
 def add_eboekhouden_id_field():
     """Add custom field to track e-boekhouden cost center IDs"""
     if not frappe.db.has_column("Cost Center", "eboekhouden_id"):
