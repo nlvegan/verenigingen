@@ -288,7 +288,7 @@ class TestDraftFirstInvoice4023r(_Case4023r):
 
 
 class TestPatchWriteErrors4023r(_Case4023r):
-    """A write error on one row leaves the row unanchored and logged; a lock error stops the run."""
+    """A write error fails the patch (all or nothing, as Frappe rolls a failed patch back); a lock error stops it at once."""
 
     def _legacy_4023n(self):
         return self._approved_member(SIGN, add_days(self.today, -WINDOW_BACK))
@@ -297,9 +297,13 @@ class TestPatchWriteErrors4023r(_Case4023r):
         return frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
 
     def _run_with_failing_rows_4023n(self, *bad):
-        """Run the patch with a write error injected for each of `bad`; -> (error raised, times fired)."""
+        """Run the patch the way Frappe runs one, with a write error injected for each of `bad`:
+        in one transaction that is rolled back when the patch raises (a savepoint stands in for the whole
+        transaction, which a test cannot roll back). -> (error raised, times fired)."""
         error = None
         names = [row.name for row in bad]
+        savepoint = "patch_run_4023n"
+        frappe.db.savepoint(savepoint)
         with driver_fault(
             1064,
             error_class=MySQLdb.ProgrammingError,
@@ -313,9 +317,11 @@ class TestPatchWriteErrors4023r(_Case4023r):
                 patch.execute()
             except Exception as e:  # swallow-ok: the raise is what is under test
                 error = e
+        if error:
+            frappe.db.rollback(save_point=savepoint)  # execute_patch: "except Exception: frappe.db.rollback()"
         return error, fired
 
-    def test_an_ordinary_write_error_fails_the_patch_naming_the_row_after_all_rows_are_done(self):
+    def test_an_ordinary_write_error_fails_the_patch_and_the_rollback_keeps_nothing_of_the_run(self):
         _m, _ms, bad = self._legacy_4023n()
         _m, _ms, also_bad = self._legacy_4023n()
         _m, _ms, good = self._legacy_4023n()
@@ -324,35 +330,50 @@ class TestPatchWriteErrors4023r(_Case4023r):
 
         self.assertTrue(fired, "the write error never fired")
         self.assertIsNotNone(error, "a row that could not be anchored must fail the migrate")
-        self.assertIn(bad.name, str(error))
-        self.assertIn(also_bad.name, str(error), "every failing row is named, not only the first")
-        self.assertNotIn(good.name, str(error))
+        text = str(error)
+        self.assertIn(bad.name, text)
+        self.assertIn(also_bad.name, text, "every failing row is named, not only the first")
+        self.assertNotIn(good.name, text)
+        self.assertIn("injected ordinary error", text, "the reason is in the message")
+        self.assertIn("Coverage Anchor Date", text, "the message says how to set the anchor by hand")
         self.assertIsNone(self._anchor_4023n(bad), "a write error must not move the member's period grid")
-        self.assertIsNotNone(self._anchor_4023n(good), "the other rows were still processed")
+        self.assertIsNone(
+            self._anchor_4023n(good), "all or nothing: the rollback takes the anchors of the run with it"
+        )
 
-    def test_the_retry_anchors_the_failed_rows_and_leaves_the_others_alone(self):
+    def test_a_failed_run_is_redone_in_full_and_an_anchor_set_by_hand_is_kept(self):
         _m, _ms, bad = self._legacy_4023n()
         _m, _ms, good = self._legacy_4023n()
         error, _fired = self._run_with_failing_rows_4023n(bad)
         self.assertIn(bad.name, str(error), "precondition: the first run failed on the bad row")
-        kept = self._anchor_4023n(good)
-        modified_before = frappe.db.get_value("Membership Dues Schedule", good.name, "modified")
+        by_hand = add_days(self.today, -3)
+        frappe.db.set_value("Membership Dues Schedule", bad.name, "coverage_anchor_date", by_hand)
 
         patch.execute()
 
-        self.assertIsNotNone(self._anchor_4023n(bad), "the retry anchors the row that failed")
-        self.assertEqual(self._anchor_4023n(good), kept, "an anchored row is skipped, not moved")
-        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", good.name, "modified"), modified_before)
-        anchors = {r.name: r.coverage_anchor_date for r in frappe.get_all(
-            "Membership Dues Schedule", {"name": ["in", [bad.name, good.name]]}, ["name", "coverage_anchor_date"]
-        )}
-        patch.execute()  # a third run changes nothing
-        self.assertEqual(
-            anchors,
-            {r.name: r.coverage_anchor_date for r in frappe.get_all(
-                "Membership Dues Schedule", {"name": ["in", [bad.name, good.name]]}, ["name", "coverage_anchor_date"]
-            )},
-        )
+        self.assertEqual(getdate(self._anchor_4023n(bad)), by_hand, "a hand-set anchor is skipped, not moved")
+        self.assertIsNotNone(self._anchor_4023n(good), "the rolled-back row is done on the next run")
+        anchors = self._anchors_4023n(bad, good)
+        patch.execute()  # a run that finds nothing to do changes nothing
+        self.assertEqual(anchors, self._anchors_4023n(bad, good))
+
+    def _anchors_4023n(self, *schedules):
+        return {
+            r.name: r.coverage_anchor_date
+            for r in frappe.get_all(
+                "Membership Dues Schedule",
+                {"name": ["in", [s.name for s in schedules]]},
+                ["name", "coverage_anchor_date"],
+            )
+        }
+
+    def test_the_patch_cannot_be_skipped_by_migrate_skip_failing(self):
+        from frappe.modules.patch_handler import should_never_skip
+
+        never_skip = set(frappe.get_hooks("never_skip_patches"))
+
+        self.assertTrue(should_never_skip(patch.__name__, never_skip), sorted(never_skip))
+        self.assertFalse(should_never_skip("verenigingen.patches.v2_2.some_other_patch", never_skip))
 
     def test_a_deadlock_on_the_write_stops_the_run(self):
         _m, _ms, bad = self._legacy_4023n()

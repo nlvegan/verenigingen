@@ -452,9 +452,7 @@ class MembershipDuesSchedule(Document):
         # from the member's join date, so a mid-month joiner's period straddles two
         # calendar months and the calendar probe permanently overlaps the member's own
         # latest invoice, blocking generation for most of every month.
-        proposed_coverage_start, proposed_coverage_end = self.calculate_next_coverage_period(
-            include_drafts=True
-        )
+        proposed_coverage_start, proposed_coverage_end = self.calculate_next_coverage_period()
 
         # Delegate to service
         detector = DuplicateInvoiceDetector(self)
@@ -478,7 +476,13 @@ class MembershipDuesSchedule(Document):
 
         return calculator.get_latest_coverage_end_date(member_doc)
 
-    def calculate_next_coverage_period(self, force_date=None, include_drafts=False):
+    def steps_over_drafts(self):
+        """True on a route that checked the cutoff first (scheduler, bulk run): the period of a draft
+        invoice counts as taken there and the next period follows it (#4023). Every other route
+        (manual button, forced run, first invoice of an application) refuses while a draft is open."""
+        return bool(self.flags.get("step_over_drafts"))
+
+    def calculate_next_coverage_period(self, force_date=None, include_drafts=None):
         """
         Calculate next coverage period using sequential logic for gap-free coverage.
 
@@ -487,8 +491,9 @@ class MembershipDuesSchedule(Document):
         Args:
             force_date: Override date for coverage calculation (for testing/manual generation)
             include_drafts: A draft invoice's period counts as taken, so the next period follows it (#4023).
-                The daily generation route passes True. The default is off: whoever creates an invoice
-                and then asks again must not see its own draft.
+                None (the default) follows `steps_over_drafts()`: on for the routes that checked the
+                cutoff first, off elsewhere, where whoever creates an invoice and then asks again must
+                not see its own draft.
 
         Returns:
             tuple: (coverage_start, coverage_end) dates
@@ -498,6 +503,8 @@ class MembershipDuesSchedule(Document):
         member_doc = frappe.get_doc("Member", self.member)
         calculator = CoverageCalculator(self)
 
+        if include_drafts is None:
+            include_drafts = self.steps_over_drafts()
         result = calculator.calculate_next_coverage_period(
             member_doc=member_doc, force_date=force_date, include_drafts=include_drafts
         )

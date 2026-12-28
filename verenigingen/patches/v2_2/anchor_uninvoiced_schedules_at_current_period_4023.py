@@ -15,12 +15,17 @@ exists only for imports made since #1777), so both are treated the same way: not
 current period is billed.
 
 A schedule whose period cannot be worked out (a start too far back, an unknown frequency) is anchored
-at today instead, so it is not billed for the past either, and is written to the Error Log. A schedule
-whose anchor cannot be WRITTEN (a database error) is left unanchored, because a wrong anchor would
-move the member's own period dates for good. The patch goes through ALL schedules first and then
-raises one error that names every such schedule, so the migrate fails visibly (the daily run would
-otherwise bill that member for the past) and can be run again once the cause is gone. A lock or
-deadlock error is raised at once. A schedule with an anchor is skipped; a second run changes nothing.
+at today instead, so it is not billed for the past either, and is written to the Error Log.
+
+All or nothing. A schedule whose anchor cannot be WRITTEN (a database error) is left unanchored,
+because a wrong anchor would move the member's own period dates for good. The patch goes through ALL
+schedules and then raises one error that names every such schedule, with the reason and what to do.
+Frappe runs a patch in one transaction and rolls it back when it raises, so on that failure NONE of
+this run's anchors and no Error Log row are kept, and the next migrate does every schedule again. That
+is intended: the migrate stops, and the daily run does not bill anybody for the past in between. The
+patch is listed in the `never_skip_patches` hook so `migrate --skip-failing` cannot let it through
+either. A lock or deadlock error is raised at once. A schedule that has an anchor (also one set by hand
+after a failure) is skipped; a run that finds nothing to do changes nothing.
 """
 
 import frappe
@@ -57,6 +62,10 @@ def execute():
         if _anchor_row(row, on_date, problems, failed):
             anchored += 1
     print(f"anchor_uninvoiced_schedules_4023: {anchored} anchored, {len(problems) + len(failed)} with a problem")
+    if failed:
+        # Frappe rolls the whole patch back on this error: no anchor and no Error Log row of this run
+        # is kept, so everything the staff need is in the message (the problems too).
+        raise frappe.ValidationError(_failure_message(failed, problems))
     if problems:
         # A row that could not be worked out is anchored at today, so it is safe; it is written to the Error Log.
         frappe.log_error(
@@ -64,14 +73,25 @@ def execute():
             message="The periods of these schedules could not be worked out, so each was anchored at "
             "today (as the line says) and is not billed for the past:\n" + "\n".join(problems),
         )
-    if failed:
-        # One bad row must not stop the others, but the migrate must not pass: the daily run would bill
-        # these members for the past. Run the migrate again once the cause is gone (anchored rows are skipped).
-        raise frappe.ValidationError(
-            "The 4023 patch could not write the anchor of these dues schedules, so the migrate stops. "
-            "They would be billed from the membership start. Fix the cause and run the migrate again "
-            "(schedules that are already anchored are skipped):\n" + "\n".join(failed)
+
+
+def _failure_message(failed, problems) -> str:
+    text = (
+        "The 4023 patch could not write the anchor of these dues schedules, so the migrate stops and "
+        "this run's anchors are rolled back (all or nothing). Without an anchor the daily run would bill "
+        "these members from their membership start.\n"
+        + "\n".join(failed)
+        + "\nFor each schedule: fix the cause (the error above), or set its 'Coverage Anchor Date' by hand "
+        "to the first day of the member's current running period (the member's own day of the month, "
+        "in the period that contains today), then run the migrate again. A schedule that has an "
+        "anchor is skipped."
+    )
+    if problems:
+        text += (
+            "\nSchedules whose periods could not be worked out (they would be anchored at today):\n"
+            + "\n".join(problems)
         )
+    return text
 
 
 def _anchor_row(row, on_date, problems, failed) -> bool:

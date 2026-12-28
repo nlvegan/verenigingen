@@ -334,6 +334,27 @@ class CoverageCalculator(StatelessService):
             return self._latest_end_of(member_doc.customer, 0)
         return self._latest_end_of(member_doc.customer, 0, member_doc.name)
 
+    def open_drafts_from(self, member_doc, from_date):
+        """The member's own draft invoices whose coverage ends on or after `from_date`, oldest first:
+        [{name, start, end}]. Same ownership rule as `_latest_draft_end_of`."""
+        filters = {
+            "customer": member_doc.customer,
+            "docstatus": 0,
+            "custom_coverage_end_date": [">=", getdate(from_date)],
+        }
+        if not member_solely_holds_customer(member_doc.name, member_doc.customer):
+            filters["member"] = member_doc.name
+        return frappe.get_all(
+            "Sales Invoice",
+            filters=filters,
+            fields=[
+                "name",
+                "custom_coverage_start_date as start",
+                "custom_coverage_end_date as end",
+            ],
+            order_by="custom_coverage_start_date asc",
+        )
+
     def _floor_at_coverage_anchor(self, latest_end):
         """Coverage that ended before the schedule's anchor is not chained onto.
 

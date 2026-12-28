@@ -31,18 +31,22 @@ class _DraftCase4023d(_Case4023r):
         return draft
 
     def _daily_run_4023d(self, schedule):
-        """One scheduler pass over this schedule: the due check, then the generation."""
+        """One scheduler pass over this schedule: the due check, then the generation. The bulk service
+        marks the schedule as having passed the cutoff check (`step_over_drafts`) before it generates."""
         schedule.reload()
         cutoff = CoverageCalculator(schedule).calculate_cutoff_date_for_period()
         if not schedule.should_generate_for_cutoff_period(cutoff):
             return None
+        schedule.flags.step_over_drafts = True
         invoice = schedule.generate_invoice(force=False)
         if invoice:
             self.track_doc("Sales Invoice", invoice.name)
         return invoice
 
-    def _forced_run_4023d(self, schedule):
+    def _stepping_run_4023d(self, schedule):
+        """A forced generation on a route that checked the cutoff first, so it steps over drafts."""
         schedule.reload()
+        schedule.flags.step_over_drafts = True
         with pinned_setting("auto_submit_membership_invoices", 0):
             invoice = schedule.generate_invoice(force=True)
         self.assertIsNotNone(invoice)
@@ -62,12 +66,12 @@ class _DraftCase4023d(_Case4023r):
 
 
 class TestTheDailyRunChainsPastDrafts4023d(_DraftCase4023d):
-    def test_a_forced_run_does_not_bill_the_period_of_the_draft_again(self):
+    def test_the_stepping_run_does_not_bill_the_period_of_the_draft_again(self):
         start = add_days(self.today, -5)
         member, _ms, schedule = self._approved_member(SIGN, start)
         draft = self._draft_for_4023d(schedule, member, start)
 
-        self._forced_run_4023d(schedule)
+        self._stepping_run_4023d(schedule)
 
         customer = frappe.db.get_value("Member", member.name, "customer")
         spans = self._spans_4023d(customer)
@@ -78,7 +82,7 @@ class TestTheDailyRunChainsPastDrafts4023d(_DraftCase4023d):
         start = add_days(self.today, -5)
         member, _ms, schedule = self._approved_member(SIGN, start)
         draft = self._draft_for_4023d(schedule, member, start)
-        forced = self._forced_run_4023d(schedule)
+        forced = self._stepping_run_4023d(schedule)
 
         for name in (draft.name, forced.name):
             frappe.get_doc("Sales Invoice", name).submit()
@@ -117,7 +121,7 @@ class TestTheDailyRunChainsPastDrafts4023d(_DraftCase4023d):
         second_start = add_days(getdate(first.custom_coverage_end_date), 1)
         second = self._draft_for_4023d(schedule, member, second_start)
 
-        third = self._forced_run_4023d(schedule)
+        third = self._stepping_run_4023d(schedule)
 
         self.assertEqual(
             getdate(third.custom_coverage_start_date), add_days(getdate(second.custom_coverage_end_date), 1)
@@ -129,7 +133,7 @@ class TestTheDailyRunChainsPastDrafts4023d(_DraftCase4023d):
         draft = self._draft_for_4023d(schedule, member, start)
         frappe.db.set_value("Sales Invoice", draft.name, "member", None)
 
-        forced = self._forced_run_4023d(schedule)
+        forced = self._stepping_run_4023d(schedule)
 
         self.assertEqual(
             getdate(forced.custom_coverage_start_date), add_days(getdate(draft.custom_coverage_end_date), 1)
@@ -142,7 +146,7 @@ class TestADraftOfAnotherMemberIsNotMine4023d(_DraftCase4023d):
         _a, schedule_a, member_b, schedule_b = self._on_a_shared_customer_4023d(start)
         self._draft_for_4023d(schedule_a, _a, start)
 
-        mine = self._forced_run_4023d(schedule_b)
+        mine = self._stepping_run_4023d(schedule_b)
 
         self.assertEqual(getdate(mine.custom_coverage_start_date), start, "B's first period was moved by A's draft")
 
@@ -153,7 +157,7 @@ class TestADraftOfAnotherMemberIsNotMine4023d(_DraftCase4023d):
         own = self._draft_for_4023d(schedule_b, member_b, start)
         self.assertEqual(frappe.db.get_value("Sales Invoice", own.name, "member"), member_b.name)
 
-        mine = self._forced_run_4023d(schedule_b)
+        mine = self._stepping_run_4023d(schedule_b)
 
         self.assertEqual(
             getdate(mine.custom_coverage_start_date), add_days(getdate(own.custom_coverage_end_date), 1)
@@ -165,7 +169,7 @@ class TestADraftOfAnotherMemberIsNotMine4023d(_DraftCase4023d):
         draft = self._draft_for_4023d(schedule_a, member_a, start)
         frappe.db.set_value("Sales Invoice", draft.name, "member", None)
 
-        mine = self._forced_run_4023d(schedule_b)
+        mine = self._stepping_run_4023d(schedule_b)
 
         self.assertEqual(getdate(mine.custom_coverage_start_date), start)
 
@@ -189,3 +193,80 @@ class TestADeletedDraftLeavesItsPeriodOpen4023d(_DraftCase4023d):
         again = self._daily_run_4023d(schedule)
         self.assertIsNotNone(again, "the daily run bills the period again")
         self.assertEqual(getdate(again.custom_coverage_start_date), self.today)
+
+
+class TestARouteThatDidNotCheckTheCutoffRefusesOverADraft4023d(_DraftCase4023d):
+    """The manual button, a forced run and the bulk tool have no due check: they must not stack drafts."""
+
+    def _assert_nothing_new_4023d(self, member, draft_names, message=None):
+        customer = frappe.db.get_value("Member", member.name, "customer")
+        live = {i.name for i in self._live_invoices_4023r(customer)}
+        self.assertEqual(live, set(draft_names), "a refused route must create no invoice")
+
+    def test_a_forced_run_over_an_open_draft_creates_nothing_and_names_it(self):
+        start = add_days(self.today, -5)
+        member, _ms, schedule = self._approved_member(SIGN, start)
+        draft = self._draft_for_4023d(schedule, member, start)
+        schedule.reload()
+
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            schedule.generate_invoice(force=True)
+
+        self.assertIn(draft.name, str(ctx.exception))
+        self.assertIn("draft", str(ctx.exception).lower())
+        self._assert_nothing_new_4023d(member, [draft.name])
+
+    def test_two_manual_clicks_over_a_draft_create_nothing_and_name_the_draft(self):
+        from verenigingen.api.manual_invoice_generation import generate_manual_invoice
+
+        start = add_days(self.today, -5)
+        member, _ms, schedule = self._approved_member(SIGN, start)
+        draft = self._draft_for_4023d(schedule, member, start)
+
+        for _click in range(2):
+            self.expectErrorLog("Manual Invoice Generation Error")
+            result = generate_manual_invoice(member.name)
+            self.assertFalse(result["success"], result)
+            self.assertIn(draft.name, result["error"]["message"])
+
+        self._assert_nothing_new_4023d(member, [draft.name])
+
+    def test_a_draft_of_a_later_period_also_stops_the_click(self):
+        start = add_days(self.today, -70)
+        member, _ms, schedule = self._approved_member(SIGN, start)
+        later_start = add_days(calculate_coverage_end(SIGN, start), 1)
+        draft = self._draft_for_4023d(schedule, member, later_start)
+        schedule.reload()
+
+        with self.assertRaises(frappe.ValidationError) as ctx:
+            schedule.generate_invoice(force=True)
+
+        self.assertIn(draft.name, str(ctx.exception))
+        self._assert_nothing_new_4023d(member, [draft.name])
+
+    def test_the_bulk_tool_over_a_draft_creates_nothing(self):
+        from verenigingen.services.billing.invoice_management import bulk_generate_dues_invoices
+
+        start = add_days(self.today, -5)
+        member, _ms, schedule = self._approved_member(SIGN, start)
+        draft = self._draft_for_4023d(schedule, member, start)
+        frappe.db.set_value("Membership Dues Schedule", schedule.name, "next_invoice_date", self.today)
+
+        self.assertEqual(frappe.session.user, "Administrator", "the bulk tool is for administrators")
+        bulk_generate_dues_invoices({"name": schedule.name}, dry_run=False)
+
+        self._assert_nothing_new_4023d(member, [draft.name])
+
+    def test_control_without_a_draft_the_manual_click_bills_the_first_period(self):
+        from verenigingen.api.manual_invoice_generation import generate_manual_invoice
+
+        start = add_days(self.today, -5)
+        member, _ms, _schedule = self._approved_member(SIGN, start)
+
+        with pinned_setting("auto_submit_membership_invoices", 0):
+            result = generate_manual_invoice(member.name)
+
+        self.assertTrue(result["success"], result)
+        self.track_doc("Sales Invoice", result["data"]["invoice_name"])
+        customer = frappe.db.get_value("Member", member.name, "customer")
+        self.assertEqual([s for s, _e in self._spans_4023d(customer)], [start])

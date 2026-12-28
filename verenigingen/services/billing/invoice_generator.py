@@ -434,7 +434,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
             custom_unit = getattr(self.schedule, "custom_frequency_unit", None)
 
             previous_coverage_end = CoverageCalculator(self.schedule).get_latest_coverage_end_date(
-                member_doc, include_drafts=True
+                member_doc, include_drafts=self.schedule.steps_over_drafts()
             )
 
             anchor_date = None

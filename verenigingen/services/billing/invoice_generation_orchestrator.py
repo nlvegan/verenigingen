@@ -25,6 +25,7 @@ Architecture:
 from typing import Any, NoReturn, Tuple
 
 import frappe
+from frappe import _
 
 from verenigingen.services.billing.billing_constants import MAX_USER_ERROR_LENGTH
 from verenigingen.services.billing.invoice_error_handler_service import (
@@ -66,6 +67,15 @@ class InvoiceGenerationOrchestrator(StatelessService):
         Returns:
             OperationResult with SalesInvoice doc on success, None on skip/test-mode
         """
+        # 0. A route that did not check the cutoff first refuses while a draft holds the period it would
+        # bill or a later one (#4023): it must not stack drafts ahead of an open one. A forced (manual)
+        # run is told why; an unforced one is an expected skip, like any duplicate-coverage refusal.
+        open_draft_message = self._open_draft_message()
+        if open_draft_message:
+            if force:
+                frappe.throw(open_draft_message)
+            return OperationResult.ok(None, skipped=True, reason=open_draft_message)
+
         # 1. Eligibility check
         eligibility = self._check_eligibility(force)
         if eligibility.metadata.get("skipped"):
@@ -102,6 +112,28 @@ class InvoiceGenerationOrchestrator(StatelessService):
 
         finally:
             self._release_lock(lock_acquired, redis_conn, lock_key)
+
+    def _open_draft_message(self):
+        """The refusal naming the draft, when this route does not step over drafts and one is open."""
+        from verenigingen.services.billing.coverage_calculator import CoverageCalculator
+
+        if self.schedule.steps_over_drafts() or self.schedule.test_mode or not self.schedule.member:
+            return None
+        member_doc = frappe.get_doc("Member", self.schedule.member)
+        if not member_doc.customer:
+            return None
+        try:
+            coverage_start = self.schedule.calculate_next_coverage_period()[0]
+        except frappe.ValidationError:
+            return None  # the pipeline below computes the same period and refuses in its own words
+        drafts = CoverageCalculator(self.schedule).open_drafts_from(member_doc, coverage_start)
+        if not drafts:
+            return None
+        draft = drafts[0]
+        return _(
+            "Invoice {0} is still a draft for {1} to {2}. Submit or delete it before another "
+            "invoice is generated for this member."
+        ).format(draft.name, draft.start, draft.end)
 
     def _check_eligibility(self, force: bool) -> OperationResult:
         """
