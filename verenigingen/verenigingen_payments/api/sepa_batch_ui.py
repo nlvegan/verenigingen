@@ -176,9 +176,10 @@ def get_terminated_member_invoice_names():
         LEFT JOIN `tabMembership Dues Schedule` mds ON mds.name = si.membership_dues_schedule_display
         JOIN `tabMember` mem ON mem.name = COALESCE(mds.member, NULLIF(si.member, ''))
         WHERE si.docstatus = 1
-          AND si.status IN ('Unpaid', 'Overdue')
+          AND si.status IN %(statuses)s
           AND mem.status IN ({terminated_member_statuses_sql()})
         """,
+        {"statuses": COLLECTABLE_INVOICE_STATUSES},
         as_dict=True,
     )
     return {row.name for row in rows if row.name}
