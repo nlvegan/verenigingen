@@ -10,6 +10,7 @@ import time
 import frappe
 from frappe import _
 
+from verenigingen.services.chapter.board_table_write_rule import roster_service_scope
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 
@@ -283,7 +284,8 @@ def _add_member_to_chapter_with_retry(chapter_doc, member_name, chapter_name):
         if not member_exists:
             fresh_chapter.append("members", {"member": member_name, "status": "Active"})
             # Security: Event subscriber (background job) triggered by member approval - system assigns to chapter
-            fresh_chapter.save(ignore_permissions=True)
+            with roster_service_scope():
+                fresh_chapter.save(ignore_permissions=True)
             frappe.logger("events").info(f"Assigned member {member_name} to chapter {chapter_name}")
         else:
             frappe.logger("events").info(

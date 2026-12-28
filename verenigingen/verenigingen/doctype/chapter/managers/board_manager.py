@@ -39,6 +39,12 @@ class BoardManager(BaseManager):
         Returns:
             bool: True if successful, False otherwise
         """
+        # The save below runs inside secure_document_operation, which turns an exception into
+        # "success: False"; ask the board-table rule here so a refusal reaches the caller as one.
+        from verenigingen.services.chapter.board_table_write_rule import enforce_chapter_save
+
+        enforce_chapter_save(self.chapter_doc, frappe.get_doc("Chapter", self.chapter_doc.name))
+
         # secure_document_operation REFUSES bypass_validations to anyone but a
         # System Manager, so asking for it unconditionally made every board change
         # raise PermissionError for any other actor, including an existing National

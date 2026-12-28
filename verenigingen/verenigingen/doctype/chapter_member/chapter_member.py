@@ -14,6 +14,12 @@ class ChapterMember(Document):
     # CommunicationManager.notify_member_added and the chapter_membership_changed "joined"
     # subscriber; the board's mail by Chapter.on_update (#1843).
 
+    def before_insert(self):
+        """A roster row inserted on its own is a direct add (a Chapter save never reaches this hook)."""
+        from verenigingen.services.chapter.board_table_write_rule import enforce_roster_add
+
+        enforce_roster_add(self.parent)
+
     def on_trash(self):
         """Handle chapter member removal.
 

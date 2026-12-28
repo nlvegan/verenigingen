@@ -8,6 +8,7 @@ import frappe
 from frappe import _
 from frappe.utils import now, today
 
+from verenigingen.services.chapter.board_table_write_rule import roster_service_scope
 from verenigingen.utils.chapter_membership_history_manager import ChapterMembershipHistoryManager
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -177,7 +178,10 @@ class MemberManager(BaseManager):
             max_retries = 3
             for attempt in range(max_retries):
                 try:
-                    self.chapter_doc.save()
+                    # The caller of add_member has authorised the add; the board-table rule is
+                    # about adding rows to the roster directly.
+                    with roster_service_scope():
+                        self.chapter_doc.save()
                     break  # Success
                 except frappe.TimestampMismatchError:
                     if attempt < max_retries - 1:

@@ -142,6 +142,7 @@ class Chapter(Document):
 
     def validate(self) -> None:
         """Main validation - streamlined workflow with centralized error handling"""
+        self._enforce_board_table_rule()
         # Basic validations
         self._ensure_route()
         self._auto_fix_required_fields()
@@ -154,6 +155,12 @@ class Chapter(Document):
 
         # Handle board member changes (delegation to managers)
         self._handle_document_changes()
+
+    def _enforce_board_table_rule(self) -> None:
+        """Only an Admin seat on this chapter, or staff, changes the board table (see the service)."""
+        from verenigingen.services.chapter.board_table_write_rule import enforce_chapter_save
+
+        enforce_chapter_save(self, self.get_doc_before_save())
 
     def _process_validation_result(self, validation_result):
         """Process validation results with proper error handling"""

@@ -275,7 +275,7 @@ class BaseManager(ABC):
 
             # Define action permission mappings
             permission_map = {
-                "add_board_member": ["Admin", "Financial"],
+                "add_board_member": ["Admin"],
                 "remove_board_member": ["Admin"],
                 "manage_members": ["Admin", "Financial", "Basic"],
                 "send_communication": ["Admin", "Financial", "Basic"],

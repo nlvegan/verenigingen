@@ -77,6 +77,9 @@ class ChapterBoardMember(Document):
 
     def on_trash(self):
         """Notify the removed board member; the access is withdrawn in ``after_delete``."""
+        from verenigingen.services.chapter.board_table_write_rule import enforce_row_write
+
+        enforce_row_write(self.parent, self, None)
         # Clear permission cache when board membership changes
         clear_permission_cache()
         # Send notification to the removed board member
@@ -231,9 +234,14 @@ class ChapterBoardMember(Document):
         # validator ChapterValidator.validate_all() uses for the parent.append()+
         # save() path (verenigingen/verenigingen/doctype/chapter/validators/
         # board_member_validator.py) -- one rule, one implementation, two call sites.
+        from verenigingen.services.chapter.board_table_write_rule import enforce_row_write
         from verenigingen.verenigingen.doctype.chapter.validators.board_member_validator import (
             BoardMemberValidator,
         )
+
+        # A row written on its own meets the same rule as a Chapter save (a Chapter save never gets here).
+        stored = None if self.is_new() else frappe.db.get_value(self.doctype, self.name, "*", as_dict=True)
+        enforce_row_write(self.parent, stored, self)
 
         result = BoardMemberValidator().validate_single_board_member(self.as_dict())
         for warning in result.warnings:
