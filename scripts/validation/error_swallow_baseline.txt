@@ -256,8 +256,6 @@ verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_link_field_
 verenigingen/utils/secure_operations.py::can_request_system_escalation::1
 verenigingen/utils/secure_operations.py::can_use_bypass_validations::1
 verenigingen/utils/security/__init__.py::setup_all_security::1
-verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._cleanup_api_logs::1
-verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._cleanup_sepa_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._search_api_audit_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._search_sepa_audit_logs::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger.search_audit_logs::1
@@ -335,7 +333,6 @@ verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTra
 verenigingen/verenigingen_payments/core/security/mollie_security_manager.py::MollieSecurityManager._test_api_connectivity::1
 verenigingen/verenigingen_payments/core/security/mollie_security_manager.py::MollieSecurityManager._validate_webhook_timestamp::1
 verenigingen/verenigingen_payments/doctype/mollie_settings/mollie_settings.py::MollieSettings.get_subscription::1
-verenigingen/verenigingen_payments/doctype/payment_plan/payment_plan.py::process_overdue_installments::1
 verenigingen/verenigingen_payments/doctype/sepa_audit_log/sepa_audit_log.py::SEPAAuditLog.log_sepa_event::1
 verenigingen/verenigingen_payments/mollie/api/payment_webhook.py::_create_customer_for_donor::1
 verenigingen/verenigingen_payments/mollie/services/complete_payment_service.py::CompletePaymentService._find_usable_directdebit_mandate::1

@@ -2,6 +2,7 @@ import unittest
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.utils.validation.iban_validator import (
+    calculate_iban_checksum,
     derive_bic_from_iban,
     format_iban,
     get_bank_from_iban,
@@ -142,7 +143,7 @@ class TestIBANValidator(EnhancedTestCase):
         test_cases = [
             ("NL13TEST0123456789", {"bank_code": "TEST", "bank_name": "Test Bank (Mock)", "bic": "TESTNL2A"}),
             ("NL91ABNA0417164300", {"bank_code": "ABNA", "bank_name": "ABN AMRO", "bic": "ABNANL2A"}),
-            ("NL69INGB0123456789", {"bank_code": "INGB", "bank_name": "ING", "bic": "INGBNL2A"}),
+            ("NL69INGB0123456789", {"bank_code": "INGB", "bank_name": "ING Bank", "bic": "INGBNL2A"}),
             ("NL99UNKNOWN1234567", None),  # Unknown bank
             ("DE89370400440532013000", None),  # Non-Dutch
             ("INVALID", None),  # Invalid IBAN
@@ -222,9 +223,9 @@ class TestIBANValidator(EnhancedTestCase):
         dutch_banks = [
             ("ABNA", "ABN AMRO"),
             ("RABO", "Rabobank"),
-            ("INGB", "ING"),
+            ("INGB", "ING Bank"),
             ("TRIO", "Triodos Bank"),
-            ("BUNQ", "Bunq"),
+            ("BUNQ", "bunq"),
             ("ASNB", "ASN Bank"),
             ("RBRB", "RegioBank"),
             ("SNSB", "SNS Bank"),
@@ -233,7 +234,8 @@ class TestIBANValidator(EnhancedTestCase):
 
         for bank_code, bank_name in dutch_banks:
             # Create a test IBAN for each bank
-            test_iban = f"NL00{bank_code}0000000000"
+            # r20: a bank is only named for a VALID IBAN, so build one with a real checksum
+            test_iban = f"NL{calculate_iban_checksum('NL', bank_code, '0000000000')}{bank_code}0000000000"
             bank_info = get_bank_from_iban(test_iban)
 
             self.assertIsNotNone(bank_info, f"Bank {bank_code} not found")
