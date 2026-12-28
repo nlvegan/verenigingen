@@ -19,7 +19,6 @@ from verenigingen.services.member.member_lookup_service import get_member_lookup
 from verenigingen.utils.account_creation_manager import queue_bulk_account_creation_for_members
 from verenigingen.utils.csv.csv_data_validator import CSVDataValidator
 from verenigingen.utils.csv.data_transformers import (
-    calculate_next_invoice_date,
     clean_phone_number,
     clean_value,
     convert_country_code,

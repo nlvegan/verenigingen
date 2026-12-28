@@ -179,6 +179,7 @@ class CompletePaymentService:
                     "subscription_setup": "true",
                     "subscription_interval": subscription_interval,
                     "subscription_amount": format_mollie_amount_string(donation_doc.amount),
+                    "subscription_currency": payment_data["amount"]["currency"],
                     "customer_id": customer_result["customer_id"],
                 }
             )

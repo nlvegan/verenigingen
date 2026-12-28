@@ -41,7 +41,10 @@ import frappe
 from frappe.utils import get_url
 
 from verenigingen.utils.single_writer_fields import WRITER_SAVE_FLAG
-from verenigingen.verenigingen_payments.ponto.exceptions import PontoAuthenticationError
+from verenigingen.verenigingen_payments.ponto.exceptions import (
+    PontoAuthenticationError,
+    PontoMTLSConfigurationError,
+)
 from verenigingen.verenigingen_payments.ponto.utils.secure_cert_manager import SecureCertManager
 
 
@@ -243,7 +246,10 @@ class PontoOAuth2Service:
         Uses SecureCertManager for secure certificate file handling.
 
         Returns:
-            Tuple of (cert_path, key_path) or None
+            Tuple of (cert_path, key_path), or None when mTLS is not switched on
+
+        Raises:
+            PontoMTLSConfigurationError: mTLS is on but no usable certificate and key
         """
         if self._cert_files:
             return self._cert_files
@@ -253,13 +259,12 @@ class PontoOAuth2Service:
         if not settings.use_ibanity_mtls:
             return None
 
-        # Use SecureCertManager for certificate handling
-        self._cert_manager = SecureCertManager()
-        if not self._cert_manager.setup_from_settings():
-            self._cert_manager = None
-            return None
-
-        self._cert_files = self._cert_manager.get_cert_files()
+        # Use SecureCertManager for certificate handling. mTLS is on: no usable certificate
+        # and key means refuse (PontoMTLSConfigurationError), not "carry on without".
+        cert_manager = SecureCertManager()
+        cert_manager.setup_or_refuse()
+        self._cert_manager = cert_manager
+        self._cert_files = cert_manager.get_cert_files()
         return self._cert_files
 
     def exchange_authorization_code(self, code: str) -> Dict[str, str]:
@@ -280,6 +285,10 @@ class PontoOAuth2Service:
         import requests
 
         client_id, client_secret = self._get_credentials()
+        # Before the one-time code_verifier is consumed: a refusal (mTLS on, no usable key) keeps the
+        # PKCE verifier in the cache. Not the whole session: the callback endpoint has already
+        # consumed the state (verify_state) by now, so the operator starts the authorization again.
+        cert_files = self._get_cert_files()
 
         # Get the code_verifier from cache (stored during authorization URL generation)
         cache = frappe.cache()
@@ -317,7 +326,6 @@ class PontoOAuth2Service:
             }
 
             # Add mTLS certificates
-            cert_files = self._get_cert_files()
             if cert_files:
                 request_kwargs["cert"] = cert_files
 
@@ -652,6 +660,7 @@ class PontoOAuth2Service:
         import requests
 
         client_id, client_secret = self._get_credentials()
+        cert_files = self._get_cert_files()  # raises when mTLS is on and unusable
 
         data = {
             "grant_type": "refresh_token",
@@ -669,7 +678,6 @@ class PontoOAuth2Service:
                 "timeout": 30,
             }
 
-            cert_files = self._get_cert_files()
             if cert_files:
                 request_kwargs["cert"] = cert_files
 
@@ -733,6 +741,8 @@ class PontoOAuth2Service:
         try:
             self.get_access_token()
             return True
+        except PontoMTLSConfigurationError:
+            raise  # not "unauthorized": the caller must be able to say what is wrong
         except PontoAuthenticationError:
             return False
         except Exception as e:
