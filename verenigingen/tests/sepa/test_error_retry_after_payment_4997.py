@@ -61,6 +61,11 @@ class TestErrorRetryAfterPayment4997(RowInFileBase4900):
         self._submit_4900(batch)
         return chain, batch
 
+    @staticmethod
+    def _roll_back_4997(batch):
+        """Stated shortcut: the status is written directly, as sepa_rollback_manager does."""
+        frappe.db.set_value("Direct Debit Batch", batch, "status", "Rolled Back")
+
     # ------------------------------------------------------------------ nothing holds the invoice
 
     def test_paid_in_full_without_a_batch_is_resolved_and_a_part_payment_changes_nothing(self):
@@ -78,11 +83,20 @@ class TestErrorRetryAfterPayment4997(RowInFileBase4900):
         self._pay_4741(chain["invoice"].name, 25)
         self._assert_resolved_4997(retry)
 
-    def test_a_cancelled_batch_does_not_hold_the_invoice(self):
+    def test_a_cancelled_batch_without_a_file_does_not_hold_the_invoice(self):
         chain, batch = self._batch_4900("ErrCancelled")
         with patch(XML_GENERATION_4741):
             self._submit_4900(batch)
         frappe.get_doc("Direct Debit Batch", batch).cancel()
+        retry = self._retry_4997(chain)
+        self._pay_4741(chain["invoice"].name, 25)
+        self._assert_resolved_4997(retry)
+
+    def test_a_rolled_back_batch_without_a_file_does_not_hold_the_invoice(self):
+        chain, batch = self._batch_4900("ErrRolledNoFile")
+        with patch(XML_GENERATION_4741):
+            self._submit_4900(batch)
+        self._roll_back_4997(batch)
         retry = self._retry_4997(chain)
         self._pay_4741(chain["invoice"].name, 25)
         self._assert_resolved_4997(retry)
@@ -173,6 +187,20 @@ class TestErrorRetryAfterPayment4997(RowInFileBase4900):
                     values.update({"sepa_file_generated": 0, "sepa_file": None})
                 frappe.db.set_value("Direct Debit Batch", batch, values)
                 self.assertTrue(frappe.db.get_value("Direct Debit Batch", batch, "sepa_message_id"))
+                retry = self._retry_4997(chain)
+                entry = self._pay_4741(chain["invoice"].name, 25)
+                self._assert_staff_told_4997(retry, entry, batch)
+
+    def test_a_batch_with_a_file_holds_the_invoice_also_after_it_was_cancelled_or_rolled_back(self):
+        """Cancelling it in the app does not take the file back from the bank."""
+        ways = {
+            "cancelled": lambda batch: frappe.get_doc("Direct Debit Batch", batch).cancel(),
+            "rolled back": self._roll_back_4997,
+        }
+        for number, (way, undo) in enumerate(ways.items()):
+            with self.subTest(way=way):
+                chain, batch = self._submitted_with_file_4997(f"ErrUndone{number}")
+                undo(batch)
                 retry = self._retry_4997(chain)
                 entry = self._pay_4741(chain["invoice"].name, 25)
                 self._assert_staff_told_4997(retry, entry, batch)

@@ -424,13 +424,13 @@ def _open_batch_of_invoice(invoice_name, other_than=""):
 def batches_that_may_also_collect(invoice_name, payment_entry_name) -> list:
     """The batches that may still collect an invoice which this payment settled in full (#4997).
 
-    ``_open_batch_of_invoice`` does not fit: it gives one batch, and it leaves out a draft with only a message
-    number once its date has passed. A batch whose own booking is this payment, or that was booked in full
-    before, collects nothing more.
+    ``_open_batch_of_invoice`` does not fit: it gives one batch, and it leaves out a cancelled batch, and a
+    draft with only a message number once its date has passed. A batch whose own booking is this payment, or
+    that was booked in full before, collects nothing more.
     """
     rows = frappe.get_all(
         "Direct Debit Batch Invoice",
-        filters={"invoice": invoice_name, "docstatus": ["!=", 2]},
+        filters={"invoice": invoice_name},
         fields=["name", "parent", "invoice", "amount", "status", "result_code"],
         order_by="parent",
     )
@@ -454,13 +454,11 @@ def batches_that_may_also_collect(invoice_name, payment_entry_name) -> list:
             ],
             as_dict=True,
         )
-        if (
-            not batch
-            or batch.docstatus == 2
-            or not batch_status_locks_invoices(batch.status, batch.docstatus)
-        ):
+        if not batch:
             continue
-        if batch.docstatus == 0 and not _may_be_at_the_bank(batch):
+        # Cancelling a batch or rolling it back does not take its file back from the bank.
+        collecting = batch.docstatus == 1 and batch_status_locks_invoices(batch.status, batch.docstatus)
+        if not collecting and not _may_be_at_the_bank(batch):
             continue
         booked_by, certain = batch_processing_service.payment_entries_that_collected(row)
         if certain and payment_entry_name in booked_by:
