@@ -338,6 +338,72 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
 
         self.assertEqual(frappe.db.get_value("Membership Dues Schedule", schedule, "status"), "Cancelled")
 
+    # ------------------------------------------------------------ retry service, counts, amendment guard
+    def test_the_retry_service_creates_nothing_for_a_lifetime_membership_and_says_why(self):
+        from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
+
+        member, membership_type = self._bare_member_4450("Lifetime")
+        membership_name = frappe.db.get_value("Membership", {"member": member.name, "docstatus": 1}, "name")
+        result = DuesScheduleCreationService().create_schedule_with_retry(
+            member.name, membership_name, membership_type.name
+        )
+        self.assertTrue(result.success, result)
+        self.assertIn("Lifetime", result.metadata["reason"])
+        self.assertEqual(self._live_4450(member), [])
+
+    def test_the_retry_service_still_creates_for_an_annual_membership(self):
+        from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
+
+        member, membership_type = self._bare_member_4450("Annual")
+        membership_name = frappe.db.get_value("Membership", {"member": member.name, "docstatus": 1}, "name")
+        result = DuesScheduleCreationService().create_schedule_with_retry(
+            member.name, membership_name, membership_type.name
+        )
+        self.assertTrue(result.success, result)
+        self.assertEqual(len(self._live_4450(member)), 1)
+
+    def test_the_admin_page_and_workflow_counts_leave_out_a_lifetime_member(self):
+        from verenigingen.api.dues_invoice_workflow import _member_dues_status
+        from verenigingen.templates.pages.dues_schedule_admin import get_dues_schedule_stats
+
+        def counts():
+            summary = _member_dues_status().data["summary"]
+            return (
+                get_dues_schedule_stats()["members_without_schedules"],
+                summary["members_without_schedule"],
+            )
+
+        before = counts()
+        self._bare_member_4450("Lifetime")
+        self.assertEqual(counts(), before, "a Lifetime member is not missing a schedule")
+        self._bare_member_4450("Annual")
+        after = counts()
+        self.assertEqual(after, (before[0] + 1, before[1] + 1), "control: an Annual member is counted")
+
+    def test_an_amendment_that_would_create_a_lifetime_schedule_is_refused_before_cancelling(self):
+        from verenigingen.services.approval import ContributionAmendmentApprovalService
+
+        member = self._member_4450()
+        membership = self._submitted_4450(member, self._type_4450("Annual"))
+        running = self._live_4450(member)[0].name
+        amendment = frappe.get_doc(
+            {
+                "doctype": "Contribution Amendment Request",
+                "membership": membership.name,
+                "member": member.name,
+                "amendment_type": "Membership Type Change",
+                "requested_membership_type": self._type_4450("Lifetime").name,
+                "requested_amount": 20.0,
+                "reason": "test amendment",
+                "effective_date": today(),
+            }
+        )
+        amendment.insert()
+        self.track_doc("Contribution Amendment Request", amendment.name)
+        with self.assertRaises(frappe.ValidationError):
+            ContributionAmendmentApprovalService(amendment).create_dues_schedule_for_amendment()
+        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", running, "status"), "Active")
+
     # ------------------------------------------------------------ the coverage report
     def test_the_coverage_report_proposes_nothing_for_a_lifetime_member_after_the_first_year(self):
         from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
