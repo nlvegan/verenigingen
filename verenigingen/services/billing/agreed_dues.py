@@ -14,7 +14,7 @@ and period (rejoin_rate).
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, fmt_money
+from frappe.utils import flt, fmt_money, get_datetime
 
 # What approval writes as the reason if the member has an amount but no reason: nobody chose that amount
 APPROVAL_REASON = "Application approval"
@@ -202,7 +202,7 @@ def refuse_rate_of_another_period(member, membership_type, period, standard_rate
     if flt(member.dues_rate, 2) == flt(standard_rate, 2):
         return
     if _applied_for(member, membership_type) and (
-        _periods_of_application(member, membership_type, member.dues_rate) == {period}
+        _period_of_application(member, membership_type, member.dues_rate) == period
     ):
         return
     _require_same_type(last, membership_type, period, standard_rate)
@@ -239,15 +239,17 @@ def _period_without_schedule(member, membership_type, amount):
         # The history writes "Custom" also when it did not know the frequency
         if flt(row.new_dues_rate, 2) == flt(amount, 2) and row.billing_frequency not in (None, "", "Custom"):
             return (row.billing_frequency, None, None)
-    periods = _periods_of_application(member, membership_type, amount)
-    if len(periods) > 1:
+    if not _came_with_application(member, amount):
+        return None
+    period = _period_of_application(member, membership_type, amount)
+    if not period:
         raise AgreedDuesUnclear(
             _(
-                "it is not certain how often the agreed amount {0} is due ({1}): the template of the dues "
-                "schedule changed after the application or the import"
-            ).format(fmt_money(amount), ", ".join(sorted(period_label(period) for period in periods)))
+                "it cannot be shown how often the agreed amount {0} is due: the membership type or the template "
+                "of the dues schedule may have changed after the application or the import"
+            ).format(fmt_money(amount))
         )
-    return next(iter(periods), None)
+    return period
 
 
 def _applied_for(member, membership_type):
@@ -259,51 +261,64 @@ def _applied_for(member, membership_type):
     return membership_type == member.selected_membership_type
 
 
-def _periods_of_application(member, membership_type, amount):
-    """The period of an amount of an application or import: the one that its template had at that moment.
+def _came_with_application(member, amount):
+    return flt(amount, 2) in (flt(member.application_custom_fee, 2), flt(member.csv_import_custom_fee, 2))
 
-    An applicant chooses an amount for a template, an import for the standard template of the type. The
-    exact moment is not always known, so these are all periods from the application (for an import: from the
-    creation of the member) until now. More than one: it is not certain which one was agreed.
+
+def _period_of_application(member, membership_type, amount):
+    """The period of an amount of an application or import, or None if that cannot be shown.
+
+    An applicant chooses an amount for a template, an import for the standard template of the type. Neither
+    stores the period. So the present one counts only if it was certainly the same at that moment. An import
+    does not say when it was; the creation of the member is never too late.
     """
+    if not _came_with_application(member, amount):
+        return None
     from_application = flt(amount, 2) == flt(member.application_custom_fee, 2)
-    if not from_application and flt(amount, 2) != flt(member.csv_import_custom_fee, 2):
-        return set()
-    since = (from_application and member.application_date) or member.creation
-    if member.application_dues_schedule:
-        templates = {member.application_dues_schedule}
-    else:
-        rows = _values_since("Membership Type", membership_type, ["dues_schedule_template"], since)
-        templates = {row.dues_schedule_template for row in rows if row.dues_schedule_template}
-    fields = ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"]
-    return {
-        billing_period(row)
-        for template in templates
-        for row in _values_since("Membership Dues Schedule", template, fields, since)
-    }
+    since = get_datetime((from_application and member.application_date) or member.creation)
+    template = member.application_dues_schedule
+    if not template:
+        if from_application:
+            membership_type = member.selected_membership_type or membership_type
+        link = ["dues_schedule_template", "billing_period", "billing_period_in_months"]
+        if not _certainly_unchanged("Membership Type", membership_type, link, since):
+            return None
+        template = frappe.db.get_value("Membership Type", membership_type, "dues_schedule_template")
+    period = ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"]
+    if not template or not _certainly_unchanged("Membership Dues Schedule", template, period, since):
+        return None
+    row = frappe.db.get_value("Membership Dues Schedule", template, period, as_dict=True)
+    return billing_period(row) if row.billing_frequency else None
 
 
-def _values_since(doctype, name, fields, since):
-    """The present values of a document, and those before each change after ``since``.
+def _certainly_unchanged(doctype, name, fields, since):
+    """Whether these fields certainly have the values that they had at ``since``.
 
-    A direct write to the database leaves no Version, so it is not seen here.
+    Either the document was not saved after it, or the change log (Version) explains it. Administrators can
+    clear that log, as a whole or its older part. So it only counts if it has the last change of the document,
+    and still has a row of this doctype from before ``since``.
     """
-    values = frappe.db.get_value(doctype, name, fields, as_dict=True)
-    if not values:
-        return []
-    found = [values]
-    for data in frappe.get_all(
+    modified = frappe.db.get_value(doctype, name, "modified")
+    if not modified:
+        return False
+    if get_datetime(modified) <= since:
+        return True
+    rows = frappe.get_all(
         "Version",
         filters={"ref_doctype": doctype, "docname": name, "creation": [">=", since]},
-        order_by="creation desc",
-        pluck="data",
-    ):
-        changed = frappe.parse_json(data or "{}").get("changed") or []
-        old = {field: value for field, value, _new in changed if field in fields}
-        if "custom_frequency_number" in old:  # a Version keeps numbers as text
-            old["custom_frequency_number"] = cint(old["custom_frequency_number"])
-        found.append(frappe._dict(found[-1], **old))
-    return found
+        fields=["creation", "data"],
+    )
+    if not any(row.creation >= get_datetime(modified) for row in rows):
+        return False
+    if not frappe.db.exists("Version", {"ref_doctype": doctype, "creation": ["<", since]}):
+        return False
+    changed = {
+        field
+        for row in rows
+        for field, old, new in frappe.parse_json(row.data or "{}").get("changed") or []
+        if old or new  # each save of a membership type logs its empty number of months as 0 -> None
+    }
+    return not changed.intersection(fields)
 
 
 def _require_same_type(last, membership_type, period, standard_rate):
