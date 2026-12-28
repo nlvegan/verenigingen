@@ -178,10 +178,10 @@ def _put_session_back(session_obj, user, sid, data, lang):
 
     # A job, an API key and a Guest have no login: their sid is not the one of session_obj, or is "Guest"
     if session_obj is not None and sid == session_obj.sid != "Guest":
-        request = getattr(frappe.local, "request", None)
-        after_response = getattr(request, "after_response", None)
-        if after_response is not None and getattr(request, "_checks_login", None) is not session_obj:
-            request._checks_login = session_obj  # once per request, however often it switches user
+        after_response = getattr(getattr(frappe.local, "request", None), "after_response", None)
+        check = (after_response, session_obj)
+        if after_response is not None and getattr(frappe.local, "login_check_added", None) != check:
+            frappe.local.login_check_added = check  # once per request, however often it switches user
             after_response.add(partial(_check_login_after_response, session_obj))
         if _stored_login(session_obj) is None:  # ended in the block
             session.data = frappe._dict()
