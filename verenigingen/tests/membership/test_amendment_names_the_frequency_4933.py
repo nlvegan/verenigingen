@@ -12,12 +12,9 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, flt, getdate, today
 
-from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
-from verenigingen.services.approval import (
-    ContributionAmendmentApprovalService,
-    contribution_amendment_approval_service,
-)
+from verenigingen.services.approval import ContributionAmendmentApprovalService
 from verenigingen.templates.pages import membership_adjustment
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
@@ -83,7 +80,8 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         """Approve and apply; (amount, months) of the next invoice."""
         if doc.status == "Pending Approval":
             doc.approve_amendment()
-        self.assertEqual(doc.apply_amendment()["status"], "success")
+        result = doc.apply_amendment()
+        self.assertEqual(result["status"], "success", result)
         doc.reload()
         return self._invoice_of_4933(doc.new_dues_schedule)
 
@@ -230,37 +228,135 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         self.assertIn(doc.name, told["message"])
         self.assertIn("boom-4933", told["message"])
 
-    def test_a_lock_error_in_the_hourly_job_is_no_message_to_staff(self):
-        self._insert_4933(amendment_type="Fee Change", replacement_billing_frequency="Annual")
-        # Mock justified: fault injection
-        with patch.object(
-            ContributionAmendmentApprovalService, "apply_amendment", side_effect=frappe.QueryTimeoutError("lock")
-        ):
-            self.assertEqual(self._hourly_jobs_4933(), [])
+    def _with_a_login_4933(self):
+        """The member has a user, and the yearly type its own role profile."""
+        user = self.create_test_user(f"amend{frappe.generate_hash(length=6)}@test.invalid", ["Verenigingen Member"])
+        frappe.db.set_value("Member", self.member.name, "user", user.name)
+        profile = frappe.get_doc(
+            {"doctype": "Role Profile", "role_profile": f"Yearly 4933 {frappe.generate_hash(length=6)}"}
+        ).insert()
+        self.track_doc("Role Profile", profile.name)
+        frappe.db.set_value("Membership Type", self.yearly, "role_profile", profile.name)
+        return user.name
 
-    def test_a_lock_error_is_not_swallowed_and_changes_nothing(self):
-        for amendment_type, broken in (
-            ("Fee Change", (contribution_amendment_approval_service, "secure_document_operation")),
-            ("Membership Type Change", (DuesScheduleRepository, "update_schedule_for_type_change")),
-        ):
-            with self.subTest(amendment_type):
-                doc = self._insert_4933(
-                    amendment_type=amendment_type, replacement_billing_frequency="Annual"
-                )
-                if doc.status != "Approved":
-                    doc.approve_amendment()
-                before = self._live_4933()
-                membership = frappe.db.get_value("Membership", doc.membership, "membership_type")
-                # Mock justified: fault injection, after the first changes were made
-                with patch.object(*broken, side_effect=frappe.QueryTimeoutError("lock-4933")):
-                    with self.assertRaises(frappe.QueryTimeoutError):
+    def _stored_4933(self, request):
+        """What the database holds of everything that an amendment writes."""
+        membership = frappe.db.get_value("Membership", self.membership.name, "membership_type")
+        member = frappe.db.get_value(
+            "Member", self.member.name, ["dues_rate", "current_membership_type"], as_dict=True
+        )
+        history = frappe.db.count("Member Fee Change History", {"parent": self.member.name})
+        status = frappe.db.get_value(CAR, request, "status")
+        return self._live_4933(), membership, member, history, status
+
+    def test_a_real_lock_error_undoes_everything_and_the_job_tries_again(self):
+        """In the hourly job: nothing is written, staff get no message, and an hour later it is applied."""
+        places = (
+            ("Membership Type Change", "_update_member_role_profile"),
+            ("Membership Type Change", "update_schedule_for_type_change"),
+            ("Fee Change", "cancel_schedule"),
+            ("Fee Change", "_update_member_fee_fields"),
+        )
+        for code in (1205, 1213):
+            for amendment_type, place in places:
+                with self.subTest(code=code, place=place):
+                    self.setUp()
+                    user = self._with_a_login_4933()
+                    doc = self._insert_4933(
+                        amendment_type=amendment_type, replacement_billing_frequency="Annual"
+                    )
+                    if doc.status != "Approved":
+                        doc.approve_amendment()
+                    frappe.db.commit()  # the job rolls back its transaction, not what was there before
+                    before = self._stored_4933(doc.name)
+                    self.expectErrorLog("Amendment Processing Lock Error")
+                    with driver_fault(code, frames={place}, write_only=True, rollback_sql="ROLLBACK") as fired:
+                        told = self._hourly_jobs_4933(1)
+                    self.assertTrue(fired, "the fault was never reached")
+                    self.assertEqual(self._stored_4933(doc.name), before)
+                    self.assertEqual(before[-1], "Approved")
+                    self.assertEqual(told, [])
+
+                    self._hourly_jobs_4933(1)
+                    self.assertEqual(frappe.db.get_value(CAR, doc.name, "status"), "Applied")
+                    if amendment_type == "Membership Type Change":
+                        profile = frappe.db.get_value("Membership Type", self.yearly, "role_profile")
+                        self.assertIn(profile, [row.role_profile for row in frappe.get_doc("User", user).role_profiles])
+                    self.assertEqual(self._invoice_of_live_4933(), (120.0, 12))
+
+    def test_a_real_lock_error_reaches_somebody_who_applies_it_by_hand(self):
+        self._with_a_login_4933()
+        for code in (1205, 1213):
+            with self.subTest(code=code):
+                doc = self._insert_4933(replacement_billing_frequency="Annual")
+                doc.approve_amendment()
+                frappe.db.commit()
+                before = self._stored_4933(doc.name)
+                with driver_fault(
+                    code, frames={"_update_member_role_profile"}, write_only=True, rollback_sql="ROLLBACK"
+                ) as fired:
+                    with self.assertRaises((frappe.QueryTimeoutError, frappe.QueryDeadlockError)):
                         doc.apply_amendment()
-                self.assertEqual(self._live_4933(), before)
-                self.assertEqual(
-                    frappe.db.get_value("Membership", doc.membership, "membership_type"), membership
-                )
-                self.assertNotIn("lock-4933", frappe.db.get_value(CAR, doc.name, "internal_notes"))
+                self.assertTrue(fired)
+                self.assertEqual(self._stored_4933(doc.name), before)
                 frappe.delete_doc(CAR, doc.name, force=True)
+                frappe.db.commit()
+
+    # ------------------------------------------------------------------ every live schedule
+
+    def test_a_schedule_in_dunning_is_asked_about_changed_and_stays_in_dunning(self):
+        for status in ("Grace Period", "Suspended", "Payment Plan Active"):
+            for amendment_type in ("Membership Type Change", "Fee Change"):
+                with self.subTest(status=status, amendment_type=amendment_type):
+                    self.setUp()
+                    suspended = int(status == "Suspended")
+                    until = add_days(today(), 9)
+                    self._set_schedule_4933(
+                        status=status, grace_period_until=until, suspended_by_dunning=suspended
+                    )
+                    self.assert_refused_4933(
+                        self._new_4933(amendment_type=amendment_type).insert, "per month", "per year"
+                    )
+                    doc = self._insert_4933(
+                        amendment_type=amendment_type, replacement_billing_frequency="Annual"
+                    )
+                    if doc.status != "Approved":
+                        doc.approve_amendment()
+                    self.assertEqual(doc.apply_amendment()["status"], "success")
+                    (live,) = self._live_4933()
+                    self.assertEqual((live.dues_rate, live.billing_frequency), (120, "Annual"))
+                    kept = frappe.db.get_value(
+                        SCHEDULE, live.name, ["status", "grace_period_until", "suspended_by_dunning"], as_dict=True
+                    )
+                    self.assertEqual(
+                        (kept.status, getdate(kept.grace_period_until), kept.suspended_by_dunning),
+                        (status, getdate(until), suspended),
+                    )
+
+    # ------------------------------------------------------------------ the amount
+
+    def _approved_without_an_amount_4933(self, minimum, later):
+        """Approved for the minimum of the type, which changes before the amendment is applied."""
+        template = {"is_template": 1, "membership_type": self.yearly}
+        frappe.db.set_value(SCHEDULE, template, "dues_rate", 200)  # above every minimum here
+        frappe.db.set_value("Membership Type", self.yearly, "minimum_amount", minimum)
+        doc = self._insert_4933(requested_amount=None, replacement_billing_frequency="Annual")
+        doc.approve_amendment()
+        frappe.db.set_value("Membership Type", self.yearly, "minimum_amount", later)
+        self.assertEqual(flt(frappe.db.get_value(CAR, doc.name, "requested_amount")), minimum)
+        return frappe.get_doc(CAR, doc.name)
+
+    def test_the_minimum_that_was_approved_is_billed_after_it_went_down(self):
+        doc = self._approved_without_an_amount_4933(120, later=90)
+        self.assertEqual(self._invoice_4933(doc), (120.0, 12))
+
+    def test_nothing_changes_if_the_minimum_went_up_after_the_approval(self):
+        """The schedule may not be below the minimum, and the new minimum was not approved."""
+        for minimum in (120, 0):
+            with self.subTest(minimum=minimum):
+                self.setUp()
+                doc = self._approved_without_an_amount_4933(minimum, later=150)
+                self.assert_not_applied_4933(doc, "150")
 
     def test_what_was_approved_is_billed_if_the_schedule_changes_after_that(self):
         doc = self._insert_4933(self._type_4933("Monthly"))

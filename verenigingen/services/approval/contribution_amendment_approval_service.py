@@ -24,6 +24,7 @@ from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepos
 from verenigingen.services.billing.agreed_dues import billing_period
 from verenigingen.services.billing.amendment_billing import (
     amendment_billing,
+    amount_to_bill,
     period_to_bill,
     require_approved_period,
 )
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
 # Configuration Constants
 MINIMUM_FEE_PERCENTAGE = 0.3  # 30% of base amount
 ABSOLUTE_MINIMUM_FEE = 5.0  # EUR 5 absolute minimum
+_DUNNING_STATUSES = ("Grace Period", "Suspended", "Payment Plan Active")
 
 
 class ContributionAmendmentApprovalService(StatefulService):
@@ -472,15 +474,11 @@ class ContributionAmendmentApprovalService(StatefulService):
             membership.membership_type = self.request.requested_membership_type
             membership.save()
 
-            # Get new membership type details for billing info
-            new_type_doc = frappe.get_doc("Membership Type", self.request.requested_membership_type)
-            new_dues_rate = self.request.requested_amount or new_type_doc.minimum_amount
+            new_dues_rate = amount_to_bill(self.request)
 
             # Update existing dues schedule instead of cancel/recreate
             repo = DuesScheduleRepository()
-            existing_schedule_info = repo.get_active_or_paused_schedule(
-                self.request.member, fields=["name", "dues_rate", "billing_frequency", "membership_type"]
-            )
+            existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name"])
 
             if existing_schedule_info:
                 self._replacement_billing_period()  # refuses if it is not the approved one
@@ -583,9 +581,19 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             period = self._replacement_billing_period()  # the schedule that is cancelled below decides
 
-            # Deactivate existing active or paused dues schedule
+            # Deactivate the existing live dues schedule
             repo = DuesScheduleRepository()
-            existing_schedule_info = repo.get_active_or_paused_schedule(self.request.member, fields=["name"])
+            existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name", "status"])
+
+            dunning = {}
+            if existing_schedule_info and existing_schedule_info.status in _DUNNING_STATUSES:
+                # Another amount does not end a suspension, a grace period or a payment plan
+                dunning = frappe.db.get_value(
+                    "Membership Dues Schedule",
+                    existing_schedule_info.name,
+                    ["status", "grace_period_until", "suspended_by_dunning", "payment_plan"],
+                    as_dict=True,
+                )
 
             if existing_schedule_info:
                 cancel_result = repo.cancel_schedule(
@@ -624,6 +632,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                 dues_schedule.custom_frequency_unit,
             ) = period
             dues_schedule.status = "Active"
+            dues_schedule.update(dunning)
             dues_schedule.auto_generate = 1
             dues_schedule.test_mode = 0
             dues_schedule.effective_date = self.request.effective_date or today()
@@ -890,6 +899,8 @@ class ContributionAmendmentApprovalService(StatefulService):
                 self.logger.warning(
                     f"[Amendment {self.request.name}] Failed to update role profile: {result.get('message')}"
                 )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error updating role profile for amendment {self.request.name}: {str(e)}",

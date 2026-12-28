@@ -8,7 +8,7 @@ from verenigingen.events.event_emitter import enqueue_deduplicated
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.amendment_billing import (
     amendment_billing,
-    record_approved_period,
+    record_approved_terms,
     require_frequency,
     require_known_frequency,
 )
@@ -91,7 +91,7 @@ class ContributionAmendmentRequest(Document):
         """Bill what was approved, also if the schedule gets another frequency before it is applied."""
         if self.status == "Approved" and self.has_value_changed("status"):  # always so for a new one
             require_known_frequency(self)
-            record_approved_period(self)
+            record_approved_terms(self)
         else:  # not what a client sends
             before = self.get_doc_before_save()
             self.approved_billing_period = before.approved_billing_period if before else None

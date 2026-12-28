@@ -26,6 +26,7 @@ from verenigingen.services.member.account.user_role_profile_calculator import (
     get_user_role_profiles,
 )
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 def get_role_profile_for_membership_type(membership_type: str) -> Optional[str]:
@@ -141,6 +142,8 @@ def assign_membership_type_role_profile(user: str, membership_type: str) -> Dict
                 "message": _("Failed to assign role profile: {0}").format("; ".join(result.errors)),
             }
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(
             f"Error assigning role profile {role_profile} to user {user}: {str(e)}",

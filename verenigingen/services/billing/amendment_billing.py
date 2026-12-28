@@ -43,7 +43,7 @@ def _known(period):
 
 def present_period(member):
     """What the member is billed on now, on the schedule that an amendment changes; None without one."""
-    schedule = DuesScheduleRepository().get_active_or_paused_schedule(member, fields=["name"])
+    schedule = DuesScheduleRepository().get_live_schedule(member, fields=["name"])
     return _known(template_terms(schedule.name)[0]) if schedule else None
 
 
@@ -108,8 +108,17 @@ def _as_text(period):
     return " ".join(str(part) for part in period if part)
 
 
-def record_approved_period(request):
-    """Write into the request what is approved: later the schedule or the type can be billed otherwise."""
+def amount_to_bill(request):
+    """What a change of type bills: without an amount the minimum of the type, once approved what was approved."""
+    if request.requested_amount or request.approved_billing_period:
+        return flt(request.requested_amount)
+    return flt(frappe.db.get_value("Membership Type", request.requested_membership_type, "minimum_amount"))
+
+
+def record_approved_terms(request):
+    """Write into the request what is approved: later the schedule or the type can have another amount or period."""
+    if changes_type(request):
+        request.requested_amount = amount_to_bill(request)
     period = period_to_bill(request)
     request.approved_billing_period = _as_text(period) if period else None
     if period and changes_type(request) and _can_be_filled_in(period):
@@ -139,7 +148,7 @@ def _not_known(request):
     return _(
         "It is not known how often {0} is billed for {1}. Choose it in Replacement Billing Frequency."
     ).format(
-        fmt_money(flt(request.requested_amount), currency="EUR"),
+        fmt_money(amount_to_bill(request), currency="EUR"),
         request.requested_membership_type or request.current_membership_type,
     )
 
@@ -160,9 +169,7 @@ def amendment_billing(request):
     if request.amendment_type not in ("Fee Change", "Membership Type Change") or not request.member:
         return None
     new_type = request.requested_membership_type if changes_type(request) else None
-    amount = request.requested_amount
-    if new_type and not amount:  # as the approval service does
-        amount = frappe.db.get_value("Membership Type", new_type, "minimum_amount")
+    amount = amount_to_bill(request) if new_type else request.requested_amount
     if not amount:
         return None
     amount = fmt_money(flt(amount), currency="EUR")
@@ -186,7 +193,7 @@ def amendment_billing(request):
 
 def require_known_frequency(request):
     """Refuse a change of type with an amount if nothing says how often it is billed."""
-    if changes_type(request) and request.requested_amount and not period_to_bill(request):
+    if changes_type(request) and amount_to_bill(request) and not period_to_bill(request):
         frappe.throw(_not_known(request))
 
 
