@@ -14,7 +14,7 @@ and period (rejoin_rate).
 
 import frappe
 from frappe import _
-from frappe.utils import flt, fmt_money
+from frappe.utils import cint, flt, fmt_money
 
 # What approval writes as the reason if the member has an amount but no reason: nobody chose that amount
 APPROVAL_REASON = "Application approval"
@@ -202,7 +202,7 @@ def refuse_rate_of_another_period(member, membership_type, period, standard_rate
     if flt(member.dues_rate, 2) == flt(standard_rate, 2):
         return
     if _applied_for(member, membership_type) and (
-        _period_of_application(member, membership_type, member.dues_rate) == period
+        _periods_of_application(member, membership_type, member.dues_rate) == {period}
     ):
         return
     _require_same_type(last, membership_type, period, standard_rate)
@@ -239,7 +239,15 @@ def _period_without_schedule(member, membership_type, amount):
         # The history writes "Custom" also when it did not know the frequency
         if flt(row.new_dues_rate, 2) == flt(amount, 2) and row.billing_frequency not in (None, "", "Custom"):
             return (row.billing_frequency, None, None)
-    return _period_of_application(member, membership_type, amount)
+    periods = _periods_of_application(member, membership_type, amount)
+    if len(periods) > 1:
+        raise AgreedDuesUnclear(
+            _(
+                "it is not certain how often the agreed amount {0} is due ({1}): the template of the dues "
+                "schedule changed after the application or the import"
+            ).format(fmt_money(amount), ", ".join(sorted(period_label(period) for period in periods)))
+        )
+    return next(iter(periods), None)
 
 
 def _applied_for(member, membership_type):
@@ -251,20 +259,51 @@ def _applied_for(member, membership_type):
     return membership_type == member.selected_membership_type
 
 
-def _period_of_application(member, membership_type, amount):
-    """An applicant chooses an amount for a template, an import for the standard template of the type."""
-    if flt(amount, 2) not in (flt(member.application_custom_fee, 2), flt(member.csv_import_custom_fee, 2)):
-        return None
-    template = member.application_dues_schedule or frappe.db.get_value(
-        "Membership Type", membership_type, "dues_schedule_template"
-    )
-    row = template and frappe.db.get_value(
-        "Membership Dues Schedule",
-        template,
-        ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"],
-        as_dict=True,
-    )
-    return billing_period(row) if row else None
+def _periods_of_application(member, membership_type, amount):
+    """The period of an amount of an application or import: the one that its template had at that moment.
+
+    An applicant chooses an amount for a template, an import for the standard template of the type. The
+    exact moment is not always known, so these are all periods from the application (for an import: from the
+    creation of the member) until now. More than one: it is not certain which one was agreed.
+    """
+    from_application = flt(amount, 2) == flt(member.application_custom_fee, 2)
+    if not from_application and flt(amount, 2) != flt(member.csv_import_custom_fee, 2):
+        return set()
+    since = (from_application and member.application_date) or member.creation
+    if member.application_dues_schedule:
+        templates = {member.application_dues_schedule}
+    else:
+        rows = _values_since("Membership Type", membership_type, ["dues_schedule_template"], since)
+        templates = {row.dues_schedule_template for row in rows if row.dues_schedule_template}
+    fields = ["billing_frequency", "custom_frequency_number", "custom_frequency_unit"]
+    return {
+        billing_period(row)
+        for template in templates
+        for row in _values_since("Membership Dues Schedule", template, fields, since)
+    }
+
+
+def _values_since(doctype, name, fields, since):
+    """The present values of a document, and those before each change after ``since``.
+
+    A direct write to the database leaves no Version, so it is not seen here.
+    """
+    values = frappe.db.get_value(doctype, name, fields, as_dict=True)
+    if not values:
+        return []
+    found = [values]
+    for data in frappe.get_all(
+        "Version",
+        filters={"ref_doctype": doctype, "docname": name, "creation": [">=", since]},
+        order_by="creation desc",
+        pluck="data",
+    ):
+        changed = frappe.parse_json(data or "{}").get("changed") or []
+        old = {field: value for field, value, _new in changed if field in fields}
+        if "custom_frequency_number" in old:  # a Version keeps numbers as text
+            old["custom_frequency_number"] = cint(old["custom_frequency_number"])
+        found.append(frappe._dict(found[-1], **old))
+    return found
 
 
 def _require_same_type(last, membership_type, period, standard_rate):
