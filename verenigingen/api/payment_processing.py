@@ -75,7 +75,7 @@ from frappe.utils import flt, today
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.boolean_utils import cbool
 from verenigingen.utils.config_manager import ConfigManager
-from verenigingen.utils.constants import Roles
+from verenigingen.utils.constants import Roles, is_terminated_member_status
 from verenigingen.utils.error_handling import (
     handle_api_error,
     log_error,
@@ -109,9 +109,12 @@ class ReminderOutcome:
     SKIPPED = "skipped"
     FAILED = "failed"
 
-    def __init__(self, status, reason=None):
+    def __init__(self, status, reason=None, terminated=False):
         self.status = status
         self.reason = reason
+        # True when the skip is because the member has quit, died or been banned (#4648): such a
+        # member is also left off the chapter board's overdue list.
+        self.terminated = terminated
 
     def __bool__(self):
         return self.status == self.SENT
@@ -370,18 +373,22 @@ def send_overdue_payment_reminders(
             for payment_info in batch:
                 try:
                     # Send reminder to member
-                    tally.add(
-                        send_payment_reminder_email(
-                            member_name=payment_info.get("member_name"),
-                            reminder_type=reminder_type,
-                            include_payment_link=include_payment_link,
-                            custom_message=custom_message,
-                            payment_info=payment_info,
-                        )
+                    outcome = send_payment_reminder_email(
+                        member_name=payment_info.get("member_name"),
+                        reminder_type=reminder_type,
+                        include_payment_link=include_payment_link,
+                        custom_message=custom_message,
+                        payment_info=payment_info,
                     )
+                    tally.add(outcome)
 
-                    # Optionally collect for the chapter board: one mail per chapter (#2006)
-                    if send_to_chapters and payment_info.get("chapter"):
+                    # Optionally collect for the chapter board: one mail per chapter (#2006).
+                    # Not a terminated member: the board is not asked to chase someone who has left (#4648).
+                    if (
+                        send_to_chapters
+                        and payment_info.get("chapter")
+                        and not getattr(outcome, "terminated", False)
+                    ):
                         chapter_overdue.setdefault(payment_info.get("chapter"), []).append(payment_info)
 
                 # #505: without this, a 1205/1213 sending one member's reminder is
@@ -666,6 +673,15 @@ def send_payment_reminder_email(
     """
 
     member = frappe.get_doc("Member", member_name)
+
+    # A member who has quit, died or been banned is never dunned (#4648). Read from Member.status
+    # here, in the one function every reminder path goes through, not in each caller.
+    if is_terminated_member_status(member.status):
+        return ReminderOutcome(
+            ReminderOutcome.SKIPPED,
+            _("Member is terminated ({0}); no reminder sent").format(member.status),
+            terminated=True,
+        )
 
     if not member.email:
         frappe.logger().warning(f"No email address for member {member_name}")
