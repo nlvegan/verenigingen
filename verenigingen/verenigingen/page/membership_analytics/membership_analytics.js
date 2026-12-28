@@ -29,7 +29,7 @@
  * - Chart.js integration for interactive data visualizations
  * - Real-time data processing with 5-minute auto-refresh
  * - Advanced filtering with multi-dimensional analytics
- * - Export capabilities (Excel, PDF, CSV) for reporting
+ * - Export capabilities (Excel, CSV) for reporting
  * - Mobile-responsive dashboard design
  *
  * Security Features:
@@ -348,11 +348,6 @@ class MembershipAnalytics {
 		$(document).on('click', '#btn-export-excel', (e) => {
 			e.preventDefault();
 			this.export_data('excel');
-		});
-
-		$(document).on('click', '#btn-export-pdf', (e) => {
-			e.preventDefault();
-			this.export_data('pdf');
 		});
 
 		$(document).on('click', '#btn-export-csv', (e) => {
@@ -1395,76 +1390,25 @@ class MembershipAnalytics {
 
 	/**
 	 * @method export_data
-	 * @description Exports comprehensive analytics data in multiple formats for reporting
+	 * @description Downloads the figures of the page, with the same choices, as a file
 	 *
-	 * Generates executive-ready reports containing all dashboard analytics data,
-	 * charts, and insights in professional formats suitable for board presentations,
-	 * regulatory compliance, and strategic planning documentation.
+	 * The server answers with the file itself, so this posts a form: frappe.call only reads JSON.
+	 * A refusal opens in the new tab and leaves the page as it is.
 	 *
-	 * Export Formats:
-	 * - Excel: Comprehensive workbook with multiple sheets, charts, and pivot tables
-	 * - PDF: Executive summary with visualizations and key insights
-	 * - CSV: Raw data for further analysis and integration
-	 *
-	 * Report Contents:
-	 * - Membership growth trends and projections
-	 * - Revenue analysis and forecasting
-	 * - Regional and demographic breakdowns
-	 * - Goal progress and achievement metrics
-	 * - Comparative period analysis
-	 * - Key performance indicators summary
-	 *
-	 * Compliance Features:
-	 * - Audit trail with export timestamps
-	 * - Data validation and integrity checks
-	 * - GDPR-compliant member data handling
-	 * - Secure file generation and transfer
-	 *
-	 * @param {string} format - Export format ('excel', 'pdf', 'csv')
-	 * @throws {Error} If export generation fails or format unsupported
-	 * @since 1.5.0
-	 *
-	 * @example
-	 * // Export Excel report
-	 * this.export_data('excel');
-	 *
-	 * // Export PDF summary
-	 * this.export_data('pdf');
+	 * @param {string} format - 'excel' (four sheets) or 'csv' (summary and growth trend)
 	 */
 	export_data(format) {
-		frappe.dom.freeze('Preparing export...');
-
-		frappe.call({
-			method: 'verenigingen.verenigingen.page.membership_analytics.membership_analytics.export_dashboard_data',
-			args: {
+		window.open_url_post(
+			'/api/method/verenigingen.verenigingen.page.membership_analytics.membership_analytics.export_dashboard_data',
+			{
 				year: this.filters.year,
 				period: this.filters.period,
+				cohort_interval: this.filters.cohort_interval,
+				filters: this.filters,
 				format
 			},
-			callback: (r) => {
-				frappe.dom.unfreeze();
-				if (format === 'excel') {
-					// Handle binary download
-					const blob = new Blob([r.message], {
-						type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-					});
-					const url = window.URL.createObjectURL(blob);
-					const a = document.createElement('a');
-					a.href = url;
-					a.download = `membership_analytics_${frappe.datetime.nowdate()}.xlsx`;
-					document.body.appendChild(a);
-					a.click();
-					window.URL.revokeObjectURL(url);
-					document.body.removeChild(a);
-				} else {
-					frappe.msgprint(__('Export feature for {0} is under development', [format]));
-				}
-			},
-			error: () => {
-				frappe.dom.unfreeze();
-				frappe.msgprint(__('Error exporting data'));
-			}
-		});
+			true
+		);
 	}
 
 	create_snapshot() {

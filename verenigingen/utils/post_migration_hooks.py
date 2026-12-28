@@ -69,6 +69,11 @@ def get_potentially_affected_workspaces():
         additional_filters={
             "public": 1,
             "is_hidden": 0,
+            # Deliberately matches no Workspace (never submittable), so this check stays the no-op it
+            # has always been (#4640). Selected workspaces go to workspace_health.quick_fix, which
+            # replaces their whole content with the card list: shortcuts, charts, number cards and
+            # headers are lost, on Frappe and ERPNext workspaces too. Fix that before removing this.
+            "docstatus": 1,
             "module": [
                 "not in",
                 [
