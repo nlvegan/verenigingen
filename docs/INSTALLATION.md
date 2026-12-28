@@ -242,6 +242,15 @@ The Vereiningen app depends on these apps (declared in `pyproject.toml` under `[
    bench --site your-association.com clear-cache
    ```
 
+4. **Finish the Setup Wizard, then Migrate Again**:
+
+   Log in and complete the setup wizard (country, currency, company). Verenigingen Settings need a Company, so
+   they are created by the first migrate after the wizard:
+
+   ```bash
+   bench --site your-association.com migrate
+   ```
+
 ### What Happens During Installation
 
 When `install-app verenigingen` runs, the framework executes the `after_install` hooks defined in `verenigingen/hooks/lifecycle.py`:
