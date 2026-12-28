@@ -106,7 +106,6 @@ REASONS = {
     "_ledger_id_mapping": "private cache of the migration controller",
     "_team_member_changes_processed": "re-entrancy marker set by the team controller's own on_update",
     "_validator_instance": "private cache of the import controller",
-    "_checks_login": "marker on the HTTP request object (frappe.local.request), not on a Document; set by the same function",
     "_MijnroodCSVImport__parser": "private name-mangled cache of the import controller",
     "_MijnroodCSVImport__validator": "private name-mangled cache of the import controller",
 }
