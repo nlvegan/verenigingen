@@ -63,7 +63,7 @@ frappe.ui.form.on('Volunteer Assignment', {
 		}
 
 		// Refresh the parent form to update UI and apply filters
-		frm.refresh_field('active_assignments');
+		frm.refresh_field('assignment_history');
 	},
 
 	// When reference doctype changes, clear the reference name
@@ -71,14 +71,14 @@ frappe.ui.form.on('Volunteer Assignment', {
 		frappe.model.set_value(cdt, cdn, 'reference_name', '');
 
 		// Refresh the parent form to update UI and apply filters
-		frm.refresh_field('active_assignments');
+		frm.refresh_field('assignment_history');
 
 		// Force a re-query of the reference_name field to apply the latest filters
 		const child = locals[cdt][cdn];
 		if (child.reference_doctype) {
 			setTimeout(() => {
 				// This forces the dynamic link to refresh its options
-				frm.fields_dict.active_assignments.grid.grid_rows_by_docname[cdn].refresh_field('reference_name');
+				frm.fields_dict.assignment_history.grid.grid_rows_by_docname[cdn].refresh_field('reference_name');
 			}, 300);
 		}
 	}

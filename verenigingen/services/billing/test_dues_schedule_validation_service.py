@@ -34,6 +34,11 @@ from verenigingen.services.billing.dues_schedule_validation_service import (
     get_dues_schedule_validation_service,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import (
+    ANY_DOCUMENT,
+    DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+    server_context,
+)
 
 
 class TestDuesScheduleValidationService(EnhancedTestCase):
@@ -289,12 +294,12 @@ class TestDuesScheduleValidationService(EnhancedTestCase):
             self.svc.validate_rate_boundaries(doc)
         self.assertIn("below minimum required", str(cm.exception))
 
-    def test_boundaries_skip_minimum_validation_flag_bypasses(self):
+    def test_boundaries_skip_minimum_validation_context_bypasses(self):
         mt = self._make_membership_type(minimum_amount=30.0)
         doc = self._new_schedule(membership_type=mt.name, dues_rate=5.0)
-        doc._skip_minimum_validation = True
         # Should NOT raise despite being below minimum.
-        self.assertIsNone(self.svc.validate_rate_boundaries(doc))
+        with server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, subject=ANY_DOCUMENT):
+            self.assertIsNone(self.svc.validate_rate_boundaries(doc))
 
     # ==================================================================
     # validate_membership_type_consistency

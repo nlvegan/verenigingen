@@ -421,7 +421,8 @@ def _install_webhook_user():
     """The webhook user's Role Profile ships ONLY as a fixture, and `install_app` runs after_install
     before sync_fixtures, so during an install it cannot exist yet (#2357, same class as #1956).
     Creating the user now would leave it role-less and report a failed install step; the
-    `after_sync` hook `ensure_webhook_user` configures it once the profile exists. Outside an
+    `after_sync` hook `ensure_webhook_user` configures it once the profile exists (on a site whose
+    setup wizard has not run, the wizard's own hook does, #4730). Outside an
     install a missing profile is a real failure and still raises."""
     from verenigingen.setup.webhook_user_setup import WEBHOOK_PROFILE, setup_webhook_user
 
@@ -432,6 +433,8 @@ def _install_webhook_user():
     result = setup_webhook_user()
     if not result.get("success"):
         raise RuntimeError(result.get("message"))
+    if result.get("deferred"):
+        return
     print("✅ Webhook user setup completed successfully")
 
 
@@ -566,8 +569,8 @@ def _complete_partial_settings(company):
 def _resolve_install_company():
     """The global default Company, else the first Company by name, else None.
 
-    Company is not submittable, so QueryBuilder.get_all_active_records("Company")
-    (which falls back to docstatus=1) always returned [] and hid every real Company.
+    A plain lookup, because every Company counts here. QueryBuilder.get_all_active_records
+    hid every real Company until #4640: it filtered docstatus=1 on non-submittable DocTypes too.
     """
     default = frappe.defaults.get_global_default("company")
     if default and frappe.db.exists("Company", default):
@@ -798,7 +801,6 @@ def setup_termination_settings():
 
     # Add termination system settings if they don't exist
     termination_defaults = {
-        "enable_termination_system": 1,
         "require_secondary_approval": 1,
         "appeal_deadline_days": 30,
         "appeal_review_days": 60,
@@ -883,20 +885,13 @@ def check_termination_system_status():
     status = {
         "settings_configured": False,
         "roles_exist": False,
-        "system_enabled": False,
     }
 
     try:
         # Check settings. frappe.db.exists(dt, dt) is unconditionally truthy
         # for a Single (#889); check whether it has actually been saved
         # instead, so this diagnostic reflects real configuration state.
-        if settings_are_saved():
-            from verenigingen.utils.settings_utils import get_verenigingen_settings
-
-            settings = get_verenigingen_settings()
-            if hasattr(settings, "enable_termination_system"):
-                status["settings_configured"] = True
-                status["system_enabled"] = bool(settings.enable_termination_system)
+        status["settings_configured"] = settings_are_saved()
 
         # No termination Workflow is checked: none is built (#1640, #1611), the
         # service layer owns termination status (#2790).

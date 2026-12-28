@@ -12,10 +12,12 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import frappe
 
 import verenigingen
+from verenigingen.tests.utils import email_factory_binders
 from verenigingen.tests.utils.email_factory_binders import find_email_factory_binders
 
 APP_ROOT = Path(verenigingen.__file__).resolve().parent
@@ -114,3 +116,11 @@ class TestEmailFactorySourcePatch2438(unittest.TestCase):
     def test_a_function_local_import_is_not_a_binder(self):
         # termination_approval_service imports the factory inside functions only: late-bound, so safe.
         self.assertNotIn("verenigingen.services.approval.termination_approval_service", find_email_factory_binders())
+
+    def test_only_files_that_mention_the_factory_are_parsed(self):
+        """The scan runs at the start of EVERY test run; parsing the whole app took over a minute there."""
+        with patch.object(email_factory_binders.ast, "parse", wraps=email_factory_binders.ast.parse) as parse:
+            found = find_email_factory_binders()
+        self.assertTrue(found)  # control: a scan that skips every file parses nothing either
+        self.assertGreaterEqual(parse.call_count, len(found))
+        self.assertTrue(all("get_email_service" in call.args[0] for call in parse.call_args_list))
