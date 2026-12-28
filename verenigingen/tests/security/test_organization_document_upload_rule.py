@@ -42,7 +42,6 @@ def _setup_private_file(test, email):
             }
         )
         file_doc.insert()
-    test._file_urls.append(file_doc.file_url)
     return file_doc.file_url
 
 
@@ -54,7 +53,6 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         document_portal_service._document_portal_service = None
-        self._file_urls = []
         run = frappe.generate_hash(length=6)
         self.active = self._persona(f"upr-active-{run}")
         self.inactive = self._persona(f"upr-inactive-{run}")
@@ -85,18 +83,6 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
         self.other_movement.insert(ignore_permissions=True)
         self.track_doc("Movement", self.other_movement.name)
 
-    def tearDown(self):
-        for url in self._file_urls:
-            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-        for name in frappe.get_all(
-            "Organization Document",
-            filters={"movement": ["in", [self.movement.name, self.other_movement.name]]},
-            pluck="name",
-        ):
-            frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
-        super().tearDown()
-
     def _persona(self, prefix):
         email = f"{prefix}@example.com"
         self.create_test_user(email, roles=UPLOADER_ROLES)
@@ -117,8 +103,6 @@ class TestOrganizationDocumentUploadRule(EnhancedTestCase):
                 content_type="text/plain",
             )
         payload = result.get("data") if isinstance(result.get("data"), dict) else result
-        if payload.get("file_url"):
-            self._file_urls.append(payload["file_url"])
         return payload
 
     def _direct_insert(self, persona, org_type, org_name, title, document_file=None, **extra):
@@ -522,7 +506,6 @@ class TestChapterBoardIdentityUploadRule(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         document_portal_service._document_portal_service = None
-        self._file_urls = []
         run = frappe.generate_hash(length=6)
         self.chapter = self.create_test_chapter(chapter_name=f"TEST UPR-BOARD {run}")
         self.team = self.create_test_team(team_name=f"UPRBoardTeam{run}")
@@ -535,18 +518,6 @@ class TestChapterBoardIdentityUploadRule(EnhancedTestCase):
         self.board = self.create_test_board_member(self.chapter.name, role_name=f"UPR seat {run}")
         frappe.get_doc("User", self.board.user).add_roles(*UPLOADER_ROLES)
         self.service = document_portal_service.DocumentPortalService()
-
-    def tearDown(self):
-        for url in self._file_urls:
-            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-        for name in frappe.get_all(
-            "Organization Document",
-            filters={"movement": self.movement.name},
-            pluck="name",
-        ):
-            frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
-        super().tearDown()
 
     def _seat_volunteer_in_team_and_movement(self, volunteer_name):
         self.create_test_team_member(self.team.name, volunteer_name)
@@ -588,8 +559,6 @@ class TestChapterBoardIdentityUploadRule(EnhancedTestCase):
                 content_type="text/plain",
             )
         payload = result.get("data") if isinstance(result.get("data"), dict) else result
-        if payload.get("file_url"):
-            self._file_urls.append(payload["file_url"])
         return payload
 
     def test_volunteer_user_link_alone_gives_no_chapter_board_right(self):

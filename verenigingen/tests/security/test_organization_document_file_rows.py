@@ -25,15 +25,6 @@ class TestOrganizationDocumentFileRows(ViewRuleFixture):
             f"fr-ended-{run}", ["Verenigingen Member", "Verenigingen Chapter Board Member"]
         )
         self._ended_seat_fr(run)
-        self.upload_urls = []
-
-    def tearDown(self):
-        for url in self.upload_urls:
-            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-            for name in frappe.get_all("Organization Document", filters={"document_file": url}, pluck="name"):
-                frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
-        super().tearDown()
 
     def _ended_seat_fr(self, run):
         role = f"FR seat {run}"
@@ -64,7 +55,6 @@ class TestOrganizationDocumentFileRows(ViewRuleFixture):
             )
         payload = result.get("data") if isinstance(result.get("data"), dict) else result
         self.assertTrue(payload.get("success"), msg=payload)
-        self.upload_urls.append(payload["file_url"])
         return payload["file_url"]
 
     def _file_list_fr(self, email, url):
@@ -109,7 +99,6 @@ class TestOrganizationDocumentFileRows(ViewRuleFixture):
             }
         )
         file_doc.insert()
-        self.upload_urls.append(file_doc.file_url)
         self.assertEqual(self._file_list_fr(self.other_lead["email"], file_doc.file_url), ["Team"])
         self.assertEqual(self._file_list_fr(self.ended["email"], file_doc.file_url), ["Team"])
 

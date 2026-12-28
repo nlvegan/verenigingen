@@ -30,7 +30,6 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         document_portal_service._document_portal_service = None
-        self._file_urls = []
         run = frappe.generate_hash(length=6)
         self.member = self._persona_mu(f"mu-active-{run}")
         self.inactive = self._persona_mu(f"mu-inactive-{run}")
@@ -45,20 +44,6 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
         self.create_test_team_member(self.team.name, self.team_mate["volunteer"])
         self.seat_holder = self._persona_mu(f"mu-seat-{run}")
         self._board_seat_mu(self.chapter, self.seat_holder, run)
-
-    def tearDown(self):
-        for url in self._file_urls:
-            for name in frappe.get_all("Organization Document", filters={"document_file": url}, pluck="name"):
-                frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
-            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-        for name in frappe.get_all(
-            "Organization Document",
-            filters={"movement": ["in", [self.movement.name, self.other_movement.name]]},
-            pluck="name",
-        ):
-            frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
-        super().tearDown()
 
     def _persona_mu(self, prefix):
         email = f"{prefix}@example.com"
@@ -109,8 +94,6 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
                 content_type="text/plain",
             )
         payload = result.get("data") if isinstance(result.get("data"), dict) else result
-        if payload.get("file_url"):
-            self._file_urls.append(payload["file_url"])
         return payload
 
     def _outcome_mu(self, persona, org_type, org_name):
@@ -141,7 +124,6 @@ class TestOrdinaryMovementMemberUpload(EnhancedTestCase):
                 }
             )
             file_doc.insert()
-            self._file_urls.append(file_doc.file_url)
             values = {
                 "doctype": "Organization Document",
                 "organization_type": org_type,

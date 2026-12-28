@@ -32,7 +32,6 @@ def _own_file_vw(test, email):
             }
         )
         file_doc.insert()
-    test.extra_urls.append(file_doc.file_url)
     return file_doc.file_url
 
 
@@ -70,22 +69,11 @@ class ViewRuleFixture(EnhancedTestCase):
             "team_a": self._document_vw("Team", self.team_a.name),
             "team_b": self._document_vw("Team", self.team_b.name),
         }
-        self.extra_urls = []
         # A document whose organization field is empty (a legacy or hand-edited row).
         orphan = self._document_vw("Chapter", self.chapter_a.name)
         frappe.db.set_value("Organization Document", orphan["name"], "chapter", None)
         orphan["org_name"] = None
         self.docs["no_org"] = orphan
-
-    def tearDown(self):
-        for url in self.extra_urls:
-            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-        for doc in self.docs.values():
-            for name in frappe.get_all("File", filters={"file_url": doc["url"]}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-            frappe.delete_doc("Organization Document", doc["name"], force=True, ignore_permissions=True)
-        super().tearDown()
 
     def _persona_vw(self, prefix, roles):
         email = f"{prefix}@example.com"

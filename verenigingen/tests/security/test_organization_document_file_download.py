@@ -33,7 +33,6 @@ class TestOrganizationDocumentFileDownload(ViewRuleFixture):
     def setUp(self):
         super().setUp()
         run = frappe.generate_hash(length=6)
-        self.upload_urls = []
         frappe.db.set_value("Chapter", self.chapter_a.name, "published", 0)
         frappe.db.set_value("Chapter", self.chapter_b.name, "published", 0)
         self.other_lead = self._persona_vw(f"fd-lead-{run}", ["Verenigingen Member", "Team Lead"])
@@ -63,14 +62,6 @@ class TestOrganizationDocumentFileDownload(ViewRuleFixture):
             "administrator": self.admin_user["email"],
         }
 
-    def tearDown(self):
-        for url in self.upload_urls:
-            for name in frappe.get_all("File", filters={"file_url": url}, pluck="name"):
-                frappe.delete_doc("File", name, force=True, ignore_permissions=True)
-            for name in frappe.get_all("Organization Document", filters={"document_file": url}, pluck="name"):
-                frappe.delete_doc("Organization Document", name, force=True, ignore_permissions=True)
-        super().tearDown()
-
     def _end_team_seat_fd(self, team_name, volunteer):
         team = frappe.get_doc("Team", team_name)
         for row in team.team_members:
@@ -92,7 +83,6 @@ class TestOrganizationDocumentFileDownload(ViewRuleFixture):
             )
         payload = result.get("data") if isinstance(result.get("data"), dict) else result
         self.assertTrue(payload.get("success"), msg=payload)
-        self.upload_urls.append(payload["file_url"])
         return payload["file_url"]
 
     def _downloads_fd(self, email, url):
@@ -230,7 +220,6 @@ class TestOrganizationDocumentFileDownload(ViewRuleFixture):
             }
         )
         file_doc.insert()
-        self.upload_urls.append(file_doc.file_url)
         team_may = frappe.has_permission("Team", "read", doc=self.team_a.name, user=self.mate["email"])
         for persona in ("team member", "team lead", "former team member", "plain member"):
             email = self.personas[persona]
@@ -261,7 +250,6 @@ class TestOrganizationDocumentFileDownload(ViewRuleFixture):
             }
         )
         public.insert()
-        self.upload_urls.extend([own_url.file_url, public.file_url])
         self.assertTrue(self._finds_fd(self.outside["email"], own_url.file_url))
         self.assertFalse(self._finds_fd(self.former["email"], own_url.file_url))
         self.assertTrue(self._finds_fd(self.former["email"], public.file_url))
