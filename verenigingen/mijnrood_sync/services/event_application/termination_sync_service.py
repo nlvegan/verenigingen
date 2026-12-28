@@ -87,7 +87,10 @@ class MijnRoodTerminationSyncService:
                 ).format(new_data.get("id")),
             }
 
-        member_doc = frappe.get_doc("Member", member_name)
+        # FOR UPDATE: the request is inserted and executed in one transaction, and the execution locks the
+        # Member. Locking it only then, after the insert, deadlocks with whoever holds the Member and
+        # waits for the naming counter or the request (initiate_disciplinary_termination, #4630).
+        member_doc = frappe.get_doc("Member", member_name, for_update=True)
 
         # Skip if member is already in a terminal state
         if member_doc.status in ("Quit", "Banned", "Deceased"):
