@@ -513,8 +513,8 @@ class TestHealthRepairAndLifetime4828(_HealthRepairCase4828):
         super().tearDown()
 
     def _create_submitted_4828(self, membership_type):
-        doc = frappe.get_doc("Membership", self._create_draft_4828(membership_type=membership_type))
         with mock.patch.dict(frappe.flags, {"allow_multiple_memberships": True}):
+            doc = frappe.get_doc("Membership", self._create_draft_4828(membership_type=membership_type))
             doc.submit()
         self.assertEqual(doc.status, "Active")
         self._create_committed_rows_4828()
@@ -534,10 +534,19 @@ class TestHealthRepairAndLifetime4828(_HealthRepairCase4828):
         self.assertEqual((self._names(), self._live_schedules()), ([active], []))
 
     def test_a_missing_lifetime_membership_gets_one_draft_and_never_a_schedule(self):
-        """Member for ten years: a Lifetime membership does not expire, so the draft is of use."""
+        """Member for ten years. With a minimum period the app ends a Lifetime membership after a year, so
+        such a draft is of no use; without one it lasts 50 years."""
         self._create_member_values_4828(
             selected_membership_type=self.lifetime, member_since=add_months(today(), -120)
         )
+        frappe.db.set_value("Membership Type", self.lifetime, "enforce_minimum_period", 1)
+        self._create_committed_rows_4828()
+        results = self._repair()
+        self.assertIn("would be Expired", results[NOT_MADE][0])
+        self.assertEqual((self._names(), results["schedules_created"]), ([], 0))
+
+        frappe.db.set_value("Membership Type", self.lifetime, "enforce_minimum_period", 0)
+        self._create_committed_rows_4828()
         self.assertEqual(self._repair()["memberships_reconstructed"], 1)
         (draft,) = self._names()
         self._assert_waiting(self._repair(), [draft])
