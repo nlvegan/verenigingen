@@ -10,6 +10,7 @@ Gating: the suite needs a Mollie TEST secret key. It is read from site config
 (``mollie_test_secret_key`` / ``mollie_test_profile_id`` in common_site_config.json,
 never committed) by ensure_mollie_test_credentials(). When no key is configured —
 e.g. CI without the secret — every test skips, so the module stays green.
+Also needs ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1``: the test process refuses outside connections (#4753).
 
 Hygiene: every Mollie object created is tracked and torn down (subscriptions
 cancelled, customers deleted) best-effort in tearDown, so the test account does not
