@@ -184,6 +184,21 @@ def validate_iban_checksum(iban):
     return remainder == 1
 
 
+def normalize_creditor_id(creditor_id: Optional[str]) -> str:
+    return "".join((creditor_id or "").split()).upper()
+
+
+def is_dutch_creditor_id(creditor_id: Optional[str]) -> bool:
+    """NL, two check digits, a business code (ZZZ), the number. The check digits leave out the business code.
+
+    The standard has up to 11 characters after ZZZ, but some banks give longer ones (up to 15).
+    """
+    creditor_id = normalize_creditor_id(creditor_id)
+    if not re.fullmatch(r"NL[0-9]{2}ZZZ[A-Z0-9]{1,15}", creditor_id):
+        return False
+    return validate_iban_checksum(creditor_id[:4] + creditor_id[7:])
+
+
 def calculate_iban_checksum(country_code, bank_code, account_number):
     """
     Calculate the correct checksum for an IBAN using streaming mod-97.

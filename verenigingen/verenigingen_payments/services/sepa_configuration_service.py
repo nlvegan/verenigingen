@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 import frappe
 
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.validation.iban_validator import is_dutch_creditor_id, normalize_creditor_id
 from verenigingen.verenigingen_payments.utils.sepa_utilities import SEPAUtilities
 
 # Single source of truth for these defaults -- previously duplicated as bare
@@ -59,9 +60,8 @@ class SEPAConfigurationService:
             "organization_address": self._format_company_address(company),
             "country_code": "NL",  # Dutch organizations
             # SEPA credentials (from Payments Settings)
-            "creditor_id": payment_settings.get(
-                "creditor_id"
-            ),  # Field name is creditor_id, not sepa_creditor_id
+            # Field name is creditor_id, not sepa_creditor_id. Written in the file like this.
+            "creditor_id": normalize_creditor_id(payment_settings.get("creditor_id")),
             "bic": payment_settings.get("company_bic"),
             "iban": payment_settings.get("company_iban"),
             # Processing settings
@@ -156,31 +156,10 @@ class SEPAConfigurationService:
 
         # Creditor ID format validation
         if settings.get("creditor_id"):
-            if not self._validate_creditor_id_format(settings["creditor_id"]):
-                errors.append("SEPA Creditor ID format is invalid")
+            if not is_dutch_creditor_id(settings["creditor_id"]):
+                errors.append("SEPA Creditor ID format or check digits are invalid")
 
         return {"is_valid": len(errors) == 0, "errors": errors, "warnings": warnings, "settings": settings}
-
-    def _validate_creditor_id_format(self, creditor_id: str) -> bool:
-        """
-        Validate SEPA Creditor ID format.
-
-        Args:
-            creditor_id: Creditor ID to validate
-
-        Returns:
-            True if format is valid
-        """
-        if not creditor_id:
-            return False
-
-        # Dutch creditor ID format: NL + 2 check digits + ZZZ + variable length alphanumeric
-        # Standard allows up to 11, but some banks issue longer IDs (up to 15)
-        # Example: NL69ZZZ123456780000 (12 digits after ZZZ)
-        import re
-
-        pattern = r"^NL\d{2}ZZZ[A-Z0-9]{1,15}$"
-        return bool(re.match(pattern, creditor_id.upper()))
 
     def get_collection_date_settings(self) -> Dict[str, int]:
         """

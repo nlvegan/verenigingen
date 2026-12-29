@@ -24,7 +24,7 @@ def _transactions_3942(xml_string):
         out.append(
             {
                 "iban": (tx.findtext(f"./{_q('DbtrAcct')}//{_q('IBAN')}") or "").replace(" ", ""),
-                "bic": tx.findtext(f"./{_q('DbtrAgt')}//{_q('BIC')}"),
+                "bic": tx.findtext(f"./{_q('DbtrAgt')}//{_q('BICFI')}"),
                 "mndt": tx.findtext(f".//{_q('MndtId')}"),
                 "signed": tx.findtext(f".//{_q('DtOfSgntr')}"),
             }

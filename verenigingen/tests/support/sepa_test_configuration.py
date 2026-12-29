@@ -132,7 +132,7 @@ from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 SETTINGS = "Verenigingen Settings"
 PAYMENTS_SETTINGS = "Verenigingen Payments Settings"
 
-SEPA_TEST_CREDITOR_ID = "NL12ZZZ123456789"
+SEPA_TEST_CREDITOR_ID = "NL36ZZZ123456789"
 SEPA_TEST_IBAN = "NL91ABNA0417164300"
 SEPA_TEST_BIC = "ABNANL2A"
 SEPA_TEST_ACCOUNT_HOLDER = "SEPA Test Account Holder"

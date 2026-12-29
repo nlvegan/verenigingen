@@ -321,7 +321,7 @@ class TestEnhancedSEPAXMLEmission(unittest.TestCase):
         orig_cdtr_id = amdmnt.find("sepa:OrgnlCdtrSchmeId/sepa:Id/sepa:PrvtId/sepa:Othr/sepa:Id", NS)
         self.assertEqual(orig_cdtr_id.text, "NL00ZZZ000000000000")
         # Original debtor agent BIC
-        orig_agt = amdmnt.find("sepa:OrgnlDbtrAgt/sepa:FinInstnId/sepa:BIC", NS)
+        orig_agt = amdmnt.find("sepa:OrgnlDbtrAgt/sepa:FinInstnId/sepa:BICFI", NS)
         self.assertEqual(orig_agt.text, "RABONL2U")
 
     def test_purpose_code_emitted(self):
@@ -331,16 +331,15 @@ class TestEnhancedSEPAXMLEmission(unittest.TestCase):
         purp = root.find(".//sepa:DrctDbtTxInf/sepa:Purp/sepa:Cd", NS)
         self.assertIsNotNone(purp)
         self.assertEqual(purp.text, "OTHR")
-        # Also emitted as CdtrRef inside DrctDbtTx
-        cdtr_ref = root.find(".//sepa:DrctDbtTx/sepa:CdtrRef/sepa:Tp", NS)
-        self.assertEqual(cdtr_ref.text, "OTHR")
+        # The ISO schema has no CdtrRef.
+        self.assertIsNone(root.find(".//sepa:CdtrRef", NS))
 
     def test_debtor_bic_derived_from_iban_when_missing(self):
         # Debtor has no BIC but a RABO IBAN -> derive_bic_from_iban yields RABONL2U.
         debtor = _debtor(iban=DEBTOR_IBAN_NO_BIC, bic=None)
         pi = _payment_info(transactions=[_transaction(debtor=debtor)])
         root = self._root(self._generate([pi]))
-        dbtr_agt = root.find(".//sepa:DbtrAgt/sepa:FinInstnId/sepa:BIC", NS)
+        dbtr_agt = root.find(".//sepa:DbtrAgt/sepa:FinInstnId/sepa:BICFI", NS)
         self.assertIsNotNone(dbtr_agt, "DbtrAgt BIC should be derived from IBAN")
         self.assertEqual(dbtr_agt.text, "RABONL2U")
 

@@ -16,6 +16,7 @@ from unittest.mock import patch
 import frappe
 
 from verenigingen.tests.sepa.test_batch_processing_service_happy_path import _SubmittedBatchBase
+from verenigingen.tests.support.direct_debit_file import direct_debit_file
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 
 
@@ -29,7 +30,7 @@ class TestGeneratedOnlyFromDraft796(_SubmittedBatchBase):
             "get_sepa_settings",
             return_value={
                 "organization_name": "Test Vereniging",
-                "creditor_id": "NL98ZZZ999999990000",
+                "creditor_id": "NL79ZZZ999999990000",
                 "bic": "ABNANL2A",
                 "iban": "NL91ABNA0417164300",
             },
@@ -44,7 +45,7 @@ class TestGeneratedOnlyFromDraft796(_SubmittedBatchBase):
         with patch.object(
             sepa_xml_service.xml_adapter,
             "generate_xml_for_batch",
-            return_value=f"<Document>{self.batch.name}-{status}</Document>",
+            return_value=direct_debit_file(message_id=f"{self.batch.name[-20:]}-{len(status)}"),
         ):
             sepa_xml_service.generate_sepa_xml_for_batch(self.batch)
         return frappe.db.get_value("Direct Debit Batch", self.batch.name, "status")
@@ -66,7 +67,9 @@ class TestGeneratedOnlyFromDraft796(_SubmittedBatchBase):
         )
         self.batch.status = "Draft"
         with patch.object(
-            sepa_xml_service.xml_adapter, "generate_xml_for_batch", return_value=f"<Document>{self.batch.name}-stale</Document>"
+            sepa_xml_service.xml_adapter,
+            "generate_xml_for_batch",
+            return_value=direct_debit_file(message_id=f"{self.batch.name[-20:]}-stale"),
         ):
             sepa_xml_service.generate_sepa_xml_for_batch(self.batch)
         self.assertEqual(

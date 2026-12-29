@@ -147,8 +147,7 @@ class TestGetElementText(unittest.TestCase):
 
 
 class TestBuildPostalAddress(unittest.TestCase):
-    """build_postal_address must produce IDENTICAL sub-element tags and order to the
-    original creditor/debtor blocks in sepa_xml_enhanced_generator.py."""
+    """build_postal_address gives the elements in the order of the ISO 20022 schema."""
 
     def test_produces_no_children_when_all_fields_empty(self):
         """No address fields → no PstlAdr appended to parent."""
@@ -184,29 +183,8 @@ class TestBuildPostalAddress(unittest.TestCase):
         self.assertEqual(len(children), 1)
         self.assertEqual(children[0].tag, "PstlAdr")
 
-    def test_ctry_is_first_child_of_pstladr(self):
-        """Ctry must be the FIRST element inside PstlAdr (matches original generator order)."""
-        from verenigingen.verenigingen_payments.utils.shared.xml_helpers import build_postal_address
-
-        parent = ET.Element("Cdtr")
-        build_postal_address(
-            parent,
-            {
-                "country": "NL",
-                "address_line_1": "Keizersgracht 1",
-                "address_line_2": "3e verdieping",
-                "postal_code": "1015 CW",
-                "town": "Amsterdam",
-            },
-        )
-        pstl_adr = parent.find("PstlAdr")
-        self.assertIsNotNone(pstl_adr)
-        children = list(pstl_adr)
-        self.assertEqual(children[0].tag, "Ctry")
-        self.assertEqual(children[0].text, "NL")
-
     def test_full_address_element_order(self):
-        """Full address → Ctry, AdrLine, AdrLine, PstCd, TwnNm (exact original order)."""
+        """PostalAddress24 has the postal code and town before the country, and the lines last (#5010)."""
         from verenigingen.verenigingen_payments.utils.shared.xml_helpers import build_postal_address
 
         parent = ET.Element("Cdtr")
@@ -223,10 +201,9 @@ class TestBuildPostalAddress(unittest.TestCase):
         pstl_adr = parent.find("PstlAdr")
         children = list(pstl_adr)
         tags = [c.tag for c in children]
-        # Original order: Ctry, AdrLine (1), AdrLine (2), PstCd, TwnNm
-        self.assertEqual(tags, ["Ctry", "AdrLine", "AdrLine", "PstCd", "TwnNm"])
+        self.assertEqual(tags, ["PstCd", "TwnNm", "Ctry", "AdrLine", "AdrLine"])
         texts = [c.text for c in children]
-        self.assertEqual(texts, ["NL", "Line 1", "Line 2", "1234 AB", "Utrecht"])
+        self.assertEqual(texts, ["1234 AB", "Utrecht", "NL", "Line 1", "Line 2"])
 
     def test_optional_fields_omitted_when_missing(self):
         """Only country + town: AdrLine and PstCd are not emitted."""

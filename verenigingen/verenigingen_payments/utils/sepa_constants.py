@@ -32,6 +32,10 @@ SEPA_ALLOWED_CHARS_DESCRIPTION = (
 )
 
 
+# A mandate reference goes into the file as it is: another one would be another mandate for the bank (#5010).
+MANDATE_REFERENCE_PATTERN = re.compile(r"[a-zA-Z0-9/\-?:().,'+ ]{1,35}")
+
+
 # =============================================================================
 # SEPA Field Length Limits
 # =============================================================================

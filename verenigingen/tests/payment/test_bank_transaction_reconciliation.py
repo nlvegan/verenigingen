@@ -570,7 +570,7 @@ class TestRealGeneratorMsgIdMatches4004(BTRBase):
         valid = {
             "company_iban": "NL91ABNA0417164300",
             "company_bic": "ABNANL2A",
-            "creditor_id": "NL98ZZZ999999990000",
+            "creditor_id": "NL79ZZZ999999990000",
         }
         with patch(
             "verenigingen.verenigingen_payments.services.sepa_configuration_service.get_payments_settings",

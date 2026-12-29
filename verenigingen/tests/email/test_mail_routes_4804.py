@@ -10,7 +10,6 @@ Real sends and real Email Queue rows, never committed; the addresses are in the 
 from unittest.mock import patch
 
 import frappe
-from frappe.email.doctype.email_queue.email_queue import EmailQueue
 from frappe.utils import add_days, today
 from rq.timeouts import JobTimeoutException
 
@@ -23,7 +22,11 @@ from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.notification_state import own_notification_keys, queued_mail_count
 from verenigingen.tests.utils.reminder_mail_state import configure_notification_key, ensure_outgoing_email_account
 from verenigingen.utils.expense_notifications import send_overdue_reminders
-from verenigingen.verenigingen_payments.services.sepa_xml_adapter import BatchValidationSummary, SEPAXMLAdapter
+from verenigingen.verenigingen_payments.services.sepa_xml_adapter import (
+    BatchValidationSummary,
+    SEPAXMLAdapter,
+    _send_if_still_queued,
+)
 
 KEY = "payment_reminder_urgent"
 SEPA_KEY = "sepa_batch_warning"
@@ -116,7 +119,7 @@ class TestSepaValidationAlertRoute4804(_MailRoutes4804):
         (send,) = [
             callback
             for callback in frappe.db.after_commit._functions
-            if getattr(callback, "__func__", None) is EmailQueue.send and callback.__self__.name == row.name
+            if getattr(callback, "func", None) is _send_if_still_queued and callback.args == (row.name,)
         ]
         frappe.flags.testing_email = True
         self.addCleanup(frappe.flags.pop, "testing_email", None)

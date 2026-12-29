@@ -16,6 +16,7 @@ Key responsibilities:
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from functools import partial
 from typing import Dict, List, Optional
 
 import frappe
@@ -28,8 +29,10 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
+    MANDATE_REFERENCE_PATTERN,
     MAX_CREDITOR_NAME_LENGTH,
     MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
@@ -50,6 +53,7 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPAPaymentInfo,
     SEPASequenceType,
     SEPATransaction,
+    whole_cents,
 )
 
 # The monthly job, the daily optimizer and the payment retry skip an invoice that has a row in a
@@ -58,6 +62,9 @@ LEFT_OUT_ADVICE = (
     "An invoice left out here is not collected automatically while this batch exists: "
     "add it to a new batch by hand, once no other batch asks the bank for it."
 )
+
+# Of a reason why a row is not in the file, in an error or an alert. Long enough for a whole sentence.
+MAX_REASON_LENGTH = 300
 
 
 def _sanitize_sepa_name(text: str, field_name: str, max_length: int = MAX_CREDITOR_NAME_LENGTH) -> str:
@@ -70,6 +77,12 @@ def _sanitize_sepa_name(text: str, field_name: str, max_length: int = MAX_CREDIT
     sanitises to nothing stays empty, so the caller's per-row skip still applies.
     """
     return (sanitize_sepa_text(text, field_name) or "")[:max_length].rstrip()
+
+
+def _send_if_still_queued(email_queue: str) -> None:
+    """The alert is undone together with the file, when that is refused after all (#5010)."""
+    if frappe.db.exists("Email Queue", email_queue):
+        frappe.get_doc("Email Queue", email_queue).send()
 
 
 @dataclass
@@ -351,7 +364,7 @@ class SEPAXMLAdapter:
         message = "No valid transactions to include in SEPA XML"
         details = self._validation_summary.skipped_invoice_details
         if details:
-            shown = "; ".join(f"{d['invoice']}: {d['reason']}" for d in details[:10])
+            shown = "; ".join(f"{d['invoice']}: {d['reason'].rstrip('.')}" for d in details[:10])
             more = f"; and {len(details) - 10} more" if len(details) > 10 else ""
             message += f": {shown}{more}."
             if self._asked_elsewhere:
@@ -384,7 +397,11 @@ class SEPAXMLAdapter:
 
     @staticmethod
     def _way_out_of_a_refused_rebuild(batch_doc) -> str:
-        """A second file asks every member again, so all advice to make one is under a condition."""
+        """A second file asks every member again, so all advice to make one is under a condition.
+
+        A file that was submitted to the bank or booked is not made again at all: see
+        `sepa_batch_file.refuse_if_file_is_final`. The rulebook check still comes here for such a batch.
+        """
         rows = batch_doc.invoices
         returned = any(row_returned_by_bank(row.status, row.result_code) for row in rows)
         booked = any(row.status in COLLECTED_ROW_STATUSES for row in rows)
@@ -399,9 +416,7 @@ class SEPAXMLAdapter:
             # A draft cannot be cancelled, and is only submitted while each mandate has the IBAN of its row.
             advice += " " + _(
                 "Batch {0} is a draft. Solve the reasons above so that each mandate has the IBAN on its row "
-                "in this batch, and submit the batch first. After its collection date it cannot be submitted: "
-                "then book the payments that the bank collected by hand, each with {0} in the field "
-                "'SEPA Batch' before it is submitted."
+                "in this batch, and submit the batch first."
             )
         if returned:
             # Marking as paid books a returned row again, although the bank gave the money back (#4717).
@@ -414,20 +429,18 @@ class SEPAXMLAdapter:
             advice += " " + _(
                 "Mark batch {0} as paid, or process the returns on it, when the bank has answered."
             )
-            advice += " " + _(
-                "Only if the bank confirms that the existing file was not used: solve the reasons above and "
-                "make the file again"
-            )
-            if submitted and not booked:
-                advice += _(", or cancel batch {0} and collect its invoices in a new batch")
-            advice += ". " + _(
-                "If the new file is refused as a duplicate, it is the same one: the file that exists can be "
-                "used."
-            )
             if booked:
                 advice += " " + _(
                     "Do not cancel batch {0} for this: the invoices that are marked as paid would stay paid."
                 )
+            else:
+                advice += " " + _(
+                    "Only if the existing file was not sent to the bank: choose 'The file was not sent to the "
+                    "bank' on the batch, solve the reasons above and make a new file"
+                )
+                if submitted:
+                    advice += _(", or cancel batch {0} and collect its invoices in a new batch")
+                advice += "."
         return advice.format(batch_doc.name)
 
     @staticmethod
@@ -564,7 +577,7 @@ class SEPAXMLAdapter:
 
             # EmailService only queues (#2336); send this one right after the commit, like sendmail(now=True).
             if email_queue := result.data["email_queue"]:
-                frappe.db.after_commit.add(frappe.get_doc("Email Queue", email_queue).send)
+                frappe.db.after_commit.add(partial(_send_if_still_queued, email_queue))
 
             frappe.logger().info(
                 f"Queued SEPA validation alert for batch {batch_name} to {result.data['recipients_count']} recipients"
@@ -609,6 +622,7 @@ class SEPAXMLAdapter:
         self.clear_cache()
         self._prefetch_mandate_data(batch_doc.invoices)
         self._asked_elsewhere = self._find_invoices_asked_elsewhere(batch_doc)
+        stored_in_file = self._rows_stored_as_in_the_file(batch_doc)
 
         cannot_be_repeated = []
         for invoice_item in batch_doc.invoices:
@@ -616,6 +630,12 @@ class SEPAXMLAdapter:
             in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
+                if (
+                    invoice_item.name,
+                    invoice_item.invoice,
+                    invoice_item.mandate_reference,
+                ) not in stored_in_file:
+                    self._refuse_a_mandate_for_another_purpose(invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     # Release first: when it fails, the row stays "not in the file" and must not be in it.
@@ -636,13 +656,12 @@ class SEPAXMLAdapter:
                         ),
                     )
                 if in_existing_file:
-                    cannot_be_repeated.append(f"{invoice_item.invoice}: {error_msg[:200]}")
+                    reason = error_msg[:MAX_REASON_LENGTH].rstrip(".")
+                    cannot_be_repeated.append(f"{invoice_item.invoice}: {reason}")
                     continue
                 # Track skipped transaction
                 if self._validation_summary:
-                    self._validation_summary.add_skipped(
-                        invoice_item.invoice, error_msg[:100]  # Truncate long error messages
-                    )
+                    self._validation_summary.add_skipped(invoice_item.invoice, error_msg[:MAX_REASON_LENGTH])
                 self._record_row_left_out(invoice_item, error_msg)
 
         if cannot_be_repeated:
@@ -750,6 +769,35 @@ class SEPAXMLAdapter:
             )
 
     @staticmethod
+    def _rows_stored_as_in_the_file(batch_doc) -> set:
+        """{(row, invoice, mandate)} that the existing file asks the bank for, as stored (#4847).
+
+        Stored and not from ``batch_doc``: the button on the form sends its own copy of the batch, with
+        changes that no save has checked.
+        """
+        if not frappe.db.get_value("Direct Debit Batch", batch_doc.name, "sepa_file_generated"):
+            return set()
+        rows = frappe.get_all(
+            "Direct Debit Batch Invoice",
+            filters={"parent": batch_doc.name},
+            fields=["name", "invoice", "mandate_reference", "status", "result_code"],
+        )
+        return {
+            (row.name, row.invoice, row.mandate_reference)
+            for row in rows
+            if not row_left_out_of_file(row.status, row.result_code)
+        }
+
+    @staticmethod
+    def _refuse_a_mandate_for_another_purpose(invoice_item) -> None:
+        """Leave out a row that the check at submit did not see: submitted earlier, or changed since (#4847)."""
+        problem = mandate_candidates.mandate_purpose_problem(
+            invoice_item.invoice, invoice_item.mandate_reference
+        )
+        if problem:
+            frappe.throw(problem)
+
+    @staticmethod
     def _other_batch_holding(invoice_name, batch_name) -> str | None:
         """A batch, not cancelled or rolled back, that asks (or will ask) the bank for this invoice.
 
@@ -827,7 +875,7 @@ class SEPAXMLAdapter:
             return
         rows = [r for r in batch_doc.invoices if not row_left_out_of_file(r.status, r.result_code)]
         entry_count = len(rows)
-        total_amount = sum(flt(r.amount) for r in rows)
+        total_amount = flt(sum(whole_cents(r.amount) for r in rows))
         if batch_doc.entry_count == entry_count and flt(batch_doc.total_amount) == flt(total_amount):
             return
         batch_doc.entry_count = entry_count
@@ -885,6 +933,16 @@ class SEPAXMLAdapter:
         if not debtor_name:
             raise ValueError(f"Debtor name {invoice_item.member_name!r} has no SEPA-allowed characters")
 
+        # One wrong reference makes a bank refuse the whole file, so it leaves out its row, like the IBAN above.
+        mandate_reference = invoice_item.mandate_reference or "UNKNOWN"
+        if not MANDATE_REFERENCE_PATTERN.fullmatch(mandate_reference):
+            raise ValueError(
+                _(
+                    "The bank does not accept the reference of mandate '{0}' of {1}. Allowed are at most 35 "
+                    "characters: letters without accents, digits, spaces and / - ? : ( ) . , ' +"
+                ).format(mandate_reference, invoice_item.member_name or invoice_item.member)
+            )
+
         # Build debtor
         debtor = SEPADebtor(
             name=debtor_name,
@@ -895,7 +953,7 @@ class SEPAXMLAdapter:
 
         # Build mandate
         mandate = SEPAMandate(
-            mandate_id=invoice_item.mandate_reference or "UNKNOWN",
+            mandate_id=mandate_reference,
             date_of_signature=mandate_sign_date,
         )
 

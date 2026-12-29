@@ -19,8 +19,8 @@ from verenigingen.verenigingen_payments.services.sepa_configuration_service impo
 )
 
 PAYMENTS = "Verenigingen Payments Settings"
-OLD_CREDITOR = "NL98ZZZ999999990000"
-NEW_CREDITOR = "NL13ZZZ123456780000"
+OLD_CREDITOR = "NL79ZZZ999999990000"
+NEW_CREDITOR = "NL69ZZZ123456780000"
 IBAN = "NL91ABNA0417164300"
 
 

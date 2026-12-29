@@ -91,7 +91,7 @@ class _SEPASeqBase(EnhancedTestCase):
             ps.company_bic = "ABNANL2A"
             changed = True
         if not ps.get("creditor_id"):
-            ps.creditor_id = "NL12ZZZ123456789"
+            ps.creditor_id = "NL36ZZZ123456789"
             changed = True
         if changed:
             ps.save(ignore_permissions=True)
@@ -319,7 +319,7 @@ class TestMandateUsageLifecycle(_SEPASeqBase):
     def _submitted_batch(self, invoice_count=1):
         batch = self._sepa.create_test_direct_debit_batch(invoice_count=invoice_count)
         self._track("Direct Debit Batch", batch.name)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         return batch

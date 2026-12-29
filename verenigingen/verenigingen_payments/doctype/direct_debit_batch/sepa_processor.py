@@ -13,11 +13,12 @@ API functions are kept here as they need @frappe.whitelist() decorators.
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, flt, today
+from frappe.utils import add_days, flt, strip_html, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.settings_utils import get_payments_settings
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.sepa_batch_processor import (
     SEPABatchProcessor,
     get_sepa_batch_processor,
@@ -27,6 +28,8 @@ from verenigingen.verenigingen_payments.utils.sepa_error_handler import get_sepa
 
 # Backward compatibility alias - existing code uses SEPAProcessor
 SEPAProcessor = SEPABatchProcessor
+
+BEFORE_AUTO_SUBMIT = "sepa_before_auto_submit"
 
 # Re-export for convenience
 __all__ = [
@@ -111,18 +114,22 @@ def _create_monthly_dues_collection_batch_impl():
 
             # Auto-submit if configured
             if timing_config["auto_submit_enabled"]:
+                frappe.db.savepoint(BEFORE_AUTO_SUBMIT)
                 try:
-                    batch.submit()
-                    batch.generate_sepa_xml()
+                    batch.submit()  # makes the file too, if this user may
+                    if not batch.sepa_file_generated:
+                        batch.generate_sepa_xml()
                     frappe.logger().info(f"Auto-submitted and generated SEPA file for batch: {batch.name}")
                 except NON_RESUMABLE_DB_ERRORS:
                     # A 1213/1205 must not be logged away so the run reports success
                     # (#958, uniform rule of #3002).
                     raise
                 except Exception as e:
-                    frappe.log_error(
-                        f"Failed to auto-submit batch {batch.name}: {str(e)}", "SEPA Auto-Submit Error"
-                    )
+                    reraise_if_job_timeout(e)
+                    traceback = frappe.get_traceback()
+                    # Without this the batch would be submitted without a file.
+                    rollback_to_savepoint(BEFORE_AUTO_SUBMIT)
+                    _tell_that_the_batch_was_not_submitted(batch.name, processing_date, e, traceback)
 
             return batch.name
         else:
@@ -156,6 +163,20 @@ def _create_monthly_dues_collection_batch_impl():
         frappe.log_error(title="Monthly SEPA Batch Creation Error", message=detail)
         send_system_error_notification(detail)
         return None
+
+
+def _tell_that_the_batch_was_not_submitted(batch_name, processing_date, error, traceback) -> None:
+    from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
+        send_system_error_notification,
+    )
+
+    # The e-mail shows the first 200 characters.
+    detail = (
+        f"SEPA batch {batch_name} is still a draft without a file: {strip_html(str(error))}\n"
+        f"Correct this and submit the batch, for collection on {processing_date}."
+    )
+    frappe.log_error(title="SEPA Auto-Submit Error", message=f"{detail}\n{traceback}")
+    send_system_error_notification(frappe.utils.escape_html(detail))
 
 
 @frappe.whitelist()

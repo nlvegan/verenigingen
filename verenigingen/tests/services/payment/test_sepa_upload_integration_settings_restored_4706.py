@@ -23,7 +23,7 @@ PAYMENTS_VALUES_EMPTY = {"company_iban": None, "company_bic": None, "creditor_id
 PAYMENTS_VALUES_OTHER = {
     "company_iban": "NL39RABO0300065264",
     "company_bic": "RABONL2U",
-    "creditor_id": "NL98ZZZ999999990000",
+    "creditor_id": "NL79ZZZ999999990000",
 }
 
 

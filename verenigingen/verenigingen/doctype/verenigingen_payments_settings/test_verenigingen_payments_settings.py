@@ -35,6 +35,19 @@ class TestVerenigingenPaymentsSettings(EnhancedTestCase):
         # Must not raise
         doc._validate_sepa_configuration()
 
+    def test_a_wrong_creditor_id_gives_a_warning(self):
+        """#5010: the check digits too; spaces and small letters are no problem."""
+        for creditor_id, warned in (
+            ("NL60ZZZ12345678002", False),
+            ("nl60 zzz 12345678002", False),
+            ("NL61ZZZ12345678002", True),
+            ("NL60ZZZ", True),
+        ):
+            with self.subTest(creditor_id):
+                frappe.clear_messages()
+                self._new_settings(creditor_id=creditor_id, company_iban="")._validate_sepa_configuration()
+                self.assertEqual("Creditor ID" in frappe.as_json(frappe.get_message_log()), warned)
+
     def test_sepa_enabled_requires_company_iban(self):
         """Enabling SEPA without a Company IBAN is rejected."""
         doc = self._new_settings(

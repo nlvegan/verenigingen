@@ -95,7 +95,6 @@ verenigingen/verenigingen/doctype/membership/membership.py::Membership.create_or
 verenigingen/verenigingen/doctype/membership/scheduler.py::_process_expired_memberships_impl::1
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::process_import_background::1
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::create_dd_batch_document::1
-verenigingen/verenigingen_payments/doctype/direct_debit_batch/sepa_processor.py::_create_monthly_dues_collection_batch_impl::1
 verenigingen/verenigingen_payments/doctype/payment_plan/payment_plan.py::PaymentPlan.cancel_plan::1
 verenigingen/verenigingen_payments/mollie/services/complete_payment_service.py::CompletePaymentService._resolve_customer_by_email::1
 verenigingen/verenigingen_payments/mollie/services/dues_payment_processor.py::DuesPaymentProcessor._get_or_create_dues_item::1
