@@ -503,7 +503,7 @@ class TestDDBatchAPI(EnhancedTestCase):
             customer=customer.name, member=member.name, status="Unpaid", submit=True
         )
         inv2 = self.sepa_factory.create_test_sales_invoice(
-            customer=customer.name, member=member.name, status="Unpaid", submit=True
+            customer=customer.name, member=member.name, status="Unpaid", grand_total=30.0, submit=True
         )
         self._track_test_document("Sales Invoice", inv1.name)
         self._track_test_document("Sales Invoice", inv2.name)
@@ -578,6 +578,17 @@ class TestDDBatchAPI(EnhancedTestCase):
             fields=["content"],
         )
         self.assertTrue(any("escalated" in (c["content"] or "").lower() for c in comments))
+
+    def test_escalate_conflicts_accepts_a_json_string(self):
+        """#4720: a form-encoded request sends `conflicts` as a JSON string."""
+        batch, *_ = self._make_batch()
+        conflicts = [
+            {"member_name": "Jane Doe", "error": "Mandate revoked", "type": "processing_error"},
+            {"member_name": "John Doe", "error": "Mandate expired", "type": "processing_error"},
+        ]
+        result = escalate_conflicts(batch.name, frappe.as_json(conflicts))
+        self.assertTrue(result["success"], msg=result)
+        self.assertEqual(result["escalated_conflicts"], 2)
 
     def test_escalate_conflicts_requires_inputs(self):
         result = escalate_conflicts(None, None)

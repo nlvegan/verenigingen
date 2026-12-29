@@ -17,24 +17,42 @@ whether an exemption's stated reason is true, so the four exemptions in
 ``termination_execution_service`` remain a human claim. #470.
 """
 
+import re
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import today
+from frappe.utils import flt, now, strip_html_tags, today
 
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
+from verenigingen.utils.board_seat import count_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
-from verenigingen.utils.status_transition_guard import owned_by_status_flow
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    MEMBER_TERMINATION_FINAL_STATUS,
+    owned_by_status_flow,
+    server_context,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Machine-readable marker written into a Team Member row's `notes` when a
 # membership is soft-disabled by suspension. Restoration (unsuspension) only
 # re-enables rows carrying this marker, so team rows that were already inactive
 # *before* suspension are never wrongly reactivated.
 SUSPENSION_TEAM_MARKER = "[SUSPENDED-TEAM-MEMBERSHIP]"
+TEAM_RESTORED_NOTE = "Team membership restored on"
+TEAM_ENDED_NOTE = "Team membership had already ended on"
+# How every termination route starts its reason. The marker of a termination is not one to restore.
+MEMBER_TERMINATED_REASON = "Member terminated -"
+_TEAM_SUSPENSION_IS_OVER = re.compile(
+    # The date can carry a time: "2026-12-24 00:00:00"
+    rf"\A Suspended on \S+(?: [\d:.]+)? - {re.escape(MEMBER_TERMINATED_REASON)}"
+    rf"|^(?:{re.escape(TEAM_RESTORED_NOTE)}|{re.escape(TEAM_ENDED_NOTE)}) ",
+    re.MULTILINE,
+)
 
 
 def cancel_membership_safe(
@@ -124,19 +142,20 @@ def cancel_dues_schedule_safe(dues_schedule_name):
 
         # Normal cancellation process
         dues_schedule.flags.ignore_validate_update_after_submit = True
-        dues_schedule._skip_membership_validation = True  # Skip active membership check during termination
 
         try:
             # Update dues schedule status directly
             dues_schedule.status = "Cancelled"
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-            dues_result = secure_document_operation(
-                operation="save",
-                doc=dues_schedule,
-                justification=f"Cancel dues schedule {dues_schedule_name} during membership termination",
-                required_permissions=["Membership Dues Schedule:write"],
-            )
+            # Skip the active membership check during termination (server context, not a document attribute)
+            with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=dues_schedule_name):
+                dues_result = secure_document_operation(
+                    operation="save",
+                    doc=dues_schedule,
+                    justification=f"Cancel dues schedule {dues_schedule_name} during membership termination",
+                    required_permissions=["Membership Dues Schedule:write"],
+                )
 
             if not dues_result.success:
                 frappe.log_error(
@@ -309,78 +328,209 @@ def update_invoice_safe(invoice_name, termination_note):
         return False
 
 
-def cancel_outstanding_invoices_safe(customer_name, termination_reason=None):
+_OPEN_INVOICE_STATUSES = ["Unpaid", "Overdue", "Partly Paid", "Partially Paid"]
+_INVOICE_FIELDS = [
+    "name",
+    "docstatus",
+    "grand_total",
+    "outstanding_amount",
+    "is_return",
+    "member",
+    "membership_dues_schedule_display",
+    "custom_coverage_start_date",
+    "custom_paying_for_member",
+]
+
+
+def cancel_outstanding_invoices_safe(customer_name, termination_reason=None, member_name=None):
     """
-    Cancel all outstanding invoices for a customer
-    WARNING: This operation cannot be undone
+    Cancel a terminated member's OPEN DUES invoices (#4648).
+    WARNING: this operation cannot be undone
+
+    The ruling (2026-12-22) settles one case: a submitted dues invoice nobody has touched is
+    cancelled. Everything else is LEFT ALONE and reported in ``results["left_alone"]`` as
+    ``{"invoice", "reason"}`` so the caller can say why on the termination request. See
+    ``_reason_to_leave_invoice_alone`` for the cases; the OWNER of the dues is the dues schedule's
+    member, because ``Member.customer`` is not unique and a customer can carry two members' invoices.
+
+    Nothing here raises for one bad invoice: a termination never fails halfway on an invoice.
     """
     try:
+        plan = plan_invoice_cancellation(customer_name, member_name)
         results = {
             "invoices_cancelled": 0,
             "invoices_deleted": 0,
             "errors": [],
+            "left_alone": list(plan["left_alone"]),
         }
-
-        # Find all outstanding invoices
-        outstanding_invoices = frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "customer": customer_name,
-                "docstatus": ["!=", 2],  # Not already cancelled
-                "status": ["in", ["Unpaid", "Overdue", "Partially Paid"]],
-            },
-            fields=["name", "docstatus", "grand_total", "outstanding_amount"],
-        )
-
-        frappe.logger().info(
-            f"Found {len(outstanding_invoices)} outstanding invoice(s) to cancel for {customer_name}"
-        )
-
-        for invoice_data in outstanding_invoices:
-            try:
-                invoice = frappe.get_doc("Sales Invoice", invoice_data.name)
-
-                # Add cancellation reason to remarks
-                if termination_reason:
-                    cancellation_note = f"Cancelled due to membership termination: {termination_reason}"
-                    append_to_text_field(invoice, "remarks", cancellation_note)
-
-                if invoice_data.docstatus == 1:
-                    # Submitted invoice - cancel it
-                    invoice.cancel()
-                    results["invoices_cancelled"] += 1
-                    frappe.logger().info(
-                        f"Cancelled invoice {invoice_data.name} (Amount: {invoice_data.grand_total})"
-                    )
-
-                elif invoice_data.docstatus == 0:
-                    # Draft invoice - delete it
-                    invoice.delete()
-                    results["invoices_deleted"] += 1
-                    frappe.logger().info(
-                        f"Deleted draft invoice {invoice_data.name} (Amount: {invoice_data.grand_total})"
-                    )
-
-            except NON_RESUMABLE_DB_ERRORS:
-                raise
-            except Exception as e:
-                error_msg = f"Failed to cancel invoice {invoice_data.name}: {str(e)}"
-                results["errors"].append(error_msg)
-                frappe.logger().error(error_msg)
-
+        frappe.logger().info(f"{len(plan['cancel'])} invoice(s) to cancel for {customer_name}")
+        for name in plan["cancel"]:
+            _cancel_and_record(name, termination_reason, results)
         return results
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
         frappe.logger().error(f"Failed to cancel outstanding invoices for {customer_name}: {str(e)}")
-        return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)]}
+        return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)], "left_alone": []}
 
 
-def cancel_future_invoices_safe(customer_name, termination_date):
+def plan_invoice_cancellation(customer_name, member_name=None):
+    """What a termination of ``member_name`` would do to ``customer_name``'s open invoices.
+
+    ``{"cancel": [invoice names], "left_alone": [{"invoice", "reason"}]}``. The ONE place the rule lives:
+    the cancel itself and the staff dialog's count both read it.
     """
-    Cancel invoices whose coverage period starts after the termination date
-    Member shouldn't be invoiced for periods they won't be a member
+    rows = _open_invoice_rows(customer_name)
+    return _partition_invoices(rows, _terminating_member(customer_name, member_name))
+
+
+def _terminating_member(customer_name, member_name):
+    return member_name or frappe.db.get_value("Customer", customer_name, "member")
+
+
+def _open_invoice_rows(customer_name, extra_filters=None):
+    """Submitted open invoices and drafts of the customer, each with its ``dues_owner``."""
+    base = {"customer": customer_name, **(extra_filters or {})}
+    rows = frappe.get_all(
+        "Sales Invoice",
+        filters={**base, "docstatus": 1, "status": ["in", _OPEN_INVOICE_STATUSES]},
+        fields=_INVOICE_FIELDS,
+    ) + frappe.get_all("Sales Invoice", filters={**base, "docstatus": 0}, fields=_INVOICE_FIELDS)
+    _set_dues_owners(rows)
+    return rows
+
+
+def _set_dues_owners(rows):
+    """The member whose dues an invoice bills: its dues schedule's member, else the invoice's member.
+
+    ``custom_paying_for_member`` names the PAYER and nothing in the app writes it, so it never decides.
+    """
+    schedules = {r.membership_dues_schedule_display for r in rows if r.membership_dues_schedule_display}
+    owners = {}
+    if schedules:
+        owners = {
+            row.name: row.member
+            for row in frappe.get_all(
+                "Membership Dues Schedule",
+                filters={"name": ["in", list(schedules)]},
+                fields=["name", "member"],
+            )
+        }
+    for row in rows:
+        row.dues_owner = owners.get(row.membership_dues_schedule_display) or row.member or None
+
+
+def _partition_invoices(rows, member_name):
+    plan = {"cancel": [], "left_alone": []}
+    for row in rows:
+        reason = _reason_to_leave_invoice_alone(row, member_name)
+        if reason:
+            plan["left_alone"].append({"invoice": row.name, "reason": reason})
+        else:
+            plan["cancel"].append(row.name)
+    return plan
+
+
+def _cancel_and_record(invoice_name, termination_reason, results):
+    try:
+        _cancel_one_invoice(invoice_name, termination_reason)
+    except _InvoiceNotCancelled as not_cancelled:
+        results["left_alone"].append({"invoice": invoice_name, "reason": str(not_cancelled)})
+        return
+    results["invoices_cancelled"] += 1
+    frappe.logger().info(f"Cancelled invoice {invoice_name}")
+
+
+def _reason_to_leave_invoice_alone(invoice_data, member_name):
+    """Why a candidate invoice must NOT be cancelled by a termination; None when it may be."""
+    if not (invoice_data.membership_dues_schedule_display or invoice_data.custom_coverage_start_date):
+        return "not a membership dues invoice"
+    owner = invoice_data.dues_owner
+    if not owner or not member_name:
+        return "nothing says whose dues these are (no dues schedule and no member on the invoice)"
+    if owner != member_name:
+        payer = invoice_data.custom_paying_for_member
+        billed = f" (billed to {payer})" if payer and payer != owner else ""
+        return f"dues of {owner}, not of {member_name}{billed}"
+    if invoice_data.docstatus == 0:
+        return "a draft invoice, submit or delete it by hand"
+    if invoice_data.is_return:
+        return "a credit note or return"
+    if flt(invoice_data.outstanding_amount) <= 0:
+        return "already paid"
+    if flt(invoice_data.outstanding_amount) != flt(invoice_data.grand_total):
+        return "partly paid"
+    if frappe.db.exists(
+        "Payment Entry Reference",
+        {"reference_doctype": "Sales Invoice", "reference_name": invoice_data.name, "docstatus": ["<", 2]},
+    ):
+        return "a Payment Entry references it"
+    return _batch_reason(invoice_data.name)
+
+
+def _batch_reason(invoice_name):
+    try:
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
+
+        if get_open_batch_invoice_names(invoice=invoice_name):
+            return (
+                "it is in an open Direct Debit Batch; remove it from the batch if the batch is still a "
+                "draft, then cancel it by hand"
+            )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        # Fail safe: when the batch check itself errors, the invoice is left alone
+        return f"could not check for an open Direct Debit Batch ({_plain(e)})"
+    return None
+
+
+def _plain(error, limit=200):
+    """An error message as short plain text: ERPNext's refusals carry HTML links."""
+    text = " ".join(strip_html_tags(str(error)).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+class _InvoiceNotCancelled(Exception):
+    """One invoice could not be cancelled; its message is the reason shown on the termination request."""
+
+
+def _cancel_one_invoice(invoice_name, termination_reason):
+    """Cancel one submitted invoice under its own savepoint.
+
+    When ERPNext refuses, the invoice is rolled back to how it was and ``_InvoiceNotCancelled`` is raised
+    for the caller to record: one bad invoice never fails the termination.
+    """
+    savepoint_name = "termination_cancel_invoice"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        invoice = frappe.get_doc("Sales Invoice", invoice_name)
+        if termination_reason:
+            append_to_text_field(
+                invoice, "remarks", f"Cancelled due to membership termination: {termination_reason}"
+            )
+        invoice.cancel()
+        frappe.db.release_savepoint(savepoint_name)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        rollback_to_savepoint(savepoint_name)
+        frappe.log_error(
+            title="Termination: invoice not cancelled",
+            message=f"Invoice {invoice_name}: {e}\n{frappe.get_traceback()}",
+        )
+        raise _InvoiceNotCancelled(f"it could not be cancelled: {_plain(e)}") from e
+
+
+def cancel_future_invoices_safe(customer_name, termination_date, member_name=None):
+    """
+    Cancel the member's dues invoices whose coverage period starts after the termination date
+    (a member shouldn't be invoiced for periods they won't be a member).
+
+    Goes through the same rule as ``cancel_outstanding_invoices_safe`` (#4648): another member's dues, a
+    paid or partly paid invoice, one holding a Payment Entry or sitting in an open batch, and drafts
+    are left alone and reported in ``left_alone``. Drafts are no longer deleted here.
     """
     try:
         from frappe.utils import getdate
@@ -398,66 +548,15 @@ def cancel_future_invoices_safe(customer_name, termination_date):
                 "errors": ["Custom coverage fields not configured"],
             }
 
-        if not termination_date:
-            termination_date = today()
+        termination_date = getdate(termination_date or today())
+        results = {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [], "left_alone": []}
 
-        termination_date = getdate(termination_date)
-
-        results = {
-            "invoices_cancelled": 0,
-            "invoices_deleted": 0,
-            "errors": [],
-        }
-
-        # Find invoices with coverage start date after termination
-        future_invoices = frappe.get_all(
-            "Sales Invoice",
-            filters={
-                "customer": customer_name,
-                "custom_coverage_start_date": [">", termination_date],
-                "docstatus": ["!=", 2],  # Not already cancelled
-            },
-            fields=[
-                "name",
-                "docstatus",
-                "custom_coverage_start_date",
-                "custom_coverage_end_date",
-                "grand_total",
-            ],
-        )
-
-        frappe.logger().info(
-            f"Found {len(future_invoices)} invoice(s) with coverage starting after {termination_date}"
-        )
-
-        for invoice_data in future_invoices:
-            try:
-                invoice = frappe.get_doc("Sales Invoice", invoice_data.name)
-
-                if invoice_data.docstatus == 1:
-                    # Submitted invoice - cancel it directly (can't modify submitted docs)
-                    invoice.cancel()
-
-                    results["invoices_cancelled"] += 1
-                    frappe.logger().info(
-                        f"Cancelled invoice {invoice_data.name} (coverage: {invoice_data.custom_coverage_start_date} to {invoice_data.custom_coverage_end_date})"
-                    )
-
-                elif invoice_data.docstatus == 0:
-                    # Draft invoice - delete it
-                    invoice.delete()
-
-                    results["invoices_deleted"] += 1
-                    frappe.logger().info(
-                        f"Deleted draft invoice {invoice_data.name} (coverage: {invoice_data.custom_coverage_start_date} to {invoice_data.custom_coverage_end_date})"
-                    )
-
-            except NON_RESUMABLE_DB_ERRORS:
-                raise
-            except Exception as e:
-                error_msg = f"Failed to cancel invoice {invoice_data.name}: {str(e)}"
-                results["errors"].append(error_msg)
-                frappe.logger().error(error_msg)
+        rows = _future_invoice_rows(customer_name, termination_date)
+        plan = _partition_invoices(rows, _terminating_member(customer_name, member_name))
+        results["left_alone"] = list(plan["left_alone"])
+        frappe.logger().info(f"Found {len(rows)} invoice(s) with coverage starting after {termination_date}")
+        for name in plan["cancel"]:
+            _cancel_and_record(name, "future coverage period", results)
 
         return results
 
@@ -465,7 +564,23 @@ def cancel_future_invoices_safe(customer_name, termination_date):
         raise
     except Exception as e:
         frappe.logger().error(f"Failed to cancel future invoices for {customer_name}: {str(e)}")
-        return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)]}
+        return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)], "left_alone": []}
+
+
+def _future_invoice_rows(customer_name, termination_date):
+    """Every non-cancelled invoice of the customer whose coverage starts after ``termination_date``
+    (paid ones too: the rule, not the status filter, decides what is left alone)."""
+    rows = frappe.get_all(
+        "Sales Invoice",
+        filters={
+            "customer": customer_name,
+            "custom_coverage_start_date": [">", termination_date],
+            "docstatus": ["!=", 2],
+        },
+        fields=_INVOICE_FIELDS,
+    )
+    _set_dues_owners(rows)
+    return rows
 
 
 @owned_by_status_flow("member_termination")
@@ -514,57 +629,57 @@ def update_member_status_safe(
 
         append_to_text_field(member, "notes", termination_note)
 
-        # CRITICAL: Set flag to prevent status being overridden by Membership hooks
-        # When Membership.cancel() triggers member.save(), this flag prevents the status
-        # from being changed from "Deceased" to "Quit" by membership validation logic
-        member._termination_in_progress = True
-        member._termination_final_status = target_status
+        # CRITICAL: Pin the final status while the member is saved, to prevent it being overridden
+        # by Membership hooks. When Membership.cancel() triggers member.save(), this keeps the
+        # status from being changed from "Deceased" to "Quit" by membership validation logic.
+        # A server-side validation context, not an attribute of the document (a request can put
+        # any attribute on the document it saves).
+        with server_context(MEMBER_TERMINATION_FINAL_STATUS, subject=member_name, value=target_status):
+            # Save the member with concurrency handling
+            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+            member_result = secure_document_operation(
+                operation="save",
+                doc=member,
+                justification=f"Update member {member_name} termination status to {status_mapping.get(termination_type, 'Quit')}",
+                required_permissions=["Member:write"],
+            )
 
-        # Save the member with concurrency handling
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-        member_result = secure_document_operation(
-            operation="save",
-            doc=member,
-            justification=f"Update member {member_name} termination status to {status_mapping.get(termination_type, 'Quit')}",
-            required_permissions=["Member:write"],
-        )
+            if not member_result.success:
+                # Handle concurrency - reload and retry once
+                try:
+                    member.reload()
+                    target_status = status_mapping.get(termination_type, "Quit")
 
-        if not member_result.success:
-            # Handle concurrency - reload and retry once
-            try:
-                member.reload()
-                target_status = status_mapping.get(termination_type, "Quit")
+                    # Only update if status not already set (may have succeeded despite error)
+                    if member.status != target_status:
+                        member.status = target_status
 
-                # Only update if status not already set (may have succeeded despite error)
-                if member.status != target_status:
-                    member.status = target_status
+                    # Only add note if not already present
+                    if termination_note not in (member.notes or ""):
+                        append_to_text_field(member, "notes", termination_note)
 
-                # Only add note if not already present
-                if termination_note not in (member.notes or ""):
-                    append_to_text_field(member, "notes", termination_note)
-
-                retry_result = secure_document_operation(
-                    operation="save",
-                    doc=member,
-                    justification=f"Retry member {member_name} termination status update after reload",
-                    required_permissions=["Member:write"],
-                )
-
-                if not retry_result.success:
-                    frappe.log_error(
-                        f"Failed to update member termination status (retry): {'; '.join(retry_result.errors)}",
-                        "Member Termination Security",
+                    retry_result = secure_document_operation(
+                        operation="save",
+                        doc=member,
+                        justification=f"Retry member {member_name} termination status update after reload",
+                        required_permissions=["Member:write"],
                     )
-                    _note_status_update_failure(failures, "; ".join(str(e) for e in retry_result.errors))
+
+                    if not retry_result.success:
+                        frappe.log_error(
+                            f"Failed to update member termination status (retry): {'; '.join(retry_result.errors)}",
+                            "Member Termination Security",
+                        )
+                        _note_status_update_failure(failures, "; ".join(str(e) for e in retry_result.errors))
+                        return False
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
+                except Exception as e:
+                    frappe.log_error(
+                        f"Failed member termination status update: {str(e)}", "Member Termination Security"
+                    )
+                    _note_status_update_failure(failures, str(e))
                     return False
-            except NON_RESUMABLE_DB_ERRORS:
-                raise
-            except Exception as e:
-                frappe.log_error(
-                    f"Failed member termination status update: {str(e)}", "Member Termination Security"
-                )
-                _note_status_update_failure(failures, str(e))
-                return False
 
         frappe.logger().info(f"Updated member {member_name} status to {member.status}")
         return True
@@ -989,6 +1104,182 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
         return 0
 
 
+def _mark_team_changed(team_name, marked):
+    """Update Team.modified before one of its member rows is written directly (#4812).
+
+    Without it a team form that was opened before still saves, and puts the old row back: a
+    suspended member would be active again. Now that save gets Frappe's TimestampMismatchError.
+    The Team is written first because Team.save locks it before its rows. ``marked`` holds the
+    teams this run has done.
+    """
+    if team_name in marked:
+        return
+    frappe.db.set_value(
+        "Team", team_name, {"modified": now(), "modified_by": frappe.session.user}, update_modified=False
+    )
+    marked.add(team_name)
+
+
+def _save_team_or_undo(team_doc):
+    """Savepoint (#2517): a save that fails AFTER team_lead was written (e.g. in on_update) must
+    not leave the lead changed while the failure says it was not. The error is raised again."""
+    savepoint_name = "team_lead_change"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        team_doc.save()
+        frappe.db.release_savepoint(savepoint_name)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        rollback_to_savepoint(savepoint_name)
+        raise
+
+
+def _restore_team_lead(member_name, team_name, failures):
+    """Save a team without a lead, so that Team.validate takes the restored leader as its lead (#4821).
+
+    The suspension cleared team_lead. While it is empty, the restored leader misses the "Team Lead"
+    role, and also the leader profile if the team has no profile of its own.
+    """
+    from verenigingen.utils.team_role_profile_hooks import lead_access_handled_by_caller
+
+    if frappe.db.get_value("Team", team_name, "team_lead"):
+        return
+    try:
+        with lead_access_handled_by_caller(frappe.db.get_value("Member", member_name, "user")):
+            _save_team_or_undo(frappe.get_doc("Team", team_name))
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        _record_termination_failure(
+            failures,
+            "Termination: team lead not restored",
+            f"Team {team_name} for member {member_name}: {e}\n{frappe.get_traceback()}",
+            f"Team lead was NOT restored in {team_name} (see Error Log)",
+        )
+
+
+def _suspended_by_a_suspension(notes):
+    """Whether the last suspension marker in a row's notes still holds (#4821).
+
+    The notes keep every marker. A row that was restored since then and is inactive again was ended
+    by staff, and one whose last marker came from a termination was ended for good.
+    """
+    _before, marker, after = (notes or "").rpartition(SUSPENSION_TEAM_MARKER)
+    return bool(marker) and not _TEAM_SUSPENSION_IS_OVER.search(after)
+
+
+def note_active_team_place(member_row):
+    """Close the suspension marker of a Team Member row that is active: that suspension is over."""
+    if member_row.is_active and _suspended_by_a_suspension(member_row.notes):
+        append_to_text_field(member_row, "notes", f"{TEAM_RESTORED_NOTE} {today()}")
+
+
+def _note_ended_team_place(row_name, team_name, marked_teams):
+    """Close the marker of a row that is inactive when a new suspension starts: it stays ended."""
+    notes = frappe.db.get_value("Team Member", row_name, "notes")
+    if not _suspended_by_a_suspension(notes):
+        return
+    _mark_team_changed(team_name, marked_teams)
+    frappe.db.set_value(
+        "Team Member", row_name, "notes", f"{notes}\n{TEAM_ENDED_NOTE} {today()}", update_modified=False
+    )
+
+
+def _all_board_seats_ended(user):
+    """Whether the member of ``user`` is a volunteer without a live board seat."""
+    member = frappe.db.get_value("Member", {"user": user}, "name")
+    volunteers = frappe.get_all("Volunteer", filters={"member": member}, pluck="name") if member else []
+    return bool(volunteers) and not any(count_live_seats(volunteer) for volunteer in volunteers)
+
+
+def _save_user_keeping_direct_roles(user_doc):
+    """Save a User; saving drops every role that is in none of the user's role profiles (#4821).
+
+    Disabling a user also ends their board seats (#2471). The board role goes with the last seat, so
+    it is not put back then. It must be left out here: withdrawing it afterwards saves the user
+    again, which drops the other roles.
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        _direct_roles,
+        _restore_direct_roles,
+        get_user_role_profiles,
+    )
+
+    direct_roles = _direct_roles(user_doc.name, get_user_role_profiles(user_doc.name))
+    user_doc.save()
+    if Roles.CHAPTER_BOARD_MEMBER in direct_roles and _all_board_seats_ended(user_doc.name):
+        direct_roles.remove(Roles.CHAPTER_BOARD_MEMBER)
+    _restore_direct_roles(user_doc.name, direct_roles)
+
+
+def _recalculate_team_access(member_name, failures, withdrawing, lead_changed):
+    """Recalculate a member's role profile and "Team Lead" role after their team rows changed (#4821).
+
+    The rows are written directly, so Team.on_update does not do it. The same functions are used
+    here, so profiles and roles from elsewhere stay.
+
+    ``withdrawing`` (suspension, termination): a disabled account is included, because the
+    suspension disables it first, and a staff account is left alone and reported (#3219).
+    What was not done goes to ``failures``; it does not undo the change of the team rows.
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        read_sync_granted_profiles,
+        sync_user_role_profile,
+    )
+    from verenigingen.utils.team_role_profile_hooks import _sync_team_lead_role, team_lead_role_is_right
+
+    user_email = frappe.db.get_value("Member", member_name, "user")
+    if not user_email or not frappe.db.exists("User", user_email):
+        return
+
+    protected, cause = user_protection(user_email) if withdrawing else (False, None)
+    origin_unknown = read_sync_granted_profiles(user_email) is None
+    # Strict: a team or seat that cannot be read must not count as "none"
+    result = sync_user_role_profile(
+        user_email, dry_run=protected, allow_disabled=withdrawing, strict_reads=True
+    )
+    problem = None
+    if not result.get("success"):
+        problem = f"{result.get('error')} (see Error Log)"
+    elif protected:
+        if result.get("changed") or (lead_changed and not team_lead_role_is_right(user_email)):
+            problem = "staff account, left untouched" if cause is None else f"staff check failed: {cause}"
+    elif lead_changed:
+        _sync_team_lead_role(user_email)
+        if not team_lead_role_is_right(user_email):
+            problem = "the Team Lead role could not be changed (see Error Log)"
+
+    if problem:
+        _record_termination_failure(
+            failures,
+            "Termination: role profile not recalculated after a team change",
+            f"User {user_email} (member {member_name}): {problem}",
+            f"Roles of {user_email} were NOT recalculated after the change in their teams: {problem}. "
+            "Check the roles on the user account by hand.",
+        )
+    elif withdrawing and origin_unknown and not protected and failures is not None:
+        failures.extend(_profiles_of_unknown_origin(user_email))
+
+
+def _profiles_of_unknown_origin(user_email):
+    """One line per profile that a user without a sync record keeps although nothing gives it now."""
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        BUILTIN_PROFILES,
+        calculate_user_role_profile_set,
+        get_user_role_profiles,
+    )
+
+    known = BUILTIN_PROFILES.union(calculate_user_role_profile_set(user_email))
+    return [
+        f"User {user_email} keeps role profile {profile}. It is not known whether a team gave it: check by hand."
+        for profile in get_user_role_profiles(user_email)
+        if profile not in known
+    ]
+
+
 def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None):
     """
     Soft-disable all active team memberships for a suspended/terminated member.
@@ -1022,22 +1313,26 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                     "docstatus": ["!=", 2],  # Not cancelled
                 },
                 fields=["name", "parent", "volunteer", "role"],
+                order_by="parent asc",  # one order for everyone: two suspensions can share teams
             )
 
+        marked_teams = set()
         for team_membership in team_memberships:
             try:
                 # Team Member is a child table (istable=1, never submittable) so rows are
                 # always docstatus=0. We SOFT-disable (not delete) the row so that an
                 # unsuspension can restore it — mirroring how user-account suspension
                 # toggles `enabled` rather than deleting the User. Already-inactive rows
-                # are skipped so we never count or re-stamp them.
+                # are skipped so we never count or re-stamp them; an old marker is closed.
                 if not frappe.db.get_value("Team Member", team_membership.name, "is_active"):
+                    _note_ended_team_place(team_membership.name, team_membership.parent, marked_teams)
                     continue
 
                 try:
                     existing_notes = frappe.db.get_value("Team Member", team_membership.name, "notes")
                     suspension_note = f"{SUSPENSION_TEAM_MARKER} Suspended on {termination_date} - {reason}"
                     new_notes = f"{existing_notes}\n{suspension_note}" if existing_notes else suspension_note
+                    _mark_team_changed(team_membership.parent, marked_teams)
                     frappe.db.set_value(
                         "Team Member",
                         team_membership.name,
@@ -1069,6 +1364,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to suspend team membership {team_membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
@@ -1079,6 +1375,9 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                 )
 
         # Also check if member has any team leadership roles and remove those
+        teams_led = []
+        from verenigingen.utils.team_role_profile_hooks import lead_access_handled_by_caller
+
         user_email = frappe.db.get_value("Member", member_name, "user")
         if user_email:
             teams_led = frappe.get_all(
@@ -1098,18 +1397,8 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         else:
                             team_doc.description = termination_note
 
-                    # Savepoint (#2517): a save that fails AFTER team_lead was written (e.g. in
-                    # on_update) must not leave the lead removed while the failure says it was not.
-                    savepoint_name = "suspend_team_lead_removal"
-                    frappe.db.savepoint(savepoint_name)
-                    try:
-                        team_doc.save()
-                        frappe.db.release_savepoint(savepoint_name)
-                    except NON_RESUMABLE_DB_ERRORS:
-                        raise
-                    except Exception:
-                        rollback_to_savepoint(savepoint_name)
-                        raise
+                    with lead_access_handled_by_caller(user_email):
+                        _save_team_or_undo(team_doc)
 
                     frappe.logger().info(f"Removed team leadership from team {team.name}")
 
@@ -1126,6 +1415,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         f"Team lead was NOT removed from {team.name}: permission denied",
                     )
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.logger().error(f"Failed to remove team leadership from {team.name}: {str(e)}")
                     _record_termination_failure(
                         failures,
@@ -1134,11 +1424,15 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         f"Team lead was NOT removed from {team.name} (see Error Log)",
                     )
 
+        if teams_affected or teams_led:
+            _recalculate_team_access(member_name, failures, withdrawing=True, lead_changed=bool(teams_led))
+
         return teams_affected
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to suspend team memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1154,8 +1448,10 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
     Restore team memberships that were soft-disabled by a prior suspension.
 
     Counterpart to `suspend_team_memberships_safe`. Only re-enables rows that
-    carry the suspension marker in their `notes` (written when suspended), so
-    team rows that were already inactive before suspension are left untouched.
+    carry a suspension marker in their `notes` that still holds (see
+    `_suspended_by_a_suspension`), so team rows that were already inactive before
+    suspension are left untouched. A row that staff gave another status since then
+    (Completed, On Leave) stays as it is, and `failures` says so.
     Returns the number of memberships restored.
 
     `failures` (#2517): as for `suspend_team_memberships_safe`; a membership that stays
@@ -1176,15 +1472,28 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                 "notes": ["like", f"%{SUSPENSION_TEAM_MARKER}%"],
                 "docstatus": ["!=", 2],
             },
-            fields=["name", "parent", "notes"],
+            fields=["name", "parent", "notes", "team_role", "status"],
+            order_by="parent asc",  # as in suspend_team_memberships_safe
         )
 
+        marked_teams = set()
+        teams_with_restored_leader = []
         for membership in suspended_memberships:
             try:
-                restoration_note = f"Team membership restored on {today()} - {restoration_reason}"
+                if not _suspended_by_a_suspension(membership.notes):
+                    continue
+                if membership.status != "Inactive":  # the suspension wrote Inactive; staff changed it
+                    if failures is not None:
+                        failures.append(
+                            f"The place in team {membership.parent} was NOT restored: its status is "
+                            f"{membership.status}. Change it in the team if it should be active."
+                        )
+                    continue
+                restoration_note = f"{TEAM_RESTORED_NOTE} {today()} - {restoration_reason}"
                 new_notes = (
                     f"{membership.notes}\n{restoration_note}" if membership.notes else restoration_note
                 )
+                _mark_team_changed(membership.parent, marked_teams)
                 frappe.db.set_value(
                     "Team Member",
                     membership.name,
@@ -1197,6 +1506,10 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                     update_modified=False,
                 )
                 teams_restored += 1
+                if membership.team_role and frappe.db.get_value(
+                    "Team Role", membership.team_role, "is_team_leader"
+                ):
+                    teams_with_restored_leader.append(membership.parent)
                 frappe.logger().info(
                     f"Restored team membership for volunteer {volunteer_name} in team {membership.parent}"
                 )
@@ -1215,6 +1528,7 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to restore team membership {membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
@@ -1224,11 +1538,20 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                     f"Team membership in {membership.parent} was NOT restored (see Error Log)",
                 )
 
+        for team_name in teams_with_restored_leader:
+            _restore_team_lead(member_name, team_name, failures)
+
+        if teams_restored:
+            _recalculate_team_access(
+                member_name, failures, withdrawing=False, lead_changed=bool(teams_with_restored_leader)
+            )
+
         return teams_restored
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to restore team memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1544,7 +1867,7 @@ def suspend_member_safe(
                 append_to_text_field(user_doc, "bio", user_suspension_note)
 
                 try:
-                    user_doc.save()
+                    _save_user_keeping_direct_roles(user_doc)
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user suspension: {str(pe)}")
                     # Continue with other operations even if user suspension fails
@@ -1571,6 +1894,7 @@ def suspend_member_safe(
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to suspend member {member_name}: {str(e)}")
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 
@@ -1669,7 +1993,7 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 append_to_text_field(user_doc, "bio", user_unsuspension_note)
 
                 try:
-                    user_doc.save()
+                    _save_user_keeping_direct_roles(user_doc)
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails
@@ -1696,6 +2020,7 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to unsuspend member {member_name}: {str(e)}")
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 

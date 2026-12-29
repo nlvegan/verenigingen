@@ -10,6 +10,7 @@ from frappe import _
 from frappe.utils import flt
 
 from verenigingen.utils.secure_operations import secure_document_operation
+from verenigingen.utils.settings_utils import resolve_company
 
 
 def setup_expense_claim_types():
@@ -31,7 +32,7 @@ def setup_expense_claim_types():
         expense_claim_type.name = expense_type_name
 
         # Get default company
-        default_company = frappe.db.get_single_value("Global Defaults", "default_company")
+        default_company = resolve_company(required=False)
 
         # Try to find suitable expense account
         expense_account = frappe.db.get_value(
@@ -177,7 +178,7 @@ def create_default_cost_center(company):
 def get_organization_cost_center(company=None):
     """Get organization's main cost center for volunteer expenses"""
     if not company:
-        company = frappe.db.get_single_value("Global Defaults", "default_company")
+        company = resolve_company(required=False)
 
     # Try to find existing volunteer expense cost center by field (the record's
     # real name uses the company abbr, not the full company name).

@@ -262,7 +262,7 @@ class TestConflictDetectorPureLogic(unittest.TestCase):
         joined = " ".join(recs)
         self.assertIn("Resolve all critical conflicts", joined)
         self.assertIn("duplicate", joined)
-        self.assertIn("other batches", joined)
+        self.assertIn("Leave invoices that another batch already asks for out of this batch", recs)
         self.assertIn("Refresh invoice data", joined)
         self.assertIn("SEPA mandates", joined)
 

@@ -41,7 +41,9 @@ def create_termination_request(case, member_name, reason):
     return request
 
 
-def execute_real_termination(case, member_name, termination_date, termination_type="Voluntary"):
+def execute_real_termination(
+    case, member_name, termination_date, termination_type="Voluntary", cancel_outstanding_invoices=None
+):
     """Drive a REAL termination through TerminationExecutionService (not a
     hand-set status -- #1530 was found precisely because an earlier fix
     trusted a status string instead of the real flow). Sets Membership
@@ -55,9 +57,15 @@ def execute_real_termination(case, member_name, termination_date, termination_ty
     ``_terminate_member_from_chapter`` additionally seats a Chapter Member
     row and is left as-is; this is the chapter-free version two more test
     modules needed, per this file's own "one builder" precedent).
+
+    ``cancel_outstanding_invoices`` left at None keeps the DocType's own default for the
+    "Cancel Outstanding Invoices" box (on since #4648); 0/1 sets the real request field.
     """
     from verenigingen.services.termination import TerminationExecutionService
 
+    fields = {}
+    if cancel_outstanding_invoices is not None:
+        fields["cancel_outstanding_invoices"] = int(cancel_outstanding_invoices)
     request = frappe.get_doc(
         {
             "doctype": "Membership Termination Request",
@@ -72,6 +80,7 @@ def execute_real_termination(case, member_name, termination_date, termination_ty
             "approval_date": frappe.utils.now(),
             # required by validate_termination_request for Policy Violation / Disciplinary Action / Expulsion
             "disciplinary_documentation": "Test documentation",
+            **fields,
         }
     )
     request.insert()

@@ -23,14 +23,85 @@ Usage:
 
 import hashlib
 import time
+import weakref
 from typing import Any, Dict, List, Optional
+from weakref import WeakValueDictionary
 
 import frappe
 import redis
-from frappe.utils import get_datetime, now_datetime
+from frappe.utils import extract_email_id, get_datetime, now_datetime
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+# KEYS[1] cooldown key; ARGV: our timestamp, the value we overwrote ("" if none), its remaining ms.
+# Acts only while the key still holds OUR timestamp; the stored value is a pickle, hence the find.
+_TAKE_BACK_COOLDOWN = """
+local current = redis.call('get', KEYS[1])
+if not current or not string.find(current, ARGV[1], 1, true) then return 0 end
+if ARGV[2] ~= '' and tonumber(ARGV[3]) > 0 then
+    redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3])
+else
+    redis.call('del', KEYS[1])
+end
+return 1
+"""
+
+
+def _take_back_cooldown(cache, redis_key: bytes, sent_at: str, previous: bytes, previous_ttl_ms: int) -> None:
+    try:
+        cache.eval(_TAKE_BACK_COOLDOWN, 1, redis_key, sent_at, previous, previous_ttl_ms)
+        getattr(frappe.local, "cache", {}).pop(redis_key, None)
+    except Exception as e:
+        frappe.logger().warning(f"Cooldown take-back failed for '{redis_key}': {e}")
+
+
+class _OpenCooldown:
+    """A cooldown whose mail is not committed yet; also its own ``after_commit`` callback (#4644).
+
+    The Redis key is written at once, not after the commit: another worker, or a second send in this
+    transaction, must already see it, or the member gets two mails. Redis does not roll back, so the key
+    is taken back when the mail is. ``frappe.db.after_commit`` holds the only reference to this object:
+    a commit that completes calls it, a full rollback discards it uncalled and the finalizer then acts.
+    ``after_rollback`` cannot do this: ``commit()`` clears it BEFORE running the before_commit callbacks,
+    any of which may fail first.
+
+    Taking back leaves the key alone when it no longer holds our timestamp. Otherwise it puts back the
+    value we read just before writing ours, with the expiry it had then, or deletes the key if there was none.
+
+    Not covered. The mail is gone but the cooldown stays until it expires (mail late or missed):
+    - one mail to more than 100 recipients (Frappe queues it from a job and returns no row);
+    - a killed process, a lost database connection, a Redis that is down at the rollback, and possibly
+      ``frappe.destroy()`` without a rollback;
+    - two workers that both pass the check and both roll back, the first writer first: the second puts the
+      first's cooldown back;
+    - a mail sent from an after_commit callback: it counts as committed at once, although it is not;
+    - a before_commit callback after our check fails, and the caller drops the mail but commits anyway
+      (swallows a deadlock, or rolls back to a savepoint): the check does not run a second time;
+    - ``frappe.connect()`` replaces the connection while a mail is open: the new one has no check queued;
+    - for other workers only: a savepoint rollback, until this transaction ends or checks the key again.
+
+    Not covered. The mail is committed but the cooldown is taken back (a second mail is possible):
+    - the callbacks are discarded after COMMIT: an earlier after_commit callback rolls back, or the
+      ``begin()`` that follows COMMIT fails;
+    - another worker writes and commits between our read of the previous value and our write, and we roll
+      back: we never saw its value.
+    """
+
+    def __init__(self, cache_key: str, sent_at: str, email_queue: str):
+        cache = frappe.cache()
+        redis_key = cache.make_key(cache_key)
+        self.email_queue = email_queue
+        self.checked_at_commit = False
+        previous, previous_ttl_ms = cache.get(redis_key) or b"", cache.pttl(redis_key)
+        self.take_back = weakref.finalize(
+            self, _take_back_cooldown, cache, redis_key, sent_at, previous, previous_ttl_ms
+        )
+        self.take_back.atexit = False
+
+    def __call__(self) -> None:
+        self.take_back.detach()
 
 
 class EmailConfigurationService:
@@ -169,6 +240,7 @@ class EmailConfigurationService:
             return True
 
         cache_key = self._get_cooldown_cache_key(notification_key, recipient)
+        self._drop_rolled_back_cooldowns(cache_key)
         # Resilience: a cache (Redis) outage must not block legitimate sends.
         # On any cache read error, allow the send (fail open).
         try:
@@ -187,24 +259,77 @@ class EmailConfigurationService:
         except (ValueError, TypeError):
             return True
 
-    def record_send(self, notification_key: str, recipient: str) -> None:
+    def record_send(self, notification_key: str, recipient: str, email_queue: Optional[str] = None) -> None:
         """Record that a notification was sent for cooldown tracking.
 
         Args:
             notification_key: Unique identifier for the notification type.
             recipient: Email address of the recipient.
+            email_queue: Name of the Email Queue row that holds the mail. When given, the cooldown is
+                taken back if that row is rolled back (see ``_OpenCooldown``).
         """
         notification_config = self.get_notification_config(notification_key)
         cooldown_minutes = notification_config.get("cooldown_minutes", 60)
         cooldown_seconds = max(cooldown_minutes * 60, 60)  # Minimum 1 minute
 
         cache_key = self._get_cooldown_cache_key(notification_key, recipient)
+        tie_to_mail = email_queue and cooldown_minutes > 0
         # Resilience: a cache (Redis) write failure must not break email
         # sending. Cooldown tracking is best-effort; log and continue.
         try:
-            frappe.cache().set_value(cache_key, str(time.time()), expires_in_sec=cooldown_seconds)
+            sent_at = str(time.time())
+            open_cooldown = _OpenCooldown(cache_key, sent_at, email_queue) if tie_to_mail else None
+            frappe.cache().set_value(cache_key, sent_at, expires_in_sec=cooldown_seconds)
         except Exception as e:
             frappe.logger().warning(f"Cooldown cache write failed for '{cache_key}': {e}")
+            return
+
+        if open_cooldown:
+            open_cooldowns = self._open_cooldowns()
+            # An unchecked one means the check is queued already on this connection: a rollback discards both together.
+            if all(cooldown.checked_at_commit for cooldown in open_cooldowns.values()):
+                frappe.db.before_commit.add(self._drop_rolled_back_cooldowns)
+            open_cooldowns[cache_key] = open_cooldown
+            frappe.db.after_commit.add(open_cooldown)
+
+    @staticmethod
+    def _open_cooldowns() -> "WeakValueDictionary[str, _OpenCooldown]":
+        """The cooldowns of the mails queued in the open transaction, by cooldown cache key."""
+        if not hasattr(frappe.local, "open_email_cooldowns"):
+            frappe.local.open_email_cooldowns = WeakValueDictionary()
+        return frappe.local.open_email_cooldowns
+
+    def _drop_rolled_back_cooldowns(self, cache_key: Optional[str] = None) -> None:
+        """Take back the open cooldowns (or only ``cache_key``) whose Email Queue row no longer exists.
+
+        For what discards no callback: a savepoint rollback, and a 1213 that the caller swallowed. Before
+        the commit, because a read in after_commit would pin the next transaction's snapshot.
+        """
+        open_cooldowns = self._open_cooldowns()
+        if cache_key is None:
+            rows = {k: c.email_queue for k, c in open_cooldowns.items() if not c.checked_at_commit}
+        else:
+            cooldown = open_cooldowns.get(cache_key)
+            rows = {cache_key: cooldown.email_queue} if cooldown else {}
+        if not rows:
+            return
+        try:
+            still_queued = set(
+                frappe.get_all("Email Queue", filters={"name": ["in", list(rows.values())]}, pluck="name")
+            )
+        except NON_RESUMABLE_DB_ERRORS:
+            if cache_key is None:  # this commit fails; one after a swallowed error must check again
+                frappe.db.before_commit.add(self._drop_rolled_back_cooldowns)
+            raise
+        except Exception:
+            # Keep the cooldowns: a skipped mail is retried after the window, a double mail is not undone.
+            frappe.log_error(title="Email cooldown check failed", message=frappe.get_traceback())
+            still_queued = set(rows.values())
+        for key, email_queue in rows.items():
+            if email_queue not in still_queued:
+                open_cooldowns.pop(key).take_back()
+            elif cache_key is None:
+                open_cooldowns[key].checked_at_commit = True
 
     def _get_cooldown_cache_key(self, notification_key: str, recipient: str) -> str:
         """Generate cache key for cooldown tracking.
@@ -323,17 +448,17 @@ class EmailConfigurationService:
         if not config or not getattr(config, "respect_user_preferences", False):
             return list(recipients)
 
-        # Normalize for lookup (Frappe stores emails as entered, but match is
-        # typically case-insensitive in practice)
         candidates = [r for r in recipients if r]
         if not candidates:
             return candidates
+        # The database matches any spelling and returns the stored one, so compare in lower case below (#4779).
+        addresses = [extract_email_id(r).lower() for r in candidates]
 
         # 1) Global unsubscribes
         unsubscribed = set(
             frappe.get_all(
                 "Email Unsubscribe",
-                filters={"email": ["in", candidates], "global_unsubscribe": 1},
+                filters={"email": ["in", addresses], "global_unsubscribe": 1},
                 pluck="email",
             )
         )
@@ -344,7 +469,7 @@ class EmailConfigurationService:
                 frappe.get_all(
                     "Email Unsubscribe",
                     filters={
-                        "email": ["in", candidates],
+                        "email": ["in", addresses],
                         "reference_doctype": reference_doctype,
                         "reference_name": reference_name,
                     },
@@ -355,7 +480,7 @@ class EmailConfigurationService:
         # 3) User-level unsubscribed flag
         unsubscribed_users = frappe.get_all(
             "User",
-            filters={"email": ["in", candidates], "unsubscribed": 1},
+            filters={"email": ["in", addresses], "unsubscribed": 1},
             pluck="email",
         )
         unsubscribed.update(unsubscribed_users)
@@ -363,7 +488,8 @@ class EmailConfigurationService:
         if not unsubscribed:
             return candidates
 
-        return [r for r in candidates if r not in unsubscribed]
+        unsubscribed = {email.lower() for email in unsubscribed}
+        return [r for r, address in zip(candidates, addresses) if address not in unsubscribed]
 
     def _is_suppressed(self) -> bool:
         """Check if notifications are suppressed by flags.
@@ -467,10 +593,8 @@ class EmailConfigurationService:
         return self._get_users_with_roles([fallback_role])
 
     def _parse_email_list(self, email_string: str) -> List[str]:
-        """Parse comma-separated email list."""
-        if not email_string:
-            return []
-        return [e.strip() for e in email_string.split(",") if e.strip()]
+        """Parse a list of addresses, separated by commas or new lines."""
+        return split_email_addresses(email_string)
 
     def _get_users_with_roles(self, roles: List[str]) -> List[str]:
         """Get email addresses of enabled users with specified roles.

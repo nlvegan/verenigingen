@@ -162,13 +162,13 @@ function show_expulsion_report_results(data) {
 
 	data.forEach((record) => {
 		html += '<tr>';
-		html += `<td><a href="/app/member/${record.member_id}">${record.member_name}</a></td>`;
+		html += `<td><a href="/app/member/${encodeURIComponent(record.member_id)}">${verenigingen.utils.escapeTextOnce(record.member_name)}</a></td>`;
 		html += `<td>${frappe.datetime.str_to_user(record.expulsion_date)}</td>`;
-		html += `<td><span class="indicator red">${record.expulsion_type}</span></td>`;
-		html += `<td>${record.chapter_involved || '-'}</td>`;
-		html += `<td>${record.status}</td>`;
-		html += `<td>${record.initiated_by}</td>`;
-		html += `<td>${record.approved_by}</td>`;
+		html += `<td><span class="indicator red">${frappe.utils.escape_html(record.expulsion_type)}</span></td>`;
+		html += `<td>${verenigingen.utils.escapeTextOnce(record.chapter_involved || '-')}</td>`;
+		html += `<td>${frappe.utils.escape_html(record.status)}</td>`;
+		html += `<td>${verenigingen.utils.escapeTextOnce(record.initiated_by)}</td>`;
+		html += `<td>${verenigingen.utils.escapeTextOnce(record.approved_by)}</td>`;
 		html += '</tr>';
 	});
 
@@ -235,24 +235,64 @@ function show_bulk_process_dialog(listview) {
 			// Process each approved item
 			let processed = 0;
 			const total = approved_items.length;
+			const problems = [];
+			let failed = 0;
+			let unconfirmed = 0;
 
 			approved_items.forEach((item, index) => {
+				let succeeded = false;
 				frappe.call({
 					method: 'verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request.execute_termination_request',
 					args: {
 						request_name: item.name
 					},
-					callback(r) {
+					callback() {
+						succeeded = true;
+					},
+					// Not `error`: frappe skips it for a deadlock, a timed-out query and some
+					// 403s. `always` runs for every outcome, and after `callback` (#4664).
+					always(body) {
 						processed++;
+						if (!succeeded) {
+							let reason;
+							if (body?.exc_type) {
+								failed++;
+								// `_error_message` is frappe's own text for a permission error
+								reason = verenigingen.utils.getHttpErrorMessage(
+									body._error_message ? { message: body._error_message } : body,
+									__('Unknown error')
+								);
+							} else {
+								// Timeout, lost connection or unreadable answer: the server may
+								// have executed this termination, which cannot be undone.
+								unconfirmed++;
+								reason = __('No confirmation received. Check the record: it may have been executed.');
+							}
+							problems.push(
+								`${frappe.utils.escape_html(item.name)}: ${frappe.utils.escape_html(reason)}`
+							);
+						}
 						if (processed === total) {
 							// All done
-							frappe.show_alert(
-								{
-									message: __('Processed {0} termination requests', [total]),
-									indicator: 'green'
-								},
-								5
-							);
+							if (problems.length) {
+								const counts = [total - problems.length, failed, unconfirmed];
+								const summary = unconfirmed
+									? __('{0} done, {1} failed, {2} not confirmed', counts)
+									: __('{0} done, {1} failed', counts);
+								frappe.msgprint({
+									title: __('Bulk Process Terminations'),
+									message: `${summary}<br><br>${problems.join('<br>')}`,
+									indicator: 'orange'
+								});
+							} else {
+								frappe.show_alert(
+									{
+										message: __('Processed {0} termination requests', [total]),
+										indicator: 'green'
+									},
+									5
+								);
+							}
 							listview.refresh();
 							dialog.hide();
 						}

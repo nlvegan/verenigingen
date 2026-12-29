@@ -47,9 +47,13 @@ def execute_safe_termination(
         if not can_terminate_member(member_name):
             return {"success": False, "error": "You don't have permission to terminate this member"}
 
-        from verenigingen.services.termination.termination_integration import termination_user_protection
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            termination_user_protection,
+        )
         from verenigingen.utils.termination_integration import (
             cancel_membership_safe,
+            cancel_outstanding_invoices_safe,
             cancel_sepa_mandate_safe,
             deactivate_user_account_safe,
             end_board_positions_safe,
@@ -111,6 +115,23 @@ def execute_safe_termination(
             else:
                 results["errors"].append(f"Failed to cancel SEPA mandate {mandate.mandate_id}")
 
+        # 2b. Cancel the member's open dues invoices (#4648): the default, as on the request. The one
+        # request-less call has no flag to read and cancels; a request that opted out is honoured.
+        if _cancels_open_invoices(request_name):
+            invoice_results = cancel_outstanding_invoices_safe(
+                member.customer,
+                f"Member terminated - Request: {request_name or 'Direct'}",
+                member_name=member_name,
+            )
+            if invoice_results.get("invoices_cancelled"):
+                results["actions_taken"].append(
+                    f"Cancelled {invoice_results['invoices_cancelled']} open dues invoice(s)"
+                )
+            for left in invoice_results.get("left_alone", []):
+                # an action, not an error: leaving an invoice alone is the safe outcome
+                results["actions_taken"].append(f"Left invoice {left['invoice']} untouched: {left['reason']}")
+            results["errors"].extend(invoice_results.get("errors", []))
+
         # #3219: classify the member's User once; steps 3-6 read it (see TerminationExecutor).
         with termination_user_protection(member_name):
             # 3. End board positions
@@ -129,7 +150,7 @@ def execute_safe_termination(
             teams_suspended = suspend_team_memberships_safe(
                 member_name,
                 termination_date,
-                f"Member terminated - Request: {request_name or 'Direct'}",
+                f"{MEMBER_TERMINATED_REASON} Request: {request_name or 'Direct'}",
                 failures=results["errors"],
             )
             if teams_suspended > 0:
@@ -217,3 +238,14 @@ def execute_safe_termination(
             "error": "An unexpected error occurred during termination. Please try again or contact support.",
             "message": "Termination failed with critical error",
         }
+
+
+def _cancels_open_invoices(request_name):
+    """Whether this termination cancels open dues invoices: the request's own flag, else the default (yes)."""
+    if request_name:
+        flag = frappe.db.get_value(
+            "Membership Termination Request", request_name, "cancel_outstanding_invoices"
+        )
+        if flag is not None:
+            return bool(flag)
+    return True

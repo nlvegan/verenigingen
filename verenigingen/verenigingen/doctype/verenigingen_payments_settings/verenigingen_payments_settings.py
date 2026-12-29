@@ -6,8 +6,9 @@ from frappe import _
 from frappe.model.document import Document
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import check_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-from verenigingen.utils.validation.iban_validator import validate_iban
+from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 
 
 class VerenigingenPaymentsSettings(Document):
@@ -16,6 +17,7 @@ class VerenigingenPaymentsSettings(Document):
         self._validate_webhook_user()
         self._validate_sepa_configuration()
         self._validate_ing_checkout_configuration()
+        check_email_addresses(self, "financial_admin_emails")
 
     def _validate_webhook_user(self):
         """Validate webhook user has appropriate role and security requirements"""
@@ -86,6 +88,7 @@ class VerenigingenPaymentsSettings(Document):
             result = validate_iban(self.company_iban)
             if not result.get("valid"):
                 frappe.throw(_("Invalid Company IBAN: {0}").format(result.get("message")))
+            self.company_iban = normalize_iban(self.company_iban)
 
     def _validate_ing_checkout_configuration(self):
         """Validate ING Checkout (Pay.nl) configuration"""
