@@ -5,17 +5,22 @@ again, or one that overlaps it, creates nothing double. What the file cannot tel
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from threading import Barrier, Event
 from unittest.mock import patch
 
 import frappe
 from frappe.utils.background_jobs import execute_job
+from rq.timeouts import JobTimeoutException
 
+from verenigingen.e_boekhouden.services import relation_migration_service as service_module
+from verenigingen.e_boekhouden.utils import bank_transaction_parser as parser_module
 from verenigingen.tests.fixtures import mt940_sample_statements as S
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.payment.test_mt940_import_integration import MT940BankAccountFixtureMixin
 from verenigingen.tests.utils.force_delete import force_delete
 from verenigingen.utils.db_advisory_lock import database_lock_name
+from verenigingen.verenigingen.doctype.mt940_import import mt940_import as form_module
 from verenigingen.verenigingen_payments.utils import mt940_import as M
 
 COMPANY = "_Test Company 2"
@@ -34,6 +39,19 @@ def line(amount="25,00", bank_reference="", eref="NOTPROVIDED", mark="C"):
 
 def statement(*lines, closing="1000,00"):
     return HEAD + "".join(lines) + TAIL.replace("1000,00", closing)
+
+
+def reads_mandates(query, *_args):
+    return "`tabSEPA Mandate`" in str(query)
+
+
+def import_in_a_session(**kwargs):
+    """The import, with the behaviour of MariaDB 10.6 (as in CI): 11.8 has snapshot isolation, and refuses to
+    lock any row that another session changed since this one began (#4737)."""
+    if frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"):
+        frappe.db.sql("SET SESSION innodb_snapshot_isolation = OFF")
+        frappe.db.rollback()
+    return M.process_mt940_document(**kwargs)
 
 
 class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
@@ -295,7 +313,7 @@ class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
         job = pool.submit(
             execute_job,
             site=frappe.local.site,
-            method="verenigingen.verenigingen_payments.utils.mt940_import.process_mt940_document",
+            method=import_in_a_session,
             event=None,
             job_name="import 5011",
             kwargs={
@@ -444,6 +462,52 @@ class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
         with patch.object(M, "insert_and_submit_atomically", side_effect=frappe.QueryDeadlockError("1213")):
             result = M.process_mt940_document(statement(line()), self.bank_account, self.company)
         self.assertFalse(result["success"], result)
+
+    def _time_limit(self, owner, name, when=lambda *_args: True):
+        """The queue raises its limit once: whoever swallows it, goes on without a limit."""
+        real, raised = getattr(owner, name), []
+
+        def limit(*args, **kwargs):
+            if not raised and when(*args):
+                raised.append(True)
+                raise JobTimeoutException("time limit 5011")
+            return real(*args, **kwargs)
+
+        # Mock justified: fault injection of the queue's signal
+        return patch.object(owner, name, limit)
+
+    def test_a_time_limit_stops_the_import_as_itself(self):
+        """Taken for a failed line, the job goes on without a limit; taken for a result, it is reported as done."""
+        for where, fault in (
+            ("one line", self._time_limit(M, "insert_and_submit_atomically")),
+            ("mandates of all lines", self._time_limit(frappe.db, "sql", reads_mandates)),
+            ("after the lines", self._time_limit(M, "release_savepoint_if_present")),
+            ("the result", self._time_limit(M, "_import_message")),
+            ("new payer", self._time_limit(service_module, "validate_and_insert")),
+            ("territory of a new payer", self._time_limit(frappe.db, "get_default", lambda key: key == "country")),
+            ("account of a new payer", self._time_limit(parser_module, "get_or_create_unknown_bank")),
+            ("name on the form", self._time_limit(form_module, "formatdate")),
+            ("dates on the form", self._time_limit(form_module, "getdate")),
+        ):
+            with self.subTest(where), fault, self.assertRaisesRegex(JobTimeoutException, "time limit 5011"):
+                payer = line().replace("Vaste Gever", f"Payer {frappe.generate_hash(length=8)}")
+                self._import_document(statement(payer.replace(PAYER_IBAN, self.factory.create_test_iban())))
+            frappe.db.rollback()
+            self._cleanup_bank_transactions()
+
+    def test_a_time_limit_at_a_lookup_or_a_button(self):
+        form = frappe.new_doc("MT940 Import")
+        file_import = partial(M.import_mt940_file, self.bank_account, "NTAxMQ==")
+        mandate = partial(M.find_party_by_iban_or_name, PAYER_IBAN, "", is_incoming=True)
+        for where, fault, call in (
+            ("mandate", self._time_limit(frappe.db, "sql", reads_mandates), mandate),
+            ("dates", self._time_limit(frappe.db, "sql"), form.get_transaction_date_range),
+            ("file", self._time_limit(M.base64, "b64decode"), file_import),
+            ("company", self._time_limit(frappe.db, "get_value", lambda table, *_: table == "Bank Account"), file_import),
+            ("submit", self._time_limit(frappe, "get_doc"), lambda: form_module.submit_import("5011")),
+        ):
+            with self.subTest(where), fault, self.assertRaises(JobTimeoutException):
+                call()
 
     def test_the_form_lists_the_lines_that_the_summary_only_counts(self):
         content = statement(line(bank_reference="//B1"))

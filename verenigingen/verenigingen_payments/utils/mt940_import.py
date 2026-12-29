@@ -23,6 +23,7 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
 )
 from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # =============================================================================
 # Constants
@@ -264,7 +265,9 @@ def batch_preload_party_lookups(ibans: list) -> dict:
             as_dict=True,
         )
         mandate_by_iban = {normalize_iban(r["iban"]): r for r in mandate_results}
-    except Exception:
+    except Exception as e:
+        # #2235: never turn an RQ job timeout into "no mandates"
+        reraise_if_job_timeout(e)
         # SEPA Mandate table might not exist
         mandate_by_iban = {}
 
@@ -420,8 +423,10 @@ def find_party_by_iban_or_name(
                 )
                 if mandate_member:
                     mandate_data = mandate_member[0]
-            except Exception:
-                pass  # SEPA Mandate table might not exist
+            except Exception as e:
+                # #2235: never turn an RQ job timeout into "no mandate"
+                reraise_if_job_timeout(e)
+                # SEPA Mandate table might not exist
 
         if mandate_data and mandate_data.get("customer"):
             customer_name = mandate_data["customer"]
@@ -574,6 +579,8 @@ def import_mt940_file(bank_account, file_content, company=None):
         try:
             mt940_content = base64.b64decode(file_content).decode("utf-8")
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a failed import
+            reraise_if_job_timeout(e)
             return {"success": False, "message": f"Failed to decode file content: {str(e)}"}
 
         # Get company from bank account if not provided
@@ -595,6 +602,8 @@ def import_mt940_file(bank_account, file_content, company=None):
         return result
 
     except Exception as e:
+        # #2235: never turn an RQ job timeout into a failed import
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Error in MT940 import: {str(e)}")
         frappe.logger().error(traceback.format_exc())
         return {"success": False, "message": f"Import failed with error: {str(e)}"}
@@ -1170,6 +1179,8 @@ def _import_mt940_content(mt940_content, bank_account, company):
                     # It undid the rows before this line too, so this is not one line that failed.
                     raise
                 except Exception as e:
+                    # #2235: never turn an RQ job timeout into one failed line
+                    reraise_if_job_timeout(e)
                     to_check[NOT_STORED].append(description)
                     errors.append(f"Transaction error: {description}: {str(e)}")
                     frappe.logger().error(f"[MT940] Error processing transaction: {str(e)}")
@@ -1191,6 +1202,8 @@ def _import_mt940_content(mt940_content, bank_account, company):
             # may not survive. Let the caller see the real error and retry the import.
             raise
         except Exception as batch_error:
+            # #2235: never turn an RQ job timeout into a failed import
+            reraise_if_job_timeout(batch_error)
             # Rollback entire batch on critical failure. The savepoint may have been
             # cleared by a nested commit (see release note above); if so the partial
             # rows are already committed and cannot be rolled back here, so don't let a
@@ -1246,6 +1259,8 @@ def _import_mt940_content(mt940_content, bank_account, company):
         }
 
     except Exception as e:
+        # #2235: never turn an RQ job timeout into a failed import
+        reraise_if_job_timeout(e)
         return {"success": False, "message": f"Failed to process MT940 document: {str(e)}"}
 
 
