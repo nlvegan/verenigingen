@@ -73,7 +73,11 @@
                         <td>{{ member.member_name|e }}</td>
                         <td>{{ member.member_full_name|e }}</td>
                         <td>{{ member.membership_type|e }}</td>
-                        <td>€{{ (member.membership_type_amount or 0)|e }}</td>
+                        {% if member.not_created_reason %}
+                        <td>{{ _("No schedule: {0}").format(member.not_created_reason)|e }}</td>
+                        {% else %}
+                        <td>€{{ (member.dues_rate or 0)|e }} ({{ _(member.billing_frequency)|e }})</td>
+                        {% endif %}
                     </tr>
                     {% endfor %}
                 </tbody>
