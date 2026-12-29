@@ -8,6 +8,7 @@ Member records, Membership records, and Membership Dues Schedule records.
 
 import frappe
 from frappe import _
+from frappe.database import get_db
 from frappe.utils import getdate, today
 
 from verenigingen.services.billing.billing_period_calculator import frequency_for_new_schedule
@@ -21,10 +22,7 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
-from verenigingen.verenigingen.doctype.membership.membership import (
-    read_memberships_of_locked_member,
-    status_if_submitted_today,
-)
+from verenigingen.verenigingen.doctype.membership.membership import status_if_submitted_today
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
@@ -236,9 +234,43 @@ class DuesScheduleHealthManager:
         status = None  # only read, under the lock, when a draft may be needed
         if not self._active_membership(memberships):
             status = frappe.db.get_value("Member", member_name, "status", for_update=True)
-            memberships = read_memberships_of_locked_member({"member": member_name})
+            memberships = self._read_memberships_of_locked_member(member_name)
         drafts = sorted((m for m in memberships if m.docstatus == 0), key=lambda m: m.name)
         return self._active_membership(memberships), drafts, status
+
+    @staticmethod
+    def _read_memberships_of_locked_member(member_name):
+        """The member's memberships, also those committed after this transaction began. Locks no membership.
+
+        Everybody who makes or submits a membership locks the Member row first, so with that lock this
+        answer stays true. A locking read here would, for a member without memberships, lock the gap in the
+        index where other members' new rows go, before the insert asks for the naming counter: a deadlock
+        with everybody who has the counter already. A commit would give a new snapshot too, but a failed
+        invoice also starts this repair, in the middle of its own transaction. So: read on this connection
+        (what this transaction made itself) and on a new one (what is committed by now, which counts more).
+        """
+        db = frappe.db
+        fresh = get_db(
+            socket=db.socket,
+            host=db.host,
+            user=db.user,
+            password=db.password,
+            port=db.port,
+            cur_db_name=db.cur_db_name,
+        )
+        memberships = {}
+        try:
+            for connection in (db, fresh):
+                for membership in connection.sql(
+                    """SELECT name, membership_type, start_date, cancellation_date, status, docstatus
+                    FROM `tabMembership` WHERE member = %s""",
+                    (member_name,),
+                    as_dict=True,
+                ):
+                    memberships[membership.name] = membership
+        finally:
+            fresh.close()
+        return list(memberships.values())
 
     @staticmethod
     def _active_membership(memberships):

@@ -37,44 +37,6 @@ LOCKED_ROW_ATTEMPTS = 10
 LOCKED_ROW_PAUSE = 0.5
 
 
-def read_memberships_of_locked_member(filters: dict) -> list:
-    """Locking read of one member's memberships. Lock the Member row first, and put `member` in `filters`.
-
-    A locking read: under REPEATABLE READ a plain one answers from the snapshot taken before we waited
-    for the Member lock, and misses what the other session committed (#4630). `member` is indexed;
-    without that index this would lock the whole table.
-    `wait=False`: a form Submit or Cancel holds its membership row while it waits for the Member, which
-    this transaction holds. Waiting in the database would deadlock (#4775). Most holders are done in a
-    moment, so the read is tried again for a few seconds before QueryTimeoutError goes to the caller.
-    That is safe after 1205, which undoes only the read itself; a 1213 has rolled back the whole
-    transaction and is never retried. Others can wait that long for the Member and, during an insert,
-    for the naming counter; a wait in the database held both for up to `innodb_lock_wait_timeout`.
-    """
-    for attempt in range(1, LOCKED_ROW_ATTEMPTS + 1):
-        try:
-            return frappe.db.get_values(
-                "Membership",
-                filters,
-                [
-                    "name",
-                    "membership_type",
-                    "start_date",
-                    "renewal_date",
-                    "cancellation_date",
-                    "status",
-                    "docstatus",
-                ],
-                as_dict=True,
-                order_by="modified desc",
-                for_update=True,
-                wait=False,
-            )
-        except QueryTimeoutError:
-            if attempt == LOCKED_ROW_ATTEMPTS:
-                raise
-            time.sleep(LOCKED_ROW_PAUSE)
-
-
 def status_if_submitted_today(membership_type: str, start_date, cancellation_date=None) -> str:
     """The status a membership with these values gets when it is submitted today. Saves nothing."""
     membership = frappe.new_doc("Membership")
@@ -470,10 +432,34 @@ class Membership(Document):
             self._refuse_second_membership(existing_memberships)
 
     def _get_open_memberships(self) -> list:
-        """The member's other submitted memberships that are not finished. Lock the Member row first."""
-        submitted = read_memberships_of_locked_member(
-            {"member": self.member, "docstatus": 1, "name": ["!=", self.name or ""]}
-        )
+        """The member's other submitted memberships that are not finished. Lock the Member row first.
+
+        A locking read: under REPEATABLE READ a plain one answers from the snapshot taken before we waited
+        for the Member lock, and misses what the other session committed (#4630). `member` is indexed;
+        without that index this would lock the whole table.
+        `wait=False`: a form Submit or Cancel holds its membership row while it waits for the Member, which
+        this transaction holds. Waiting in the database would deadlock (#4775). Most holders are done in a
+        moment, so the read is tried again for a few seconds before QueryTimeoutError goes to the caller.
+        That is safe after 1205, which undoes only the read itself; a 1213 has rolled back the whole
+        transaction and is never retried. Others can wait that long for the Member and, during an insert,
+        for the naming counter; a wait in the database held both for up to `innodb_lock_wait_timeout`.
+        """
+        for attempt in range(1, LOCKED_ROW_ATTEMPTS + 1):
+            try:
+                submitted = frappe.db.get_values(
+                    "Membership",
+                    {"member": self.member, "docstatus": 1, "name": ["!=", self.name or ""]},
+                    ["name", "membership_type", "start_date", "renewal_date", "status"],
+                    as_dict=True,
+                    order_by="modified desc",
+                    for_update=True,
+                    wait=False,
+                )
+                break
+            except QueryTimeoutError:
+                if attempt == LOCKED_ROW_ATTEMPTS:
+                    raise
+                time.sleep(LOCKED_ROW_PAUSE)
         return [m for m in submitted if m.status not in ("Cancelled", "Expired")]
 
     def _refuse_second_membership(self, existing_memberships: list) -> None:
