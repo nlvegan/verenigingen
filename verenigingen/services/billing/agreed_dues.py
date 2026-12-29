@@ -180,6 +180,10 @@ def _agreed_for_lifetime(member, membership_type):
     applied_for = _came_with_application(member, member.dues_rate) and _type_of_application(member)
     if applied_for:
         return membership_type_has_no_dues_schedule(applied_for)
+    return _had_lifetime_membership(member, membership_type)
+
+
+def _had_lifetime_membership(member, membership_type):
     earlier = frappe.get_all(
         "Membership",
         filters={"member": member.name, "docstatus": ["!=", 0], "membership_type": ["!=", membership_type]},
@@ -187,6 +191,17 @@ def _agreed_for_lifetime(member, membership_type):
         distinct=True,
     )
     return any(membership_type_has_no_dues_schedule(name) for name in earlier)
+
+
+def is_left_from_lifetime(member, membership_type):
+    """For a new application for ``membership_type``, billed every period: whether ``Member.dues_rate`` is, or
+    may be, what the member once paid for a Lifetime membership. The application is a new agreement."""
+    if not flt(member.dues_rate) or membership_type_has_no_dues_schedule(membership_type):
+        return False
+    last = last_ended_schedule(member.name)
+    if last and _same_amount(last.dues_rate, member.dues_rate):
+        return False
+    return _had_lifetime_membership(member, membership_type)
 
 
 def _came_with_application(member, amount):

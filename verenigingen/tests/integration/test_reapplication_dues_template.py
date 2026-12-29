@@ -21,6 +21,7 @@ from freezegun import freeze_time
 
 from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.services.member.application.application_materialiser import materialise_member
+from verenigingen.services.member.approval.application_helpers import _reset_application_dues_choice
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
 
 
@@ -472,3 +473,54 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         self.assertEqual(flt(kept.dues_rate), flt(staff_amount))
         self.assertEqual(kept.fee_override_reason, "krappe beurs")
         self.assertEqual(kept.application_dues_schedule, self.annual_template.name)
+
+    # -- after a Lifetime membership (#4903, #4450) --------------------------
+
+    def _former_lifetime_member(self, email, amount):
+        """Staff filled in what the member pays once; then the member quit."""
+        lifetime = self.factory.ensure_membership_type(
+            f"Reapp Lifetime {frappe.generate_hash(length=6)}", {"amount": 300, "billing_period": "Annual"}
+        )
+        lifetime.get_or_create_membership_item()
+        frappe.db.set_value("Membership Type", lifetime.name, "billing_period", "Lifetime")
+        application = self._stage_and_confirm(
+            email=email,
+            selected_membership_type=lifetime.name,
+            uses_custom_amount=1,
+            custom_contribution_fee=300,
+        )
+        self.assertTrue(self._approve_as(application, membership_type=lifetime.name)["success"])
+        member = self._member_of(application)
+        self.assertEqual(self._schedules(member), [], "precondition: Lifetime has no schedule")
+        self._quit(member)
+        with self.as_user(self.admin_user.email):
+            doc = frappe.get_doc("Member", member)
+            doc.update({"dues_rate": amount, "fee_override_reason": "paid once"})
+            doc.save()
+        return member, lifetime
+
+    def test_a_former_lifetime_member_is_approved_on_the_standard_amount(self):
+        """The new application is the new agreement: what was paid once does not stop the approval, and is
+        not on the first invoice."""
+        email = self._fresh_email()
+        member, _ = self._former_lifetime_member(email, 500)
+        rejoin = self._apply_for_membership(email)
+        result = self._approve_as(rejoin, membership_type=self.membership_type.name, create_invoice=True)
+        self.assertTrue(result["success"], result)
+
+        standard = self._default_rate()
+        [name] = self._schedules(member)
+        schedule = frappe.get_doc("Membership Dues Schedule", name)
+        self.assertEqual(flt(schedule.dues_rate), standard)
+        invoices = frappe.get_all(
+            "Sales Invoice", {"member": member, "membership": schedule.membership}, pluck="grand_total"
+        )
+        self.assertEqual([flt(total) for total in invoices], [standard])
+
+    def test_a_lifetime_amount_stays_for_a_new_lifetime_application(self):
+        email = self._fresh_email()
+        member, lifetime = self._former_lifetime_member(email, 500)
+        doc = frappe.get_doc("Member", member)
+        doc.selected_membership_type = lifetime.name
+        _reset_application_dues_choice(doc, {})
+        self.assertEqual(flt(doc.dues_rate), 500)
