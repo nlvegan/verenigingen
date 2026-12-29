@@ -17,6 +17,7 @@ from frappe.utils import getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
 from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import (
@@ -262,6 +263,14 @@ def parse_and_validate_csv(
                 "error": "Invalid CSV format. Required columns: customer_id, subscription_id (optional: amount, description, next_payment_date)",
                 "status": "error",
             }
+
+        # DictReader keeps the last of two equal columns: another customer (#4771). The amount
+        # column is not in this list, because the amount of the subscription is always kept.
+        refuse_repeated_columns(
+            reader.fieldnames,
+            ("customer_id", "subscription_id", "description", "next_payment_date"),
+            _("No subscription was prepared."),
+        )
 
         # Check which optional columns are present
         has_amount_column = "amount" in reader.fieldnames
@@ -683,6 +692,7 @@ def export_subscriptions_from_customers(customer_ids_csv: str) -> Dict:
         # Validate required column
         if "customer_id" not in reader.fieldnames:
             return {"error": "CSV must contain 'customer_id' column", "status": "error"}
+        refuse_repeated_columns(reader.fieldnames, ("customer_id",), _("No subscription was exported."))
 
         # Convert to list and validate row count
         rows = list(reader)

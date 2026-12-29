@@ -76,6 +76,7 @@ from verenigingen.api.sepa_duplicate_prevention import (
     release_processing_lock,
     validate_batch_mandates,
 )
+from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
 from verenigingen.utils.error_handling import handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -1123,16 +1124,10 @@ def _refuse_repeated_return_columns(header):
     # Reference is not read next to Member_ID, but two of them still make the file doubtful.
     read = ("Member_ID", "Reference", "Amount", "Return_Reason", "Reason")
     read += ("Return_Code", "Transaction_Date", "Mandate_Reference")
-    names = _return_column_names(header)
-    for column in read:
-        positions = [str(i) for i, name in enumerate(names, start=1) if name == column.casefold()]
-        if (column in header or column == "Member_ID") and len(positions) > 1:
-            raise ValueError(
-                _(
-                    "The '{0}' column occurs more than once (columns {1}), so it is not certain which "
-                    "value is right. No return was processed. Remove the extra column and upload the file again."
-                ).format(column, ", ".join(positions))
-            )
+    # The helper checks a name only when the header has it exactly; Member_ID is read in any spelling.
+    names = zip(header, _return_column_names(header))
+    header = ["Member_ID" if look == "member_id" else name for name, look in names]
+    refuse_repeated_columns(header, read, _("No return was processed."))
 
 
 def _find_return_member_column(header):
