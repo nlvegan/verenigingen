@@ -9,6 +9,10 @@ from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
@@ -194,6 +198,10 @@ class Membership(Document):
             )
             return
 
+        if membership_type_has_no_dues_schedule(self.membership_type):
+            self._end_dues_schedule_for_lifetime_type()
+            return
+
         # Check if member has CSV import custom fee set (optimized query)
         custom_fee, custom_fee_reason = frappe.db.get_value(
             "Member", self.member, ["csv_import_custom_fee", "csv_import_custom_fee_reason"]
@@ -296,6 +304,26 @@ class Membership(Document):
                 else:
                     # Permanent failure - show error
                     self._handle_dues_schedule_error(e, "create")
+
+    def _end_dues_schedule_for_lifetime_type(self):
+        """A Lifetime membership gets no dues schedule (#4450); a running one of an earlier type ends.
+
+        Only the schedule is cancelled: invoices it already made stay as they are. A member who
+        also holds another Active membership of a billable type keeps that membership's schedule.
+        """
+        frappe.logger().info(
+            f"[DUES SCHEDULE] {no_dues_schedule_message(self.membership_type)}; none created for {self.member}"
+        )
+        result = DuesScheduleRepository().end_live_schedule_for_lifetime_membership(
+            self.member, self.name, f"Membership {self.name} is of Lifetime type {self.membership_type}"
+        )
+        if result and not result.success:
+            # Fail the submit rather than leave the earlier schedule invoicing a Lifetime member.
+            frappe.throw(
+                _("The running dues schedule {0} of this member could not be ended: {1}").format(
+                    result.schedule_name, "; ".join(result.errors or [result.message])
+                )
+            )
 
     def _reuse_cancelled_dues_schedule(self, custom_fee):
         """Reactivate the schedule a staff/EoP/voluntary ending cancelled instead of adding a second one (#2134).

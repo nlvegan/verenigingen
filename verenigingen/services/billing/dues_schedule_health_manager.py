@@ -8,9 +8,10 @@ Member records, Membership records, and Membership Dues Schedule records.
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, today
+from frappe.utils import today
 
-from verenigingen.services.billing.billing_period_calculator import frequency_for_new_schedule
+from verenigingen.services.billing.agreed_dues import last_fee_change
+from verenigingen.services.billing.billing_period_calculator import membership_type_has_no_dues_schedule
 from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -69,7 +70,7 @@ class DuesScheduleHealthManager:
 
         # Priority 2: Latest entry in fee_change_history
         if member_doc.fee_change_history:
-            latest_fee_change = max(member_doc.fee_change_history, key=lambda x: getdate(x.change_date))
+            latest_fee_change = last_fee_change(member_doc)
             if latest_fee_change.new_dues_rate and latest_fee_change.new_dues_rate > 0:
                 return {
                     "dues_rate": latest_fee_change.new_dues_rate,
@@ -135,8 +136,8 @@ class DuesScheduleHealthManager:
 
         Returns the active membership, or else the draft that waits to be submitted, or None. Staff decide
         about the draft: until it is submitted it is not the member's current membership, so the Member does
-        not point to it. Submitting it sets `current_membership_plan` and makes the dues schedule, but only
-        if it is then Active. With a start date of more than one period ago it is Expired at once, both stay
+        not point to it. Submitting it sets `current_membership_plan` and makes the dues schedule (not for
+        a Lifetime membership, #4450), but only if it is then Active. With a start date of more than one period ago it is Expired at once, both stay
         empty and the next run would make another draft. So no such draft is made; which start date is right
         is for staff to say.
         """
@@ -228,7 +229,10 @@ class DuesScheduleHealthManager:
         then wait here and see the draft of the first.
         """
         memberships = frappe.get_all(
-            "Membership", filters={"member": member_name}, fields=["name", "status", "docstatus"]
+            "Membership",
+            filters={"member": member_name},
+            fields=["name", "membership_type", "status", "docstatus"],
+            order_by="creation asc",
         )
         status = None  # only read, under the lock, when a draft may be needed
         if not self._active_membership(memberships):
@@ -262,7 +266,7 @@ class DuesScheduleHealthManager:
             for connection in (db, fresh):
                 for membership in connection.sql(
                     """SELECT name, membership_type, start_date, cancellation_date, status, docstatus
-                    FROM `tabMembership` WHERE member = %s""",
+                    FROM `tabMembership` WHERE member = %s ORDER BY creation""",
                     (member_name,),
                     as_dict=True,
                 ):
@@ -273,8 +277,13 @@ class DuesScheduleHealthManager:
 
     @staticmethod
     def _active_membership(memberships):
-        """Cancelling a membership on its form leaves the status at Active, so docstatus counts too."""
-        return next((m.name for m in memberships if m.docstatus == 1 and m.status == "Active"), None)
+        """The active membership that a schedule is made from: a billable one first, else a Lifetime one, which
+        has no schedule (#4450). Cancelling a membership on its form leaves the status at Active, so docstatus
+        counts too."""
+        active = [m for m in memberships if m.docstatus == 1 and m.status == "Active"]
+        billable = (m for m in active if not membership_type_has_no_dues_schedule(m.membership_type))
+        found = next(billable, active[0] if active else None)
+        return found and found.name
 
     def _report_waiting_drafts(self, member_name, active_membership, drafts, member_status):
         names = ", ".join(draft.name for draft in drafts)
@@ -317,26 +326,6 @@ class DuesScheduleHealthManager:
             f"({field.replace('_', ' ')} {draft.get(field)})"
         )
 
-    def _period_of_rate_without_frequency(self, dues_data):
-        """(frequency, custom number, custom unit) for a rate whose source names no frequency.
-
-        The type's minimum amount is the type's own price for the type's billing period, so it
-        gets that period. Member.dues_rate and application_custom_fee carry no period at all;
-        they keep Monthly rather than turning 10 a month into 10 a year.
-        """
-        if dues_data.get("source") == "membership_type_minimum":
-            type_terms = frappe.db.get_value(
-                "Membership Type",
-                dues_data.get("membership_type"),
-                ["billing_period", "billing_period_in_months"],
-                as_dict=True,
-            )
-            if type_terms:
-                return frequency_for_new_schedule(
-                    None, type_terms.billing_period, type_terms.billing_period_in_months
-                )
-        return "Monthly", None, None
-
     def reconstruct_dues_schedule(self, member_name):
         """
         Reconstruct missing dues schedule from available data
@@ -349,6 +338,15 @@ class DuesScheduleHealthManager:
         )
         if existing_schedule:
             return existing_schedule
+
+        # A Lifetime membership has no dues schedule (#4450): nothing to reconstruct, nothing to report.
+        active_types = frappe.get_all(
+            "Membership",
+            filters={"member": member_name, "status": "Active", "docstatus": 1},
+            pluck="membership_type",
+        )
+        if active_types and all(membership_type_has_no_dues_schedule(t) for t in active_types):
+            return None
 
         # Get dues rate from priority hierarchy
         dues_data = self.get_dues_rate_from_priority_hierarchy(member_name)
@@ -371,12 +369,22 @@ class DuesScheduleHealthManager:
             )
             return None
 
+        if membership_type_has_no_dues_schedule(membership_type):
+            return None  # the membership just reconstructed is Lifetime (#4450)
+
         try:
             # Create dues schedule
-            from verenigingen.services.billing.billing_period_calculator import (
-                calculate_next_invoice_date,
+            from verenigingen.services.billing.dues_schedule_auto_creator import (
+                _apply_terms,
+                _new_schedule_terms,
             )
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
+
+            # The same rule as the daily job (#4903): the agreed amount, and never in another frequency
+            terms = _new_schedule_terms(member_name, frappe.get_doc("Membership Type", membership_type))
+            dues_data["dues_rate"] = terms.dues_rate
+            if dues_data["source"] == "membership_type_minimum":
+                dues_data["source"] = "membership_type_standard"
 
             member_doc = frappe.get_doc("Member", member_name)
             dues_schedule = frappe.new_doc("Membership Dues Schedule")
@@ -388,29 +396,9 @@ class DuesScheduleHealthManager:
             dues_schedule.membership_type = membership_type
             dues_schedule.status = "Active"
 
-            # Set billing frequency: the amount and its period must come from the same source.
-            billing_frequency = dues_data.get("billing_frequency")
-            if not billing_frequency:
-                billing_frequency, number, unit = self._period_of_rate_without_frequency(dues_data)
-                dues_schedule.custom_frequency_number = number
-                dues_schedule.custom_frequency_unit = unit
-            dues_schedule.billing_frequency = billing_frequency
-
-            # Set dues rate
-            dues_schedule.dues_rate = dues_data["dues_rate"]
+            _apply_terms(dues_schedule, terms)
             dues_schedule.contribution_mode = "Fixed"
             dues_schedule.auto_generate = 1
-
-            # Set next invoice date. Delegated rather than re-branched here: this
-            # was a second copy of the same table and it had already drifted --
-            # it was missing Semi-Annual, so a Semi-Annual schedule reconstructed
-            # by the health check was billed one MONTH out instead of six.
-            dues_schedule.next_invoice_date = calculate_next_invoice_date(
-                billing_frequency,
-                None,
-                dues_schedule.custom_frequency_number,
-                dues_schedule.custom_frequency_unit,
-            )
 
             dues_schedule.notes = (
                 f"Reconstructed via health check on {today()} from source: {dues_data['source']}"
@@ -443,7 +431,7 @@ class DuesScheduleHealthManager:
                     member_doc,
                     {
                         "name": dues_schedule.name,
-                        "billing_frequency": billing_frequency,
+                        "billing_frequency": terms.billing_frequency,
                         "dues_rate": dues_data["dues_rate"],
                         "change_type": "Schedule Created",
                         "reason": f"Reconstructed from {dues_data['source']}",

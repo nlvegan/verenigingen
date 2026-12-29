@@ -3,8 +3,7 @@
 Integration tests for verenigingen/services/billing/dues_schedule_auto_creator.py
 
 Covers:
-  - pure helpers: _get_template_dues_rate,
-    _validate_final_dues_rate, _get_validated_dues_rate
+  - pure helpers: _get_template_dues_rate, _validate_final_dues_rate
   - core logic: _auto_create_missing_dues_schedules_impl,
     _process_dues_schedule_retry_queue (deprecated no-op),
     _create_max_retry_alert (deprecated no-op)
@@ -344,23 +343,6 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
 
         membership.flags.skip_dues_schedule_creation = True
         membership.submit()  # must NOT raise TimestampMismatchError
-
-    # ==================================================================
-    # Pure helper: _get_validated_dues_rate (preview path, swallows errors -> 0)
-    # ==================================================================
-    def test_validated_dues_rate_for_member_with_membership(self):
-        mt = self._make_membership_type(minimum_amount=22.0)
-        member = self._make_member()
-        self._make_membership_without_schedule(member, mt)
-        # The function receives a row-like object exposing .member_name (the SQL
-        # aliases m.member AS member_name).
-        row = frappe._dict({"member_name": member.name})
-        self.assertEqual(dsac._get_validated_dues_rate(row), 22.0)
-
-    def test_validated_dues_rate_returns_zero_when_no_membership(self):
-        member = self._make_member()  # member with NO membership
-        row = frappe._dict({"member_name": member.name})
-        self.assertEqual(dsac._get_validated_dues_rate(row), 0)
 
     # ==================================================================
     # preview_missing_dues_schedules (whitelisted, returns list, LIMIT 10)
@@ -736,8 +718,12 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Quarterly")
 
     def test_a_type_that_names_no_period_still_gives_monthly(self):
-        """Control: Lifetime has no running period, so the Monthly default applies."""
-        mt = self._type_without_template("Lifetime")
+        """Control: a type with an empty period has no running period, so the Monthly default applies.
+
+        Was a Lifetime type; a Lifetime membership gets no schedule at all now (#4450), so the creators
+        skip it and there is nothing to be Monthly. Evidence: with Lifetime, _create_for returns no
+        schedule (the selective route reports the member as skipped)."""
+        mt = self._type_without_template("")
         self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Monthly")
 
     def test_the_preview_follows_the_type_like_creation_does(self):
