@@ -29,7 +29,11 @@ from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.membership import test_member_check_then_insert_4630 as _sessions_4630
 from verenigingen.verenigingen.doctype.membership.membership import Membership
+from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule_hooks import (
+    delete_dues_schedule_with_backlink_cleanup,
+)
 
+SCHEDULE = "Membership Dues Schedule"
 WAIT = 40
 WAITING = "draft_memberships_waiting"
 NOT_MADE = "memberships_not_made"
@@ -491,6 +495,92 @@ class TestHealthRepairLeavesTheDecisionToStaff4828(_HealthRepairCase4828):
         results = self._repair()
         self.assertEqual((results["memberships_reconstructed"], results[WAITING]), (1, []))
         self.assertEqual(len(self._names()), 2)
+
+
+class TestHealthRepairAndLifetime4828(_HealthRepairCase4828):
+    """A Lifetime membership has no dues schedule (#4450), and an amount of which it is not certain what may
+    be billed gives none either (#4903). The repair makes no draft and no schedule in place of them."""
+
+    def setUp(self):
+        super().setUp()
+        self.lifetime = self.create_test_membership_type().name
+        frappe.db.set_value("Membership Type", self.lifetime, "billing_period", "Lifetime")
+        self._create_committed_rows_4828()
+
+    def tearDown(self):
+        frappe.db.rollback()
+        self._delete_schedules()
+        super().tearDown()
+
+    def _create_submitted_4828(self, membership_type):
+        doc = frappe.get_doc("Membership", self._create_draft_4828(membership_type=membership_type))
+        with mock.patch.dict(frappe.flags, {"allow_multiple_memberships": True}):
+            doc.submit()
+        self.assertEqual(doc.status, "Active")
+        self._create_committed_rows_4828()
+        return doc.name
+
+    def _live_schedules(self):
+        filters = {"member": self.member, "is_template": 0, "status": ["!=", "Cancelled"]}
+        return frappe.get_all(SCHEDULE, filters=filters, fields=["membership", "dues_rate"])
+
+    def _assert_nothing_to_do(self, results):
+        self.assertEqual((results["errors"], results[WAITING], results[NOT_MADE]), ([], [], []))
+        self.assertEqual((results["memberships_reconstructed"], results["schedules_created"]), (0, 0))
+
+    def test_an_active_lifetime_membership_needs_no_repair(self):
+        active = self._create_submitted_4828(self.lifetime)
+        self._assert_nothing_to_do(self._repair())
+        self.assertEqual((self._names(), self._live_schedules()), ([active], []))
+
+    def test_a_missing_lifetime_membership_gets_one_draft_and_never_a_schedule(self):
+        """Member for ten years: a Lifetime membership does not expire, so the draft is of use."""
+        self._create_member_values_4828(
+            selected_membership_type=self.lifetime, member_since=add_months(today(), -120)
+        )
+        self.assertEqual(self._repair()["memberships_reconstructed"], 1)
+        (draft,) = self._names()
+        self._assert_waiting(self._repair(), [draft])
+        frappe.get_doc("Membership", draft).submit()
+        self._create_committed_rows_4828()
+        self._assert_nothing_to_do(self._repair())
+        self.assertEqual([(m.name, m.status) for m in self._memberships()], [(draft, "Active")])
+        self.assertEqual(self._live_schedules(), [])
+
+    def test_the_schedule_comes_from_the_billable_one_of_two_active_memberships(self):
+        for lifetime_first in (True, False):
+            with self.subTest(lifetime_first=lifetime_first):
+                order = [self.lifetime, self.membership_type]
+                names = {t: self._create_submitted_4828(t) for t in (order if lifetime_first else order[::-1])}
+                self._delete_schedules()
+                results = self._repair()
+                self.assertEqual((results["errors"], results["schedules_created"]), ([], 1))
+                (schedule,) = self._live_schedules()
+                self.assertEqual(schedule.membership, names[self.membership_type])
+                self.assertEqual(len(self._names()), 2)
+                self._delete_schedules()
+                self._delete_memberships()
+
+    def _delete_schedules(self):
+        for name in frappe.get_all(SCHEDULE, filters={"member": self.member}, pluck="name"):
+            delete_dues_schedule_with_backlink_cleanup(name, self.member)
+        self._create_committed_rows_4828()
+
+    def test_an_amount_that_was_agreed_for_lifetime_is_a_question_and_no_new_draft(self):
+        self._create_submitted_4828(self.lifetime)
+        frappe.db.set_value("Membership", {"member": self.member}, "status", "Expired")
+        active = self._create_submitted_4828(self.membership_type)
+        self._delete_schedules()
+        self._create_member_values_4828(
+            selected_membership_type=self.lifetime, application_custom_fee=500, dues_rate=500
+        )
+        for _run in range(2):
+            results = self._repair()
+            self.assertEqual(len(results["errors"]), 1, results["errors"])
+            self.assertIn("500", results["errors"][0])
+            self.assertEqual((results["memberships_reconstructed"], results[WAITING]), (0, []))
+        self.assertEqual((len(self._names()), self._live_schedules()), (2, []))
+        self.assertIn(active, self._names())
 
 
 class TestHealthRepairErrorsAndRaces4828(_HealthRepairCase4828):
