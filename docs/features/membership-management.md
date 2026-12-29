@@ -100,6 +100,8 @@ The termination request goes through these statuses: Draft, Submitted, Approved,
 
 - The membership is cancelled
 - The dues schedule is paused
+- Open dues invoices stay open, unless staff tick "Cancel Outstanding Invoices" on the request
+- Open dues invoices for periods that start after the termination date are cancelled
 - The member status is updated
 - An audit trail is maintained
 

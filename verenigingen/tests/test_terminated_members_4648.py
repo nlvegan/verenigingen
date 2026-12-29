@@ -1,8 +1,8 @@
-"""#4648: a terminated member (Quit, Deceased, Banned) is not dunned, not collected, and termination
-cancels the member's open dues invoices by default.
+"""#4648: a terminated member (Quit, Deceased, Banned) is not dunned and not collected. #5046: a termination
+keeps the member's open dues invoices, unless staff tick "Cancel Outstanding Invoices".
 
-Maintainer ruling 2026-12-22: "reminders and batches skip [terminated members] AND termination
-cancels open dues invoices by default".
+Maintainer ruling 2026-12-22: reminders and batches skip terminated members. Its other half (cancel open dues
+invoices by default) was replaced on 2026-12-29: keep them all unless the box is ticked.
 
 Every terminated member in this module reached its status through the REAL termination flow
 (Membership Termination Request -> approve_request -> execute_termination), never a status write:
@@ -168,7 +168,7 @@ class TestReminderSkipsTerminatedMembers4648(TerminatedMembersBase4648):
 
     def terminated_people_4648(self):
         """One Active control and one member per terminated status, all with an open overdue invoice
-        that SURVIVES the termination (cancel_outstanding_invoices=0 is the pre-ruling default)."""
+        that SURVIVES the termination (cancel_outstanding_invoices=0)."""
         people = {"Active": self.member_with_dues_invoice_4648("Ctl")}
         for reaches in TERMINATIONS_4648:
             people[reaches] = self.member_with_dues_invoice_4648(reaches)
@@ -545,16 +545,16 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
 
 
 class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
-    """Part 3: termination cancels the member's OPEN DUES invoices by default, and leaves alone
-    what the ruling does not settle (paid, partly paid, in a Direct Debit Batch, not dues), saying why."""
+    """Part 3: termination keeps the member's OPEN DUES invoices by default (#5046). With the box ticked it
+    cancels them, and leaves alone what is paid, partly paid, in a Direct Debit Batch or not dues, saying why."""
 
     def extra_dues_invoice_4648(self, who, amount=30.0):
         member = frappe.get_doc("Member", who.member)
         schedule = frappe.get_doc("Membership Dues Schedule", who.schedule)
         return self.dues_invoice_4648(member, who.customer, schedule, amount).name
 
-    def test_the_request_defaults_to_cancelling_open_invoices(self):
-        self.assertEqual(frappe.new_doc("Membership Termination Request").cancel_outstanding_invoices, 1)
+    def test_the_request_defaults_to_keeping_open_invoices(self):
+        self.assertEqual(frappe.new_doc("Membership Termination Request").cancel_outstanding_invoices, 0)
 
     def test_the_shipped_json_carries_the_default(self):
         """A site reads the default from its database copy of the DocType until reload-doctype / migrate, so
@@ -570,49 +570,116 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         )
         with open(path) as handle:
             field = next(f for f in json.load(handle)["fields"] if f["fieldname"] == "cancel_outstanding_invoices")
-        self.assertEqual(field.get("default"), "1")
+        self.assertEqual(field.get("default"), "0")
 
-    def test_a_default_termination_cancels_the_open_dues_invoice_for_every_terminated_status(self):
+    def test_a_default_termination_keeps_the_open_dues_invoice_for_every_terminated_status(self):
         for reaches in TERMINATIONS_4648:
             with self.subTest(reaches):
                 who = self.member_with_dues_invoice_4648(reaches)
                 request = self.terminate_4648(who, reaches)  # request defaults, no flag passed
-                self.assertEqual(
-                    self.invoice_state_4648(who.invoice).docstatus, 2, self.audit_4648(request)
-                )
+                self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1, self.audit_4648(request))
+                self.assertEqual(request.outstanding_invoices_cancelled, 0)
+                self.assertFalse([d for _a, d in self.audit_4648(request) if "outstanding invoice" in d and "Cancelled" in d])
 
-    def test_an_explicit_opt_out_is_still_honoured(self):
-        who = self.member_with_dues_invoice_4648("OptOut")
-        self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0)
-        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
+    def test_a_ticked_box_cancels_the_open_dues_invoice_for_every_terminated_status(self):
+        for reaches in TERMINATIONS_4648:
+            with self.subTest(reaches):
+                who = self.member_with_dues_invoice_4648(reaches)
+                request = self.terminate_4648(who, reaches, cancel_outstanding_invoices=1)
+                self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2, self.audit_4648(request))
+                self.assertEqual(request.outstanding_invoices_cancelled, 1)
 
-    def test_execute_safe_termination_cancels_by_default_too(self):
-        """The second termination entry point must not depend on which button staff pressed."""
+    def test_a_termination_without_a_request_keeps_open_invoices(self):
+        """There is no box to read here, so the default of the box counts."""
         from verenigingen.api.termination_api import execute_safe_termination
 
         who = self.member_with_dues_invoice_4648("Safe")
         with patch("frappe.db.begin"), patch("frappe.db.commit"):
             result = execute_safe_termination(who.member, "Administrative")
         self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Quit", result)
-        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2, result)
+        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1, result)
 
-    def test_execute_safe_termination_honours_its_requests_opt_out(self):
+    def test_execute_safe_termination_follows_the_box_of_its_request(self):
         from verenigingen.api.termination_api import execute_safe_termination
 
-        who = self.member_with_dues_invoice_4648("SafeOpt")
-        request = frappe.get_doc(
-            {
-                "doctype": "Membership Termination Request",
-                "member": who.member,
-                "termination_type": "Administrative",
-                "termination_reason": "Test reason 4648",
-                "termination_date": today(),
-                "cancel_outstanding_invoices": 0,
-            }
-        ).insert()
+        for ticked, docstatus in ((1, 2), (0, 1)):
+            with self.subTest(ticked=ticked):
+                who = self.member_with_dues_invoice_4648(f"SafeBox{ticked}")
+                request = frappe.get_doc(
+                    {
+                        "doctype": "Membership Termination Request",
+                        "member": who.member,
+                        "termination_type": "Administrative",
+                        "termination_reason": "Test reason 4648",
+                        "termination_date": today(),
+                        "cancel_outstanding_invoices": ticked,
+                    }
+                ).insert()
+                with patch("frappe.db.begin"), patch("frappe.db.commit"):
+                    execute_safe_termination(who.member, "Administrative", request_name=request.name)
+                self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Quit")
+                self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, docstatus)
+
+    def test_a_mijnrood_sync_termination_keeps_open_invoices(self):
+        """The sync creates, approves and executes the request by itself: nobody can tick the box."""
+        from verenigingen.mijnrood_sync.services.event_application import termination_sync_service as sync
+
+        for termination_type, status in (("Voluntary", "Quit"), ("Deceased", "Deceased")):
+            with self.subTest(termination_type):
+                who = self.member_with_dues_invoice_4648(f"Sync{status}")
+                event = frappe._dict(name=f"EVT-{who.member}", linked_member=who.member)
+                change = {"field": "current_membership_status_id", "old": 9101, "new": 9102}
+                # Mock justified: which MijnRood status means what is site configuration; request and execution are real.
+                with (
+                    patch.object(sync, "get_active_status_ids", return_value={9101}),
+                    patch.object(sync, "get_terminated_status_ids", return_value={9102}),
+                    patch.object(sync, "get_termination_type_map", return_value={9102: termination_type}),
+                    patch("frappe.db.begin"),
+                    patch("frappe.db.commit"),
+                ):
+                    result = sync.get_termination_sync_service()._check_and_handle_termination(
+                        event, old_data={}, new_data={"id": f"MR-{who.member}"}, changed_fields=[change]
+                    )
+                self.assertTrue(result["success"], result)
+                self.assertEqual(frappe.db.get_value("Member", who.member, "status"), status)
+                self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1, result)
+
+    def execute_only_request_4648(self, who):
+        """Execute the one request ``who.member`` has, as staff do from its form."""
+        request = frappe.get_doc("Membership Termination Request", {"member": who.member})
         with patch("frappe.db.begin"), patch("frappe.db.commit"):
-            execute_safe_termination(who.member, "Administrative", request_name=request.name)
-        self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Quit")
+            request.execute_termination()
+        request.reload()
+        self.assertEqual(request.status, "Executed", self.audit_4648(request))
+
+    def test_a_request_of_the_csv_import_keeps_open_invoices(self):
+        who = self.member_with_dues_invoice_4648("Csv")
+        # Shortcut: a new member may not quit in the first year; the import does not lift that rule
+        frappe.db.set_value("Membership", {"member": who.member}, "commitment_end_date", add_days(today(), -1))
+        frappe.new_doc("Mijnrood CSV Import")._create_termination_record(
+            frappe.get_doc("Member", who.member),
+            {"membership_type": "opgezegd", "member_since": None, "termination_reason": "Opgezegd"},
+        )
+        self.execute_only_request_4648(who)
+        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
+
+    def test_a_disciplinary_request_of_the_dialog_keeps_open_invoices(self):
+        from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+            initiate_disciplinary_termination,
+        )
+
+        who = self.member_with_dues_invoice_4648("Disc")
+        result = initiate_disciplinary_termination(
+            who.member, "Test reason 4648", evidence="Board resolution", termination_type="Expulsion",
+            secondary_approver="Administrator",
+        )
+        self.assertTrue(result["success"], result)
+        request = frappe.get_doc("Membership Termination Request", result["request_id"])
+        request.submit_for_approval()
+        request.reload()
+        request.approve_request("approved", notes="4648")
+        self.execute_only_request_4648(who)
+        self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Banned")
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
 
     def test_only_open_dues_invoices_are_cancelled_and_the_rest_say_why(self):
@@ -661,7 +728,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         )
         self.assertEqual(self.invoice_state_4648(paid).status, "Paid", "fixture: really paid")
 
-        request = self.terminate_4648(who, "Quit")
+        request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
 
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2, "the open dues invoice goes")
         trail = [d for _a, d in self.audit_4648(request)]
@@ -690,7 +757,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
 
         # Mock justified: fault injection at the one boundary the failure comes from (ERPNext's cancel).
         with patch.object(frappe.model.document.Document, "cancel", cancel_or_fail):
-            request = self.terminate_4648(who, "Quit")
+            request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
 
         self.assertEqual(
             self.invoice_state_4648(who.invoice).docstatus, 1, "the half-cancelled invoice is rolled back"
@@ -779,7 +846,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
         foreign_paid_by_m = self.invoice_on_customer_4648(o, m.customer, custom_paying_for_member=m.member)
         mine_paid_by_o = self.invoice_on_customer_4648(m, m.customer, custom_paying_for_member=o.member)
 
-        request = self.terminate_4648(m, "Quit")  # request defaults
+        request = self.terminate_4648(m, "Quit", cancel_outstanding_invoices=1)
 
         trail = [d for _a, d in self.audit_4648(request)]
         self.assertEqual(self.invoice_state_4648(m.invoice).docstatus, 2, "control: M's own dues are cancelled")
@@ -802,7 +869,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
             ).name
             frappe.db.set_value("Sales Invoice", name, {**cover, "member": member_value}, update_modified=False)
             shapes[key] = name
-        request = self.terminate_4648(m, "Quit")
+        request = self.terminate_4648(m, "Quit", cancel_outstanding_invoices=1)
         trail = " | ".join(d for _a, d in self.audit_4648(request))
         self.assertEqual(self.invoice_state_4648(shapes["mine"]).docstatus, 2, "invoice.member is M")
         self.assertEqual(self.invoice_state_4648(shapes["theirs"]).docstatus, 1)
@@ -819,7 +886,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
         pe.reference_date = today()
         pe.insert()  # draft
         self.assertEqual(frappe.db.get_value("Payment Entry", pe.name, "docstatus"), 0)
-        request = self.terminate_4648(who, "Quit")
+        request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
         self.assertIn(
             f"Left invoice {who.invoice} untouched: a Payment Entry references it",
@@ -832,7 +899,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
         schedule = frappe.get_doc("Membership Dues Schedule", who.schedule)
         draft = self.dues_invoice_4648(member, who.customer, schedule, 27, submit=False).name
         self.assertEqual(frappe.db.get_value("Sales Invoice", draft, "docstatus"), 0)
-        request = self.terminate_4648(who, "Quit")
+        request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
         self.assertEqual(frappe.db.get_value("Sales Invoice", draft, "docstatus"), 0, "not deleted here")
         self.assertIn(
             f"Left invoice {draft} untouched: a draft invoice, submit or delete it by hand",
@@ -850,7 +917,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
 
         # Mock justified: fault injection at ERPNext's cancel, which is where the HTML message comes from.
         with patch.object(frappe.model.document.Document, "cancel", refuse):
-            request = self.terminate_4648(who, "Quit")
+            request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
         line = next(d for _a, d in self.audit_4648(request) if who.invoice in d and "untouched" in d)
         self.assertNotIn("<", line)
         self.assertIn("PE-X", line)
@@ -859,7 +926,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
     def test_a_batched_invoice_says_what_staff_must_do_next(self):
         who = self.member_with_dues_invoice_4648("InBatch")
         self.draft_batch_4648(who, who.invoice)
-        request = self.terminate_4648(who, "Quit")
+        request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
         self.assertIn(
             f"Left invoice {who.invoice} untouched: it is in an open Direct Debit Batch; "
             "remove it from the batch if the batch is still a draft, then cancel it by hand",
@@ -879,7 +946,7 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
         self.assertEqual(impact["cancellable_invoices"], 1, impact)
         self.assertGreater(impact["outstanding_invoices"], impact["cancellable_invoices"])
 
-    def test_a_default_termination_from_a_fresh_new_doc_cancels(self):
+    def test_a_default_termination_from_a_fresh_new_doc_keeps_the_invoice(self):
         """The default is proven on the document (``new_doc``), not only in the JSON file."""
         who = self.member_with_dues_invoice_4648("NewDoc")
         request = frappe.new_doc("Membership Termination Request")
@@ -891,13 +958,13 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
                 "termination_date": today(),
             }
         )
-        self.assertEqual(request.cancel_outstanding_invoices, 1)
+        self.assertEqual(request.cancel_outstanding_invoices, 0)
         request.insert()
         request.approve_request("approved", notes="4648")
         request.reload()
         with patch("frappe.db.begin"), patch("frappe.db.commit"):
             request.execute_termination()
-        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2)
+        self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
 
     # ---- the future-coverage operation (R7-F2) -------------------------------------------------
 

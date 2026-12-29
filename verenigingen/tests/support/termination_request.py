@@ -59,7 +59,7 @@ def execute_real_termination(
     modules needed, per this file's own "one builder" precedent).
 
     ``cancel_outstanding_invoices`` left at None keeps the DocType's own default for the
-    "Cancel Outstanding Invoices" box (on since #4648); 0/1 sets the real request field.
+    "Cancel Outstanding Invoices" box (off since #5046); 0/1 sets the real request field.
     """
     from verenigingen.services.termination import TerminationExecutionService
 

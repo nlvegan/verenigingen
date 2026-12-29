@@ -110,3 +110,32 @@ describe('termination dialog and the Mollie subscription (#4861)', () => {
 		expect(field.description).toBe('Will cancel 2 SEPA mandate(s)');
 	});
 });
+
+describe('termination dialog and the open dues invoices (#5046)', () => {
+	const box = (impact) =>
+		openDialog4861(impact).options.fields.find((f) => f.fieldname === 'cancel_outstanding_invoices');
+
+	test('the box is off, also when there are open dues invoices', () => {
+		expect(box({ outstanding_invoices: 3, cancellable_invoices: 2 }).default).toBe(0);
+		expect(box({ outstanding_invoices: 0, cancellable_invoices: 0 }).default).toBe(0);
+	});
+
+	test('the text says what happens with and without a tick, and promises no cancelling by itself', () => {
+		const text = box({ outstanding_invoices: 3, cancellable_invoices: 2 }).description;
+		expect(text).toContain('Not ticked: open dues invoices stay open');
+		expect(text).toContain('Ticked: 2 open dues invoice(s) are cancelled');
+		expect(text).toContain('1 other outstanding invoice(s)');
+		expect(text).toContain('after the termination date are always cancelled');
+		expect(text).not.toMatch(/will cancel/i);
+	});
+
+	test('the request gets what the box says, and the confirmation names cancelling only when ticked', () => {
+		const { submit } = openDialog4861({ outstanding_invoices: 1, cancellable_invoices: 1 });
+		const untouched = submit({ cancel_outstanding_invoices: 0 });
+		expect(untouched.doc.cancel_outstanding_invoices).toBe(0);
+		expect(untouched.confirmation).not.toContain('Cancel outstanding invoices');
+		const ticked = submit({ cancel_outstanding_invoices: 1 });
+		expect(ticked.doc.cancel_outstanding_invoices).toBe(1);
+		expect(ticked.confirmation).toContain('Cancel outstanding invoices');
+	});
+});

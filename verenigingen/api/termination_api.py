@@ -115,8 +115,8 @@ def execute_safe_termination(
             else:
                 results["errors"].append(f"Failed to cancel SEPA mandate {mandate.mandate_id}")
 
-        # 2b. Cancel the member's open dues invoices (#4648): the default, as on the request. The one
-        # request-less call has no flag to read and cancels; a request that opted out is honoured.
+        # 2b. Cancel the member's open dues invoices only when that is ticked on the request (#5046).
+        # Without a request they stay open.
         if _cancels_open_invoices(request_name):
             invoice_results = cancel_outstanding_invoices_safe(
                 member.customer,
@@ -241,11 +241,8 @@ def execute_safe_termination(
 
 
 def _cancels_open_invoices(request_name):
-    """Whether this termination cancels open dues invoices: the request's own flag, else the default (yes)."""
-    if request_name:
-        flag = frappe.db.get_value(
-            "Membership Termination Request", request_name, "cancel_outstanding_invoices"
-        )
-        if flag is not None:
-            return bool(flag)
-    return True
+    """Whether this termination cancels open dues invoices: only when its request says so (#5046)."""
+    return bool(
+        request_name
+        and frappe.db.get_value("Membership Termination Request", request_name, "cancel_outstanding_invoices")
+    )

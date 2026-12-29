@@ -159,11 +159,11 @@ function show_termination_dialog(member_id, member_name) {
 					fieldname: 'cancel_outstanding_invoices',
 					fieldtype: 'Check',
 					label: __('Cancel Outstanding Invoices'),
-					default: 1,
+					default: 0, // open dues invoices stay open unless staff tick this (#5046)
 					description:
 						impact_data.cancellable_invoices > 0
 							? __(
-									'⚠️ Will cancel {0} open dues invoice(s) - cannot be undone. {1} other outstanding invoice(s) are left for you to handle',
+									'Not ticked: open dues invoices stay open. ⚠️ Ticked: {0} open dues invoice(s) are cancelled - cannot be undone; {1} other outstanding invoice(s) are left for you to handle. Open dues invoices for periods that start after the termination date are always cancelled.',
 									[
 										impact_data.cancellable_invoices,
 										Math.max(0, impact_data.outstanding_invoices - impact_data.cancellable_invoices)
