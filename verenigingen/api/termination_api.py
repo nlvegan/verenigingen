@@ -48,7 +48,10 @@ def execute_safe_termination(
             return {"success": False, "error": "You don't have permission to terminate this member"}
 
         from verenigingen.services.termination.refund_task import create_refund_tasks_safe, task_action
-        from verenigingen.services.termination.termination_integration import termination_user_protection
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            termination_user_protection,
+        )
         from verenigingen.utils.termination_integration import (
             cancel_membership_safe,
             cancel_outstanding_invoices_safe,
@@ -153,7 +156,7 @@ def execute_safe_termination(
             teams_suspended = suspend_team_memberships_safe(
                 member_name,
                 termination_date,
-                f"Member terminated - Request: {request_name or 'Direct'}",
+                f"{MEMBER_TERMINATED_REASON} Request: {request_name or 'Direct'}",
                 failures=results["errors"],
             )
             if teams_suspended > 0:
