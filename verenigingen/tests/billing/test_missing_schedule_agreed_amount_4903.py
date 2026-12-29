@@ -786,6 +786,17 @@ class TestLifetimeMembership4903(_AgreedAmount4903):
         self.assertFalse(self._retry_current_4903(member, self.type)[0].success)
         self.assertFalse(self._live_4903(member))
 
+    def test_a_refusal_is_not_forgotten_at_the_next_change(self):
+        member = self._lifetime_member_4903()
+        frappe.db.set_value("Member", member, "application_custom_fee", 0)
+        yearly = self._type_4903("Annual", standard=20, name="Yearly 4903")
+        for membership_type in (yearly, self.type):
+            with self.subTest(membership_type=membership_type.name):
+                self._now_has_4903(member, membership_type)
+                self.assertFalse(self._retry_current_4903(member, membership_type)[0].success)
+                self.assertIn(member, [row["member"] for row in self._job_4903()["not_created"]])
+                self.assertFalse(self._live_4903(member))
+
     def test_a_lifetime_template_without_a_frequency(self):
         """It is not read as Monthly."""
         template = self._template_4903(self.lifetime.name)
