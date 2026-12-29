@@ -35,6 +35,7 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.fixtures import mt940_sample_statements as S
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.mollie_transport_stub import stub_mollie_transport
 from verenigingen.verenigingen.doctype.mt940_import import mt940_import as C
 
 
@@ -404,23 +405,27 @@ class TestMT940ImportProcessReturnsError(MT940ControllerTestBase):
 class TestMT940ImportMollieControllerPath(MT940ControllerTestBase):
     """process_mollie_bulk_import() strategy/date handling + completion.
 
-    test_site_1 has Mollie test-mode credentials configured, so the bulk
-    importer reaches the (sandbox) API and returns status "completed" with zero
-    transactions for an empty date range. We assert the controller's pre-importer
-    work (strategy mapping, date conversion, descriptive name) AND the real
-    completion path, plus the date-required short-circuit which never hits the API.
+    The Mollie transport is stubbed with an empty settlements list, so the bulk
+    importer returns status "completed" with zero transactions. We assert the
+    controller's pre-importer work (strategy mapping, date conversion, descriptive
+    name) AND the real completion path, plus the date-required short-circuit.
     """
+
+    def setUp(self):
+        super().setUp()
+        self.requested_paths = stub_mollie_transport(self, {"settlements": []})
 
     def test_mollie_completed_sets_descriptive_name(self):
         """A real Mollie bulk import completes and the controller stamps a Mollie
         descriptive name carrying the date range and transaction count."""
-        doc = self._make_mollie_doc(mollie_import_strategy="payments_only")
+        doc = self._make_mollie_doc(mollie_import_strategy="balances_only")
         result = doc.process_mollie_bulk_import()
         self.assertIsInstance(result, dict)
         self.assertEqual(result.get("status"), "completed")
         # Controller updates descriptive_name on completion (no DB save here).
         self.assertIn("Mollie Bulk Import", doc.descriptive_name)
         self.assertIn("txns", doc.descriptive_name)
+        self.assertEqual(self.requested_paths, ["/v2/settlements"])
 
     def test_mollie_missing_dates_returns_required_message(self):
         """When both dates are blank, the processor short-circuits with a message
@@ -434,12 +439,12 @@ class TestMT940ImportMollieControllerPath(MT940ControllerTestBase):
 
     def test_mollie_on_submit_completes(self):
         """on_submit for a Mollie import drives the bulk importer and records a
-        terminal status; with sandbox creds + empty range it completes."""
+        terminal status; with no settlements in the range it completes."""
         doc = self._make_mollie_doc()
         doc.submit()
         doc.reload()
         self.assertEqual(doc.import_status, "Completed")
-        # transactions_created defaults to 0 for an empty sandbox range.
+        # transactions_created defaults to 0 for an empty range.
         self.assertEqual(doc.transactions_created or 0, 0)
 
 
@@ -525,7 +530,7 @@ class TestMT940ImportWhitelistedEndpoints(MT940ControllerTestBase):
         result = C.create_mollie_bulk_import(
             from_date=str(add_days(today(), -10)),
             to_date=str(today()),
-            strategy="payments",  # bulk-importer value, mapped to payments_only
+            strategy="balances",  # mapped to the DocType value balances_only
             company=self.company,
             bank_account=self.bank_account,
         )
@@ -535,8 +540,8 @@ class TestMT940ImportWhitelistedEndpoints(MT940ControllerTestBase):
         created = frappe.get_doc("MT940 Import", name)
         self.assertEqual(created.import_type, "Mollie Bulk Import")
         self.assertEqual(created.bank_account, self.bank_account)
-        # "payments" must be normalized to the DocType field option.
-        self.assertEqual(created.mollie_import_strategy, "payments_only")
+        # "balances" must be normalized to the DocType field option.
+        self.assertEqual(created.mollie_import_strategy, "balances_only")
 
     def test_get_mollie_bulk_import_history_includes_created_doc(self):
         doc = self._make_mollie_doc()

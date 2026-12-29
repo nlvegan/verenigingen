@@ -77,7 +77,6 @@ COMMIT tests/backend/unit/api/test_membership_application_coverage.py::2  # orde
 COMMIT tests/backend/unit/api/test_membership_application_review_coverage.py::3  # order-dependence
 COMMIT tests/backend/unit/api/test_payment_dashboard_api.py::2  # order-dependence
 COMMIT tests/backend/unit/api/test_suspension_api_extended.py::2  # order-dependence
-COMMIT tests/backend/unit/controllers/test_membership_controller.py::1  # order-dependence
 COMMIT tests/backend/unit/services/test_approval_notifications.py::1  # order-dependence
 COMMIT tests/backend/unit/services/test_chapter_management_service.py::3  # order-dependence
 COMMIT tests/backend/unit/utils/test_import_helpers.py::1  # order-dependence
@@ -114,7 +113,7 @@ COMMIT tests/e_boekhouden/test_invoice_helpers_construction_coverage.py::1  # or
 COMMIT tests/e_boekhouden/test_invoice_helpers_coverage.py::4  # order-dependence
 COMMIT tests/e_boekhouden/test_invoice_helpers_credit_note_vat.py::1  # order-dependence
 COMMIT tests/e_boekhouden/test_migration_controller_accounts_coverage.py::6  # order-dependence
-COMMIT tests/e_boekhouden/test_migration_single_mutation_dispatch.py::3  # order-dependence
+COMMIT tests/e_boekhouden/test_migration_single_mutation_dispatch.py::2  # order-dependence
 COMMIT tests/e_boekhouden/test_opening_balance_import.py::8  # order-dependence
 COMMIT tests/e_boekhouden/test_party_extractor.py::2  # order-dependence
 COMMIT tests/e_boekhouden/test_payment_entry_handler.py::2  # order-dependence
@@ -128,9 +127,9 @@ COMMIT tests/e_boekhouden/test_rest_journal_entry_creation.py::1  # order-depend
 COMMIT tests/e_boekhouden/test_rest_migration_payments.py::2  # order-dependence
 COMMIT tests/e_boekhouden/test_rest_orchestration_batch.py::5  # order-dependence
 COMMIT tests/e_boekhouden/test_rest_orchestration_dispatch.py::1  # order-dependence
-COMMIT tests/e_boekhouden/test_rest_orchestration_start.py::6  # order-dependence
+COMMIT tests/e_boekhouden/test_rest_orchestration_start.py::4  # order-dependence
 COMMIT tests/e_boekhouden/test_rest_party_dispatch.py::2  # order-dependence
-COMMIT tests/e_boekhouden/test_settings.py::4  # order-dependence
+COMMIT tests/e_boekhouden/test_settings.py::3  # order-dependence
 COMMIT tests/email/test_email_newsletter_system.py::1  # order-dependence
 COMMIT tests/email/test_email_system_edge_cases_unit.py::1  # order-dependence
 COMMIT tests/financial/test_mollie_financial_safeguards.py::4  # order-dependence
@@ -164,7 +163,7 @@ COMMIT tests/member/test_member_status_transitions_enhanced.py::1  # order-depen
 COMMIT tests/member/test_user_member_image_sync.py::6  # order-dependence
 COMMIT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dependence
 COMMIT tests/payment/test_bank_transaction_reconciliation.py::1  # order-dependence
-COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::4  # order-dependence
+COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::3  # order-dependence
 COMMIT tests/payment/test_chapter_dues_domain_model.py::3  # order-dependence
 COMMIT tests/payment/test_donation_subscription_activation.py::1  # order-dependence
 COMMIT tests/payment/test_event_driven_payment_history.py::2  # order-dependence
@@ -352,6 +351,7 @@ COMMIT_EXEMPT tests/backend/unit/services/test_chapter_management_service.py::1 
 COMMIT_EXEMPT tests/backend/unit/utils/test_import_helpers.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/workflows/test_periodic_donation_agreement.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/chapter/test_chapter_board_document.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/chapter/test_team_member_reactivation_4812.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_flow.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_row_atomicity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-dep-exempt
@@ -366,12 +366,12 @@ COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_guards_coverage.py::1
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_controller_sweep.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_transaction.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_migration_transaction_savepoints.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/e_boekhouden/test_rest_import_opening_lock_commit_3193.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_rest_import_opening_lock_commit_3193.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_rest_migration_payments.py::7  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_rest_orchestration_batch.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/e_boekhouden/test_rest_orchestration_start.py::1  # order-dep-exempt
-COMMIT_EXEMPT tests/e_boekhouden/test_settings.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/e_boekhouden/test_settings.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/email/test_cooldown_follows_transaction_4644.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/email/test_email_group_sync.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/financial/test_mollie_financial_safeguards.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/fixtures/enhanced_test_factory.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/fixtures/test_data_factory.py::1  # order-dep-exempt
@@ -429,6 +429,7 @@ COMMIT_EXEMPT tests/security/test_open_count_name_oracle_3296.py::2  # order-dep
 COMMIT_EXEMPT tests/security/test_permissions_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/security/test_session_kept_after_user_switch_4942.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_cross_batch_invoice_1222.py::5  # order-dep-exempt
@@ -459,8 +460,11 @@ COMMIT_EXEMPT tests/services/test_member_cleanup_service.py::2  # order-dep-exem
 COMMIT_EXEMPT tests/services/test_member_lookup_service.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_termination_failure_kept_4795.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/setup/__init__.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/support/eboekhouden_settings.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/support/eboekhouden_test_accounts.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/support/linked_donor_fixture.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/support/owned_membership_type.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/support/test_eboekhouden_settings.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/support/test_sepa_test_company.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/support/wsgi_http_session.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/test_background_service_user_authentication_3385.py::1  # order-dep-exempt

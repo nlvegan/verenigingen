@@ -368,7 +368,6 @@ def _seed_comprehensive_email_templates(overwrite: bool = False) -> OperationRes
                             # must carry the HTML too — otherwise native sends are empty.
                             "response_html": template_data["response"],
                             "reference_doctype": template_data.get("reference_doctype"),
-                            "enabled": 1,
                         }
                     )
                     # WHY system_operation (#3544): the stock templates are created by an ADMIN-tier caller

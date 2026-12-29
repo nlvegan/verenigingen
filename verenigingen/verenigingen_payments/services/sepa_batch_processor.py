@@ -390,7 +390,7 @@ class SEPABatchProcessor:
                 ),
                 "member": member_data["name"],
                 "member_name": member_data["full_name"],
-                "amount": invoice_data["grand_total"],
+                "amount": invoice_data["outstanding_amount"],
                 "currency": invoice_data["currency"],
                 "iban": mandate_data["iban"],
                 "mandate_reference": mandate_data["mandate_id"],
@@ -406,7 +406,7 @@ class SEPABatchProcessor:
             self._create_mandate_usage_record(
                 mandate_data["name"],
                 invoice_data["name"],
-                invoice_data["grand_total"],
+                invoice_data["outstanding_amount"],
                 sequence_type,
             )
         except Exception as e:
@@ -456,7 +456,7 @@ class SEPABatchProcessor:
                 "membership": schedule.membership,
                 "member": schedule.member,
                 "member_name": member.full_name,
-                "amount": invoice.grand_total,
+                "amount": invoice.outstanding_amount,
                 "currency": invoice.currency,
                 "bank_account": mandate.name,
                 "iban": mandate.iban,
@@ -471,7 +471,7 @@ class SEPABatchProcessor:
         self._create_mandate_usage_record(
             mandate.name,
             invoice.name,
-            invoice.grand_total,
+            invoice.outstanding_amount,
             correct_sequence_type,
         )
 
