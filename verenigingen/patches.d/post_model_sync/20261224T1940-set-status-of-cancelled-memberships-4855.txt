@@ -1,0 +1,1 @@
+verenigingen.patches.v2_2.set_status_of_cancelled_memberships_4855
