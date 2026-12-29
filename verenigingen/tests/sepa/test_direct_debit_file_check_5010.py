@@ -28,7 +28,7 @@ FIRST = SEPASequenceType.FRST
 ERROR_TITLE = "SEPA file refused"
 
 
-def _root(xml):
+def _parsed_5010(xml):
     return etree.fromstring(xml.encode())
 
 
@@ -37,7 +37,7 @@ def _against_the_schema(xml):
     schema = etree.XMLSchema(
         file=os.path.join(frappe.get_app_path("verenigingen"), "schemas", "pain.008.001.08.xsd")
     )
-    schema.validate(_root(xml))
+    schema.validate(_parsed_5010(xml))
     return [error.message for error in schema.error_log]
 
 
@@ -85,13 +85,13 @@ class TestFilesFollowTheOfficialSchema5010(unittest.TestCase):
         self.assertTrue(_against_the_schema(old_name))
 
     def test_a_payer_without_a_known_bic(self):
-        agent = _root(direct_debit_file([debit(iban=FOREIGN_IBAN)])).find(".//p:DbtrAgt/p:FinInstnId", NS)
+        agent = _parsed_5010(direct_debit_file([debit(iban=FOREIGN_IBAN)])).find(".//p:DbtrAgt/p:FinInstnId", NS)
         self.assertEqual(agent.findtext("p:Othr/p:Id", namespaces=NS), "NOTPROVIDED")
         self.assertIsNone(agent.find("p:BICFI", NS))
 
     def test_every_amount_is_rounded_once(self):
         """#5013: three rows of 10.005 were three lines of 10.00 with a control sum of 30.02."""
-        root = _root(direct_debit_file([debit(f"SINV-{i}", "10.005") for i in range(3)]))
+        root = _parsed_5010(direct_debit_file([debit(f"SINV-{i}", "10.005") for i in range(3)]))
         lines = [Decimal(e.text) for e in root.findall(".//p:InstdAmt", NS)]
         self.assertEqual(lines, [Decimal("10.00")] * 3)
         self.assertEqual([e.text for e in root.findall(".//p:CtrlSum", NS)], ["30.00", "30.00"])
@@ -226,7 +226,7 @@ class TestARefusedFile5010(_SEPASeqBase):
             frappe.db.set_value("Direct Debit Batch Invoice", row.name, "amount", 10.005)
         batch = frappe.get_doc("Direct Debit Batch", self.name)
         xml = sepa_xml_service.xml_adapter.generate_xml_for_batch(batch, "MSG-5013", "PMT-5013")
-        self.assertEqual(_root(xml).findtext(".//p:GrpHdr/p:CtrlSum", namespaces=NS), "20.00")
+        self.assertEqual(_parsed_5010(xml).findtext(".//p:GrpHdr/p:CtrlSum", namespaces=NS), "20.00")
         self.assertEqual(
             flt(frappe.db.get_value("Direct Debit Batch", self.name, "total_amount"), 9), 20.0
         )
