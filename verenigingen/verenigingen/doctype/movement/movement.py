@@ -8,6 +8,8 @@ from frappe.utils import get_url_to_form, getdate, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
+NO_DISCOVERED_VOLUNTEERS_HTML = "<p style='color: #999;'>No additional volunteers found using these tags</p>"
+
 
 class Movement(Document):
     def validate(self):
@@ -73,6 +75,14 @@ class Movement(Document):
             self.tag_discovery_info = "<p style='color: #999;'>Add tags to enable discovery</p>"
             return
 
+        from verenigingen.verenigingen.doctype.volunteer.volunteer import get_readable_volunteer_names
+
+        # Only volunteers the caller may read are suggested (the query below is raw SQL).
+        visible = get_readable_volunteer_names()
+        if not visible:
+            self.tag_discovery_info = NO_DISCOVERED_VOLUNTEERS_HTML
+            return
+
         tag_names = [t.tag for t in self.related_tags]
         member_volunteers = [m.volunteer for m in self.members]
 
@@ -89,18 +99,17 @@ class Movement(Document):
             WHERE vat.tag IN %(tags)s
                 AND va.status IN ('Active', 'Completed')
                 AND va.volunteer NOT IN %(members)s
+                AND va.volunteer IN %(visible)s
             GROUP BY va.volunteer
             ORDER BY activity_count DESC
             LIMIT 10
         """,
-            {"tags": tag_names, "members": member_volunteers or ["__none__"]},
+            {"tags": tag_names, "members": member_volunteers or ["__none__"], "visible": tuple(visible)},
             as_dict=1,
         )
 
         if not discovered:
-            self.tag_discovery_info = (
-                "<p style='color: #999;'>No additional volunteers found using these tags</p>"
-            )
+            self.tag_discovery_info = NO_DISCOVERED_VOLUNTEERS_HTML
             return
 
         html = f"""
@@ -203,6 +212,13 @@ class Movement(Document):
         if not self.related_tags:
             return []
 
+        from verenigingen.verenigingen.doctype.volunteer.volunteer import get_readable_volunteer_names
+
+        # Only volunteers the caller may read are suggested (the query below is raw SQL).
+        visible = get_readable_volunteer_names()
+        if not visible:
+            return []
+
         tag_names = [t.tag for t in self.related_tags]
         member_volunteers = [m.volunteer for m in self.members]
 
@@ -220,11 +236,12 @@ class Movement(Document):
             WHERE vat.tag IN %(tags)s
                 AND va.status IN ('Active', 'Completed')
                 AND va.volunteer NOT IN %(members)s
+                AND va.volunteer IN %(visible)s
             GROUP BY va.volunteer
             HAVING activity_count >= 2
             ORDER BY activity_count DESC
         """,
-            {"tags": tag_names, "members": member_volunteers or ["__none__"]},
+            {"tags": tag_names, "members": member_volunteers or ["__none__"], "visible": tuple(visible)},
             as_dict=1,
         )
 
