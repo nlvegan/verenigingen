@@ -15,6 +15,7 @@ from frappe.utils import get_datetime, now_datetime
 
 from verenigingen.setup.notification_registry_setup import default_role_based_roles
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import check_email_addresses, split_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -44,15 +45,13 @@ class VerenigingenEmailConfiguration(Document):
             frappe.throw("Notification keys must be unique. Check for duplicates.")
 
     def _validate_email_lists(self):
-        """Validate email address formats in recipient lists."""
-        email_fields = ["admin_notification_emails", "financial_admin_emails", "system_alert_emails"]
-        for field in email_fields:
-            value = getattr(self, field, None)
-            if value:
-                emails = [e.strip() for e in value.split(",") if e.strip()]
-                for email in emails:
-                    if not frappe.utils.validate_email_address(email):
-                        frappe.throw(f"Invalid email address in {field}: {email}")
+        """Check the addresses in the recipient lists and in the Fixed Recipients of each notification."""
+        for field in ("admin_notification_emails", "financial_admin_emails", "system_alert_emails"):
+            check_email_addresses(self, field)
+        for row in self.notification_types:
+            where = f" ({row.label or row.notification_key}, #{row.idx})"
+            # The recipient resolver also takes user names; all but these are addresses.
+            check_email_addresses(row, "fixed_recipients", where, allowed=frappe.STANDARD_USERS)
 
     def is_email_enabled(self) -> bool:
         """Check if emails are globally enabled.
@@ -136,10 +135,8 @@ class VerenigingenEmailConfiguration(Document):
         return self._get_users_with_role(self.fallback_admin_role or Roles.SYSTEM_MANAGER)
 
     def _parse_email_list(self, email_string: str) -> list:
-        """Parse comma-separated email list."""
-        if not email_string:
-            return []
-        return [e.strip() for e in email_string.split(",") if e.strip()]
+        """Parse a list of addresses, separated by commas or new lines."""
+        return split_email_addresses(email_string)
 
     def _get_users_with_role(self, role: str) -> list:
         """Get email addresses of users with a specific role."""

@@ -14,13 +14,12 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 import frappe
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from frappe import _
 from frappe.utils import get_datetime, now_datetime
 
 from verenigingen.services.communication.email_service import get_email_service
@@ -100,50 +99,6 @@ class MollieSecurityManager:
 
         return True
 
-    def rotate_api_keys(self) -> Dict[str, str]:
-        """
-        Rotate API keys with graceful fallback for zero downtime
-
-        NOTE: Mollie does not support automatic API key rotation.
-        This method is disabled as it's not applicable to Mollie's API model.
-        API keys should be manually rotated through the Mollie dashboard.
-
-        Returns:
-            Dict with status and information about manual rotation process
-        """
-        try:
-            # Log that automatic rotation is not supported
-            self._create_audit_log(
-                "API_KEY_ROTATION",
-                "skipped",
-                {
-                    "reason": "Mollie does not support automatic API key rotation",
-                    "action_required": "Manual rotation through Mollie dashboard",
-                    "timestamp": frappe.utils.now(),
-                },
-            )
-
-            return {
-                "status": "info",
-                "message": _(
-                    "Mollie API keys do not support automatic rotation. Please rotate keys manually through the Mollie dashboard."
-                ),
-                "manual_process": [
-                    "1. Generate new API key in Mollie dashboard",
-                    "2. Update key in Verenigingen settings",
-                    "3. Monitor for any issues",
-                    "4. Keep old key for 24 hours as backup",
-                ],
-            }
-
-        except Exception as e:
-            # Don't create critical alerts for disabled functionality
-            frappe.log_error(message=f"API key rotation info: {str(e)}", title="Mollie Security Info")
-            return {
-                "status": "info",
-                "message": _("API key rotation is not available for Mollie integration"),
-            }
-
     def encrypt_sensitive_data(self, data: str) -> str:
         """
         Encrypt sensitive financial data using Fernet (AES)
@@ -217,6 +172,9 @@ class MollieSecurityManager:
                 )
                 frappe.db.commit()
                 self._create_audit_log("ENCRYPTION_KEY_CREATED", "success")
+            except NON_RESUMABLE_DB_ERRORS:
+                # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+                raise
             except Exception as e:
                 # SECURITY: Do NOT fall back to a deterministic key - this is a security risk
                 # If the encryption key cannot be persisted, fail loudly and require manual intervention
@@ -349,6 +307,9 @@ class MollieSecurityManager:
                     title="Mollie Security Audit",
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+            raise
         except Exception as e:
             # Log error but don't fail the main operation
             frappe.log_error(message=f"Failed to create audit log: {str(e)}", title="Mollie Security Audit")
@@ -442,5 +403,8 @@ def cleanup_fallback_key():
             security_manager = MollieSecurityManager(settings)
             security_manager._create_audit_log("FALLBACK_KEY_CLEANUP", "success")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
+        raise
     except Exception as e:
         frappe.log_error(message=f"Fallback key cleanup failed: {str(e)}", title="Mollie Security")

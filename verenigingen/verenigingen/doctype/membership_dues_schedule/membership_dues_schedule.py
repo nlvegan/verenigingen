@@ -18,6 +18,11 @@ from verenigingen.utils.security.api_security_framework import (
     standard_api,
     utility_api,
 )
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
+    in_server_context,
+)
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
 
 
@@ -37,7 +42,8 @@ class MembershipDuesSchedule(Document):
             schedule_doc=self,
             membership_type=self.membership_type,
             is_template=self.is_template,
-            skip_validation=getattr(self, "_skip_template_validation", False),
+            # Server context only: a document attribute can arrive with the document being saved.
+            skip_validation=in_server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, self.name),
         )
 
     def before_save(self):
@@ -48,6 +54,7 @@ class MembershipDuesSchedule(Document):
     def validate(self):
         self.validate_permissions()
         self.validate_template_or_instance()
+        self.validate_type_takes_a_schedule()
         self.validate_member_membership()
         self.validate_dates()
         self.validate_custom_frequency()
@@ -157,6 +164,33 @@ class MembershipDuesSchedule(Document):
                         title="Duplicate Dues Schedule",
                     )
 
+    def validate_type_takes_a_schedule(self):
+        """A Lifetime membership type has no individual dues schedule (#4450, ruling on #4022).
+
+        Refuses a NEW live schedule, or an existing one moved onto a Lifetime type or
+        revived into a live status. A schedule that already sits on a Lifetime type and
+        is merely saved again (an invoice run, a date advance) is left alone: existing
+        rows are not touched. Templates are not schedules and keep their Lifetime type.
+        """
+        from verenigingen.services.billing.billing_period_calculator import (
+            membership_type_has_no_dues_schedule,
+            no_dues_schedule_message,
+        )
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
+
+        if self.is_template or self.status not in LIVE_SCHEDULE_STATUSES:
+            return
+        if not membership_type_has_no_dues_schedule(self.membership_type):
+            return
+        before = None if self.is_new() else self.get_doc_before_save()
+        if (
+            before
+            and before.membership_type == self.membership_type
+            and before.status in LIVE_SCHEDULE_STATUSES
+        ):
+            return
+        frappe.throw(no_dues_schedule_message(self.membership_type), title="No Dues Schedule")
+
     def validate_member_membership(self):
         """Ensure the member has an active membership"""
         if self.is_template:
@@ -165,7 +199,7 @@ class MembershipDuesSchedule(Document):
         if self.member:
             # Skip active membership validation if we're pausing the schedule
             # This allows membership cancellation to pause dues schedules properly
-            if getattr(self, "_skip_membership_validation", False):
+            if in_server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, self.name):
                 return
 
             # Skip validation when cancelling or pausing the schedule

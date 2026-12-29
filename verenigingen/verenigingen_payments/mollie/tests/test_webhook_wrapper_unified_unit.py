@@ -23,9 +23,12 @@ reversal that builds a real Payment Entry — both need production GL wiring and
 are covered by the Mollie live integration suites.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.mollie.exceptions import MolliePaymentError
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
     find_donation_for_payment_by_id,
@@ -263,6 +266,16 @@ class TestFetchPaymentFromMollie(WebhookTestBase):
 
 class TestProcessPaymentWebhookRouting(WebhookTestBase):
     """process_payment_webhook routes by classification + idempotency state."""
+
+    def setUp(self):
+        super().setUp()
+        # Without a DUES or ORDER answer the webhook fetches the payment again, past the router stub. With a
+        # key on the site that was a request to Mollie (#4753). A failed fetch does not stop the webhook.
+        patcher = patch.object(
+            self.service, "_fetch_payment_from_mollie", side_effect=MolliePaymentError("stubbed")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _stub_router(self, payment_type, route_result):
         """Stub the PaymentTypeRouter seam used at the top of the webhook."""

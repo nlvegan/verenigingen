@@ -449,8 +449,8 @@ class TestSecurityConfiguration(VereningingenTestCase):
         # Required by _system_settings_save_ready guard (added 2026-05-24 PR #82)
         mock_system_settings.language = "en"
         mock_system_settings.time_zone = "UTC"
-        mock_system_settings.minimum_password_score = 0
-        mock_system_settings.enable_password_policy = 0
+        mock_system_settings.minimum_password_score = "2"
+        mock_system_settings.enable_password_policy = 1
         mock_system_settings.force_user_to_reset_password = 0
         mock_get_single.return_value = mock_system_settings
 
@@ -459,10 +459,11 @@ class TestSecurityConfiguration(VereningingenTestCase):
         self.assertTrue(result)
         mock_system_settings.save.assert_called_once()
 
-        # Verify values were set correctly
-        self.assertEqual(mock_system_settings.minimum_password_score, 3)
+        # Only the score is raised; no periodic reset is forced (real-DB coverage:
+        # test_password_policy_on_migrate)
+        self.assertEqual(mock_system_settings.minimum_password_score, "3")
         self.assertEqual(mock_system_settings.enable_password_policy, 1)
-        self.assertEqual(mock_system_settings.force_user_to_reset_password, 90)
+        self.assertEqual(mock_system_settings.force_user_to_reset_password, 0)
 
     # Mock justified: Infrastructure - external dependency, not the boundary under test
     @patch('frappe.get_single')
@@ -472,9 +473,9 @@ class TestSecurityConfiguration(VereningingenTestCase):
         # Required by _system_settings_save_ready guard
         mock_system_settings.language = "en"
         mock_system_settings.time_zone = "UTC"
-        mock_system_settings.minimum_password_score = 3
+        mock_system_settings.minimum_password_score = "3"
         mock_system_settings.enable_password_policy = 1
-        mock_system_settings.force_user_to_reset_password = 90
+        mock_system_settings.force_user_to_reset_password = 0
         mock_get_single.return_value = mock_system_settings
 
         result = setup_password_policy()
