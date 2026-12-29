@@ -33,7 +33,7 @@ Dependencies:
 from typing import TYPE_CHECKING, Optional
 
 import frappe
-from frappe.utils import today
+from frappe.utils import flt, today
 
 from verenigingen.services.billing.billing_period_calculator import (
     NOMINAL_PERIOD_DAYS,
@@ -144,6 +144,27 @@ class TemplateCreationService(StatelessService):
         except Exception as e:
             self.logger.error(f"Error creating default template for {membership_type}: {str(e)}")
             raise frappe.ValidationError(f"Could not create default template for {membership_type}: {str(e)}")
+
+    def _refuse_blank_amount_under_a_minimum(self, template, rate) -> None:
+        """A template with no amount must not give a free membership by omission (#4728).
+
+        With "Allow dues of €0" ticked a schedule of 0 is valid, so a blank template amount would no longer be
+        stopped by the minimum. A 0 here is a chosen 0 only on a type whose minimum is already 0.
+        """
+        if rate:
+            return
+        minimum = max(
+            flt(getattr(template, "minimum_amount", 0)), self._type_minimum(template.membership_type)
+        )
+        if minimum > 0:
+            frappe.throw(
+                f"Template {template.name} has no amount, so no schedule is made from it: "
+                f"an empty amount is not the same as dues of 0."
+            )
+
+    @staticmethod
+    def _type_minimum(membership_type) -> float:
+        return flt(frappe.db.get_value("Membership Type", membership_type, "minimum_amount"))
 
     def create_from_template(
         self,
@@ -339,6 +360,7 @@ class TemplateCreationService(StatelessService):
             else:
                 # Final fallback to suggested_amount if template has no dues_rate
                 schedule.dues_rate = getattr(template, "suggested_amount", 0)
+                self._refuse_blank_amount_under_a_minimum(template, schedule.dues_rate)
 
         # CRITICAL: Set the membership field if available
         if membership_id:

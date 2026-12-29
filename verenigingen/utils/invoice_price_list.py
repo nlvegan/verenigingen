@@ -91,3 +91,18 @@ def zero_rate_row_fields(rate) -> dict:
     if flt(rate) != 0:
         return {}
     return {"price_list_rate": 0, "base_price_list_rate": 0}
+
+
+def free_invoice_refusal(invoice, rate, schedule_name) -> str | None:
+    """The error when the draft ``invoice`` of a schedule with dues of 0 still has an amount, else None.
+
+    Something other than the Item Price can still price a row of 0 (a Pricing Rule, say). Such an invoice is
+    never submitted: the draft is deleted here, so it reaches no batch, reminder or overdue list (#4728).
+    """
+    if flt(rate) != 0 or not flt(invoice.grand_total):
+        return None
+    total = flt(invoice.grand_total)
+    # Security: only the draft the caller has just inserted for this schedule is deleted; the caller may be a
+    # scheduler or background user without delete rights on Sales Invoice.
+    frappe.delete_doc("Sales Invoice", invoice.name, force=True, ignore_permissions=True)
+    return f"Invoice not created: schedule {schedule_name} has dues of 0 but the invoice came to {total:.2f}"

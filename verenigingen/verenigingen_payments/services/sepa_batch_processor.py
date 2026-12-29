@@ -993,7 +993,7 @@ class SEPABatchProcessor:
             coverage_start, coverage_end = schedule.calculate_next_coverage_period()
 
             # Add membership dues item
-            from verenigingen.utils.invoice_price_list import zero_rate_row_fields
+            from verenigingen.utils.invoice_price_list import free_invoice_refusal, zero_rate_row_fields
 
             item_code = self.get_or_create_dues_item(schedule)
 
@@ -1031,6 +1031,9 @@ class SEPABatchProcessor:
             )
 
             invoice.save()
+            refusal = free_invoice_refusal(invoice, schedule.dues_rate, schedule.name)
+            if refusal:
+                frappe.throw(refusal)
             frappe.db.commit()
 
             # Update schedule after creating invoice

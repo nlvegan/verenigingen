@@ -9,11 +9,15 @@ tests mean the same on a site that carries leftover Item Prices and in CI that h
 from datetime import date
 
 import frappe
-from frappe.utils import flt
+from frappe.utils import add_days, flt, today
 
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 from verenigingen.services.billing import template_configuration_service as tcs
+from verenigingen.services.billing.dues_schedule_validation_service import DuesScheduleValidationService
+from verenigingen.services.billing.template_creation_service import TemplateCreationService
+from verenigingen.services.member.approval import application_payments as ap
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.integration import test_application_payments_invoice_paths as base_paths
 from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
 
 MINIMUM = 10.0
@@ -30,7 +34,7 @@ class FreeDuesCase(EnhancedTestCase):
         )
         self.member = self.create_test_member(first_name="Free", last_name="Dues", birth_date="1985-05-15")
         self.link_member_to_customer(self.member)
-        self.create_test_membership(
+        self.membership = self.create_test_membership(
             member_name=self.member.name, membership_type_name=self.membership_type.name
         )
         self.schedule_name = frappe.get_all(
@@ -44,6 +48,32 @@ class FreeDuesCase(EnhancedTestCase):
     def _ticks(self, type_tick=0, template_tick=0):
         frappe.db.set_value("Membership Type", self.membership_type.name, "allow_zero_dues", type_tick)
         frappe.db.set_value("Membership Dues Schedule", self.template, "allow_zero_dues", template_tick)
+
+    def _pricing_rule(self, item_code, rate):
+        """A real Pricing Rule that prices the item at ``rate``, whatever the row says (rolled back with
+        the test). It is what still gives a 0 schedule an amount once the Item Price is out of the way."""
+        company = frappe.get_single("Verenigingen Settings").company
+        frappe.get_doc(
+            {
+                "doctype": "Pricing Rule",
+                "title": f"zz4728 {frappe.generate_hash(length=6)}",
+                "apply_on": "Item Code",
+                "items": [{"item_code": item_code}],
+                "selling": 1,
+                "price_or_product_discount": "Price",
+                "rate_or_discount": "Rate",
+                "rate": rate,
+                "company": company,
+                "currency": frappe.get_cached_value("Company", company, "default_currency"),
+                "priority": 1,
+                "valid_from": add_days(today(), -1),
+            }
+        ).insert()
+
+    def _invoices_of_schedule(self):
+        return frappe.get_all(
+            "Sales Invoice", filters={"membership_dues_schedule_display": self.schedule_name}, pluck="name"
+        )
 
     def _save_rate(self, rate):
         schedule = frappe.get_doc("Membership Dues Schedule", self.schedule_name)
@@ -100,20 +130,118 @@ class TestZeroDuesOnSchedule(FreeDuesCase):
         )
         self.assertTrue(tcs.rate_is_below_minimum(own_row, MINIMUM))
 
-    def test_template_the_schedule_was_made_from_counts_not_only_the_default(self):
+    def test_a_second_template_of_the_same_type_counts_not_only_the_default(self):
+        second = frappe.copy_doc(frappe.get_doc("Membership Dues Schedule", self.template))
+        second.schedule_name = f"zz4728 second {frappe.generate_hash(length=6)}"
+        second.allow_zero_dues = 1
+        second.insert()
+        self._ticks(0, 0)
+        row = frappe._dict(dues_rate=0, membership_type=self.membership_type.name)
+        self.assertTrue(tcs.rate_is_below_minimum(row, MINIMUM))
+        row.template_reference = second.name
+        self.assertFalse(tcs.rate_is_below_minimum(row, MINIMUM))
+
+    def test_a_template_of_another_type_allows_nothing(self):
         other_type = self.create_test_membership_type("FreeDues4728b", minimum_amount=MINIMUM)
         other_template = frappe.db.get_value(
             "Membership Dues Schedule", {"is_template": 1, "membership_type": other_type.name}, "name"
         )
         frappe.db.set_value("Membership Dues Schedule", other_template, "allow_zero_dues", 1)
         self._ticks(0, 0)
-        row = frappe._dict(dues_rate=0, membership_type=self.membership_type.name)
+        row = frappe._dict(
+            dues_rate=0, membership_type=self.membership_type.name, template_reference=other_template
+        )
         self.assertTrue(tcs.rate_is_below_minimum(row, MINIMUM))
-        row.template_reference = other_template
-        self.assertFalse(tcs.rate_is_below_minimum(row, MINIMUM))
-        # a tick on a row that is not a template is not read
-        frappe.db.set_value("Membership Dues Schedule", other_template, "is_template", 0)
         self.assertFalse(tcs.zero_dues_allowed(self.membership_type.name, other_template))
+        # and through a real save: the schedule points at the other type's ticked template
+        frappe.db.set_value(
+            "Membership Dues Schedule", self.schedule_name, "template_reference", other_template
+        )
+        with self.assertRaises(frappe.ValidationError):
+            self._save_rate(0)
+        # control: that same template does allow 0 for ITS OWN type
+        self.assertFalse(
+            tcs.rate_is_below_minimum(
+                frappe._dict(dues_rate=0, membership_type=other_type.name, template_reference=other_template),
+                MINIMUM,
+            )
+        )
+
+    def test_a_tick_on_a_row_that_is_not_a_template_is_not_read(self):
+        frappe.db.set_value("Membership Dues Schedule", self.schedule_name, "allow_zero_dues", 1)
+        self._ticks(0, 0)
+        self.assertFalse(tcs.zero_dues_allowed(self.membership_type.name, self.schedule_name))
+
+    def test_unticked_later_an_existing_free_schedule_still_saves(self):
+        self._ticks(1, 0)
+        self._save_rate(0)
+        self._ticks(0, 0)
+        schedule = frappe.get_doc("Membership Dues Schedule", self.schedule_name)
+        schedule.notes = "saved again after the tick was removed"
+        schedule.save()
+        self.assertEqual(flt(frappe.db.get_value("Membership Dues Schedule", self.schedule_name, "dues_rate")), 0)
+
+    def test_unticked_later_moving_a_free_schedule_to_another_type_needs_the_tick(self):
+        self._ticks(1, 0)
+        self._save_rate(0)
+        self._ticks(0, 0)
+        other_type = self.create_test_membership_type("FreeDues4728c", minimum_amount=MINIMUM)
+        schedule = frappe.get_doc("Membership Dues Schedule", self.schedule_name)
+        self.assertFalse(tcs.rate_is_below_minimum(schedule, MINIMUM))  # control: unchanged row stays free
+        schedule.membership_type = other_type.name
+        self.assertTrue(tcs.rate_is_below_minimum(schedule, MINIMUM))
+
+    def test_unticked_later_a_paying_schedule_cannot_go_back_to_zero(self):
+        self._ticks(1, 0)
+        self._save_rate(0)
+        self._ticks(0, 0)
+        self._save_rate(25)
+        with self.assertRaises(frappe.ValidationError):
+            self._save_rate(0)
+
+    def test_the_stay_free_exemption_is_for_zero_only(self):
+        self._ticks(1, 0)
+        self._save_rate(0)
+        self._ticks(0, 0)
+        for rate in (0.01, MINIMUM - 0.01):
+            with self.assertRaises(frappe.ValidationError, msg=f"rate {rate}"):
+                self._save_rate(rate)
+
+    def test_a_missing_rate_is_never_an_allowed_zero(self):
+        self._ticks(1, 1)
+        row = frappe._dict(dues_rate=None, membership_type=self.membership_type.name)
+        self.assertTrue(tcs.rate_is_below_minimum(row, MINIMUM))
+        schedule = frappe.get_doc("Membership Dues Schedule", self.schedule_name)
+        schedule.dues_rate = None
+        with self.assertRaises(frappe.ValidationError):
+            DuesScheduleValidationService().validate_dues_rate_change(schedule)
+
+    def test_a_blank_template_amount_does_not_make_a_free_schedule_by_omission(self):
+        self._ticks(1, 1)
+        frappe.db.set_value(
+            "Membership Dues Schedule", self.template, {"dues_rate": 0, "suggested_amount": 0}
+        )
+        frappe.delete_doc("Membership Dues Schedule", self.schedule_name, force=True, ignore_permissions=True)
+        # the member's own dues_rate mirror (100 from the factory) would win over the template: clear it
+        frappe.db.set_value("Member", self.member.name, "dues_rate", 0)
+        with self.assertRaises(frappe.ValidationError) as caught:
+            TemplateCreationService().create_from_template(
+                member_name=self.member.name,
+                template_name=self.template,
+                membership_name=self.membership.name,
+            )
+        self.assertIn("no amount", str(caught.exception))
+
+    def test_a_template_with_an_amount_still_makes_its_schedule(self):
+        self._ticks(1, 1)
+        frappe.db.set_value("Membership Dues Schedule", self.template, {"dues_rate": 25, "suggested_amount": 25})
+        frappe.delete_doc("Membership Dues Schedule", self.schedule_name, force=True, ignore_permissions=True)
+        # the member's own dues_rate mirror (100 from the factory) would win over the template: clear it
+        frappe.db.set_value("Member", self.member.name, "dues_rate", 0)
+        name = TemplateCreationService().create_from_template(
+            member_name=self.member.name, template_name=self.template, membership_name=self.membership.name
+        )
+        self.assertEqual(flt(frappe.db.get_value("Membership Dues Schedule", name, "dues_rate")), 25)
 
     def test_type_with_minimum_zero_keeps_accepting_zero(self):
         frappe.db.set_value("Membership Type", self.membership_type.name, "minimum_amount", 0)
@@ -157,8 +285,19 @@ class TestInvoiceOfZeroSchedule(FreeDuesCase):
                 "price_list_rate": 30,
                 "selling": 1,
             }
-        ).insert(ignore_permissions=True)
-        frappe.db.set_single_value("Stock Settings", "auto_insert_price_list_rate_if_missing", 1)
+        ).insert()
+        self._auto_insert_before = frappe.db.get_single_value(
+            "Stock Settings", "auto_insert_price_list_rate_if_missing"
+        )
+        self.addCleanup(self._restore_auto_insert)
+        self._set_auto_insert(1)
+
+    def _set_auto_insert(self, value):
+        frappe.db.set_single_value("Stock Settings", "auto_insert_price_list_rate_if_missing", value)
+        frappe.clear_document_cache("Stock Settings", "Stock Settings")
+
+    def _restore_auto_insert(self):
+        self._set_auto_insert(self._auto_insert_before)
 
     def _generate(self, rate, year):
         self.generator.dues_rate = rate
@@ -218,3 +357,63 @@ class TestInvoiceOfZeroSchedule(FreeDuesCase):
         # control: a paying schedule is never refused
         self.generator.dues_rate = 30
         self.assertIsNone(self.generator._refuse_if_not_free(draft))
+
+    def test_generate_invoice_refuses_a_zero_schedule_that_still_comes_to_more(self):
+        self._pricing_rule(self.item_code, 30)
+        before_invoices = self._invoices_of_schedule()
+        before = frappe.db.get_value(
+            "Membership Dues Schedule",
+            self.schedule_name,
+            ["last_generated_invoice", "next_invoice_date", "last_invoice_coverage_start", "last_invoice_coverage_end"],
+            as_dict=True,
+        )
+        result = self._generate(0, 2025)
+        self.assertFalse(result.success)
+        self.assertIn("dues of 0", result.error_message)
+        self.assertEqual(self._invoices_of_schedule(), before_invoices)
+        self.assertEqual(
+            frappe.db.get_value(
+                "Membership Dues Schedule",
+                self.schedule_name,
+                list(before.keys()),
+                as_dict=True,
+            ),
+            before,
+        )
+
+
+class TestOtherInvoiceBuildersRefuseANonFreeInvoice(FreeDuesCase):
+    """The same refusal on the SEPA dues builder and on the first invoice of an approval."""
+
+    _ensure_membership_item = base_paths._InvoicePathBase._ensure_membership_item
+
+    def setUp(self):
+        super().setUp()
+        self._ticks(1, 0)
+        self.schedule = self._save_rate(0)
+
+    def test_sepa_dues_invoice_of_a_zero_schedule_is_refused_and_the_schedule_not_advanced(self):
+        from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
+
+        processor = SEPABatchProcessor()
+        self._pricing_rule(processor.get_or_create_dues_item(self.schedule), 30)
+        fields = ["last_invoice_date", "next_invoice_date", "last_invoice_coverage_start", "last_invoice_coverage_end"]
+        before = frappe.db.get_value("Membership Dues Schedule", self.schedule_name, fields, as_dict=True)
+        before_invoices = self._invoices_of_schedule()
+        with self.assertRaises(frappe.ValidationError) as caught:
+            processor.create_dues_invoice(self.schedule, today())
+        self.assertIn("dues of 0", str(caught.exception))
+        self.assertEqual(self._invoices_of_schedule(), before_invoices)
+        self.assertEqual(
+            frappe.db.get_value("Membership Dues Schedule", self.schedule_name, fields, as_dict=True), before
+        )
+
+    def test_first_invoice_of_a_free_member_is_refused_when_it_comes_to_more(self):
+        membership_type = frappe.get_doc("Membership Type", self.membership_type.name)
+        self._ensure_membership_item(membership_type.membership_type_name)
+        self._pricing_rule(membership_type.get_or_create_membership_item(), 30)
+        before = frappe.get_all("Sales Invoice", filters={"member": self.member.name}, pluck="name")
+        with self.assertRaises(frappe.ValidationError) as caught:
+            ap.create_membership_invoice_with_amount(self.member, self.membership, 0)
+        self.assertIn("dues of 0", str(caught.exception))
+        self.assertEqual(frappe.get_all("Sales Invoice", filters={"member": self.member.name}, pluck="name"), before)

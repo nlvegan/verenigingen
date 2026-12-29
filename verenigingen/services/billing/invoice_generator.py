@@ -934,22 +934,10 @@ class InvoiceGenerator(MemberCostCenterResolver):
         return invoice
 
     def _refuse_if_not_free(self, invoice: Any) -> Optional[str]:
-        """The error when the invoice of a 0 schedule still has an amount, else None.
+        """The error when the invoice of a 0 schedule still comes to more than 0, else None (#4728)."""
+        from verenigingen.utils.invoice_price_list import free_invoice_refusal
 
-        ERPNext reads a rate of 0 as "not filled in" and takes the item's list price, so an Item Price
-        made for another member's payment would bill a free member. The draft is deleted: it is never
-        submitted and never reaches a batch or a reminder.
-        """
-        if flt(self.dues_rate) != 0 or not flt(invoice.grand_total):
-            return None
-        name = invoice.name
-        # Security: only the draft this generator just made for this schedule is deleted; the caller may be
-        # a scheduler or background user without delete rights on Sales Invoice.
-        frappe.delete_doc("Sales Invoice", name, force=True, ignore_permissions=True)
-        return (
-            f"Invoice not created: schedule {self.schedule_name} has dues of 0 but the invoice came to "
-            f"{flt(invoice.grand_total):.2f}"
-        )
+        return free_invoice_refusal(invoice, self.dues_rate, self.schedule_name)
 
     def _submit_invoice(self, invoice: Any) -> OperationResult[Any]:
         """
