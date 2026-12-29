@@ -111,18 +111,22 @@ class TestFirstPaymentCarriesTheSubscriptionCurrency(EnhancedTestCase):
         service = object.__new__(CompletePaymentService)
         service.client = _Client()
         donation = self.create_test_donation(amount=15.0, mode_of_payment="Mollie", paid=0)
-        service.create_recurring_donation_payment(
-            donation,
-            {
-                "amount": 15.0,
-                "currency": "EUR",
-                "return_url": f"{frappe.utils.get_url()}/return",
-                "donor_email": f"currency-{frappe.generate_hash(length=8)}@example.com",
-                "donor_name": "Currency Probe",
-                "subscription_interval": "1 month",
-            },
-        )
-        # The service pins the payment to the donation currency (a passed USD is refused), so the
-        # metadata must name whatever currency the payment itself carries.
-        self.assertEqual(sent[0]["amount"]["currency"], "EUR")  # control: the payment itself
-        self.assertEqual(sent[0]["metadata"].get("subscription_currency"), sent[0]["amount"]["currency"])
+        # The donation currency is whatever the app says; make it differ from the usual EUR so a
+        # hard-coded "EUR" in the payment or in the metadata cannot pass.
+        with patch(
+            "verenigingen.verenigingen_payments.mollie.services.complete_payment_service.get_mollie_currency",
+            return_value="USD",
+        ):
+            service.create_recurring_donation_payment(
+                donation,
+                {
+                    "amount": 15.0,
+                    "currency": "USD",
+                    "return_url": f"{frappe.utils.get_url()}/return",
+                    "donor_email": f"currency-{frappe.generate_hash(length=8)}@example.com",
+                    "donor_name": "Currency Probe",
+                    "subscription_interval": "1 month",
+                },
+            )
+        self.assertEqual(sent[0]["amount"]["currency"], "USD")  # control: the payment itself
+        self.assertEqual(sent[0]["metadata"].get("subscription_currency"), "USD")

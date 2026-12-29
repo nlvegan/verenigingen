@@ -97,6 +97,14 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
         self.assertIn(expected_text, str(raised.exception))
         self.assertEqual(self.client.created_payments, [], "a refused payment must not reach Mollie")
 
+    @staticmethod
+    def _own_site_url_with(scheme=None, port=None):
+        """This site's own host, but on another scheme or another port."""
+        own = urlparse(get_url())
+        host = own.hostname if port else own.netloc
+        netloc = f"{host}:{port}" if port else host
+        return f"{scheme or own.scheme}://{netloc}/donate"
+
     def _expected_payload(self, donation, form, **extra):
         payload = {
             "amount": {"value": f"{flt(donation.amount):.2f}", "currency": "EUR"},
@@ -140,6 +148,12 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
         self.assertIn(donation.name, logged)
         self.assertIn("does not match donation", logged)
 
+    def test_an_amount_two_cents_off_is_refused(self):
+        """The tolerance is one cent, not more."""
+        donation = self._unpaid_mollie_donation(amount=25.0)
+        form = self._honest_form(donation, amount="25.02")
+        self._assert_refused_and_nothing_sent(donation, form, "does not match donation")
+
     def test_another_currency_is_refused(self):
         donation = self._unpaid_mollie_donation()
         form = self._honest_form(donation, currency="USD")
@@ -155,6 +169,8 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
             f"{urlparse(get_url()).scheme}://{urlparse(get_url()).netloc}@evil.example/",
             "//evil.example/phish",
             "javascript:alert(1)",
+            self._own_site_url_with(scheme="https" if urlparse(get_url()).scheme == "http" else "http"),
+            self._own_site_url_with(port=65001),
         ):
             with self.subTest(url=url):
                 form = self._honest_form(donation, return_url=url)
@@ -182,6 +198,20 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
         self.service.create_recurring_donation_payment(donation, form)
         (sent,) = self.client.created_payments
         self.assertEqual(sent["sequenceType"], "first")
+
+    def test_a_passed_metadata_dict_does_not_reach_mollie(self):
+        """The payment's metadata is built by the service; nothing passed is merged into it."""
+        donation = self._unpaid_mollie_donation()
+        passed = {
+            "subscription_id": "sub_x",
+            "payment_type": "membership",
+            "member_id": "M-1",
+            "invoice_id": "I-1",
+        }
+        form = self._honest_form(donation, metadata=passed)
+        self.service.create_donation_payment(donation, form)
+        (sent,) = self.client.created_payments
+        self.assertEqual(sent["metadata"], self._expected_payload(donation, form)["metadata"])
 
     # -- controls: honest callers still get the same payload as before ---------------------
 

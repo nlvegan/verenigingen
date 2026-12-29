@@ -85,7 +85,10 @@ def _is_own_site_url(url: Any) -> bool:
 
 
 def _mollie_payment_methods() -> frozenset:
-    """The method ids the Mollie SDK knows; a restriction outside this set is not a Mollie method."""
+    """The method ids the Mollie SDK knows; a restriction outside this set is not a Mollie method.
+
+    The ids come from the installed SDK, so a method Mollie adds becomes usable here only
+    with an SDK upgrade."""
     from mollie.api.objects.method import Method
 
     return frozenset(v for k, v in vars(Method).items() if k.isupper() and isinstance(v, str))
@@ -1089,9 +1092,10 @@ class CompletePaymentService:
             "donation_type": getattr(donation_doc, "donation_type", "general"),
         }
 
-        # Safely merge any additional metadata from form_data
-        # This applies key whitelisting and PII filtering
-        sanitized_metadata = merge_metadata_safely(base_metadata, form_data.get("metadata"))
+        # The metadata of a donation payment is built here; a ``metadata`` passed in form_data
+        # is not merged (no caller passes one, and it would reach Mollie, which the webhook
+        # reads back).
+        sanitized_metadata = merge_metadata_safely(base_metadata, None)
 
         # Amount and currency come from the Donation (_validate_donation_payment_data has
         # already refused a caller value that disagrees); sequenceType is never read from the
