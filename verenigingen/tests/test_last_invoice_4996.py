@@ -12,6 +12,7 @@ import frappe
 from frappe.utils import add_days, flt, formatdate, getdate, today
 from freezegun import freeze_time
 
+from verenigingen.api.manual_invoice_generation import generate_manual_invoice
 from verenigingen.services.billing import last_invoice
 from verenigingen.services.billing.last_period import days_in, last_day_of_membership, whole_period
 from verenigingen.tests import test_terminated_members_4648 as terminated  # the module: its tests must not run here
@@ -25,12 +26,14 @@ from verenigingen.tests.support.sepa_test_configuration import (
 from verenigingen.utils.constants import Roles
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import get_eligible_invoices_for_batching
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
+from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
 
 XML_GENERATION = (
     "verenigingen.verenigingen_payments.services.sepa_xml_generation_service."
     "sepa_xml_service.generate_sepa_xml_for_batch"
 )
 DUES = 100.00
+READ_ONLY = ("_check_period_anchor", "_validate_sepa_mandate")
 FIELDS = [
     "name",
     "docstatus",
@@ -220,6 +223,65 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
             request.execute_termination()
         self.assertEqual(self.open_4996(who), [new])
 
+    def test_every_part_follows_from_the_first_full_amount(self):
+        """€ 100 for the period, whatever the dues become and however often the date moves."""
+        who = self.member_4996("Orig")
+        request = self.approve_4996(who, add_days(who.start, 19))
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "dues_rate", 4 * DUES)
+        schedule = lambda: frappe.get_doc("Membership Dues Schedule", who.schedule)
+
+        def move(day):
+            request.reload()
+            request.termination_date = add_days(who.start, day - 1)
+            request.save()
+
+        def total(day):
+            rows = self.open_4996(who)
+            self.assertEqual(getdate(rows[-1].custom_coverage_end_date), add_days(who.start, day - 1))
+            self.assertEqual(flt(sum(row.grand_total for row in rows), 2), self.part_4996(who, add_days(who.start, day - 1)))
+            self.assertLessEqual(sum(row.grand_total for row in rows), DUES)
+
+        total(20)
+        for day, bill in ((15, False), (10, False), (25, True), (14, False), (8, False), (28, True)):
+            with self.subTest(day=day):
+                move(day)
+                if bill:  # later: the next invoice bills the rest
+                    self.assertTrue(schedule().generate_invoice())
+                total(day)
+        request.reload()
+        request.status = "Cancelled"
+        request.save()
+        rest = schedule().generate_invoice()
+        self.assertEqual(getdate(rest.custom_coverage_end_date), who.end)
+        self.assertEqual(flt(sum(row.grand_total for row in self.open_4996(who)), 2), DUES)
+        following = schedule().generate_invoice()
+        self.assertEqual(flt(following.grand_total, 2), 4 * DUES, "the new dues count from the next period")
+
+    def test_nothing_is_billed_after_the_last_day_even_when_forced(self):
+        who = self.member_4996("Forced")
+        last_day = add_days(who.start, 14)
+        self.approve_4996(who, last_day)
+        before = self.open_4996(who)
+        self.assertIsNone(frappe.get_doc("Membership Dues Schedule", who.schedule).generate_invoice(force=True))
+        by_hand = generate_manual_invoice(who.member)
+        self.assertFalse(by_hand["success"])
+        self.assertIn(formatdate(last_day), str(by_hand))
+        schedule = frappe.get_doc("Membership Dues Schedule", who.schedule)
+        self.assertIsNone(SEPABatchProcessor().create_dues_invoice(schedule, today()))
+        self.assertEqual(self.open_4996(who), before)
+
+    def test_a_date_without_a_cancellation_type_is_no_cancellation(self):
+        """The Mollie repair tool writes only the date, of a subscription that ended (stated shortcut)."""
+        who = self.member_4996("NoType")
+        membership = frappe.db.get_value("Membership", {"member": who.member})
+        frappe.db.set_value(
+            "Membership", membership, {"cancellation_date": add_days(who.start, -30), "cancellation_type": None}
+        )
+        self.assertIsNone(last_day_of_membership(who.member))
+        self.assertTrue(frappe.get_doc("Membership Dues Schedule", who.schedule).generate_invoice(force=True))
+        frappe.db.set_value("Membership", membership, "status", "Cancelled")
+        self.assertEqual(last_day_of_membership(who.member), add_days(who.start, -30), "an imported old one")
+
     def test_a_draft_invoice_is_replaced(self):
         who = self.member_4996("Dra", submit=False)
         last_day = add_days(who.start, 14)
@@ -391,8 +453,21 @@ class TestAnInvoiceInUseStays4996(LastInvoiceCase4996):
             doc.name = f"PLAN-{who.member}"
             doc.db_insert()  # stated shortcut: only the row is looked at
 
+        def request(who):
+            doc = frappe.get_doc(
+                {
+                    "doctype": "Payment Request",
+                    "reference_doctype": "Sales Invoice",
+                    "reference_name": who.invoice,
+                    "docstatus": 1,
+                    "status": "Requested",
+                }
+            )
+            doc.name = f"PREQ-{who.member}"
+            doc.db_insert()  # stated shortcut: only the row is looked at
+
         for number, (change, text) in enumerate(
-            ((ponto, "Ponto"), (mollie, "Mollie payment"), (retry, "tried again"), (plan, "payment plan"))
+            ((request, "payment request"), (ponto, "Ponto"), (mollie, "Mollie payment"), (retry, "tried again"), (plan, "payment plan"))
         ):
             with self.subTest(change=change.__name__):
                 who = self.member_4996(f"Use{number}")
@@ -427,6 +502,36 @@ class TestAnInvoiceInUseStays4996(LastInvoiceCase4996):
         self.assertEqual([row.name for row in self.open_4996(who)], [who.invoice])
         self.assertEqual(self.tasks_4996(who), [])
 
+    def test_a_swallowed_deadlock_is_raised_all_the_same(self):
+        """The server has undone the approval too, so it may not end as if it were approved."""
+        who = self.member_4996("Swal")
+
+        def swallowed(*args):
+            frappe.db.rollback()  # what a 1213 does; the code that swallows it then carries on
+            return None
+
+        # Mock justified: fault injection. The rows of this test are gone after it, so nothing else is checked.
+        with patch.object(last_invoice, "_replace", swallowed):
+            with self.assertRaises(frappe.QueryDeadlockError):
+                last_invoice.bill_only_up_to_the_last_day(self.leaving_4996(who))
+
+    def leaving_4996(self, who):
+        frappe.db.set_value(
+            "Membership",
+            {"member": who.member},
+            {"cancellation_date": add_days(who.start, 14), "cancellation_type": "Immediate"},
+        )
+        return who.member
+
+    def test_a_check_that_fails_gives_a_task(self):
+        who = self.member_4996("Check")
+        self.leaving_4996(who)
+        # Mock justified: fault injection, before an invoice is looked at
+        with patch.object(last_invoice, "_handle", side_effect=ValueError("boom 4996")):
+            (sentence,) = last_invoice.bill_only_up_to_the_last_day(who.member)
+        self.assertIn("could not be checked", sentence)
+        self.assertEqual(len(self.tasks_4996(who, who.member)), 1)
+
     def test_a_failure_halfway_leaves_the_old_invoice(self):
         who = self.member_4996("Half")
         batch = self.draft_batch_4996(who)
@@ -440,7 +545,13 @@ class TestAnInvoiceInUseStays4996(LastInvoiceCase4996):
 
     def test_a_lock_error_goes_up_as_itself(self):
         for code, error in ((1205, frappe.QueryTimeoutError), (1213, frappe.QueryDeadlockError)):
-            for function in ("_replace", "_build_invoice_document", "on_submit"):
+            for function in (
+                "_replace",
+                "_check_period_anchor",
+                "_validate_sepa_mandate",
+                "_build_invoice_document",
+                "on_submit",
+            ):
                 with self.subTest(code=code, function=function):
                     who = self.member_4996(f"Lock{code}{function[:3]}")
                     request = frappe.get_doc(
@@ -452,7 +563,7 @@ class TestAnInvoiceInUseStays4996(LastInvoiceCase4996):
                             "termination_date": add_days(who.start, 14),
                         }
                     ).insert()
-                    with driver_fault(code, frames={function}, write_only=True, persistent=True) as fired:
+                    with driver_fault(code, frames={function}, write_only=function not in READ_ONLY, persistent=True) as fired:
                         with self.assertRaises(error):
                             request.approve_request("approved")
                     self.assertTrue(fired, "the fault did not fire")

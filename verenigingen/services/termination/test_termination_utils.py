@@ -9,6 +9,8 @@ Volunteer/Employee/Termination Request docs via the ORM and assert real DB-deriv
 counts, never asserting magic numbers that aren't traceable to created data.
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, today
 
@@ -276,6 +278,24 @@ class TestTerminationUtils(EnhancedTestCase):
         )
         result = tu.process_overdue_termination_requests()
         self.assertGreaterEqual(result["processed"], 1)
+
+    def test_an_approved_request_is_named_every_day_once_its_last_day_has_passed(self):
+        """#4996: billing stops after the last day, so a request that nobody executes may not stay unseen."""
+        member = self._make_member()
+        req = self._make_termination_request(member, status="Pending")
+        for days, named in ((1, False), (0, False), (-1, True), (-2, True), (-400, True)):
+            with self.subTest(days=days):
+                # Probe shortcut: only the status and the date are looked at
+                frappe.db.set_value(
+                    "Membership Termination Request",
+                    req.name,
+                    {"status": "Approved", "termination_date": add_days(today(), days)},
+                )
+                with patch("verenigingen.utils.notification_helpers.notify_administrators") as notify:
+                    notify.return_value = {"success": True}
+                    tu.process_overdue_termination_requests()
+                said = str(notify.call_args)
+                self.assertEqual(req.name in said, named, said)
 
     # ==================================================================
     # staff alert events recorded by the two termination_overdue call sites (#1979)

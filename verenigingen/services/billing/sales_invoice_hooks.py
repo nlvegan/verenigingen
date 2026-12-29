@@ -166,10 +166,10 @@ def extend_membership_renewal_on_submit(doc, method=None):
     if not membership_name:
         _log_renewal_not_extended(doc, paid_until_next_day)
         return
-    renewal, cancellation_date = frappe.db.get_value(
-        "Membership", membership_name, ["renewal_date", "cancellation_date"]
+    renewal, cancellation_date, cancellation_type = frappe.db.get_value(
+        "Membership", membership_name, ["renewal_date", "cancellation_date", "cancellation_type"]
     )
-    if cancellation_date:
+    if cancellation_date and cancellation_type:
         return
     if renewal and getdate(renewal) >= paid_until_next_day:
         return

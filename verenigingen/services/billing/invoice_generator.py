@@ -24,6 +24,7 @@ from verenigingen.services.billing.last_period import (
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
     rollback_to_savepoint,
     safe_savepoint_name,
@@ -505,6 +506,8 @@ class InvoiceGenerator(MemberCostCenterResolver):
             )
 
             return detail
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # nothing that was written before is left, or only half (#4996)
         except Exception as guard_error:  # swallow-ok: best-effort
             # The guard itself must never block invoice generation - see the
             # non-blocking rationale in this method's docstring. But a silent
@@ -786,6 +789,8 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
             return None  # Validation passed
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             return f"Failed to validate mandate: {str(e)}"
 
@@ -906,7 +911,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
             period_start=coverage_start,
             period_end=coverage_end,
         )
-        description += mark_part_of_period(invoice, self.schedule)
+        description += mark_part_of_period(invoice, self.schedule, self.dues_rate)
         invoice.append(
             "items",
             {

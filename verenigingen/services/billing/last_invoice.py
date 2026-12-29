@@ -12,6 +12,8 @@ When the end moves to a LATER day nothing is done here: the next invoice bills t
 (`last_period.whole_period`).
 """
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
 from frappe.utils import escape_html, flt, fmt_money, formatdate, getdate, today
@@ -24,7 +26,12 @@ from verenigingen.services.billing.last_period import (
     part_of_period,
     whole_period,
 )
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, atomic_status_transition
+from verenigingen.services.billing.member_lock import lock_member, refuse_old_data
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
+    release_savepoint_if_present,
+)
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import (
     exception_chain,
     reraise_if_job_timeout,
@@ -41,8 +48,11 @@ def bill_only_up_to_the_last_day(member_name, noted_on=None) -> list:
 
     A failure never stops the cancellation or approval that calls this. A lock error passes on as itself.
     """
+    from verenigingen.services.termination.refund_task import add_task
+
     try:
-        done = _bill_only_up_to_the_last_day(member_name)
+        with _nothing_lost():
+            done = _bill_only_up_to_the_last_day(member_name)
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
@@ -52,23 +62,48 @@ def bill_only_up_to_the_last_day(member_name, noted_on=None) -> list:
             message=f"Member {member_name}: {e}\n{frappe.get_traceback()}",
         )
         done = [_("The open invoices could not be checked. Look for invoices that run past the last day.")]
+        add_task(member_name, "Member", member_name, done[0], f"Last invoice: {member_name}")
     if noted_on:
         for sentence in done:
             noted_on.add_comment("Comment", sentence)
     return done
 
 
+@contextmanager
+def _nothing_lost():
+    """Raise a deadlock that something below swallowed.
+
+    A 1213 undoes everything of this request, also the approval itself. Code that logs it and carries on would
+    leave an approval that is lost, with invoices made after it. The lost savepoint tells.
+    """
+    savepoint = "last_invoice_whole"
+    frappe.db.savepoint(savepoint)
+    failure = None
+    try:
+        yield
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        failure = e
+    if not release_savepoint_if_present(savepoint):
+        raise frappe.QueryDeadlockError(_("This was lost to another change at the same moment. Try again."))
+    if failure:
+        raise failure
+
+
 def _bill_only_up_to_the_last_day(member_name) -> list:
     from verenigingen.services.termination.termination_integration import _open_invoice_rows
 
+    lock_member(member_name)
     last_day = last_day_of_membership(member_name)
     customer = frappe.db.get_value("Member", member_name, "customer")
     if not last_day or not customer:
         return []
-    frappe.db.get_value("Member", member_name, "name", for_update=True)  # as the termination does
+    past_the_end = {"custom_coverage_end_date": [">", last_day]}
+    _refuse_old_invoices(customer, past_the_end)
 
     done = []
-    rows = _open_invoice_rows(customer, {"custom_coverage_end_date": [">", last_day]})
+    rows = _open_invoice_rows(customer, past_the_end)
     # The latest first: its cancellation frees the days that the smaller invoice is checked against
     for row in sorted(rows, key=lambda row: getdate(row.custom_coverage_start_date), reverse=True):
         if row.dues_owner == member_name and not row.is_return:
@@ -76,6 +111,27 @@ def _bill_only_up_to_the_last_day(member_name) -> list:
     if done or last_day > getdate(today()):
         _tell_staff_about_mollie(member_name, last_day)
     return done
+
+
+def _refuse_old_invoices(customer, past_the_end):
+    """Billing, a payment or a batch may have changed them while this one waited for the member."""
+    from verenigingen.services.termination.refund_task import rows_in_batches
+    from verenigingen.services.termination.termination_integration import _open_invoice_rows
+
+    refuse_old_data(
+        "Sales Invoice",
+        "customer",
+        customer,
+        "docstatus, status, grand_total, outstanding_amount, custom_coverage_end_date",
+        "docstatus < 2 AND custom_coverage_end_date IS NOT NULL",
+    )
+    for row in _open_invoice_rows(customer, past_the_end):
+        refuse_old_data(
+            "Direct Debit Batch Invoice", "invoice", row.name, "parent, docstatus, status, result_code"
+        )
+        # A batch locks itself first and then its invoices, so this may not wait for it either
+        for batch in rows_in_batches(row.name)[1]:
+            refuse_old_data("Direct Debit Batch", "name", batch, "docstatus, status, modified")
 
 
 def _handle(member_name, row, last_day) -> str:
@@ -181,9 +237,9 @@ def _replace(invoice, schedule, last_day, draft_batches):
 
 
 def _full_dues(invoice, schedule):
-    """The dues of the whole period: what this invoice asked, unless it was itself for a part."""
+    """The dues of the whole period: what this invoice asked, or what it says when it was itself for a part."""
     if invoice.custom_full_period_end:
-        return schedule.dues_rate
+        return flt(invoice.custom_full_period_dues)
     if (
         getdate(invoice.custom_coverage_end_date)
         != whole_period(schedule, invoice.custom_coverage_start_date).end

@@ -31,6 +31,7 @@ FREE_DAYS_BEFORE_END = 3
 # `cancellation_end` for a query with `tabMembership` as `mb`
 CANCELLATION_END_SQL = (
     "CASE WHEN mb.cancellation_date IS NULL THEN NULL"
+    " WHEN IFNULL(mb.cancellation_type, '') = '' AND mb.status NOT IN ('Cancelled', 'Expired') THEN NULL"
     " WHEN mb.cancellation_type = 'End of Period' THEN DATE_SUB(mb.renewal_date, INTERVAL 1 DAY)"
     " ELSE mb.cancellation_date END"
 )
@@ -39,6 +40,7 @@ CANCELLATION_END_SQL = (
 class Period(NamedTuple):
     start: date
     end: date
+    dues: Optional[float] = None  # of the whole period, when a part of it was billed before
 
 
 def last_day_of_membership(member_name) -> Optional[date]:
@@ -81,8 +83,14 @@ def last_day_of_membership(member_name) -> Optional[date]:
 
 
 def cancellation_end(membership) -> Optional[date]:
-    """The last day of one cancelled membership, also while the cancellation is still pending."""
+    """The last day of one cancelled membership, also while the cancellation is still pending.
+
+    A date without a type on a running membership is no cancellation: the cancellation always writes both, and
+    the Mollie repair tool writes only the date, of a subscription that ended.
+    """
     if not membership.cancellation_date:
+        return None
+    if not membership.cancellation_type and membership.status not in ("Cancelled", "Expired"):
         return None
     if membership.cancellation_type == "End of Period":
         return getdate(add_days(membership.renewal_date, -1)) if membership.renewal_date else None
@@ -131,12 +139,14 @@ def whole_period(schedule, start) -> Period:
             "custom_coverage_end_date": add_days(start, -1),
             "custom_full_period_end": [">=", start],
         },
-        ["custom_full_period_start", "custom_full_period_end"],
+        ["custom_full_period_start", "custom_full_period_end", "custom_full_period_dues"],
         as_dict=True,
     )
     if billed_part:
         return Period(
-            getdate(billed_part.custom_full_period_start), getdate(billed_part.custom_full_period_end)
+            getdate(billed_part.custom_full_period_start),
+            getdate(billed_part.custom_full_period_end),
+            billed_part.custom_full_period_dues,
         )
     end = calculate_coverage_end(
         schedule.billing_frequency,
@@ -162,30 +172,40 @@ def part_of_period(schedule, start, end) -> Optional[Period]:
     """
     start, end = getdate(start), getdate(end)
     whole = whole_period(schedule, start)
-    if end > whole.end or (start, end) == whole:
+    if end > whole.end or (start, end) == whole[:2]:
         return None
     return whole if end in (whole.end, _last_day_for(schedule)) else None
 
 
 def amount_for_period(schedule, start, end, dues_rate=None):
-    """What `start` to `end` costs: the full dues, or the part of them for `part_of_period`."""
+    """What `start` to `end` costs: the full dues, or the part of them for `part_of_period`.
+
+    The parts of one period all follow from the dues of that period when it was first billed: new dues count from
+    the next period on.
+    """
     rate = schedule.dues_rate if dues_rate is None else dues_rate
     whole = part_of_period(schedule, start, end)
     if not whole:
         return rate
+    rate = _dues_of(whole, rate)
     # Up to the end minus what came before, so that the parts of one period add up to the dues to the cent.
     before = _dues_up_to(add_days(getdate(start), -1), whole, rate)
     return float(_dues_up_to(getdate(end), whole, rate) - before)
 
 
-def mark_part_of_period(invoice, schedule) -> str:
+def _dues_of(whole, rate):
+    return rate if whole.dues is None else whole.dues
+
+
+def mark_part_of_period(invoice, schedule, dues_rate) -> str:
     """Write on an invoice for a part which period it is a part of; answers the line for its text."""
     start, end = invoice.custom_coverage_start_date, invoice.custom_coverage_end_date
     whole = part_of_period(schedule, start, end)
     if not whole:
         return ""
-    invoice.custom_full_period_start, invoice.custom_full_period_end = whole
-    return "\n" + _("Part of a period: {0} of {1} days").format(days_in(start, end), days_in(*whole))
+    invoice.custom_full_period_start, invoice.custom_full_period_end = whole[:2]
+    invoice.custom_full_period_dues = _dues_of(whole, dues_rate)
+    return "\n" + _("Part of a period: {0} of {1} days").format(days_in(start, end), days_in(*whole[:2]))
 
 
 def _dues_up_to(day, whole, rate) -> Decimal:

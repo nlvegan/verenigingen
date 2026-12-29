@@ -22,6 +22,7 @@ from verenigingen.services.billing.last_period import (
     last_start_of_a_period,
     whole_period,
 )
+from verenigingen.services.billing.member_lock import lock_member
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -451,7 +452,7 @@ def get_membership_periods(member_name, from_date=None, to_date=None):
     params = [member_name]
 
     if from_date:
-        conditions.append(f"(mb.cancellation_date IS NULL OR {CANCELLATION_END_SQL} >= %s)")
+        conditions.append(f"({CANCELLATION_END_SQL} IS NULL OR {CANCELLATION_END_SQL} >= %s)")
         params.append(from_date)
 
     if to_date:
@@ -672,7 +673,7 @@ def get_expected_billing_frequency(member_name, period_start, period_end):
             WHERE mb.member = %s
               AND mb.docstatus = 1
               AND mb.start_date <= %s
-              AND (mb.cancellation_date IS NULL OR {CANCELLATION_END_SQL} >= %s)
+              AND ({CANCELLATION_END_SQL} IS NULL OR {CANCELLATION_END_SQL} >= %s)
             ORDER BY mb.start_date DESC
             LIMIT 1
         """,
@@ -1457,6 +1458,7 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
     for member_data in members:
         try:
             member_name = member_data["member"]
+            lock_member(member_name)
 
             # Get detailed coverage analysis - RESPECT DATE FILTERS
             coverage_analysis = calculate_coverage_timeline(member_name, from_date, to_date)
@@ -1509,8 +1511,8 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 period_end = period["end"]
 
                 # The current/most recent period (ends close to today, or later) is extended to a
-                # full RUNNING period from period_start (the member's own anchor), or up to the end of the membership (#4996) - NOT
-                # the calendar period surrounding it. calculate_coverage_end is how the coverage sequence is
+                # full RUNNING period from period_start (the member's own anchor), or up to the end of the
+                # membership (#4996) - NOT the calendar period surrounding it. calculate_coverage_end is how the coverage sequence is
                 # actually built (see its docstring and CLAUDE.md's "running periods" section);
                 # calculate_billing_period returns the calendar period and over/under-bills anyone
                 # not anchored to a calendar boundary (#890).

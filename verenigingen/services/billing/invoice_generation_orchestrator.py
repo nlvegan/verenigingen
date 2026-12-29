@@ -27,9 +27,11 @@ from typing import Any, NoReturn, Tuple
 import frappe
 
 from verenigingen.services.billing.billing_constants import MAX_USER_ERROR_LENGTH
+from verenigingen.services.billing.eligibility_checker import EligibilityChecker
 from verenigingen.services.billing.invoice_error_handler_service import (
     get_invoice_error_handler_service,
 )
+from verenigingen.services.billing.member_lock import lock_member
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.operation_result import OperationResult
@@ -66,6 +68,9 @@ class InvoiceGenerationOrchestrator(StatelessService):
         Returns:
             OperationResult with SalesInvoice doc on success, None on skip/test-mode
         """
+        # 0. Take turns with whoever ends the membership; everything below reads the data of now (#4996)
+        lock_member(self.schedule.member)
+
         # 1. Eligibility check
         eligibility = self._check_eligibility(force)
         if eligibility.metadata.get("skipped"):
@@ -127,6 +132,12 @@ class InvoiceGenerationOrchestrator(StatelessService):
                     f"Membership Dues Schedule {self.schedule.name}",
                 )
             return OperationResult.ok(None, skipped=True, reason=reason)
+
+        if not can_generate:
+            # Forcing skips the checks on when to bill, but nothing is owed after the end of a membership (#4996)
+            ended = EligibilityChecker(self.schedule).check_pending_end_of_period_cancellation()
+            if not ended.can_generate:
+                return OperationResult.ok(None, skipped=True, reason=ended.reason)
 
         return OperationResult.ok(None)
 

@@ -1044,7 +1044,7 @@ def cancel_dues_schedule_if_end_of_period_cancelled(membership):
     (this module's job and scheduler.process_expired_memberships), because an End-of-Period cancellation
     that is only reached after the renewal date is marked Expired, never Cancelled.
     """
-    if membership.cancellation_date:
+    if membership.cancellation_date and membership.cancellation_type:
         _cancel_linked_dues_schedule(membership.name, member=membership.member)
 
 
@@ -1135,7 +1135,7 @@ def _process_membership_status(membership_name, today_date):
         frappe.logger().info(f"Marked membership {membership.name} as Expired")
 
     # Finish a pending cancellation, of either type, the day after the last day of the membership
-    elif membership.cancellation_date:
+    elif membership.cancellation_date and membership.cancellation_type:
         if DateRangeValidator.is_date_today_or_before(membership.renewal_date, today_date):
             cancel_dues_schedule_if_end_of_period_cancelled(membership)
             membership.status = "Cancelled"

@@ -26,6 +26,7 @@ from verenigingen.services.billing.sales_invoice_hooks import extend_membership_
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
 from verenigingen.templates.pages import member_portal
 from verenigingen.templates.pages import payment_dashboard as payment_page
+from verenigingen.utils.constants import Roles
 from verenigingen.verenigingen.doctype.membership import membership as membership_module
 from verenigingen.verenigingen.doctype.membership.scheduler import process_expired_memberships
 from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
@@ -437,3 +438,36 @@ class TestReportAndPages4996(LastPeriodCase4996):
             self.assertEqual(dates, [])
         self.assertTrue(set(api_dates) <= set(dates), (api_dates, dates))
         return dates
+
+
+class TestAnApproverWithoutRightsOnInvoices4996(LastPeriodCase4996):
+    def test_the_invoice_stays_with_a_task(self):
+        """A chapter board member may approve a termination, but not cancel an invoice."""
+        who = self.member_4996(start=add_days(today(), -40), amount=100.00)
+        # Stated shortcut: the first year is no obstacle here
+        frappe.db.set_value("Membership", who.membership, "commitment_end_date", None)
+        invoice = self.schedule_4996(who).generate_invoice()
+        last_day = add_days(invoice.custom_coverage_start_date, 14)
+        chapter = self.create_test_chapter()
+        self.add_member_to_test_chapter(who.member, chapter.name)
+        board = self.create_test_board_member(chapter.name).user
+        treasurer = self.create_test_user(
+            f"rights-{frappe.generate_hash(length=6)}1@example.org", roles=[Roles.TREASURER]
+        ).name
+        request = frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": who.member,
+                "termination_type": "Voluntary",
+                "termination_reason": "Test reason 4996",
+                "termination_date": last_day,
+            }
+        ).insert()
+        frappe.db.set_value(request.doctype, request.name, "status", "Pending")
+        with self.set_user(board):
+            self.assertFalse(frappe.has_permission("Sales Invoice", "cancel"), "precondition")
+            frappe.get_doc(request.doctype, request.name).approve_request("approved")
+        self.assertEqual(frappe.db.get_value(request.doctype, request.name, "status"), "Approved")
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 1)
+        self.assertEqual(self.invoices_4996(who)[-1].name, invoice.name)
+        self.assertEqual(frappe.db.count("ToDo", {"reference_name": invoice.name, "allocated_to": treasurer}), 1)

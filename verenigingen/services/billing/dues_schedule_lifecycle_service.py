@@ -213,13 +213,14 @@ class DuesScheduleLifecycleService(StatelessService):
         membership = frappe.db.get_value(
             "Membership",
             membership_name,
-            ["docstatus", "status", "cancellation_date"],
+            ["docstatus", "status", "cancellation_date", "cancellation_type"],
             as_dict=True,
         )
         if not membership:
             return False
         # An expiry job may reach a pending cancellation first, and then writes Expired
-        end_reached = bool(membership.cancellation_date) and membership.status == "Expired"
+        cancelled = bool(membership.cancellation_date and membership.cancellation_type)
+        end_reached = cancelled and membership.status == "Expired"
         return membership.docstatus == 2 or membership.status == "Cancelled" or end_reached
 
     def find_reusable_cancelled_schedule(self, member_name: str) -> Optional[str]:
