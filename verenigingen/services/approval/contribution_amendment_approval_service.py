@@ -401,6 +401,7 @@ class ContributionAmendmentApprovalService(StatefulService):
             # Update the membership type on the membership record
             membership.membership_type = self.request.requested_membership_type
             membership.save()
+            membership.set_renewal_date_after_type_change(old_membership_type)
 
             # Get new membership type details for billing info
             new_type_doc = frappe.get_doc("Membership Type", self.request.requested_membership_type)

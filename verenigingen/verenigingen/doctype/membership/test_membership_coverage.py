@@ -119,11 +119,12 @@ class TestMembershipCoverage(EnhancedTestCase):
         m = self._draft_membership(mt)
         self.assertEqual(getdate(m.renewal_date), getdate(add_to_date(m.start_date, days=1)))
 
-    def test_renewal_lifetime_enforced_one_year(self):
-        """Lifetime + enforce_minimum sets a 1-year minimum commitment renewal."""
+    def test_renewal_lifetime_enforced_fifty_years_and_one_year_commitment(self):
+        """Lifetime + enforce_minimum does not expire (#5033); the minimum year is the commitment."""
         mt = self._make_type("Cov Lifetime Enf", "Lifetime", enforce_minimum=1)
         m = self._draft_membership(mt)
-        self.assertEqual(getdate(m.renewal_date), getdate(add_to_date(m.start_date, months=12)))
+        self.assertEqual(getdate(m.renewal_date), getdate(add_to_date(m.start_date, years=50)))
+        self.assertEqual(getdate(m.commitment_end_date), getdate(add_to_date(m.start_date, months=12)))
 
     def test_renewal_lifetime_not_enforced_fifty_years(self):
         """Lifetime without enforce_minimum sets a +50 year renewal date."""
