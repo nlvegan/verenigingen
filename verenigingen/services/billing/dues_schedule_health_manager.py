@@ -8,7 +8,6 @@ Member records, Membership records, and Membership Dues Schedule records.
 
 import frappe
 from frappe import _
-from frappe.database import get_db
 from frappe.utils import getdate, today
 
 from verenigingen.services.billing.billing_period_calculator import frequency_for_new_schedule
@@ -250,7 +249,7 @@ class DuesScheduleHealthManager:
         (what this transaction made itself) and on a new one (what is committed by now, which counts more).
         """
         db = frappe.db
-        fresh = get_db(
+        fresh = frappe.database.get_db(
             socket=db.socket,
             host=db.host,
             user=db.user,

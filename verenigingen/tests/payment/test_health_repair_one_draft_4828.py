@@ -9,7 +9,7 @@ refuse the second session itself (1020, raised as QueryDeadlockError), which the
 """
 
 import threading
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, product
 from unittest import mock
 
 import MySQLdb
@@ -520,9 +520,11 @@ class TestHealthRepairErrorsAndRaces4828(_HealthRepairCase4828):
         else:
             self._assert_waiting(b.result, drafts)
 
-    def _repair_with_older_snapshot(self, body_a, mode):
+    def _repair_with_older_snapshot(self, body_a, mode, make_first=None):
         """B fixes its snapshot, A runs and commits, and only then B repairs."""
         self._delete_memberships()
+        if make_first:
+            make_first()
         b_ready, a_done = threading.Event(), threading.Event()
 
         def run_b(_session):
@@ -559,12 +561,14 @@ class TestHealthRepairErrorsAndRaces4828(_HealthRepairCase4828):
 
     def test_a_membership_that_became_active_meanwhile_is_seen(self):
         def submit_membership():
-            frappe.get_doc("Membership", self._create_draft_4828()).submit()
+            names = frappe.get_all("Membership", filters={"member": self.member}, pluck="name")
+            frappe.get_doc("Membership", names[0] if names else self._create_draft_4828()).submit()
 
-        for mode in self._modes():
-            with self.subTest(innodb_snapshot_isolation=mode):
+        # The repair's own snapshot shows no membership at all, or the same one still as a draft.
+        for mode, make_first in product(self._modes(), (None, self._create_draft_4828)):
+            with self.subTest(innodb_snapshot_isolation=mode, draft_first=bool(make_first)):
                 self._create_member_values_4828(current_membership_plan=None)
-                _a, b = self._repair_with_older_snapshot(submit_membership, mode)
+                _a, b = self._repair_with_older_snapshot(submit_membership, mode, make_first)
                 self.assertEqual([(m.status, m.docstatus) for m in self._memberships()], [("Active", 1)])
                 self._assert_locked_or(b.result, mode)
                 self.assertEqual((b.result[WAITING], b.result[NOT_MADE]), ([], []))
