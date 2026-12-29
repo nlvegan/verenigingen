@@ -166,11 +166,23 @@ class _AutoCreatorFixture4147(EnhancedTestCase):
             frappe.db.get_value("Membership", {"member": member, "docstatus": 1}, "membership_type")
             for member in self.members
         }
+        # The members agreed on an amount for the frequency of the type's own template. In another frequency
+        # the job makes no schedule (#4903), so the new template keeps it.
+        billing_frequency = frappe.db.get_value(
+            "Membership Dues Schedule",
+            frappe.db.get_value("Membership Type", sorted(membership_types)[0], "dues_schedule_template"),
+            "billing_frequency",
+        )
         for membership_type in membership_types:
             frappe.db.set_value("Membership Type", membership_type, "minimum_amount", 0)
         template = self.ensure_dues_schedule_template(
             f"Lock4147 Template {frappe.generate_hash(length=8)}",
-            {"membership_type": sorted(membership_types)[0], "dues_rate": 25.0, "minimum_amount": 0},
+            {
+                "membership_type": sorted(membership_types)[0],
+                "dues_rate": 25.0,
+                "minimum_amount": 0,
+                "billing_frequency": billing_frequency,
+            },
         )
         for membership_type in membership_types:
             frappe.db.set_value("Membership Type", membership_type, "dues_schedule_template", template.name)
@@ -185,7 +197,7 @@ class _AutoCreatorFixture4147(EnhancedTestCase):
         return dict(code=code, match="FROM `tabMembership Type` WHERE")
 
     def _template_read_fault_4147(self, code, template, skip=0):
-        """The ``skip``-th (0-based) read of the template: 0 = billing-frequency read, 1 = dues-rate read."""
+        """The ``skip``-th (0-based) read of the template: 0 = frequency and amount, 1 = minimum (#4903)."""
         return dict(
             code=code,
             skip=skip,
@@ -229,14 +241,14 @@ class TestAutoCreatorLockErrors4147(_AutoCreatorFixture4147):
         )
 
     def test_dues_rate_template_read_lock_errors_fail_one_member_and_continue_deadlock(self):
-        """The SECOND template read (its own handler): fault only the second read of the first member."""
+        """The SECOND template read (the minimum): fault only the second read of the first member."""
         template = self._set_template_4147()
         self._assert_member_failed_run_continued_4147(
             self._run_auto_creator_4147(self._template_read_fault_4147(DEADLOCK, template, skip=1))
         )
 
     def test_dues_rate_template_read_lock_errors_fail_one_member_and_continue_lock_timeout(self):
-        """The SECOND template read (its own handler): fault only the second read of the first member."""
+        """The SECOND template read (the minimum): fault only the second read of the first member."""
         template = self._set_template_4147()
         self._assert_member_failed_run_continued_4147(
             self._run_auto_creator_4147(self._template_read_fault_4147(LOCK_TIMEOUT, template, skip=1))
@@ -297,16 +309,16 @@ class TestAutoCreatorLockErrors4147(_AutoCreatorFixture4147):
         out = self._run_auto_creator_4147(self._template_read_fault_4147(ORDINARY, template, skip=skip))
         self.assertTrue(out["firings"][0], "the injected fault never fired")
         self.assertIsNone(out["raised"])
-        self.assertEqual(out["result"]["created_count"] + out["result"]["error_count"], 2)
+        self.assertEqual((out["result"]["created_count"], out["result"]["error_count"]), (1, 1))
         self.assertEqual(self._lock_log_rows_4147(), 0)
 
     def test_ordinary_error_in_the_billing_frequency_template_read_keeps_its_behaviour(self):
-        """Control for the first template handler: a 1064 is swallowed, nothing is raised or logged as a lock
-        error, and the run goes on to the other member."""
+        """Control for the first template read: a 1064 is an error of that member, not a lock error, and the
+        run goes on. It was swallowed before #4903, and the amount of a year was billed every month."""
         self._ordinary_template_control_4147(skip=0)
 
     def test_ordinary_error_in_the_dues_rate_template_read_keeps_its_behaviour(self):
-        """Control for the second template handler."""
+        """Control for the second template read."""
         self._ordinary_template_control_4147(skip=1)
 
     def test_a_full_run_creates_both_and_reports_them(self):
@@ -362,10 +374,10 @@ class TestSelectiveCreatorLockErrors4147(_AutoCreatorFixture4147):
         self.assertEqual((out["result"]["error_count"], out["result"]["created_count"]), (1, 1))
         self.assertEqual(self._lock_log_rows_4147(), 0)
 
-    def test_ordinary_error_in_the_selective_template_read_is_swallowed_as_before(self):
+    def test_ordinary_error_in_the_selective_template_read_is_reported_and_the_run_continues(self):
         template = self._set_template_4147()
         out = self._run_selective_4147(self._template_read_fault_4147(ORDINARY, template))
         self.assertTrue(out["firings"][0], "the injected fault never fired")
         self.assertIsNone(out["raised"])
-        self.assertEqual(out["result"]["created_count"] + out["result"]["error_count"], 2)
+        self.assertEqual((out["result"]["created_count"], out["result"]["error_count"]), (1, 1))
         self.assertEqual(self._lock_log_rows_4147(), 0)
