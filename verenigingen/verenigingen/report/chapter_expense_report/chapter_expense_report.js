@@ -176,8 +176,15 @@ frappe.query_reports['Chapter Expense Report'] = {
 			frappe.call({
 				method: 'verenigingen.utils.expense_notifications.send_overdue_reminders',
 				args: { days_overdue: 7 },
-				callback() {
-					frappe.show_alert(__('Overdue reminders sent'));
+				callback(r) {
+					const { message, not_notified } = r.message;
+					frappe.show_alert(
+						{
+							message: frappe.utils.escape_html(message),
+							indicator: not_notified.length ? 'orange' : 'green'
+						},
+						not_notified.length ? 15 : 7
+					);
 				}
 			});
 		});

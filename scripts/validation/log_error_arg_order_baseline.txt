@@ -477,7 +477,6 @@ verenigingen/verenigingen/doctype/team_role/team_role.py::TeamRole.cleanup_orpha
 verenigingen/verenigingen/doctype/vip_import/vip_import.py::_process_account_creation::2
 verenigingen/verenigingen/doctype/volunteer/volunteer.py::create_volunteer_from_member::1
 verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::calculate_projected_revenue::1
-verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::get_chapter_growth_over_time::2
 verenigingen/verenigingen/page/membership_analytics/membership_analytics.py::get_current_year_revenue::2
 verenigingen/verenigingen/report/database_table_size_analysis/database_table_size_analysis.py::analyze_all_tables::1
 verenigingen/verenigingen/report/database_table_size_analysis/database_table_size_analysis.py::optimize_all_tables::1
@@ -525,13 +524,9 @@ verenigingen/verenigingen_payments/api/sepa_mandate_management.py::periodic_sepa
 verenigingen/verenigingen_payments/api/settlement_processing.py::batch_process_recent_settlements::1
 verenigingen/verenigingen_payments/api/settlement_processing.py::get_settlement_status::1
 verenigingen/verenigingen_payments/api/settlement_processing.py::process_settlement_deposit::1
-verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._find_member_by_payment_details::1
-verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._import_payment_data::5
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._import_settlement_data::2
-verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._process_payment_for_import::1
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._process_settlement_for_import::1
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._save_import_record::1
-verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._validate_duplicate_transaction::1
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::BulkTransactionImporter._validate_mollie_custom_fields::2
 verenigingen/verenigingen_payments/clients/bulk_transaction_importer.py::run_bulk_import::1
 verenigingen/verenigingen_payments/core/compliance/regulatory_reporter.py::RegulatoryReporter._store_report::1

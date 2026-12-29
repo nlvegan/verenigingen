@@ -126,7 +126,10 @@ class MembershipGoal(Document):
 
     def calculate_member_growth(self) -> int:
         """Calculate net member growth"""
-        filters = {"member_since": ["between", [self.start_date, self.end_date]]}
+        filters = {
+            "member_since": ["between", [self.start_date, self.end_date]],
+            "status": ["!=", "Rejected"],
+        }
 
         # Apply scope filters
         chapter_member_names = None
