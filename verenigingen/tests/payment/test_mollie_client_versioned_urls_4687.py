@@ -1,9 +1,6 @@
 """
 #4687: the invoice and organization calls must reach the versioned API (``/v2/``).
 
-``PaymentsClient.list_payments`` has the same defect and is still unfixed: with a working URL the
-payments import would book failed and expired payments as deposits (#4009).
-
 ``ResilientHTTPClient`` builds its URL with ``urljoin(base_url, endpoint)``. An endpoint
 with a leading slash replaces the whole path, so ``/invoices`` was requested as
 ``https://api.mollie.com/invoices`` instead of ``https://api.mollie.com/v2/invoices``.

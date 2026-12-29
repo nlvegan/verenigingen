@@ -25,6 +25,7 @@ from frappe.utils import add_days, today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.button_account_request import held_button_account_jobs
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.utils.expense_notifications import send_overdue_reminders
 from verenigingen.verenigingen.doctype.member.member import create_organization_user
 
@@ -134,6 +135,7 @@ class TestSendOverdueReminders(EnhancedTestCase):
 
     def setUp(self):
         super().setUp()
+        ensure_outgoing_email_account(self)  # EmailService wants an account row; CI has none (#4804)
         frappe.set_user("Administrator")
         # HRMS notify_approver reads Employee.user_id as the notification's
         # from_user, and PWA Notification validates it as a Link to User. An
