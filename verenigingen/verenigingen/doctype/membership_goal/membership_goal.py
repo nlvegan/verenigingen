@@ -126,7 +126,10 @@ class MembershipGoal(Document):
 
     def calculate_member_growth(self) -> int:
         """Calculate net member growth"""
-        filters = {"member_since": ["between", [self.start_date, self.end_date]]}
+        filters = {
+            "member_since": ["between", [self.start_date, self.end_date]],
+            "status": ["!=", "Rejected"],
+        }
 
         # Apply scope filters
         chapter_member_names = None
@@ -315,7 +318,15 @@ class MembershipGoal(Document):
 def update_all_goals() -> str:
     """Update achievement for all active goals"""
     goals = QueryBuilder.get_all_active_records(
-        "Membership Goal", filters={"status": ["in", ["Active", "In Progress"]]}
+        "Membership Goal",
+        filters={
+            "status": ["in", ["Active", "In Progress"]],
+            # HELD (#4734): deliberately matches no goal (never submittable), so this job stays the
+            # no-op it has always been. The scoring must be settled first: zero churn scores 0% and
+            # ends Missed, churn above target scores Achieved, and a running goal (e.g. Retention
+            # Rate) becomes Achieved early and is never rechecked.
+            "docstatus": 1,
+        },
     )
 
     for goal in goals:

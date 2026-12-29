@@ -156,6 +156,7 @@ class TestStartMigrationOrchestration(_StartMigrationBase):
         """
         doc = self._make_migration(
             migrate_accounts=1,
+            migrate_cost_centers=0,  # on by default, and not stubbed here: it asked the provider (#4753)
             migrate_transactions=1,
         )
 
@@ -213,6 +214,7 @@ class TestStartMigrationOrchestration(_StartMigrationBase):
     def test_multiple_failed_phases_all_named(self):
         """Two phases failing -> Failed, both named in the operation message."""
         doc = self._make_migration(
+            migrate_accounts=0,  # on by default, and not stubbed here (#4753)
             migrate_cost_centers=1,
             migrate_stock_transactions=1,
         )

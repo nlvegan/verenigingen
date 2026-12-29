@@ -893,7 +893,7 @@ class TestFirstCoveragePeriodRunsFromJoinDate(EnhancedTestCase):
         day before renewal. This is what ties the billing period to the membership term.
 
         The join date is today rather than backdated on purpose: the test factory sets
-        _is_csv_import on a backdated membership, which makes set_renewal_date compute
+        the membership_csv_import context on a backdated membership, which makes set_renewal_date compute
         from today() instead of start_date and would decouple the two dates.
         """
         join_date = getdate(frappe.utils.today())

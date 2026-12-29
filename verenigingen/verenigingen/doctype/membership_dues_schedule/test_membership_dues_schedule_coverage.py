@@ -29,6 +29,11 @@ import frappe
 from frappe.utils import add_months, getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import (
+    ANY_DOCUMENT,
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    server_context,
+)
 from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
     MembershipDuesSchedule,
 )
@@ -367,8 +372,8 @@ class TestMembershipDuesScheduleController(EnhancedTestCase):
         """Cancelled is terminal: Cancelled -> Active is rejected by validate_status_transitions."""
         member, schedule = self._member_with_schedule(last="BadTrans")
         schedule.status = "Cancelled"
-        schedule._skip_membership_validation = True
-        schedule.save()
+        with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=ANY_DOCUMENT):
+            schedule.save()
         schedule.reload()
         # Now try Cancelled -> Active (not allowed).
         schedule.status = "Active"

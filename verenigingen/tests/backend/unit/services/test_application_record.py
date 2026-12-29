@@ -94,6 +94,7 @@ class ApplicationRecordCase(ApplicationDoorMixin, VereningingenUnitTestCase):
             "postal_code": "1234AB",
             "country": "Netherlands",
             "selected_membership_type": self.membership_type.name,
+            "custom_contribution_fee": 15,  # the door made the plan Flexible, so an amount is required (#4961)
         }
         data.update(overrides)
         return data

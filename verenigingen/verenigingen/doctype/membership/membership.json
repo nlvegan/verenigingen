@@ -40,7 +40,8 @@
       "in_list_view": 1,
       "label": "Member",
       "options": "Member",
-      "reqd": 1
+      "reqd": 1,
+      "search_index": 1
     },
     {
       "fetch_from": "member.full_name",
@@ -183,7 +184,7 @@
       "link_fieldname": "member"
     }
   ],
-  "modified": "2025-08-06 09:21:10.781868",
+  "modified": "2026-12-24 12:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Membership",

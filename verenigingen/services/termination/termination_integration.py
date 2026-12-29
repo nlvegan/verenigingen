@@ -20,14 +20,19 @@ whether an exemption's stated reason is true, so the four exemptions in
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import flt, strip_html_tags, today
+from frappe.utils import flt, now, strip_html_tags, today
 
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
-from verenigingen.utils.status_transition_guard import owned_by_status_flow
+from verenigingen.utils.status_transition_guard import (
+    DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
+    MEMBER_TERMINATION_FINAL_STATUS,
+    owned_by_status_flow,
+    server_context,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Machine-readable marker written into a Team Member row's `notes` when a
@@ -124,19 +129,20 @@ def cancel_dues_schedule_safe(dues_schedule_name):
 
         # Normal cancellation process
         dues_schedule.flags.ignore_validate_update_after_submit = True
-        dues_schedule._skip_membership_validation = True  # Skip active membership check during termination
 
         try:
             # Update dues schedule status directly
             dues_schedule.status = "Cancelled"
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-            dues_result = secure_document_operation(
-                operation="save",
-                doc=dues_schedule,
-                justification=f"Cancel dues schedule {dues_schedule_name} during membership termination",
-                required_permissions=["Membership Dues Schedule:write"],
-            )
+            # Skip the active membership check during termination (server context, not a document attribute)
+            with server_context(DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION, subject=dues_schedule_name):
+                dues_result = secure_document_operation(
+                    operation="save",
+                    doc=dues_schedule,
+                    justification=f"Cancel dues schedule {dues_schedule_name} during membership termination",
+                    required_permissions=["Membership Dues Schedule:write"],
+                )
 
             if not dues_result.success:
                 frappe.log_error(
@@ -610,57 +616,57 @@ def update_member_status_safe(
 
         append_to_text_field(member, "notes", termination_note)
 
-        # CRITICAL: Set flag to prevent status being overridden by Membership hooks
-        # When Membership.cancel() triggers member.save(), this flag prevents the status
-        # from being changed from "Deceased" to "Quit" by membership validation logic
-        member._termination_in_progress = True
-        member._termination_final_status = target_status
+        # CRITICAL: Pin the final status while the member is saved, to prevent it being overridden
+        # by Membership hooks. When Membership.cancel() triggers member.save(), this keeps the
+        # status from being changed from "Deceased" to "Quit" by membership validation logic.
+        # A server-side validation context, not an attribute of the document (a request can put
+        # any attribute on the document it saves).
+        with server_context(MEMBER_TERMINATION_FINAL_STATUS, subject=member_name, value=target_status):
+            # Save the member with concurrency handling
+            # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
+            member_result = secure_document_operation(
+                operation="save",
+                doc=member,
+                justification=f"Update member {member_name} termination status to {status_mapping.get(termination_type, 'Quit')}",
+                required_permissions=["Member:write"],
+            )
 
-        # Save the member with concurrency handling
-        # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-        member_result = secure_document_operation(
-            operation="save",
-            doc=member,
-            justification=f"Update member {member_name} termination status to {status_mapping.get(termination_type, 'Quit')}",
-            required_permissions=["Member:write"],
-        )
+            if not member_result.success:
+                # Handle concurrency - reload and retry once
+                try:
+                    member.reload()
+                    target_status = status_mapping.get(termination_type, "Quit")
 
-        if not member_result.success:
-            # Handle concurrency - reload and retry once
-            try:
-                member.reload()
-                target_status = status_mapping.get(termination_type, "Quit")
+                    # Only update if status not already set (may have succeeded despite error)
+                    if member.status != target_status:
+                        member.status = target_status
 
-                # Only update if status not already set (may have succeeded despite error)
-                if member.status != target_status:
-                    member.status = target_status
+                    # Only add note if not already present
+                    if termination_note not in (member.notes or ""):
+                        append_to_text_field(member, "notes", termination_note)
 
-                # Only add note if not already present
-                if termination_note not in (member.notes or ""):
-                    append_to_text_field(member, "notes", termination_note)
-
-                retry_result = secure_document_operation(
-                    operation="save",
-                    doc=member,
-                    justification=f"Retry member {member_name} termination status update after reload",
-                    required_permissions=["Member:write"],
-                )
-
-                if not retry_result.success:
-                    frappe.log_error(
-                        f"Failed to update member termination status (retry): {'; '.join(retry_result.errors)}",
-                        "Member Termination Security",
+                    retry_result = secure_document_operation(
+                        operation="save",
+                        doc=member,
+                        justification=f"Retry member {member_name} termination status update after reload",
+                        required_permissions=["Member:write"],
                     )
-                    _note_status_update_failure(failures, "; ".join(str(e) for e in retry_result.errors))
+
+                    if not retry_result.success:
+                        frappe.log_error(
+                            f"Failed to update member termination status (retry): {'; '.join(retry_result.errors)}",
+                            "Member Termination Security",
+                        )
+                        _note_status_update_failure(failures, "; ".join(str(e) for e in retry_result.errors))
+                        return False
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
+                except Exception as e:
+                    frappe.log_error(
+                        f"Failed member termination status update: {str(e)}", "Member Termination Security"
+                    )
+                    _note_status_update_failure(failures, str(e))
                     return False
-            except NON_RESUMABLE_DB_ERRORS:
-                raise
-            except Exception as e:
-                frappe.log_error(
-                    f"Failed member termination status update: {str(e)}", "Member Termination Security"
-                )
-                _note_status_update_failure(failures, str(e))
-                return False
 
         frappe.logger().info(f"Updated member {member_name} status to {member.status}")
         return True
@@ -1085,6 +1091,22 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
         return 0
 
 
+def _mark_team_changed(team_name, marked):
+    """Update Team.modified before one of its member rows is written directly (#4812).
+
+    Without it a team form that was opened before still saves, and puts the old row back: a
+    suspended member would be active again. Now that save gets Frappe's TimestampMismatchError.
+    The Team is written first because Team.save locks it before its rows. ``marked`` holds the
+    teams this run has done.
+    """
+    if team_name in marked:
+        return
+    frappe.db.set_value(
+        "Team", team_name, {"modified": now(), "modified_by": frappe.session.user}, update_modified=False
+    )
+    marked.add(team_name)
+
+
 def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None):
     """
     Soft-disable all active team memberships for a suspended/terminated member.
@@ -1118,8 +1140,10 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                     "docstatus": ["!=", 2],  # Not cancelled
                 },
                 fields=["name", "parent", "volunteer", "role"],
+                order_by="parent asc",  # one order for everyone: two suspensions can share teams
             )
 
+        marked_teams = set()
         for team_membership in team_memberships:
             try:
                 # Team Member is a child table (istable=1, never submittable) so rows are
@@ -1134,6 +1158,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                     existing_notes = frappe.db.get_value("Team Member", team_membership.name, "notes")
                     suspension_note = f"{SUSPENSION_TEAM_MARKER} Suspended on {termination_date} - {reason}"
                     new_notes = f"{existing_notes}\n{suspension_note}" if existing_notes else suspension_note
+                    _mark_team_changed(team_membership.parent, marked_teams)
                     frappe.db.set_value(
                         "Team Member",
                         team_membership.name,
@@ -1273,14 +1298,17 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                 "docstatus": ["!=", 2],
             },
             fields=["name", "parent", "notes"],
+            order_by="parent asc",  # as in suspend_team_memberships_safe
         )
 
+        marked_teams = set()
         for membership in suspended_memberships:
             try:
                 restoration_note = f"Team membership restored on {today()} - {restoration_reason}"
                 new_notes = (
                     f"{membership.notes}\n{restoration_note}" if membership.notes else restoration_note
                 )
+                _mark_team_changed(membership.parent, marked_teams)
                 frappe.db.set_value(
                     "Team Member",
                     membership.name,

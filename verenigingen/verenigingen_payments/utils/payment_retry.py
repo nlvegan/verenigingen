@@ -8,7 +8,14 @@ from frappe.utils import add_days, flt, formatdate, getdate, now_datetime, strip
 from verenigingen.utils.constants import Roles, is_terminated_member_status
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.operation_result import OperationResult
-from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
+from verenigingen.utils.security.api_security_framework import (
+    OperationType,
+    SecurityLevel,
+    api_security_framework,
+    critical_api,
+    high_security_api,
+)
+from verenigingen.utils.security.authorization_engine import get_authorization_engine
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.utils.validation.iban_validator import derive_bic_from_iban
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
@@ -452,8 +459,24 @@ def _retry_error_result(batch_name, error):
     return OperationResult.fail(message, error_code="RETRY_ERROR_BATCH_SUBMITTED", batch=batch_name)
 
 
+def _admits_staff_profile(**_ignored) -> bool:
+    """Tier bypass for ``execute_payment_retry`` only: the Staff Role Profile (ruling on #4742).
+
+    The profile and not the role, because a bare role never clears CRITICAL. It names the caller;
+    write access to the record is checked in the endpoint, for every caller.
+    """
+    profiles = get_authorization_engine().get_user_role_profiles(frappe.session.user, raise_on_error=True)
+    return Roles.VERENIGINGEN_STAFF in profiles
+
+
+# critical_api plus the Staff exception; every other CRITICAL protection still applies to Staff.
 @frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
+@api_security_framework(
+    security_level=SecurityLevel.CRITICAL,
+    operation_type=OperationType.FINANCIAL,
+    audit_level="detailed",
+    alternative_admission=_admits_staff_profile,
+)
 def execute_payment_retry(retry_record=None):
     """Execute a scheduled payment retry and report what was done.
 
@@ -464,6 +487,7 @@ def execute_payment_retry(retry_record=None):
         return
 
     retry_doc = frappe.get_doc("SEPA Payment Retry", retry_record)
+    retry_doc.check_permission("write")
 
     # A member who has quit, died or been banned is not collected from, however the retry got
     # scheduled (#4648). Only a retry that could still collect is rewritten: Pending (waiting to be
@@ -689,10 +713,15 @@ def execute_payment_retry(retry_record=None):
         return _retry_error_result(batch.name if batch else None, e)
 
     # Outside the `try`: once the batch is submitted, a failure to report it must not mark it Error.
-    return OperationResult.ok(
-        {"batch": batch.name},
-        message=_("Payment retried: Direct Debit Batch {0} was created and submitted.").format(batch.name),
-    )
+    message = _("Payment retried: Direct Debit Batch {0} was created and submitted.").format(batch.name)
+    has_file = bool(batch.sepa_file_generated)
+    if not has_file:
+        # DirectDebitBatch.on_submit leaves the file to a CRITICAL profile when Staff submits (#1224).
+        message += " " + _(
+            "The SEPA file was not generated, so nothing is collected yet. "
+            "Ask someone who may generate SEPA files to do that in the batch."
+        )
+    return OperationResult.ok({"batch": batch.name, "sepa_file_generated": has_file}, message=message)
 
 
 def execute_scheduled_payment_retries():
