@@ -371,7 +371,7 @@ class TestSEPAXMLCompliance(EnhancedTestCase):
 
         # Check Dutch BIC format
         creditor_bic = root.find(
-            ".//{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}CdtrAgt/{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}FinInstnId/{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}BIC"
+            ".//{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}CdtrAgt/{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}FinInstnId/{urn:iso:std:iso:20022:tech:xsd:pain.008.001.08}BICFI"
         )
         self.assertIsNotNone(creditor_bic)
         self.assertEqual(len(creditor_bic.text), 8)  # Dutch BIC format
