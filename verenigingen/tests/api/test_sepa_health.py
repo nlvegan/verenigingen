@@ -265,6 +265,11 @@ class TestSEPAHealthEndpoint(FrappeTestCase):
             self.skipTest("site already carries >=50 unreconciled rows; harm not observable")
         self.assertTrue(after["healthy"])
 
+    def test_4836_rows_of_a_batch_without_a_status_are_unreconciled(self):
+        """In SQL an empty (NULL) status compares with nothing, so these rows dropped out."""
+        before, after = self._count_3213_unreconciled_delta(None)
+        self.assertEqual(after["count"], before["count"] + 51)
+
     def test_3213_cancelled_batch_rows_are_not_unreconciled(self):
         before, after = self._count_3213_unreconciled_delta("Cancelled")
         self.assertEqual(after["count"], before["count"])

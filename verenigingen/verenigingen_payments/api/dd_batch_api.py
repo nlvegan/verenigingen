@@ -557,7 +557,7 @@ def get_eligible_invoices(filters: dict | None = None):
             JOIN `tabDirect Debit Batch` ddb ON ddi.parent = ddb.name
             WHERE ddi.invoice = %(invoice)s
               AND ddi.docstatus != 2
-              AND ddi.status IN ('Pending', 'Processing')
+              AND IFNULL(ddi.status, '') IN ('', 'Pending', 'Processing')
               AND NOT {non_locking_batch_sql_condition("ddb")}
             LIMIT 1
             """,

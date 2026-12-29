@@ -15,6 +15,7 @@ from frappe.utils import today
 
 from verenigingen.tests.sepa.test_batch_with_a_file_4918 import BATCH, BUTTON, BatchWithAFileBase4918
 from verenigingen.tests.support.attr_patching import patch_db_attr
+from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_holders
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch import direct_debit_batch
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
@@ -22,7 +23,12 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
     sepa_file_was_not_sent,
 )
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
+from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
+from verenigingen.verenigingen_payments.utils.sepa_conflict_detector import SEPAConflictDetector
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_race_condition_manager import (
+    SEPABatchRaceConditionManager,
+)
 
 REFUSED = "the bank may collect it"
 PROCESS_THE_RETURN = "process the return"
@@ -216,6 +222,76 @@ class TestCancelIsRefused4836(CancelBase4836):
 
                 for route in (save, save_the_row):
                     self._refused_any_4918(route, "status")
+
+    def test_a_status_cannot_be_emptied(self):
+        """The database compares nothing with an empty status, so such a batch would hold no invoices."""
+        _chain, submitted, _asked = self._with_a_file_4836("EmptySubmitted", to_the_bank=True)
+        _chains, draft, _asked = self._draft_and_file_4918("EmptyDraft")
+        # Other checks already refuse any change to the rows of the first two.
+        _chains, without_file = self._draft_4918("EmptyRow")
+
+        def save(batch, status):
+            frappe.client.save(frappe.as_json({**frappe.get_doc(BATCH, batch.name).as_dict(), "status": status}))
+
+        def save_the_rows(batch, status):
+            doc = frappe.get_doc(BATCH, batch.name).as_dict()
+            for row in doc["invoices"]:
+                row["status"] = status
+            frappe.client.save(frappe.as_json(doc))
+
+        def save_one_row(batch, status):
+            row = frappe.get_doc("Direct Debit Batch Invoice", batch.invoices[0].name)
+            row.status = status
+            row.save()
+
+        for importing in (False, True):
+            for batch, route in (
+                (submitted, save),
+                (draft, save),
+                (without_file, save),
+                (without_file, save_the_rows),
+                (without_file, save_one_row),
+            ):
+                for status in (None, ""):
+                    with self.subTest(
+                        route=route.__name__, status=status, batch=batch.name, importing=importing
+                    ):
+                        with self._import_4836(importing):
+                            self._refused_4918(batch, lambda: route(batch, status), "cannot be empty")
+
+    def test_a_new_batch_without_a_status_gets_the_default(self):
+        for importing in (False, True):
+            for status in (None, ""):
+                with self.subTest(status=status, importing=importing), self._import_4836(importing):
+                    _chain, payload = self._new_batch_4836(f"NoStatus{importing}{status}")
+                    row = {**payload["invoices"][0], "status": status}
+                    new = frappe.client.insert({**payload, "status": status, "invoices": [row]})
+                    stored = self._stored_doc_4918(new)
+                    self.assertEqual((stored.status, stored.invoices[0].status), ("Draft", "Pending"))
+
+    def test_a_batch_without_a_status_in_the_database_holds_its_invoices(self):
+        """It cannot get so by a save any more; an old one, or one changed in the database, can be so."""
+        chain, batch, _asked = self._with_a_file_4836("StoredEmpty", to_the_bank=True)
+        invoice, row = chain["invoice"].name, batch.invoices[0].name
+        states = [
+            (batch_status, "Pending", None) for batch_status in (None, "")
+        ] + [("Submitted", None, None), ("Submitted", "", None), ("Submitted", "Failed", None)]
+        for batch_status, row_status, code in states:
+            frappe.db.set_value(BATCH, batch.name, "status", batch_status)
+            frappe.db.set_value(
+                "Direct Debit Batch Invoice", row, {"status": row_status, "result_code": code}
+            )
+            with self.subTest(batch=batch_status, row=row_status):
+                self.assertIn(batch.name, [h.parent for h in get_open_batch_holders([invoice])])
+                self.assertEqual(
+                    SEPAXMLAdapter._other_files_asking([invoice], "another batch"), {invoice: batch.name}
+                )
+                conflicts = SEPAConflictDetector()._detect_cross_batch_conflicts([{"invoice": invoice}])
+                self.assertIn("cross_batch_conflict", [c.conflict_type for c in conflicts])
+                found = SEPABatchRaceConditionManager()._detect_batch_conflicts([invoice], {})
+                self.assertIn(invoice, " ".join(found["conflicts"]))
+                with self.assertRaisesRegex(frappe.ValidationError, batch.name):
+                    self._another_batch_4741(chain, 25, submit=False)
 
     def test_a_batch_without_a_file_cancels_as_before(self):
         chains, draft = self._draft_4918("NoFile")

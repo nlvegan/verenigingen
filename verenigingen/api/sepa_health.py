@@ -7,7 +7,7 @@ to track the health of SEPA-related components.
 """
 
 import frappe
-from frappe.query_builder.functions import Count
+from frappe.query_builder.functions import Count, IfNull
 from frappe.utils import add_days, now_datetime
 
 from verenigingen.api.sepa_duplicate_prevention import check_redis_health
@@ -159,7 +159,7 @@ def _check_unreconciled() -> dict:
             .where(item.parenttype == "Direct Debit Batch")
             .where(item.status == "Pending")
             .where(item.creation < seven_days_ago)
-            .where(batch.status.notin(DEAD_BATCH_STATUSES))
+            .where(IfNull(batch.status, "").notin(DEAD_BATCH_STATUSES))
         ).run()[0][0]
         return {
             "healthy": unreconciled < threshold,

@@ -180,6 +180,19 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
         self.assertEqual(self._api_rows4204(held), [], "an invoice in a live batch must not be re-offered")
         self.assertEqual(len(self._api_rows4204(released)), 1, "a cancelled batch releases its invoice")
 
+    def test_an_empty_status_of_a_batch_or_row_still_holds_the_invoice(self):
+        """In SQL an empty (NULL) status compares with nothing, so the row would drop out (#4836)."""
+        held = self._chain4204("ApiEmpty")
+        self.assertEqual(len(self._api_rows4204(held)), 1, "precondition: offered before batching")
+        self._batch_holding4204(held)
+        row = {"invoice": held["invoice"].name}
+        batch = frappe.db.get_value("Direct Debit Batch Invoice", row, "parent")
+        for batch_status, row_status in ((None, "Pending"), ("", "Pending"), ("Draft", None), ("Draft", "")):
+            with self.subTest(batch=batch_status, row=row_status):
+                frappe.db.set_value("Direct Debit Batch", batch, "status", batch_status)
+                frappe.db.set_value("Direct Debit Batch Invoice", row, "status", row_status)
+                self.assertEqual(self._api_rows4204(held), [])
+
     def test_another_members_invoice_is_not_offered_under_this_members_type_filter(self):
         """Generic filter test: member_type must not surface an invoice of a different member."""
         mine = self._chain4204("ApiTypeMine")

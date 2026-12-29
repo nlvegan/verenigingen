@@ -309,16 +309,18 @@ def refuse_unknown_statuses(before, batch) -> None:
     MariaDB reads "cancelled" and "Cancelled " as "Cancelled", and Python does not. So such a status passes
     the checks here and still frees the invoices. Frappe checks the options after the hooks, removes the
     spaces first, and checks nothing during an import.
+
+    An empty status is refused too, except in what is new: that gets the default.
     """
     old_rows = {row.name: row for row in before.invoices} if before else {}
-    _refuse_unknown_status(batch, batch.name)
+    _refuse_unknown_status(before, batch, batch.name)
     for row in batch.invoices or []:
         refuse_unknown_row_status(old_rows.get(row.name), row)
 
 
 def refuse_unknown_row_status(before, row) -> None:
     """The code says what the file or the bank did, and a row can let its invoice go by it."""
-    _refuse_unknown_status(row, row.parent)
+    _refuse_unknown_status(before, row, row.parent)
     if row.result_code and row.result_code != (before and before.result_code):
         frappe.throw(
             _(
@@ -328,8 +330,17 @@ def refuse_unknown_row_status(before, row) -> None:
         )
 
 
-def _refuse_unknown_status(doc, batch_name) -> None:
-    if doc.status and doc.status not in doc.meta.get_field("status").options.split("\n"):
+def _refuse_unknown_status(before, doc, batch_name) -> None:
+    field = doc.meta.get_field("status")
+    if not doc.status:
+        if not before:
+            doc.status = field.default
+        elif before.status:
+            frappe.throw(
+                _("Batch {0}: the status of a batch or its rows cannot be empty.").format(batch_name)
+            )
+        return
+    if doc.status not in field.options.split("\n"):
         frappe.throw(
             _("Batch {0}: '{1}' is not a status that a batch or its rows can have.").format(
                 batch_name, doc.status
