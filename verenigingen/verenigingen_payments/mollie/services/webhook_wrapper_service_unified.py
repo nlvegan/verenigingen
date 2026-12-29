@@ -14,7 +14,11 @@ from typing import Any, Dict, Optional, Tuple
 import frappe
 from frappe.utils import flt
 
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    insert_and_submit_atomically,
+    reraise_if_connection_lost,
+)
 from verenigingen.verenigingen_payments.core.resilience import CircuitBreakerConfig, RetryConfig
 
 # Import services for correct donation processing flow
@@ -975,7 +979,11 @@ class UnifiedWebhookWrapperService:
                 "counter_journal_entry": counter[1],
                 "duration_seconds": time.time() - start_time,
             }
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as err:
+            reraise_if_connection_lost(err)
+            # "error" becomes HTTP 500, so Mollie delivers again; the daily sweep tries it as well
             frappe.log_error(
                 title="Mollie Reversed Chargeback Counter-Entry Failed",
                 message=f"{payment_id} {chargeback_id}: {err}",
@@ -1000,8 +1008,10 @@ class UnifiedWebhookWrapperService:
             f"Counter-entry: {counter_key} reverses {original_journal_entry} (chargeback reversed by Mollie)"
         )
         # Security: same system booking as above, same as every other Mollie reversal entry
-        counter.insert(ignore_permissions=True)
-        counter.submit()
+        counter.flags.ignore_permissions = True
+        # One unit: an entry left behind without ledger rows claims the key, and a redelivery then
+        # reports the reversed chargeback as booked (#5022)
+        insert_and_submit_atomically(counter)
         return counter.name
 
     def _handle_fully_processed_payment(
