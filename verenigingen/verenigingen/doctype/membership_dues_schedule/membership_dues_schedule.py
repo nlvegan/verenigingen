@@ -52,6 +52,9 @@ class MembershipDuesSchedule(Document):
             self._doc_before_save = frappe.get_doc("Membership Dues Schedule", self.name)
 
     def validate(self):
+        if not self.is_template:
+            # Only a template (or the type) can allow dues of 0; a member's own schedule never does (#4728)
+            self.allow_zero_dues = 0
         self.validate_permissions()
         self.validate_template_or_instance()
         self.validate_member_membership()

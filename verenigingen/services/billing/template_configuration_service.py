@@ -30,6 +30,7 @@ Dependencies:
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import frappe
+from frappe.utils import flt
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 
@@ -66,6 +67,41 @@ def load_template_for_membership_type(
         return None
 
     return frappe.get_doc("Membership Dues Schedule", membership_type.dues_schedule_template)
+
+
+def zero_dues_allowed(membership_type, template_reference=None) -> bool:
+    """Whether a dues rate of exactly 0 is allowed under a minimum above 0 (#4728).
+
+    True when the Membership Type ticks "Allow dues of €0", or the dues schedule template does: the one the
+    schedule was made from, else the type's default template. Only the type and a TEMPLATE are read, never
+    the member's own schedule, so a member's schedule cannot allow itself a free membership.
+    """
+    if not membership_type:
+        return False
+    type_tick, default_template = frappe.db.get_value(
+        "Membership Type", membership_type, ["allow_zero_dues", "dues_schedule_template"]
+    ) or (0, None)
+    template = template_reference or default_template
+    if type_tick:
+        return True
+    if not template:
+        return False
+    return bool(
+        frappe.db.get_value(
+            "Membership Dues Schedule", {"name": template, "is_template": 1}, "allow_zero_dues"
+        )
+    )
+
+
+def rate_is_below_minimum(schedule_doc, minimum) -> bool:
+    """True when the schedule's rate is under ``minimum`` and not an allowed 0. A missing rate (None) is
+    never 0 here: callers skip it before asking."""
+    rate = flt(schedule_doc.dues_rate)
+    if rate >= flt(minimum):
+        return False
+    if rate == 0 and zero_dues_allowed(schedule_doc.membership_type, schedule_doc.get("template_reference")):
+        return False
+    return True
 
 
 class TemplateConfigurationService(StatelessService):

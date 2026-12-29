@@ -12,7 +12,7 @@ from frappe.utils import add_days, cint, today
 from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
-from verenigingen.utils.invoice_price_list import get_selling_price_list_for_company
+from verenigingen.utils.invoice_price_list import get_selling_price_list_for_company, zero_rate_row_fields
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions, secure_document_operation
 from verenigingen.utils.transaction_errors import rollback_to_savepoint
 
@@ -101,6 +101,7 @@ def create_membership_invoice_with_amount(member, membership, amount, period_sta
                 "item_code": get_membership_item(membership_type),
                 "qty": 1,
                 "rate": amount,
+                **zero_rate_row_fields(amount),
                 "description": description,
                 "cost_center": cost_center,
             }

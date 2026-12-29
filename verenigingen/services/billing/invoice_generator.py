@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any, Dict, Optional, Tuple
 
 import frappe
-from frappe.utils import add_days, getdate, today
+from frappe.utils import add_days, flt, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
@@ -323,6 +323,11 @@ class InvoiceGenerator(MemberCostCenterResolver):
                 payment_config=payment_config,
                 anchor_violation=anchor_violation,
             )
+
+            # Phase 6.5: a schedule of 0 is never billed an amount (#4728)
+            not_free = self._refuse_if_not_free(invoice)
+            if not_free:
+                return OperationResult.fail(not_free)
 
             # Phase 7: Submission - Submit invoice based on auto-submit settings
             return self._submit_invoice(invoice)
@@ -810,7 +815,10 @@ class InvoiceGenerator(MemberCostCenterResolver):
         Returns:
             Sales Invoice document (not yet submitted)
         """
-        from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
+        from verenigingen.utils.invoice_price_list import (
+            get_selling_price_list_for_currency,
+            zero_rate_row_fields,
+        )
 
         settings = frappe.get_single("Verenigingen Settings")
 
@@ -895,6 +903,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
                 "item_code": item_code,
                 "qty": 1,
                 "rate": self.dues_rate,
+                **zero_rate_row_fields(self.dues_rate),
                 "description": InvoiceDescriptionBuilder().build_description(
                     member_name=self.member_display_name,
                     membership_type=self.membership_type,
@@ -923,6 +932,24 @@ class InvoiceGenerator(MemberCostCenterResolver):
             invoice.add_comment("Comment", f"Period anchor violation: {anchor_violation}")
 
         return invoice
+
+    def _refuse_if_not_free(self, invoice: Any) -> Optional[str]:
+        """The error when the invoice of a 0 schedule still has an amount, else None.
+
+        ERPNext reads a rate of 0 as "not filled in" and takes the item's list price, so an Item Price
+        made for another member's payment would bill a free member. The draft is deleted: it is never
+        submitted and never reaches a batch or a reminder.
+        """
+        if flt(self.dues_rate) != 0 or not flt(invoice.grand_total):
+            return None
+        name = invoice.name
+        # Security: only the draft this generator just made for this schedule is deleted; the caller may be
+        # a scheduler or background user without delete rights on Sales Invoice.
+        frappe.delete_doc("Sales Invoice", name, force=True, ignore_permissions=True)
+        return (
+            f"Invoice not created: schedule {self.schedule_name} has dues of 0 but the invoice came to "
+            f"{flt(invoice.grand_total):.2f}"
+        )
 
     def _submit_invoice(self, invoice: Any) -> OperationResult[Any]:
         """

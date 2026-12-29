@@ -993,6 +993,8 @@ class SEPABatchProcessor:
             coverage_start, coverage_end = schedule.calculate_next_coverage_period()
 
             # Add membership dues item
+            from verenigingen.utils.invoice_price_list import zero_rate_row_fields
+
             item_code = self.get_or_create_dues_item(schedule)
 
             # Generate description based on contribution mode
@@ -1007,6 +1009,7 @@ class SEPABatchProcessor:
                     "qty": 1,
                     "rate": schedule.dues_rate,
                     "amount": schedule.dues_rate,
+                    **zero_rate_row_fields(schedule.dues_rate),
                 },
             )
 
