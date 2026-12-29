@@ -9,7 +9,7 @@ refuse the second session itself (1020, raised as QueryDeadlockError), which the
 """
 
 import threading
-import time
+from itertools import combinations_with_replacement
 from unittest import mock
 
 import MySQLdb
@@ -105,9 +105,10 @@ class _HealthRepairCase4828(EnhancedTestCase):
     def _names(self, member=None):
         return [row.name for row in self._memberships(member)]
 
-    def _delete_memberships(self):
+    def _delete_memberships(self, *members):
         frappe.db.rollback()
-        for name in frappe.get_all("Membership", filters={"member": self.member}, pluck="name"):
+        filters = {"member": ["in", members or [self.member]]}
+        for name in frappe.get_all("Membership", filters=filters, pluck="name"):
             frappe.db.set_value("Membership", name, "docstatus", 2, update_modified=False)
             frappe.delete_doc("Membership", name, force=True, ignore_permissions=True)
         self._create_committed_rows_4828()
@@ -625,9 +626,87 @@ class TestHealthRepairErrorsAndRaces4828(_HealthRepairCase4828):
                     resume_a.set()
                     self._assert_one_draft(a, b, mode)
 
-    def test_a_draft_that_somebody_is_working_on_is_reported_as_locked(self):
-        """A form Submit holds the draft's row while it waits for the Member, which the repair holds. Waiting
-        for that row in the database would deadlock, so the repair gives up on this member and says so."""
+    def _repair_after_a_failed_invoice(self, member):
+        schedule = frappe.new_doc("Membership Dues Schedule")
+        schedule.member = member
+        schedule._trigger_health_reconstruction("membership_type is missing")
+
+    def _insert_on_the_form(self, member):
+        frappe.get_doc(
+            {
+                "doctype": "Membership",
+                "member": member,
+                "membership_type": self.membership_type,
+                "start_date": today(),
+            }
+        ).insert()
+
+    def test_repairs_of_different_members_do_not_hinder_each_other(self):
+        """Both have looked for a membership before either asks for the naming counter.
+
+        A locking read of the memberships of a member who has none locks the gap in the index, and the other
+        member's new row goes into that same gap: 1213. Without snapshot isolation only: with it the server
+        refuses whoever is second at the naming counter (1020), also between two forms.
+        """
+        mode = self._modes()[0]
+        real = Membership.before_insert
+        routes = (self._repair, self._repair_after_a_failed_invoice, self._insert_on_the_form)
+        for route_a, route_b in combinations_with_replacement(routes, 2):
+            with self.subTest(a=route_a.__name__, b=route_b.__name__):
+                self._delete_memberships(self.member, self.other_member)
+                both = threading.Barrier(2)
+
+                def before_insert(doc):
+                    real(doc)
+                    both.wait(WAIT)
+
+                a = self._session(lambda _s: route_a(self.member), mode)
+                b = self._session(lambda _s: route_b(self.other_member), mode)
+                # Mock justified: call-through spy that only lines the sessions up; the real code runs.
+                with mock.patch.object(Membership, "before_insert", before_insert):
+                    for session in (a, b):
+                        session.start()
+                    for session in (a, b):
+                        session.join(WAIT)
+                for session in (a, b):
+                    self.assertFalse(session.is_alive(), "a session hangs")
+                    self.assertIsNone(session.error, repr(session.error))
+                    if session.result:
+                        self.assertEqual(session.result["errors"], [])
+                self.assertEqual((len(self._names()), len(self._names(self.other_member))), (1, 1))
+
+    def test_a_repair_after_a_failed_invoice_sees_what_was_committed_meanwhile(self):
+        """That run cannot commit first: its transaction also holds the failure of the invoice."""
+        mode = self._modes()[0]
+        seen, committed = threading.Event(), threading.Event()
+
+        def after_a_failed_invoice(_session):
+            frappe.get_all("Membership", filters={"member": self.member})  # fixes the snapshot
+            seen.set()
+            assert committed.wait(WAIT)
+            self._repair_after_a_failed_invoice(self.member)
+
+        session = self._session(after_a_failed_invoice, mode)
+        session.start()
+        self.assertTrue(seen.wait(WAIT), repr(session.error))
+        self._repair()
+        (draft,) = self._names()
+        committed.set()
+        session.join(WAIT)
+        self.assertFalse(session.is_alive(), "the session hangs")
+        self.assertIsNone(session.error, repr(session.error))
+        self.assertEqual(self._names(), [draft])
+
+    def test_a_draft_of_the_same_transaction_is_seen(self):
+        """The invoice run may repair a member twice before it commits."""
+        for _attempt in range(2):
+            self._repair_after_a_failed_invoice(self.member)
+        drafts = frappe.get_all("Membership", filters={"member": self.member})
+        self.assertEqual(len(drafts), 1)
+
+    def test_a_draft_that_somebody_is_working_on_is_reported_without_waiting(self):
+        """A form Submit holds the draft's row while it waits for the Member, which the repair holds. The
+        repair only reads that row, so neither waits for the other."""
         draft = self._create_draft_4828()
         held, release = threading.Event(), threading.Event()
 
@@ -639,19 +718,15 @@ class TestHealthRepairErrorsAndRaces4828(_HealthRepairCase4828):
         holder = self._session(hold)
         holder.start()
         self.assertTrue(held.wait(WAIT), repr(holder.error))
-        started = time.monotonic()
         try:
-            results = self._repair(self.member, self.other_member)
+            with mock.patch("time.sleep", side_effect=AssertionError("the repair waited")):
+                results = self._repair()
+            self.assertTrue(holder.is_alive(), "the row was no longer held")
         finally:
             release.set()
             holder.join(WAIT)
-        self.assertLess(time.monotonic() - started, 25, "the repair waited in the database")
-        self.assertEqual(len(results["errors"]), 1, results["errors"])
-        self.assertIn(f"{self.member} skipped after a database lock error", results["errors"][0])
-        self.assertEqual(results["transaction_failures"], 1)
+        self._assert_waiting(results, [draft])
         self.assertEqual(self._names(), [draft])
-        # CONTROL: the member after it is repaired.
-        self.assertEqual(len(self._names(self.other_member)), 1)
 
     # -- job timeouts and lock errors reach whoever owns the run --------------------------
 
