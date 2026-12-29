@@ -17,6 +17,7 @@ from frappe.utils import add_days, getdate
 
 from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.settings_utils import populate_mollie_context
@@ -123,6 +124,13 @@ def validate_csv_members(
                 "error": "Invalid CSV format. Required column: customer_id (optional: amount, charge_date, description)",
                 "status": "error",
             }
+
+        # DictReader keeps the last of two equal columns: another customer or amount (#4771)
+        refuse_repeated_columns(
+            reader.fieldnames,
+            ("customer_id", "amount", "charge_date", "description"),
+            _("No payment was prepared."),
+        )
 
         # Check which optional columns are present
         has_amount_column = "amount" in reader.fieldnames

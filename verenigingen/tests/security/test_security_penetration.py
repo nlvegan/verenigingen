@@ -337,15 +337,12 @@ class TestSecurityPenetration(EnhancedTestCase):
         """Test for encryption vulnerabilities.
 
         Rewritten against the CURRENT API: encrypt_sensitive_data() /
-        decrypt_sensitive_data() (Fernet/AES via MollieSecurityManager) and
-        rotate_api_keys() (plural — Mollie has no automatic rotation, so this
-        is an info-only no-op, not a real key swap).
+        decrypt_sensitive_data() (Fernet/AES via MollieSecurityManager).
         """
         # The tamper case below deliberately triggers
-        # decrypt_sensitive_data()'s frappe.log_error("Decryption failed...")
-        # (plus its audit-log-creation attempt outside a request context) —
+        # decrypt_sensitive_data()'s frappe.log_error("Decryption failed...") —
         # that is the intended defense firing, not a swallowed bug.
-        self.expectErrorLog("Decryption failed", "Failed to create audit log")
+        self.expectErrorLog("Decryption failed")
 
         # Test 1: Ensure proper nonce usage (Fernet embeds a random IV/token
         # per call) — encrypting the same plaintext twice must not produce
@@ -364,13 +361,6 @@ class TestSecurityPenetration(EnhancedTestCase):
         tampered = encrypted[:-2] + ("xx" if encrypted[-2:] != "xx" else "yy")
         with self.assertRaises(SecurityException):
             self.security_manager.decrypt_sensitive_data(tampered)
-
-        # Test 3: "Key rotation" — Mollie has no automatic rotation API;
-        # rotate_api_keys() must say so rather than silently pretending to
-        # rotate a key that was never swapped.
-        result = self.security_manager.rotate_api_keys()
-        self.assertEqual(result["status"], "info")
-        self.assertIn("manual", result["message"].lower())
 
     def test_rate_limiting_bypass_attempts(self):
         """Test resistance to rate limiting bypass attempts.

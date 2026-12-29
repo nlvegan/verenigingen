@@ -59,10 +59,12 @@
     },
     {
       "fieldname": "invoice_doctype",
-      "fieldtype": "Data",
+      "fieldtype": "Link",
       "default": "Sales Invoice",
       "hidden": 1,
+      "ignore_user_permissions": 1,
       "label": "Invoice DocType",
+      "options": "DocType",
       "read_only": 1
     },
     {
@@ -106,8 +108,10 @@
     },
     {
       "fieldname": "reference_doctype",
-      "fieldtype": "Data",
+      "fieldtype": "Link",
+      "ignore_user_permissions": 1,
       "label": "Reference DocType",
+      "options": "DocType",
       "read_only": 1
     },
     {
@@ -179,10 +183,12 @@
     },
     {
       "fieldname": "payment_entry_doctype",
-      "fieldtype": "Data",
+      "fieldtype": "Link",
       "default": "Payment Entry",
       "hidden": 1,
+      "ignore_user_permissions": 1,
       "label": "Payment Entry DocType",
+      "options": "DocType",
       "read_only": 1
     },
     {
@@ -230,10 +236,12 @@
     },
     {
       "fieldname": "sepa_mandate_doctype",
-      "fieldtype": "Data",
+      "fieldtype": "Link",
       "default": "SEPA Mandate",
       "hidden": 1,
+      "ignore_user_permissions": 1,
       "label": "SEPA Mandate DocType",
+      "options": "DocType",
       "read_only": 1
     },
     {
@@ -266,7 +274,7 @@
   ],
   "istable": 1,
   "links": [],
-  "modified": "2025-05-16 10:00:00.000000",
+  "modified": "2026-12-24 16:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen Payments",
   "name": "Member Payment History",

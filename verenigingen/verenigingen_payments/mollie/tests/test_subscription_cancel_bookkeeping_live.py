@@ -37,6 +37,7 @@ Gating / hygiene: identical to test_subscription_service_live.py -- every test
 skips cleanly without a configured `mollie_test_secret_key` (e.g. plain CI).
 Every Mollie customer created is tracked and torn down (subscriptions
 cancelled, customers deleted) best-effort in tearDown.
+Also needs ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1``: the test process refuses outside connections (#4753).
 """
 
 from datetime import datetime, timezone

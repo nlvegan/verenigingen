@@ -61,7 +61,6 @@ for template_name, template_config in new_templates.items():
     template_entry = {
         "docstatus": 0,
         "doctype": "Email Template",
-        "enabled": 1,
         "name": template_name,
         "reference_doctype": template_config["reference_doctype"],
         "response": None,
