@@ -228,7 +228,6 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
 
     def test_a_seat_cannot_remap_a_row_to_a_profile_it_does_not_hold(self):
         seat = self.create_test_board_member(self.chapter.name)
-        self.assertNotIn("Verenigingen Auditor", frappe.get_roles(seat.user))
 
         def by_doc_save(profile):
             row = frappe.get_doc(self.ROW, self.row.name)
@@ -245,6 +244,7 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
                 with self.subTest(route=label, profile=profile):
                     try:
                         with self.as_user(seat.user):
+                            self.assertNotIn("Verenigingen Auditor", frappe.get_roles())  # control
                             with self.assertRaises(frappe.ValidationError):
                                 route(profile)
                         self._assert_row_unchanged(self.row)
@@ -464,7 +464,6 @@ class TestMijnroodMappingRowsOnTheirOwn(_MappingRowBase):
         )
 
     def test_an_editor_cannot_remap_a_row_beyond_their_roles(self):
-        self.assertNotIn("System Manager", frappe.get_roles(self.editor))
         changes = {
             "profile": {"role_profile": PLAIN_PROFILE},
             "bare role": {"verenigingen_role": "System Manager"},
@@ -473,6 +472,7 @@ class TestMijnroodMappingRowsOnTheirOwn(_MappingRowBase):
             for route in ("PUT", "doc.save"):
                 with self.subTest(change=label, route=route):
                     with self.as_user(self.editor):
+                        self.assertNotIn("System Manager", frappe.get_roles())  # control
                         with self.assertRaises(frappe.ValidationError):
                             if route == "PUT":
                                 _put_row(self.ROW, self.row.name, change)
