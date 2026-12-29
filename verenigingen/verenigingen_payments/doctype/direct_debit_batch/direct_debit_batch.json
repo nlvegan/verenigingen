@@ -107,6 +107,7 @@
       "fieldname": "status",
       "fieldtype": "Select",
       "label": "Status",
+      "no_copy": 1,
       "options": "Draft\nGenerated\nSubmitted\nProcessed\nPartially Collected\nPartially Processed\nPartially Failed\nFailed\nRolled Back\nCancelled",
       "read_only": 1,
       "allow_on_submit": 1
@@ -121,6 +122,7 @@
       "fieldname": "approval_status",
       "fieldtype": "Select",
       "label": "Approval Status",
+      "no_copy": 1,
       "options": "Pending Approval\nPending Senior Approval\nApproved\nRejected",
       "read_only": 1,
       "allow_on_submit": 1
@@ -130,6 +132,7 @@
       "fieldname": "risk_level",
       "fieldtype": "Select",
       "label": "Risk Level",
+      "no_copy": 1,
       "options": "Low\nMedium\nHigh\nCritical",
       "read_only": 1,
       "allow_on_submit": 1
@@ -142,12 +145,14 @@
       "fieldname": "approval_notes",
       "fieldtype": "Long Text",
       "label": "Approval Notes",
+      "no_copy": 1,
       "allow_on_submit": 1
     },
     {
       "fieldname": "approved_by",
       "fieldtype": "Link",
       "label": "Approved By",
+      "no_copy": 1,
       "options": "User",
       "read_only": 1,
       "allow_on_submit": 1
@@ -156,6 +161,7 @@
       "fieldname": "approved_on",
       "fieldtype": "Datetime",
       "label": "Approved On",
+      "no_copy": 1,
       "read_only": 1,
       "allow_on_submit": 1
     },
@@ -163,7 +169,8 @@
       "description": "Bank transaction references related to this batch",
       "fieldname": "related_bank_transactions",
       "fieldtype": "Long Text",
-      "label": "Related Bank Transactions"
+      "label": "Related Bank Transactions",
+      "no_copy": 1
     },
     {
       "fieldname": "validation_section",
@@ -174,6 +181,7 @@
       "fieldname": "validation_status",
       "fieldtype": "Select",
       "label": "Validation Status",
+      "no_copy": 1,
       "options": "Passed\nWarnings\nCritical Errors\nValidation Failed",
       "read_only": 1,
       "allow_on_submit": 1
@@ -182,6 +190,7 @@
       "fieldname": "validation_errors",
       "fieldtype": "Long Text",
       "label": "Critical Errors",
+      "no_copy": 1,
       "read_only": 1,
       "depends_on": "eval:doc.validation_status == 'Critical Errors' || doc.validation_status == 'Validation Failed'"
     },
@@ -189,6 +198,7 @@
       "fieldname": "validation_warnings",
       "fieldtype": "Long Text",
       "label": "Warnings",
+      "no_copy": 1,
       "read_only": 1,
       "depends_on": "eval:doc.validation_status == 'Warnings' || doc.validation_errors"
     },
@@ -218,6 +228,7 @@
       "fieldname": "sepa_file_generated",
       "fieldtype": "Check",
       "label": "SEPA File Generated",
+      "no_copy": 1,
       "read_only": 1,
       "allow_on_submit": 1
     },
@@ -225,7 +236,8 @@
       "depends_on": "eval:doc.sepa_file_generated==1",
       "fieldname": "sepa_file",
       "fieldtype": "Attach",
-      "label": "SEPA File"
+      "label": "SEPA File",
+      "no_copy": 1
     },
     {
       "fieldname": "column_break_15",
@@ -235,18 +247,21 @@
       "fieldname": "sepa_message_id",
       "fieldtype": "Data",
       "label": "SEPA Message ID",
+      "no_copy": 1,
       "read_only": 1
     },
     {
       "fieldname": "sepa_payment_info_id",
       "fieldtype": "Data",
       "label": "SEPA Payment Info ID",
+      "no_copy": 1,
       "read_only": 1
     },
     {
       "fieldname": "sepa_generation_date",
       "fieldtype": "Datetime",
       "label": "SEPA Generation Date",
+      "no_copy": 1,
       "read_only": 1
     },
     {
@@ -267,11 +282,12 @@
       "fieldname": "batch_log",
       "fieldtype": "Long Text",
       "label": "Batch Log",
+      "no_copy": 1,
       "read_only": 1
     }
   ],
   "is_submittable": 1,
-  "modified": "2026-12-05 12:00:00.000000",
+  "modified": "2026-12-24 18:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen Payments",
   "name": "Direct Debit Batch",

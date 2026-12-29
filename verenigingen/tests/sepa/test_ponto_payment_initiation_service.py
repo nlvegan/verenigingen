@@ -337,7 +337,9 @@ class TestPontoPaymentInitiationService(FrappeTestCase):
             try:
                 doc = frappe.get_doc("Ponto Payment Request", name)
                 if doc.docstatus == 1:
-                    doc.cancel()
+                    # Cancelling a Pending request deletes the payment at Ponto (#4753).
+                    with patch(PAY_CLIENT_PATH, return_value=self._mock_payment_client()):
+                        doc.cancel()
                 frappe.delete_doc("Ponto Payment Request", name, force=True)
             except Exception:
                 pass

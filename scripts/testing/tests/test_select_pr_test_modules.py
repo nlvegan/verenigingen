@@ -277,11 +277,16 @@ class PathGuards(unittest.TestCase):
         got = sel.select(REAL_ROOT, {"verenigingen/fixtures/role_profile.json": "D"}, timings={})
         self.assertIn("verenigingen.tests.test_fixture_export", got)
 
+    def test_any_fixture_file_selects_the_fixture_key_sweep(self):
+        got = self.real("verenigingen/fixtures/workflow_state.json")
+        self.assertIn("verenigingen.tests.test_fixture_link_doctypes_3754", got)
+
     def test_every_guard_entry_resolves_and_names_an_existing_path(self):
         for rule, modules in sel.PATH_GUARDS:
             self.assertTrue((REAL_ROOT / rule).exists(), f"{rule} does not exist")
             changed = {rule + "x.txt" if rule.endswith("/") else rule: "M"}
-            got = sel.guard_modules(REAL_ROOT, changed, set())
+            # One rule at a time: a file rule may lie under a broader prefix rule (#4655).
+            got = sel.guard_modules(REAL_ROOT, changed, set(), guards=[(rule, modules)])
             self.assertEqual(got, list(dict.fromkeys(modules)), rule)
 
     def test_a_dangling_guard_is_an_error_not_a_silent_drop(self):
