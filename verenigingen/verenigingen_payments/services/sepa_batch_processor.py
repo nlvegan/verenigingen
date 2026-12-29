@@ -13,6 +13,7 @@ from datetime import datetime
 import frappe
 from frappe.utils import add_days, cstr, flt, getdate, today
 
+from verenigingen.services.billing.last_period import amount_for_period, mark_part_of_period
 from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
@@ -997,6 +998,10 @@ class SEPABatchProcessor:
 
             # Generate description based on contribution mode
             description = self.generate_invoice_description(schedule, coverage_start, coverage_end)
+            invoice.custom_coverage_start_date = coverage_start
+            invoice.custom_coverage_end_date = coverage_end
+            description += mark_part_of_period(invoice, schedule)
+            amount = amount_for_period(schedule, coverage_start, coverage_end)
 
             invoice.append(
                 "items",
@@ -1005,8 +1010,8 @@ class SEPABatchProcessor:
                     "item_name": f"Membership Dues - {schedule.membership_type}",
                     "description": description,
                     "qty": 1,
-                    "rate": schedule.dues_rate,
-                    "amount": schedule.dues_rate,
+                    "rate": amount,
+                    "amount": amount,
                 },
             )
 
@@ -1016,8 +1021,6 @@ class SEPABatchProcessor:
             invoice.is_membership_invoice = 1
             invoice.member = schedule.member
             invoice.membership_dues_schedule_display = schedule.name
-            invoice.custom_coverage_start_date = coverage_start
-            invoice.custom_coverage_end_date = coverage_end
             invoice.custom_contribution_mode = schedule.contribution_mode
 
             # Add reference

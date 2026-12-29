@@ -16,6 +16,11 @@ from typing import Any, Dict, Optional, Tuple
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.services.billing.last_period import (
+    amount_for_period,
+    mark_part_of_period,
+    part_of_period,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.transaction_errors import (
@@ -476,7 +481,9 @@ class InvoiceGenerator(MemberCostCenterResolver):
                 expected_end = calculate_coverage_end(
                     self.billing_frequency, getdate(coverage_start), custom_number, custom_unit
                 )
-                if getdate(coverage_end) == expected_end:
+                if getdate(coverage_end) == expected_end or part_of_period(
+                    self.schedule, coverage_start, coverage_end
+                ):
                     return None
                 detail = (
                     f"coverage_start {getdate(coverage_start)} is anchored correctly, but "
@@ -889,19 +896,21 @@ class InvoiceGenerator(MemberCostCenterResolver):
         invoice.use_company_roundoff_cost_center = 1
 
         # Add invoice item
+        description = InvoiceDescriptionBuilder().build_description(
+            member_name=self.member_display_name,
+            membership_type=self.membership_type,
+            billing_frequency=self.billing_frequency,
+            period_start=coverage_start,
+            period_end=coverage_end,
+        )
+        description += mark_part_of_period(invoice, self.schedule)
         invoice.append(
             "items",
             {
                 "item_code": item_code,
                 "qty": 1,
-                "rate": self.dues_rate,
-                "description": InvoiceDescriptionBuilder().build_description(
-                    member_name=self.member_display_name,
-                    membership_type=self.membership_type,
-                    billing_frequency=self.billing_frequency,
-                    period_start=coverage_start,
-                    period_end=coverage_end,
-                ),
+                "rate": amount_for_period(self.schedule, coverage_start, coverage_end, self.dues_rate),
+                "description": description,
                 "cost_center": cost_center,
                 "income_account": income_account,
                 "expense_account": expense_account,

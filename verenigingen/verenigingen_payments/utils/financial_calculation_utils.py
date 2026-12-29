@@ -121,9 +121,8 @@ def prorate_amount_by_days(
         return Decimal("0")
 
     amount_decimal = Decimal(str(amount)) if not isinstance(amount, Decimal) else amount
-    ratio = Decimal(str(actual_days)) / Decimal(str(total_days))
-
-    return amount_decimal * ratio
+    # Multiply first: 7 / 30 has no exact decimal, and 10.05 would give 2.34499... instead of 2.345 (#4996)
+    return amount_decimal * actual_days / total_days
 
 
 def calculate_date_overlap(
