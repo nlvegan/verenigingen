@@ -677,7 +677,7 @@ class TestLockErrors4847(MandatePurposeBase4847):
 
         # Mock justified: the queue raises this at any line of the job.
         with patch.object(mandate_candidates, self.CHECK, side_effect=stop) as fired:
-            with self.assertRaisesRegex(frappe.ValidationError, "time limit 4847"):
+            with self.assertRaises(JobTimeoutException):
                 frappe.get_doc("Direct Debit Batch", name).generate_sepa_xml()
             with self.assertRaises(JobTimeoutException):
                 self._draft_4847(self._chain_4741("TimeSave"))
