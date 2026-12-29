@@ -91,8 +91,8 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
     def _repair(self, *names):
         return recovery.repair_invoices_missing_gl_entries(list(names), dry_run=False)
 
-    def _amended(self, name):
-        return frappe.get_all("Sales Invoice", {"amended_from": name}, ["name", "docstatus"])
+    def _ledger_rows(self, name):
+        return frappe.db.count("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": name})
 
     def test_a_repair_that_fails_changes_nothing_and_the_next_invoice_goes_on(self):
         self.expectErrorLog("Invoice Repair Error")
@@ -107,13 +107,14 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
         self.assertEqual(
             frappe.db.get_value("Sales Invoice", broken, ["docstatus", "outstanding_amount"]), (1, AMOUNT)
         )
-        self.assertEqual(self._amended(broken), [])
+        self.assertEqual(self._ledger_rows(broken), 0)
         self.assertIn(self.income_account, failed["error"])
         self.assertNotIn("<", failed["error"])
         self.assertFalse(
-            [a for a in failed["actions"] if "Cancelled" in a], "an undone step must not be reported as done"
+            [a for a in failed["actions"] if "Wrote" in a], "an undone step must not be reported as done"
         )
-        self.assertEqual(self._amended(healthy), [{"name": repaired["new_invoice"], "docstatus": 1}])
+        self.assertEqual((repaired["invoice"], repaired["status"]), (healthy, "repaired"))
+        self.assertTrue(self._ledger_rows(healthy))
 
     def test_the_repair_works_once_the_cause_is_gone(self):
         self.expectErrorLog("Invoice Repair Error")
@@ -125,9 +126,8 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
         outcome = self._repair(name)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
-        new = outcome["results"][0]["new_invoice"]
-        self.assertTrue(frappe.db.count("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": new}))
-        self.assertEqual(frappe.db.get_value("Sales Invoice", name, "docstatus"), 2)
+        self.assertTrue(self._ledger_rows(name))
+        self.assertEqual(frappe.db.get_value("Sales Invoice", name, "docstatus"), 1)
 
     def test_lock_errors_and_a_lost_connection_stop_the_repair(self):
         name = self._half_done_invoice(self.income_account)

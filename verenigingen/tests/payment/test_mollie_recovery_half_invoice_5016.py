@@ -194,7 +194,7 @@ class TestMollieRecoveryHalfInvoice5016(DuesCreationTestBase):
         outcome, row = self._recover()
 
         self.assertEqual((outcome["completed"], row["status"]), (1, "completed"), row)
-        self.assertEqual(row["sales_invoice"], repaired["results"][0]["new_invoice"])
+        self.assertEqual(row["sales_invoice"], half_done)
 
     def test_control_a_payment_refused_for_another_reason_keeps_its_own_message(self):
         """An invoice that has its ledger rows is not sent to the repair."""
