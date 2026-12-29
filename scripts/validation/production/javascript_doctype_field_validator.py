@@ -14,12 +14,22 @@ Key Features:
 
 This replaces the existing regex-based approach with a much more sophisticated
 analyzer that understands JavaScript code structure and context.
+
+What `--ratchet` (pre-push and CI) judges is narrower: only fields named through `frm`, against
+the forms the file registers (#4661). `frappe.model.set_value(cdt, cdn, ..)` and `fields: [..]`
+name no DocType, so the guess at one (#1950) is left to the advisory scan of a path.
+
+`// js-field-ok: <reason>` tells the ratchet that a field does exist at runtime. It covers every
+`frm` reference that starts on its own line or, when nothing but the comment is on that line, on
+the next line. It has no effect on the advisory guesses.
 """
 
+import ast
 import os
 import re
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Set, Optional, Tuple, Any
 from dataclasses import dataclass
@@ -28,6 +38,127 @@ from enum import Enum
 # Import comprehensive DocType loader
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from doctype_loader import DocTypeLoader, get_unified_doctype_loader, DocTypeMetadata, FieldMetadata
+
+
+APP_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_BASELINE = Path(__file__).resolve().parents[1] / "javascript_form_field_baseline.txt"
+
+_FORM_ON = re.compile(r"""frappe\.ui\.form\.on\(\s*(['"])([^'"]+)\1""")
+_FRM = r"(?<![\w$])(?:cur_)?frm(?:\?\.|\.)"
+_DOC_FIELD = re.compile(_FRM + r"(?:doc|fields_dict)(?:(?:\?\.|\.)([A-Za-z_]\w*)|(?:\?\.)?\[\s*['\"](\w+)['\"]\s*\])")
+_FIELD_METHOD = re.compile(
+    _FRM + r"(set_value|get_field|refresh_field|set_df_property|toggle_display|toggle_reqd|toggle_enable|add_child)"
+    r"\(\s*(\[[^\]]*\]|(['\"])\w+\3)"
+)
+# `frm.set_query(field, fn)`, or `frm.set_query(column, table, fn)` for a grid column.
+_SET_QUERY = re.compile(_FRM + r"set_query\(\s*(['\"])(\w+)\1\s*,\s*(?:(['\"])(\w+)\3)?")
+# Frappe's Form has no add_field (frm.page.add_field, which exists, does not match).
+_FRM_ADD_FIELD = re.compile(_FRM + r"add_field\s*\(")
+# What it covers is in the module docstring; the reason is required.
+_OK_MARKER = re.compile(r"//[ \t]*js-field-ok[ \t]*:[ \t]*\S")
+_REGEX_LITERAL = re.compile(r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
+# What can stand before a "/" that opens a regex rather than divides.
+_BEFORE_REGEX = re.compile(r"(?:^|[(=,:\[!&|?;{}>+]|\b(?:return|typeof|case))\s*$")
+
+
+def _read_code(source: str) -> Tuple[str, List[bool]]:
+    """(source with comments blanked, per character: is it code?).
+
+    Offsets and line numbers hold. String, regex and template text is kept (a field name is a
+    string) but marked as not code; `${...}` inside a template is code again.
+    """
+    out, is_code = list(source), [True] * len(source)
+    stack = []  # "`" inside a template, or the open-brace depth inside one of its ${...}
+    i, n = 0, len(source)
+
+    def text(start, end):
+        is_code[start:end] = [False] * (end - start)
+        return end
+
+    while i < n:
+        ch, pair = source[i], source[i:i + 2]
+        if stack and stack[-1] == "`":
+            if ch == "`":
+                stack.pop()
+                i += 1
+            elif pair == "${":
+                stack.append(0)
+                i += 2
+            else:
+                i = text(i, min(i + (2 if ch == "\\" else 1), n))
+        elif pair in ("//", "/*"):
+            end = source.find("\n" if pair == "//" else "*/", i + 2)
+            end = n if end == -1 else end + (0 if pair == "//" else 2)
+            out[i:end] = [c if c == "\n" else " " for c in source[i:end]]
+            i = end
+        elif ch in "'\"":
+            end = i + 1
+            while end < n and source[end] not in (ch, "\n"):
+                end += 2 if source[end] == "\\" else 1
+            i = text(i + 1, min(end, n)) + 1
+        elif ch == "/" and _BEFORE_REGEX.search("".join(out[max(0, i - 200):i])) and _REGEX_LITERAL.match(source, i):
+            i = text(i, _REGEX_LITERAL.match(source, i).end())
+        else:
+            if ch == "`":
+                stack.append("`")
+            elif stack and ch == "{":
+                stack[-1] += 1
+            elif stack and ch == "}":
+                if stack[-1] == 0:
+                    stack.pop()
+                else:
+                    stack[-1] -= 1
+            i += 1
+    return "".join(out), is_code
+
+
+def _call_end(code: str, is_code: List[bool], start: int) -> int:
+    """The offset after the `)` that closes the first call at or after `start`."""
+    depth = 0
+    for i in range(code.index("(", start), len(code)):
+        if is_code[i] and code[i] in "()":
+            depth += 1 if code[i] == "(" else -1
+            if depth == 0:
+                return i + 1
+    return len(code)
+
+
+def _custom_fields_created_in_python(app_root: Path) -> Dict[str, Set[str]]:
+    """{doctype: fieldnames} of the Custom Fields this app's setup code and patches create.
+
+    Literal definitions only: `{doctype: [{"fieldname": ..}]}`, `create_custom_field(doctype, {..})`
+    and `{"dt": doctype, "fieldname": ..}`. A name built at runtime needs the js-field-ok marker.
+    """
+    found: Dict[str, Set[str]] = {}
+
+    def literal(node):
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+    def add(doctype, definition):
+        if doctype and isinstance(definition, ast.Dict):
+            for key, value in zip(definition.keys, definition.values):
+                if literal(key) == "fieldname" and literal(value):
+                    found.setdefault(doctype, set()).add(value.value)
+
+    for path in (app_root / "verenigingen").rglob("*.py"):
+        if "tests" in path.parts or path.name.startswith("test_"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if "custom_field" not in source and "Custom Field" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if literal(key) == "dt":
+                        add(literal(value), node)
+                    elif isinstance(value, ast.List):
+                        for item in value.elts:
+                            add(literal(key), item)
+            elif isinstance(node, ast.Call) and len(node.args) > 1:
+                name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                if name == "create_custom_field":
+                    add(literal(node.args[0]), node.args[1])
+    return found
 
 
 class JavaScriptContext(Enum):
@@ -61,6 +192,7 @@ class ValidationIssue:
     severity: str
     suggestion: str
     expression: str
+    key: str = ""  # what the ratchet counts it under; the field name when empty
 
 
 class AdvancedJavaScriptFieldValidator:
@@ -71,25 +203,21 @@ class AdvancedJavaScriptFieldValidator:
     JavaScript property access and actual DocType field references.
     """
     
-    def __init__(self):
+    def __init__(self, app_root: Path = APP_ROOT):
         # Use comprehensive DocType loader (standardized)
         # Read DocTypes from the checkout this script lives in, the way #1905 taught the other
         # validators to. The old `parent x5` was the bench's apps/ dir, not the bench, so the
         # loader scanned apps/apps and loaded nothing and every reference passed (#1899).
-        app_root = Path(__file__).resolve().parents[3]
         self.doctype_loader = get_unified_doctype_loader(str(app_root), verbose=False)
         self.doctypes = self._convert_doctypes_for_js_validation()
+        for doctype, fields in _custom_fields_created_in_python(app_root).items():
+            if doctype in self.doctypes:
+                self.doctypes[doctype] = self.doctypes[doctype] | fields
         
         # Patterns for different types of field references
         self.doctype_field_patterns = [
-            # Frappe form patterns (SHOULD be validated)
-            r'frm\.set_value\(\s*[\'"]([^\'\"]+)[\'"]\s*,',
-            r'frm\.get_field\(\s*[\'"]([^\'\"]+)[\'"]\s*\)',
-            r'frm\.toggle_display\(\s*[\'"]([^\'\"]+)[\'"]\s*,',
-            r'frm\.set_df_property\(\s*[\'"]([^\'\"]+)[\'"]\s*,',
-            r'frm\.doc\.([a-zA-Z_][a-zA-Z0-9_]*)',
-            r'cur_frm\.doc\.([a-zA-Z_][a-zA-Z0-9_]*)',
-            
+            # `frm.*` is not here: _form_reference_issues checks it against the whole file (#4661).
+
             # frappe.model patterns (SHOULD be validated)
             r'frappe\.model\.get_value\([^,]+,\s*[^,]+,\s*[\'"]([^\'\"]+)[\'"]',
             r'frappe\.model\.set_value\([^,]+,\s*[^,]+,\s*[\'"]([^\'\"]+)[\'"]',
@@ -139,12 +267,13 @@ class AdvancedJavaScriptFieldValidator:
             
         return doctypes
     
-    def validate_javascript_file(self, file_path: str) -> List[ValidationIssue]:
+    def validate_javascript_file(self, file_path: str, guess: bool = True) -> List[ValidationIssue]:
         """
         Validate JavaScript field references in a file
         
         Args:
             file_path: Path to JavaScript file
+            guess: also check references that name no DocType, against one named nearby (advisory)
             
         Returns:
             List of validation issues (empty if no issues)
@@ -167,12 +296,104 @@ class AdvancedJavaScriptFieldValidator:
             )]
         
         # Analyze each line for field references
-        for line_num, line in enumerate(lines, 1):
+        for line_num, line in enumerate(lines if guess else [], 1):
             line_issues = self._analyze_line(line, line_num, content)
             issues.extend(line_issues)
         
+        issues.extend(self._form_reference_issues(content))
+        return sorted(issues, key=lambda issue: issue.line_number)
+
+    def _form_doctypes(self, code: str, is_code: List[bool]) -> Tuple[Set[str], List[Tuple[int, int]]]:
+        """The DocTypes `frm` can be in this file, and the (start, end) offsets where that holds.
+
+        `frm` is always the parent form, also inside a child table's handlers, so a file that
+        registers only child DocTypes is checked against the forms that hold those tables.
+
+        Only this app's own DocTypes: CI checks the app out without frappe or ERPNext, and a
+        field added to their forms can come from a Custom Field the loader does not read. A file
+        that also registers another DocType is checked inside its own forms' `form.on(..)` calls
+        only: in a shared helper or a child table's handlers, `frm` can be the other form.
+        """
+        metas = {
+            name: meta for name, meta in self.doctype_loader.get_doctypes().items()
+            if meta.app == self.doctype_loader.local_app_name
+        }
+        registrations = [m for m in _FORM_ON.finditer(code) if is_code[m.start()]]
+        registered = {m.group(2) for m in registrations}
+        forms = {d for d in registered if d in metas and not metas[d].istable}
+        if not registered <= set(metas):
+            return forms, [
+                (m.start(), _call_end(code, is_code, m.start())) for m in registrations if m.group(2) in forms
+            ]
+        parents = {
+            name for name, meta in metas.items() if {child for _field, child in meta.child_tables} & registered
+        }
+        return forms or parents, [(0, len(code))]
+
+    def _form_reference_issues(self, content: str) -> List[ValidationIssue]:
+        """Every field named through `frm` that none of the file's forms has (#4661)."""
+        code, is_code = _read_code(content)
+        forms, scopes = self._form_doctypes(code, is_code)
+        if not forms:
+            return []
+        code_lines = code.split('\n')
+        opted_out = set()
+        for marker in _OK_MARKER.finditer(content):
+            if code[marker.start()] == '/':
+                continue  # text in a string or template, not a comment (those are blanked)
+            line_number = content.count('\n', 0, marker.start()) + 1
+            opted_out.add(line_number if code_lines[line_number - 1].strip() else line_number + 1)
+        issues = []
+
+        def report(match, name, doctypes, description, suggestion, key):
+            line_number = code.count('\n', 0, match.start()) + 1
+            if line_number in opted_out:
+                return
+            issues.append(ValidationIssue(
+                line_number=line_number,
+                field_name=name,
+                doctype=' / '.join(sorted(doctypes)),
+                description=description,
+                severity="error",
+                suggestion=suggestion,
+                expression=match.group(0),
+                key=key,
+            ))
+
+        def check(field, doctypes, match, key=""):
+            # A leading underscore or `localname` is client-side state, not a field; `workflow_state`
+            # is the Custom Field that saving a Workflow adds to its DocType.
+            if field.startswith('_') or field in ('localname', 'workflow_state') or any(field in self.doctypes[d] for d in doctypes):
+                return
+            where = ' / '.join(sorted(doctypes))
+            report(match, field, doctypes, f"Field '{field}' not found in {where} doctype",
+                   f"Check {where} doctype fields or use correct field name", key or field)
+
+        def matches(pattern):
+            return (
+                m for m in pattern.finditer(code)
+                if is_code[m.start()] and any(start <= m.start() < end for start, end in scopes)
+            )
+
+        for match in matches(_DOC_FIELD):
+            if not code[match.end():].startswith('('):  # frm.doc.hasOwnProperty(..) is a method
+                check(match.group(1) or match.group(2), forms, match)
+        for match in matches(_FIELD_METHOD):
+            for field in re.findall(r"""['"](\w+)['"]""", match.group(2)):
+                check(field, forms, match)
+        for match in matches(_SET_QUERY):
+            field, table = match.group(2), match.group(4)
+            check(table or field, forms, match)
+            children = {
+                child for d in forms for name, child in self.doctype_loader.get_doctype(d).child_tables if name == table
+            } & set(self.doctypes)
+            if children:
+                check(field, children, match, key=f"{table}.{field}")
+        for match in matches(_FRM_ADD_FIELD):
+            report(match, "frm.add_field", forms, "Frappe's Form has no add_field: this call throws",
+                   "Add the field to the DocType JSON, or render into an existing wrapper", "frm.add_field")
         return issues
-    
+
     def _analyze_line(self, line: str, line_num: int, full_content: str) -> List[ValidationIssue]:
         """
         Analyze a single line for field reference issues
@@ -479,12 +700,13 @@ class AdvancedJavaScriptFieldValidator:
             
         return False
     
-    def validate_directory(self, directory_path: str) -> Dict[str, List[ValidationIssue]]:
+    def validate_directory(self, directory_path: str, guess: bool = True) -> Dict[str, List[ValidationIssue]]:
         """
         Validate all JavaScript files in a directory
         
         Args:
             directory_path: Path to directory to validate
+            guess: as for validate_javascript_file
             
         Returns:
             Dictionary mapping file paths to validation issues
@@ -500,7 +722,7 @@ class AdvancedJavaScriptFieldValidator:
                     if 'node_modules' in file_path or '__pycache__' in file_path:
                         continue
                     
-                    issues = self.validate_javascript_file(file_path)
+                    issues = self.validate_javascript_file(file_path, guess)
                     if issues:
                         relative_path = os.path.relpath(file_path, directory_path)
                         results[relative_path] = issues
@@ -557,10 +779,85 @@ class AdvancedJavaScriptFieldValidator:
         return "\n".join(report)
 
 
+def load_baseline(path: Path) -> Counter:
+    """`<js file>::<field>::<count>` lines -> {key: count}."""
+    counts = Counter()
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#"):
+                key, _, count = line.strip().rpartition("::")
+                counts[key] += int(count)
+    return counts
+
+
+def write_baseline(path: Path, counts: Counter) -> None:
+    header = [
+        "# Known form-script references to fields that do not exist (#4661): the ratchet baseline for",
+        "# scripts/validation/production/javascript_doctype_field_validator.py. Format:",
+        "#     <js file>::<field>::<count>        (a grid column is <table>.<column>)",
+        "# The DocType is not in the key: a child script's forms change when a table is reused.",
+        "# This file should only shrink: fix a reference, then regenerate with --update-baseline.",
+    ]
+    body = [f"{key}::{counts[key]}" for key in sorted(counts)]
+    path.write_text("\n".join(header + body) + "\n", encoding="utf-8")
+
+
+def _unreadable_doctype_jsons(app_root: Path) -> List[str]:
+    """The loader skips these silently, which would leave their forms unchecked."""
+    bad = []
+    for path in (app_root / "verenigingen").rglob("doctype/*/*.json"):
+        if path.stem == path.parent.name:
+            try:
+                json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                bad.append(f"{path.relative_to(app_root)}: {exc}")
+    return bad
+
+
+def ratchet(update: bool, app_root: Path = APP_ROOT) -> int:
+    """Scan the whole app's `frm` references; 1 on a finding the baseline does not hold, 2 when the scan cannot be trusted."""
+    refusals = [f"unreadable DocType JSON {bad}" for bad in _unreadable_doctype_jsons(app_root)]
+    validator = AdvancedJavaScriptFieldValidator(app_root)
+    if not any(meta.app == validator.doctype_loader.local_app_name
+               for meta in validator.doctype_loader.get_doctypes().values()):
+        refusals.append(f"no DocTypes of this app found under {app_root}")
+    found = {}
+    for rel, issues in validator.validate_directory(str(app_root / "verenigingen"), guess=False).items():
+        for issue in issues:
+            if not issue.field_name:
+                refusals.append(f"{rel}: {issue.description}")
+            found.setdefault(f"verenigingen/{rel}::{issue.key or issue.field_name}", []).append(issue)
+    if refusals:
+        print("\n".join(f"❌ {refusal}" for refusal in refusals))
+        return 2
+    counts = Counter({key: len(issues) for key, issues in found.items()})
+    if update:
+        write_baseline(DEFAULT_BASELINE, counts)
+        print(f"baseline written: {sum(counts.values())} references, {len(counts)} keys")
+        return 0
+    known = load_baseline(DEFAULT_BASELINE)
+    new = [key for key in sorted(counts) if counts[key] > known[key]]
+    for key in new:
+        lines = ", ".join(str(issue.line_number) for issue in found[key])
+        print(f"❌ {key} (line {lines}): {counts[key]} found, {known[key]} in the baseline")
+        print(f"   {found[key][0].description}")
+    if new:
+        print("frm.set_value, frm.add_child and a grid set_query throw on a missing field; frm.doc.X is undefined;")
+        print("toggle_*, set_df_property, refresh_field and a plain set_query do nothing. Fix the name or remove the")
+        print("reference; before correcting a name, check what the code will start doing once it runs.")
+        print("If the field does exist at runtime, end its line with: // js-field-ok: <reason>")
+        return 1
+    print(f"No new references to missing fields ({sum(counts.values())} in the baseline).")
+    return 0
+
+
 def main():
     """Main validation function"""
     import sys
     
+    if "--update-baseline" in sys.argv[1:] or "--ratchet" in sys.argv[1:]:
+        return ratchet(update="--update-baseline" in sys.argv[1:])
+
     # Targets: directories are scanned whole, files (what pre-commit passes) one by one (#3117).
     # No arguments scans the default directory.
     targets = [a for a in sys.argv[1:] if not a.startswith("-")]
@@ -577,6 +874,9 @@ def main():
     validator = AdvancedJavaScriptFieldValidator()
     
     print(f"Loaded {len(validator.doctypes)} DocTypes for validation")
+    if not validator.doctypes:
+        print("❌ no DocTypes loaded, so nothing can be checked")
+        return 2
     print("🔍 Scanning JavaScript files with context analysis...")
     print()
     

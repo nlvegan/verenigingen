@@ -96,8 +96,6 @@ class SecondDebitBase4741(ConfiguredBase4741):
                 "sequence_type": "FRST",
             },
         )
-        # The sequence type is not the subject here; this flag records it instead of refusing.
-        batch._automated_processing = True
         batch.insert()
         if submit:
             with patch(XML_GENERATION_4741):
