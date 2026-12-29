@@ -24,8 +24,9 @@ class TestMovementRights(SingletonSnapshotMixin, EnhancedTestCase):
     def setUp(self):
         super().setUp()
         frappe.set_user("Administrator")
-        # A bench worker that refills the shared hook cache with another checkout's hooks drops this entry
-        # for a while: say so, instead of letting a refusal test fail for an unrelated-looking reason.
+        # A bench worker can refill the shared hook cache with another checkout's hooks: read this checkout's
+        # hooks afresh, and say so when the entry is still missing instead of failing in a refusal test.
+        frappe.client_cache.delete_value("app_hooks")
         self.assertTrue(
             [m for m in frappe.get_hooks("has_permission").get("Movement", []) if m.endswith("has_movement_permission")],
             "the Movement permission hook is not in the hook cache: clear-cache with this checkout and run again",
@@ -488,6 +489,23 @@ class TestMovementRights(SingletonSnapshotMixin, EnhancedTestCase):
         self._assert_ok_mv(self._insert_row_mv(s.a.user, "Movement Tag", in_a, tag=tag), "control")
         self._assert_refused_mv(self._insert_row_mv(s.a.user, "Movement Tag", in_b, tag=tag))
         self._assert_ok_mv(self._insert_row_mv(s.staff, "Movement Tag", in_b, tag=tag), "staff")
+
+    def test_a_tag_row_stays_under_its_movement(self):
+        s = self._scenario_mv()
+        self._also_seat_mv(s.a, self.chapter_b_mv)
+        in_a = self._movement_mv("tc", chapter=self.chapter_a_mv)
+        in_b = self._movement_mv("td", chapter=self.chapter_b_mv)
+        self._assert_ok_mv(self._insert_row_mv(s.a.user, "Movement Tag", in_a, tag=self._tag_mv()), "control")
+        row = frappe.db.get_value("Movement Tag", {"parent": in_a.name}, "name")
+
+        def move():
+            doc = frappe.get_doc("Movement Tag", row)
+            doc.parent = in_b.name
+            doc.save()
+
+        for user in (s.a.user, s.staff):
+            self._assert_refused_mv(self._as_mv(user, move), "the right on both movements does not move a row")
+            self.assertEqual(frappe.db.get_value("Movement Tag", row, "parent"), in_a.name)
 
     def _tag_mv(self):
         name = f"Mv tag {self.suffix_mv}"
