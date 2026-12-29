@@ -390,6 +390,37 @@ class TestPatchWriteErrors4023r(_Case4023r):
         self.assertTrue(fired)
 
 
+class TestPatchWithALifetimeMembership4023r(_Case4023r):
+    """A Lifetime membership has no periods (#4450), so the anchor is on the ordinary membership's grid."""
+
+    def _anchor_after_patch_4023n(self, schedule):
+        patch.execute()
+        anchor = frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date")
+        return anchor and getdate(anchor)
+
+    def test_an_older_lifetime_membership_does_not_move_the_ordinary_grid(self):
+        start = add_days(self.today, -(WINDOW_BACK - 5))
+        _member, membership, schedule = self._approved_member(SIGN, start)
+        older = add_days(start, -45)
+        lifetime = self._lifetime_type(membership.membership_type)
+        self._add_membership(membership, membership_type=lifetime, start_date=older, status="Active")
+        grid = _starts_before_4023r(start, add_days(self.today, 1))
+        self.assertNotEqual(
+            grid[-1], _starts_before_4023r(older, add_days(self.today, 1))[-1], "precondition: the grids differ"
+        )
+
+        self.assertEqual(self._anchor_after_patch_4023n(schedule), grid[-1])
+
+    def test_a_lifetime_only_member_with_an_older_schedule_is_still_not_billed_for_the_past(self):
+        start = add_days(self.today, -(WINDOW_BACK - 5))
+        _member, membership, schedule = self._approved_member(SIGN, start)
+        lifetime = self._lifetime_type(membership.membership_type)
+        frappe.db.set_value("Membership", membership.name, "membership_type", lifetime)
+
+        expected = _starts_before_4023r(start, add_days(self.today, 1))[-1]
+        self.assertEqual(self._anchor_after_patch_4023n(schedule), expected)
+
+
 class TestOneRuleForPatchAndReport4023r(_Case4023r):
     """The patch and the report are run over ONE table of cases and must agree with it."""
 

@@ -74,6 +74,21 @@ class ReportCase(FirstInvoiceCase):
         anchor = getdate(frappe.db.get_value("Membership Dues Schedule", schedule.name, "coverage_anchor_date"))
         return start, member, schedule, anchor
 
+    def _lifetime_type(self, like):
+        """A copy of the type `like` with billing period Lifetime (probe shortcut: written directly)."""
+        lifetime = frappe.copy_doc(frappe.get_doc("Membership Type", like))
+        lifetime.membership_type_name = f"Lifetime {frappe.generate_hash(length=8)}"
+        lifetime.default_for_new_members = 0
+        lifetime.insert()
+        frappe.db.set_value("Membership Type", lifetime.name, "billing_period", "Lifetime")
+        return lifetime.name
+
+    def _add_membership(self, membership, **values):
+        """Another submitted membership of the same member (probe shortcut: no schedule hooks)."""
+        other = frappe.copy_doc(frappe.get_doc("Membership", membership.name))
+        other.update({"name": f"MB-{frappe.generate_hash(length=10)}", "docstatus": 1, **values})
+        other.db_insert()
+
 
 class TestImportedMemberInTheReport(ReportCase):
     def test_the_report_lists_the_decided_periods_in_one_line_and_a_filter(self):
@@ -185,15 +200,6 @@ class TestApprovedMemberKeepsItsCatchUp(ReportCase):
 class TestLifetimeMemberIsNotListed(ReportCase):
     """A Lifetime membership is paid once (#4450): it has no past periods that were "not billed"."""
 
-    def _lifetime_type(self, like):
-        """A copy of the type `like` with billing period Lifetime (probe shortcut: written directly)."""
-        lifetime = frappe.copy_doc(frappe.get_doc("Membership Type", like))
-        lifetime.membership_type_name = f"Lifetime {frappe.generate_hash(length=8)}"
-        lifetime.default_for_new_members = 0
-        lifetime.insert()
-        frappe.db.set_value("Membership Type", lifetime.name, "billing_period", "Lifetime")
-        return lifetime.name
-
     def _imported_with_membership(self):
         start = add_days(self.today, -IMPORT_DAYS_BACK["Monthly"])
         member, membership, schedule = self._import_member("Monthly", start)
@@ -202,12 +208,6 @@ class TestLifetimeMemberIsNotListed(ReportCase):
             self._row(member, self._window_start(), show_only_not_billed=1), "precondition: listed as Monthly"
         )
         return start, member, membership, anchor
-
-    def _add_membership(self, membership, **values):
-        """Another submitted membership of the same member (probe shortcut: no schedule hooks)."""
-        other = frappe.copy_doc(frappe.get_doc("Membership", membership.name))
-        other.update({"name": f"MB-{frappe.generate_hash(length=10)}", "docstatus": 1, **values})
-        other.db_insert()
 
     def test_a_lifetime_member_is_not_listed_for_an_ended_earlier_term(self):
         _start, member, membership, anchor = self._imported_with_membership()
@@ -220,6 +220,7 @@ class TestLifetimeMemberIsNotListed(ReportCase):
         self.assertEqual(self._row(member, self._window_start(), show_only_not_billed=1), [])
         held_back = report.get_held_back_span(member.name)
         self.assertEqual(held_back["first_billed_period"], anchor, "nothing before the anchor is billed")
+        self.assertGreater(held_back["periods"], 0, "still held back, only not listed")
 
     def test_a_newer_lifetime_membership_does_not_shorten_the_count(self):
         start, member, membership, anchor = self._imported_with_membership()
