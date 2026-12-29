@@ -568,6 +568,7 @@ class TestHealthRepairAndLifetime4828(_HealthRepairCase4828):
                 self.assertEqual(schedule.membership, names[self.membership_type])
                 self.assertEqual(len(self._names()), 2)
                 self._delete_schedules()
+                self._create_member_values_4828(current_membership_plan=None)
                 self._delete_memberships()
 
     def _delete_schedules(self):
