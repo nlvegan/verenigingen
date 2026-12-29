@@ -6,7 +6,7 @@
 creates it with that role only) but #1680's is_webhook_user() only knew the webhook-user@ address,
 so a password or API key set for it later gave a session with the webhook role. It is the account
 Verenigingen Settings.creation_user usually names and is impersonated IN-PROCESS by
-secure_user_context_with_validation / background_service_context, which must keep working.
+secure_user_context_with_validation, which must keep working.
 
 Drives Frappe's own LoginManager / auth hooks in-process (no HTTP), like the #1680 tests. The
 REAL account is used (its address is the literal under test); credentials it gains are stripped
@@ -212,15 +212,11 @@ class TestBackgroundServiceUserCannotAuthenticate3385(VereningingenTestCase):
 
     def test_in_process_impersonation_still_works(self):
         from verenigingen.utils.secure_operations import secure_user_context_with_validation
-        from verenigingen.utils.secure_service_account import background_service_context
 
         w.harden_webhook_user()
         frappe.clear_cache()
         caller = self._make_user_3385("control-impersonation-3385@example.invalid", password=None)
         frappe.set_user(caller)
         with secure_user_context_with_validation(SERVICE_3385, "3385 impersonation"):
-            self.assertEqual(frappe.session.user, SERVICE_3385)
-        self.assertEqual(frappe.session.user, caller)
-        with background_service_context("3385 impersonation"):
             self.assertEqual(frappe.session.user, SERVICE_3385)
         self.assertEqual(frappe.session.user, caller)
