@@ -28,6 +28,7 @@ from verenigingen.utils.csv.base_csv_import import (
     run_csv_validation,
 )
 from verenigingen.utils.csv.procurios_mandate_validator import (
+    READ_COLUMNS,
     ProcuriosMandateRow,
     ProcuriosMandateValidator,
 )
@@ -67,6 +68,7 @@ class ProcuriosMandateImport(BaseCSVImport):
         "verenigingen.verenigingen_payments.doctype.procurios_mandate_import."
         "procurios_mandate_import.process_import_background"
     )
+    _READ_COLUMNS = READ_COLUMNS
 
     @property
     def _validator(self) -> ProcuriosMandateValidator:
@@ -495,8 +497,6 @@ def validate_import_file(import_doc_name: str) -> dict:
 @restored_flags("in_background_job", "ignore_version_changes")  # #2577: restore the caller's values
 def process_import_background(import_doc_name: str, test_mode=False):
     """Background job: validate, build caches, process, finalize."""
-    import traceback
-
     from verenigingen.utils.csv_import_processor import CSVImportBackgroundProcessor
 
     doc, test_mode = prepare_background_import("Procurios Mandate Import", import_doc_name, test_mode)
@@ -601,5 +601,6 @@ def process_import_background(import_doc_name: str, test_mode=False):
             },
         )
 
-    except Exception:
-        mark_import_failed(doc, traceback.format_exc())
+    except Exception as e:
+        # Not the traceback: the sanitizer keeps only its first line, which holds no reason (#4771).
+        mark_import_failed(doc, str(e))

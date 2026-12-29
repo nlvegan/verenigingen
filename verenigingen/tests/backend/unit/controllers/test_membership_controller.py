@@ -16,6 +16,7 @@ from frappe.utils import add_days, add_months, getdate, today
 
 from verenigingen.tests.backend.components.test_membership_utilities import MembershipTestUtilities
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.owned_membership_type import make_class_owned_membership_type
 from verenigingen.tests.utils.factories import TestDataBuilder
 
 
@@ -28,112 +29,12 @@ class TestMembershipController(EnhancedTestCase):
         super().setUpClass()
         cls.test_env = {}
 
-        # Create test membership types
-        membership_types = []
-
-        # Annual membership type
-        if not frappe.db.exists("Membership Type", "Test Annual"):
-            # setUpClass runs as Administrator, who can create masters.
-            current_user = frappe.session.user
-            try:
-                frappe.set_user("Administrator")
-                annual_type = frappe.get_doc(
-                    {
-                        "doctype": "Membership Type",
-                        "membership_type_name": "Test Annual",
-                        "amount": 100,
-                        "currency": "EUR",
-                        "billing_period": "Annual"}
-                )
-                annual_type.insert()
-                membership_types.append(annual_type)
-            finally:
-                frappe.set_user(current_user)
-        else:
-            membership_types.append(frappe.get_doc("Membership Type", "Test Annual"))
-
-        # Quarterly membership type
-        if not frappe.db.exists("Membership Type", "Test Quarterly"):
-            # setUpClass runs as Administrator, who can create masters.
-            current_user = frappe.session.user
-            try:
-                frappe.set_user("Administrator")
-                quarterly_type = frappe.get_doc(
-                    {
-                        "doctype": "Membership Type",
-                        "membership_type_name": "Test Quarterly",
-                        "amount": 30,
-                        "currency": "EUR",
-                        "billing_period": "Quarterly"}
-                )
-                quarterly_type.insert()
-                membership_types.append(quarterly_type)
-            finally:
-                frappe.set_user(current_user)
-        else:
-            membership_types.append(frappe.get_doc("Membership Type", "Test Quarterly"))
-
-        # Monthly membership type
-        if not frappe.db.exists("Membership Type", "Test Monthly"):
-            # setUpClass runs as Administrator, who can create masters.
-            current_user = frappe.session.user
-            try:
-                frappe.set_user("Administrator")
-                monthly_type = frappe.get_doc(
-                    {
-                        "doctype": "Membership Type",
-                        "membership_type_name": "Test Monthly",
-                        "amount": 10,
-                        "currency": "EUR",
-                        "billing_period": "Monthly"}
-                )
-                monthly_type.insert()
-                membership_types.append(monthly_type)
-            finally:
-                frappe.set_user(current_user)
-        else:
-            membership_types.append(frappe.get_doc("Membership Type", "Test Monthly"))
-
-        # Daily membership type
-        if not frappe.db.exists("Membership Type", "Test Daily"):
-            # setUpClass runs as Administrator, who can create masters.
-            current_user = frappe.session.user
-            try:
-                frappe.set_user("Administrator")
-                daily_type = frappe.get_doc(
-                    {
-                        "doctype": "Membership Type",
-                        "membership_type_name": "Test Daily",
-                        "amount": 1,
-                        "currency": "EUR",
-                        "billing_period": "Daily"}
-                )
-                daily_type.insert()
-                membership_types.append(daily_type)
-            finally:
-                frappe.set_user(current_user)
-        else:
-            membership_types.append(frappe.get_doc("Membership Type", "Test Daily"))
-
-        # Ensure each type carries the correct billing_period even when it was
-        # reused from a prior run (the `if not exists` guards above skip the
-        # newly-set field on pre-existing masters on the shared test site).
-        expected_billing_periods = {
-            "Test Annual": "Annual",
-            "Test Quarterly": "Quarterly",
-            "Test Monthly": "Monthly",
-            "Test Daily": "Daily",
-        }
-        for mt in membership_types:
-            expected = expected_billing_periods.get(mt.membership_type_name)
-            if expected and mt.get("billing_period") != expected:
-                frappe.db.set_value(
-                    "Membership Type", mt.name, "billing_period", expected, update_modified=False
-                )
-                mt.billing_period = expected
-        frappe.db.commit()
-
-        cls.test_env["membership_types"] = membership_types
+        # Owned by this class and removed with it. They had fixed names and stayed on the site (#4753).
+        # The tests use them by position.
+        cls.test_env["membership_types"] = [
+            make_class_owned_membership_type(cls, amount=amount, currency="EUR", billing_period=period)
+            for period, amount in (("Annual", 100), ("Quarterly", 30), ("Monthly", 10), ("Daily", 1))
+        ]
 
     @contextmanager
     def assert_validation_error(self, expected_message=None):
