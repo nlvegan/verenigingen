@@ -140,17 +140,24 @@ class TestTerminationRefundTask(terminated.TerminatedMembersBase4648):
             frappe.db.set_value("Direct Debit Batch", batch.name, "batch_date", add_days(today(), -30))
             self.assertEqual(batch.mark_invoices_as_paid(), 1)
 
-        def past_and_matched(batch):
-            """The matcher books the payment and does not change the row."""
+        def past_and_reconciled(batch):
+            """The bank statement books it: the payment names the batch, and the row is not changed."""
+            past_and_named(batch, "custom_sepa_batch")
+
+        def past_and_marked(batch):
+            past_and_named(batch, "reference_no")
+
+        def past_and_named(batch, field):
             frappe.db.set_value("Direct Debit Batch", batch.name, "batch_date", add_days(today(), -30))
             entry = self.pay_4648(batch.invoices[0].invoice)
-            frappe.db.set_value("Payment Entry", entry, "mode_of_payment", "SEPA Direct Debit")
+            frappe.db.set_value("Payment Entry", entry, field, batch.name)
 
         changes = {
             "left out": row(status="Failed", result_code=ROW_NOT_IN_FILE_CODE),
             "returned": row(status="Failed", result_code=ROW_RETURNED_CODE),
             "booked long ago": past_and_booked,
-            "booked long ago by the bank matcher": past_and_matched,
+            "booked long ago from the bank statement": past_and_reconciled,
+            "booked long ago with the batch as reference": past_and_marked,
         }
         for number, (name, change) in enumerate(changes.items()):
             with self.subTest(name=name):
@@ -201,6 +208,49 @@ class TestTerminationRefundTask(terminated.TerminatedMembersBase4648):
             with self.subTest(change=change.__name__):
                 who, _batch = self.leave_with_batch_refund(f"RefTask{number}", change)
                 self.assertEqual(len(self.tasks_refund(who.invoice)), 1)
+
+    def test_booked_and_the_date_is_only_just_past(self):
+        """The bank collects on the next business day, so after a weekend or holidays it can still come."""
+        for days, tasks in ((1, 1), (refund_task.DAYS_THE_BANK_MAY_BE_LATER, 1), (refund_task.DAYS_THE_BANK_MAY_BE_LATER + 1, 0)):
+            with self.subTest(days=days):
+
+                def booked(batch, days=days):
+                    frappe.db.set_value("Direct Debit Batch", batch.name, "batch_date", add_days(today(), -days))
+                    self.assertEqual(batch.mark_invoices_as_paid(), 1)
+
+                who, _batch = self.leave_with_batch_refund(f"RefDays{days}", booked)
+                self.assertEqual(len(self.tasks_refund(who.invoice)), tasks)
+
+    def test_the_booking_of_one_batch_does_not_count_for_another(self):
+        """The first batch was cancelled in the app, but its file is at the bank. The second one is booked."""
+        who = self.member_with_dues_invoice_4648("RefTwo")
+        first = self.sent_refund(who)
+        first.cancel()
+        second = self.sent_refund(who)
+        for batch in (first, second):
+            frappe.db.set_value("Direct Debit Batch", batch.name, "batch_date", add_days(today(), -30))
+        second.reload()
+        self.assertEqual(second.mark_invoices_as_paid(), 1)
+        self.terminate_4648(who, "Quit")
+        (task,) = self.tasks_refund(who.invoice)
+        self.assertIn(first.name, task.description)
+        self.assertNotIn(second.name, task.description)
+
+    def test_who_ends_the_membership_does_not_read_the_task(self):
+        """A national board member may end a membership, but may not read invoices."""
+        who = self.member_with_dues_invoice_4648("RefOwner")
+        self.sent_refund(who)
+        board = self.create_test_user(
+            f"refund-board-{self.token}@example.org", roles=[Roles.NATIONAL_BOARD_MEMBER]
+        ).name
+        with self.as_user(board):
+            result = refund_task.create_refund_tasks_safe(who.member)
+            self.assertFalse(frappe.has_permission("Sales Invoice", "read", who.invoice))
+        self.assertEqual((len(result["created"]), result["errors"]), (1, []))
+        (task,) = self.tasks_refund(who.invoice)
+        todo = frappe.get_doc("ToDo", task.name)
+        self.assertFalse(todo.has_permission("read", user=board))
+        self.assertTrue(todo.has_permission("read", user=self.treasurer))
 
     def test_a_member_who_paid_by_transfer_as_well_gets_a_task(self):
         who, _batch = self.leave_with_batch_refund(

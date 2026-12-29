@@ -11,7 +11,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import escape_html, flt, fmt_money, formatdate, getdate, today
+from frappe.utils import date_diff, escape_html, flt, fmt_money, formatdate, today
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -22,6 +22,11 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
 )
 
 COLLECTED_ROW_STATUSES = ("Successful", "Processed")
+
+# "Mark as Processed" can be used before the bank has collected, and a collection date on a weekend or a holiday
+# (Christmas or Easter with a weekend) is collected on the next business day. Only after this many days does a
+# booking show that the money really came in. One task too many does no harm.
+DAYS_THE_BANK_MAY_BE_LATER = 5
 
 
 def create_refund_tasks_safe(member_name) -> dict:
@@ -75,11 +80,14 @@ def dues_the_bank_may_collect(member_name) -> list:
     """(invoice, batch, amount, currency, batch_date) of this member's dues that are with the bank."""
     from verenigingen.services.termination.termination_integration import _set_dues_owners
 
+    # Three lookups, each by an index; one query with OR over the tables reads every batch row ever made. The
+    # batch row knows whose dues it collects when the invoice is on the customer of another member.
+    invoices = set(frappe.get_all("Sales Invoice", {"member": member_name}, pluck="name"))
+    invoices.update(frappe.get_all("Direct Debit Batch Invoice", {"member": member_name}, pluck="invoice"))
     customer = frappe.db.get_value("Member", member_name, "customer")
-    rows = _batch_rows(
-        "(row.member = %(member)s OR si.member = %(member)s OR si.customer = %(customer)s)",
-        {"member": member_name, "customer": customer or ""},
-    )
+    if customer:
+        invoices.update(frappe.get_all("Sales Invoice", {"customer": customer}, pluck="name"))
+    rows = _batch_rows(invoices)
     _set_dues_owners(rows)
     return [
         row
@@ -92,16 +100,18 @@ def dues_the_bank_may_collect(member_name) -> list:
 
 def batch_the_bank_may_collect(invoice_name) -> str | None:
     """The batch that holds this invoice and may still collect it, or None."""
-    rows = _batch_rows("row.invoice = %(invoice)s", {"invoice": invoice_name})
+    rows = _batch_rows([invoice_name])
     return next(
         (row.batch for row in rows if not _batch_was_undone(row) and _bank_may_collect(row)),
         None,
     )
 
 
-def _batch_rows(condition, values) -> list:
+def _batch_rows(invoices) -> list:
+    if not invoices:
+        return []
     return frappe.db.sql(
-        f"""
+        """
         SELECT row.invoice, row.amount, row.currency, row.status, row.result_code,
             ddb.name AS batch, ddb.batch_date, ddb.docstatus AS batch_docstatus, ddb.status AS batch_status,
             ddb.sepa_file_generated, ddb.sepa_file, ddb.sepa_message_id, ddb.submitted_on,
@@ -109,10 +119,10 @@ def _batch_rows(condition, values) -> list:
         FROM `tabDirect Debit Batch Invoice` row
         JOIN `tabDirect Debit Batch` ddb ON ddb.name = row.parent
         JOIN `tabSales Invoice` si ON si.name = row.invoice
-        WHERE {condition}
+        WHERE row.invoice IN %(invoices)s
         ORDER BY ddb.batch_date, row.invoice
         """,
-        values,
+        {"invoices": tuple(invoices)},
         as_dict=True,
     )
 
@@ -139,13 +149,13 @@ def _bank_may_collect(row) -> bool:
     collecting = row.batch_docstatus == 1 and not _batch_was_undone(row)
     if not collecting and not _file_may_be_at_the_bank(row):
         return False
-    # Booked and past its date: this money came in before the member left. "Mark as Processed" can be used
-    # before the date, and then the bank has still to collect it.
-    return getdate(row.batch_date) >= getdate(today()) or not _collection_is_booked(row)
+    long_ago = date_diff(today(), row.batch_date) > DAYS_THE_BANK_MAY_BE_LATER
+    return not (long_ago and _booked_for_this_batch(row))
 
 
-def _collection_is_booked(row) -> bool:
-    """The bank matcher books a collection without changing the row, so look at the payment as well."""
+def _booked_for_this_batch(row) -> bool:
+    """The row says so, or a payment of the invoice names this batch. A payment that names no batch, or another
+    one, says nothing about this file."""
     if row.status in COLLECTED_ROW_STATUSES:
         return True
     return bool(
@@ -154,12 +164,12 @@ def _collection_is_booked(row) -> bool:
             SELECT pe.name
             FROM `tabPayment Entry` pe
             JOIN `tabPayment Entry Reference` ref ON ref.parent = pe.name
-            WHERE ref.reference_doctype = 'Sales Invoice' AND ref.reference_name = %s
+            WHERE ref.reference_doctype = 'Sales Invoice' AND ref.reference_name = %(invoice)s
               AND pe.docstatus = 1 AND pe.payment_type = 'Receive'
-              AND pe.mode_of_payment = 'SEPA Direct Debit'
+              AND (pe.reference_no = %(batch)s OR pe.custom_sepa_batch = %(batch)s)
             LIMIT 1
             """,
-            row.invoice,
+            {"invoice": row.invoice, "batch": row.batch},
         )
     )
 
@@ -194,7 +204,7 @@ def _create_task(member_name, row) -> bool:
         )
     for user in recipients:
         # Security: a system-made task from the names above; whoever ends the membership may lack ToDo rights
-        frappe.get_doc(
+        task = frappe.get_doc(
             {
                 "doctype": "ToDo",
                 "description": f"{text}\n{key}",
@@ -204,7 +214,10 @@ def _create_task(member_name, row) -> bool:
                 "reference_type": "Sales Invoice",
                 "reference_name": row.invoice,
             }
-        ).insert(ignore_permissions=True)
+        )
+        task.insert(ignore_permissions=True)
+        # An owner can read their own ToDo, but a national board member may not read invoices.
+        task.db_set("owner", "Administrator", update_modified=False)
     return True
 
 

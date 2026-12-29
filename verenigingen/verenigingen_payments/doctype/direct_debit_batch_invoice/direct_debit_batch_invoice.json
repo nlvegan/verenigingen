@@ -47,7 +47,8 @@
       "fieldtype": "Link",
       "label": "Member",
       "options": "Member",
-      "reqd": 1
+      "reqd": 1,
+      "search_index": 1
     },
     {
       "fieldname": "member_name",
