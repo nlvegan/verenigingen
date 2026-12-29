@@ -10,7 +10,7 @@ and staff decide.
 
 import frappe
 from frappe import _
-from frappe.utils import flt, fmt_money, get_datetime
+from frappe.utils import flt, fmt_money, get_datetime, getdate
 
 from verenigingen.services.billing.billing_period_calculator import membership_type_has_no_dues_schedule
 
@@ -187,6 +187,48 @@ def _agreed_for_lifetime(member, membership_type):
         distinct=True,
     )
     return any(membership_type_has_no_dues_schedule(name) for name in earlier)
+
+
+def is_left_from_lifetime(member, membership_type):
+    """For a new application for ``membership_type``, billed every period: whether ``Member.dues_rate`` is, or
+    may be, what the member once paid for a Lifetime membership. The application is a new agreement.
+
+    Only the latest membership counts: an amount from after an earlier Lifetime one belongs to what came later.
+    """
+    if not flt(member.dues_rate) or membership_type_has_no_dues_schedule(membership_type):
+        return False
+    last = last_ended_schedule(member.name)
+    if last and _same_amount(last.dues_rate, member.dues_rate):
+        return False
+    latest = frappe.get_all(
+        "Membership",
+        filters={"member": member.name, "docstatus": ["!=", 0]},
+        fields=["membership_type", "status", "cancellation_date", "renewal_date"],
+        order_by="start_date desc, creation desc",
+        limit=1,
+    )
+    if not latest or not membership_type_has_no_dues_schedule(latest[0].membership_type):
+        return False
+    ended = latest[0].cancellation_date or (latest[0].status == "Expired" and latest[0].renewal_date)
+    return not (ended and _amount_was_set_after(member, ended))
+
+
+def _amount_was_set_after(member, day):
+    """Whether something shows that ``Member.dues_rate`` was set after this day. Staff can set it without a row
+    in the fee history; then the change log (Version) has it."""
+    moments = [row.change_date for row in member.fee_change_history if row.change_date]
+    if member.fee_override_date:
+        moments.append(member.fee_override_date)
+    versions = frappe.get_all(
+        "Version",
+        filters={"ref_doctype": "Member", "docname": member.name, "data": ["like", '%"dues_rate"%']},
+        fields=["creation", "data"],
+    )
+    for row in versions:
+        changed = frappe.parse_json(row.data or "{}").get("changed") or []
+        if any(change[0] == "dues_rate" for change in changed):
+            moments.append(row.creation)
+    return any(getdate(moment) > getdate(day) for moment in moments)
 
 
 def _came_with_application(member, amount):
