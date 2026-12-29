@@ -403,6 +403,7 @@ class TestTheDailyCheckKnowsThePurpose4813(_TwoMandates4813):
 
     def setUp(self):
         super().setUp()
+        self.create_test_membership(self.member.name)  # dues to pay, or no mandate is needed (#4858)
         self.before = self._high_severity()
         frappe.db.set_value(
             "Member",
@@ -415,12 +416,10 @@ class TestTheDailyCheckKnowsThePurpose4813(_TwoMandates4813):
         )
 
     def _high_severity(self):
-        """Run the daily job. It alerts when this number is above 0; other rows on the site count too."""
+        """Run the daily job. Staff get a message about these (#4858); other rows on the site count too."""
         result = periodic_sepa_mandate_child_table_sync()
         self.assertTrue(result["success"], result)
-        high = result["results"]["high_severity_issues"]
-        self.assertEqual(result["results"]["alert_sent"], high > 0)
-        return high
+        return result["results"]["high_severity_issues"]
 
     def _mismatches(self):
         rows = get_mandate_issues()["issues"]["mandate_member_data_mismatch"]["members"]

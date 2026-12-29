@@ -1,9 +1,9 @@
-"""The meta memos in the two member optimizers must not outlive a schema customisation (#1935).
+"""The meta memo in the member optimizer must not outlive a schema customisation (#1935).
 
-They were process-wide ``functools.lru_cache``s of ``frappe.get_meta`` results with no site in
+It was a process-wide ``functools.lru_cache`` of ``frappe.get_meta`` results with no site in
 the key, so a Custom Field added after the first read (or present only on another site served by
 the same worker) was invisible. Frappe already caches meta per site and invalidates it on
-Customize Form / Custom Field save, so the functions now just ask it.
+Customize Form / Custom Field save, so the function now just asks it.
 
 Drives the real flow (a Custom Field insert), primes the cache BEFORE the insert. The cross-site
 half was shown with a two-site probe (frappe.init site A, prime, destroy, init site B); an
@@ -14,7 +14,6 @@ import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.utils.member_performance_optimizer import MemberPerformanceOptimizer
-from verenigingen.utils.safe_member_optimizer import SafeMemberOptimizer
 
 PROBE = "zz_meta_probe_1935"
 
@@ -45,16 +44,6 @@ class TestMetaCachesFollowCustomization1935(VereningingenTestCase):
             if frappe.db.has_column(doctype, PROBE):
                 frappe.db.sql_ddl(f"alter table `tab{doctype}` drop column `{PROBE}`")
             frappe.clear_cache(doctype=doctype)
-
-    def test_child_table_meta_sees_a_field_added_after_first_read(self):
-        SafeMemberOptimizer.get_child_table_meta_cached("ToDo")
-        self._add_probe_field("ToDo")
-        self.assertTrue(SafeMemberOptimizer.get_child_table_meta_cached("ToDo").get_field(PROBE))
-
-    def test_link_field_options_see_a_field_added_after_first_read(self):
-        SafeMemberOptimizer.get_link_field_options_cached("ToDo")
-        self._add_probe_field("ToDo")
-        self.assertEqual(SafeMemberOptimizer.get_link_field_options_cached("ToDo").get(PROBE), "User")
 
     def test_doctype_meta_sees_a_field_added_after_first_read(self):
         MemberPerformanceOptimizer.get_doctype_meta_cached("ToDo")
