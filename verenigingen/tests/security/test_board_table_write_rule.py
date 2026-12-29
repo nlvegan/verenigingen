@@ -367,6 +367,34 @@ class TestBoardTableWriteRule(BoardRuleCase):
         )
         self._assert_flow_passed_the_rule(report, ended)
 
+    def case_a_termination_ends_an_ordinary_seat_in_the_session_of_a_basic_seat_or_of_staff(self):
+        from verenigingen.services.termination.termination_integration import end_board_positions_safe
+
+        for who, user in (("staff", None), ("a Basic seat", self.seat["ord Basic"].user)):
+            victim = self.seat["ord victim"]
+            failures = []
+            report, ended = self._flow_outcome_as_staff(
+                lambda: (end_board_positions_safe(victim.member, frappe.utils.today(), "board rule test", failures), failures),
+                lambda: not self._rows(self.ordinary.name, victim.volunteer, active=1),
+                user=user,
+            )
+            self.assertNotIn(self.REFUSAL_SENTENCE, report, who)
+            self.assertEqual(failures, [], who)
+            self.assertTrue(ended, f"{who}: the seat is inactive afterwards: {report}")
+
+    def case_a_reassignment_ends_an_ordinary_seat_in_the_session_of_a_basic_seat_or_of_staff(self):
+        from verenigingen.services.chapter.chapter_assignment_service import get_chapter_assignment_service
+
+        for who, user in (("staff", None), ("a Basic seat", self.seat["ord Basic"].user)):
+            victim = self.seat["ord victim"]
+            report, ended = self._flow_outcome_as_staff(
+                lambda: get_chapter_assignment_service()._cleanup_board_memberships(victim.member, "board rule test"),
+                lambda: not self._rows(self.ordinary.name, victim.volunteer, active=1),
+                user=user,
+            )
+            self.assertNotIn(self.REFUSAL_SENTENCE, report, who)
+            self.assertTrue(ended, f"{who}: the seat is inactive afterwards: {report}")
+
     def case_the_mijnrood_sync_run_in_a_staff_session_seats_and_ends_national_seats(self):
         from verenigingen.mijnrood_sync.services.event_application.volunteer_sync_service import (
             MijnRoodVolunteerSyncService,

@@ -390,3 +390,186 @@ class TestBoardTableRuleRound2(BoardRuleCase):
                     route,
                     lambda: frappe.db.get_value(self.BOARD, row.name, "chapter_role") == financial,
                 )
+
+    # ---- a roster row given to another person, or switched on again -------------------------------------
+
+    def _live_roster_row(self, chapter, status="Active", enabled=1):
+        """A roster row of a fresh member, stored with the given ``enabled``/``status``; (row name, member)."""
+        member = self.create_test_member(
+            first_name="Roster", last_name=f"Live{frappe.generate_hash(length=5)}", birth_date="1990-01-01"
+        )
+        frappe.get_doc("Chapter", chapter.name).member_manager.add_member(member.name, enabled=False)
+        name = frappe.get_all(self.ROSTER, {"parent": chapter.name, "member": member.name}, pluck="name")[0]
+        frappe.db.set_value(self.ROSTER, name, {"enabled": enabled, "status": status})
+        return name, member
+
+    def _roster_edit_routes(self, chapter, row_name, change):
+        """The ways to change a stored roster row: a Chapter save, client.set_value, a row saved on its own."""
+
+        def by_chapter_save():
+            doc = self._sent_doc(chapter.name)
+            for sent in doc["members"]:
+                if sent["name"] == row_name:
+                    sent.update(change)
+            self._client_save(doc)
+
+        def by_set_value():
+            from frappe.client import set_value
+
+            set_value(self.ROSTER, row_name, change)
+
+        def by_row_save():
+            row = frappe.get_doc(self.ROSTER, row_name)
+            row.update(change)
+            row.save()
+
+        return (("chapter save", by_chapter_save), ("client.set_value", by_set_value), ("row save", by_row_save))
+
+    def case_giving_a_roster_row_to_another_member_is_a_roster_add(self):
+        """Ordinary chapter: national seats hold Staff through their profile, and Staff may add to any roster."""
+        chapter = self.ordinary
+        row_name, _owner = self._live_roster_row(chapter)
+        other = self.create_test_member(first_name="Other", last_name="Person", birth_date="1993-03-03")
+        effect = lambda: frappe.db.get_value(self.ROSTER, row_name, "member") == other.name  # noqa: E731
+        for label, route in self._roster_edit_routes(chapter, row_name, {"member": other.name}):
+            for level in ("Basic", "Financial"):
+                self._assert_board_write_refused(
+                    f"{level}: {label} gives the row to another member", self.seat[f"ord {level}"].user, route, effect
+                )
+            for who, user in (("Admin seat", self.seat["ord Admin"].user), ("staff", self._actor_user("staff"))):
+                self._assert_board_write_allowed(f"{who}: {label} gives the row to another member", user, route, effect)
+
+    def case_switching_a_disabled_roster_row_on_is_a_roster_add(self):
+        row_name, _member = self._live_roster_row(self.ordinary, status="Active", enabled=0)
+        effect = lambda: bool(frappe.db.get_value(self.ROSTER, row_name, "enabled"))  # noqa: E731
+        for change in ({"enabled": 1}, {"enabled": 1, "status": "Pending"}):
+            for label, route in self._roster_edit_routes(self.ordinary, row_name, change):
+                for level in ("Basic", "Financial"):
+                    self._assert_board_write_refused(
+                        f"{level}: {label} switches a disabled row on {change}",
+                        self.seat[f"ord {level}"].user,
+                        route,
+                        effect,
+                    )
+                self._assert_board_write_allowed(
+                    f"Admin: {label} switches a disabled row on {change}", self.seat["ord Admin"].user, route, effect
+                )
+
+    def case_a_roster_row_edit_that_is_not_an_add_is_not_refused(self):
+        """Controls: leaving a row as it is, switching it off, and approving a pending row are not adds."""
+        live, _m = self._live_roster_row(self.ordinary)
+        pending, _m2 = self._live_roster_row(self.ordinary, status="Pending", enabled=1)
+        basic = self.seat["ord Basic"].user
+        for label, route in self._roster_edit_routes(self.ordinary, live, {"leave_reason": "moved away"}):
+            self._assert_board_write_allowed(
+                f"Basic: {label} edits a text field of a live row",
+                basic,
+                route,
+                lambda: frappe.db.get_value(self.ROSTER, live, "leave_reason") == "moved away",
+            )
+        for label, route in self._roster_edit_routes(self.ordinary, live, {"enabled": 0}):
+            self._assert_board_write_allowed(
+                f"Basic: {label} switches a live row off",
+                basic,
+                route,
+                lambda: not frappe.db.get_value(self.ROSTER, live, "enabled"),
+            )
+        for label, route in self._roster_edit_routes(self.ordinary, pending, {"status": "Active"}):
+            self._assert_board_write_allowed(
+                f"Basic: {label} approves a pending row",
+                basic,
+                route,
+                lambda: frappe.db.get_value(self.ROSTER, pending, "status") == "Active",
+            )
+
+    # ---- the flows that switch a roster row on keep working -----------------------------------------------
+
+    def case_adding_a_member_back_to_the_roster_through_the_service_is_not_refused(self):
+        row_name, member = self._live_roster_row(self.ordinary, status="Active", enabled=0)
+        frappe.db.set_value("Member", member.name, "status", "Active")
+
+        def add_again():
+            frappe.get_doc("Chapter", self.ordinary.name).member_manager.add_member(member.name)
+
+        self._assert_board_write_allowed(
+            "service add_member re-enables a left member",
+            self.seat["ord Basic"].user,
+            add_again,
+            lambda: bool(frappe.db.get_value(self.ROSTER, row_name, "enabled")),
+        )
+
+    def case_a_member_asking_to_rejoin_switches_their_own_row_to_pending(self):
+        row_name, member = self._live_roster_row(self.ordinary, status="Active", enabled=0)
+        frappe.db.set_value("Member", member.name, "status", "Active")
+        user = self._create_role_user("Verenigingen Member")
+        frappe.db.set_value("Member", member.name, "user", user)
+
+        def rejoin():
+            frappe.get_doc("Chapter", self.ordinary.name).member_manager.request_to_join(
+                member.name, acting_as_member=True
+            )
+
+        self._assert_board_write_allowed(
+            "a member's own rejoin request",
+            user,
+            rejoin,
+            lambda: frappe.db.get_value(self.ROSTER, row_name, ["enabled", "status"]) == (1, "Pending"),
+        )
+
+    def case_a_seat_approves_a_join_request_and_an_application_is_activated(self):
+        from verenigingen.services.member.approval.application_helpers import activate_pending_chapter_membership
+
+        row_name, member = self._live_roster_row(self.ordinary, status="Pending", enabled=1)
+        frappe.db.set_value("Member", member.name, "status", "Active")
+        approved = lambda: frappe.db.get_value(self.ROSTER, row_name, "status") == "Active"  # noqa: E731
+
+        def approve():
+            frappe.get_doc("Chapter", self.ordinary.name).member_manager.approve_member_request(
+                member.name, self.seat["ord Basic"].user
+            )
+
+        self._assert_board_write_allowed("join request approved by a Basic seat", self.seat["ord Basic"].user, approve, approved)
+        pending, member2 = self._live_roster_row(self.ordinary, status="Pending", enabled=1)
+        self._assert_board_write_allowed(
+            "application approval activates the pending row",
+            self.seat["ord Basic"].user,
+            lambda: activate_pending_chapter_membership(member2, self.ordinary.name),
+            lambda: frappe.db.get_value(self.ROSTER, pending, "status") == "Active",
+        )
+
+    # ---- removing another person's board row -------------------------------------------------------------
+
+    def _removal_routes(self, chapter, victim):
+        from frappe.client import delete
+
+        row = self._rows(chapter.name, victim.volunteer, active=1)[0]
+
+        def omit_from_save():
+            doc = self._sent_doc(chapter.name)
+            doc["board_members"] = [sent for sent in doc["board_members"] if sent["name"] != row.name]
+            self._client_save(doc)
+
+        return (
+            ("chapter save that omits the row", omit_from_save),
+            ("client.delete of the row", lambda: delete(self.BOARD, row.name)),
+        ), lambda: not frappe.db.exists(self.BOARD, row.name)
+
+    def case_nobody_without_the_right_removes_another_persons_board_row(self):
+        for prefix, chapter, victim_key in (("ord", self.ordinary, "ord victim"), ("nat", self.national, "nat plain")):
+            routes, removed = self._removal_routes(chapter, self.seat[victim_key])
+            actors = [(f"{prefix} {level}", self.seat[f"{prefix} {level}"].user) for level in ("Basic", "Financial")]
+            if prefix == "nat":
+                actors.append(("staff", self._actor_user("staff")))
+            for label, route in routes:
+                for who, user in actors:
+                    self._assert_board_write_refused(f"{who}: {label}", user, route, removed)
+                self._assert_board_write_allowed(
+                    f"{prefix} Admin: {label}",
+                    self.seat[f"{prefix} Admin"].user,
+                    route,
+                    removed,
+                    then_withdrawal_error=prefix == "nat",
+                )
+        routes, removed = self._removal_routes(self.ordinary, self.seat["ord victim"])
+        for label, route in routes:
+            self._assert_board_write_allowed(f"staff on an ordinary chapter: {label}", self._actor_user("staff"), route, removed)

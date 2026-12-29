@@ -148,6 +148,16 @@ def enforce_roster_add(chapter: str) -> None:
         _enforce(chapter, [], [True])
 
 
+def enforce_roster_row_write(row) -> None:
+    """A stored Chapter Member row saved on its own: giving it to another member, or switching it on, is a
+    roster add, judged against the stored row like the same change in a Chapter save."""
+    if row.is_new():
+        return
+    stored = frappe.db.get_value(row.doctype, row.name, ["member", "enabled"], as_dict=True)
+    if stored and _puts_on_roster(stored, row):
+        enforce_roster_add(row.parent)
+
+
 def enforce_row_in_place(row) -> None:
     """A Chapter Board Member / Chapter Member row saved on its own keeps its parent, parenttype and parentfield.
 
@@ -252,8 +262,24 @@ def _seat_changes(old_rows, new_rows) -> list:
 
 
 def _roster_adds(chapter_doc, old_doc) -> list:
-    stored = {r.name for r in (old_doc.get("members") if old_doc else None) or [] if r.name}
-    return [r for r in chapter_doc.get("members") or [] if r.name not in stored]
+    """Roster rows that put someone on the roster: a new row, a stored row given to another member, or a
+    stored row switched on. Judged against the stored rows, matched by name."""
+    stored = {r.name: r for r in (old_doc.get("members") if old_doc else None) or [] if r.name}
+    return [
+        r
+        for r in chapter_doc.get("members") or []
+        if r.name not in stored or _puts_on_roster(stored[r.name], r)
+    ]
+
+
+def _puts_on_roster(old, new) -> bool:
+    """A stored roster row changes hands (another ``member``) or goes from disabled to enabled.
+
+    Approving a pending row (status Pending -> Active) is not one: the person is on the roster already,
+    by their own request, and approving requests is what seats do. Switching a row off is not one."""
+    return _text(old.get("member")) != _text(new.get("member")) or (
+        not cint(old.get("enabled")) and bool(cint(new.get("enabled")))
+    )
 
 
 def _is_ending_own_seat(old, new, own_volunteers) -> bool:

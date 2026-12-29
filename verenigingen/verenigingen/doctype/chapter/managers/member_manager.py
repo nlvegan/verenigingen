@@ -101,12 +101,14 @@ class MemberManager(BaseManager):
                     existing_member.leave_reason = None
 
                     # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-                    save_result = secure_document_operation(
-                        operation="save",
-                        doc=self.chapter_doc,
-                        justification=f"Re-enable member {member_id} in chapter {self.chapter_name}",
-                        required_permissions=["Chapter:write"],
-                    )
+                    # The caller of add_member has authorised the add (as for a new row, below).
+                    with roster_service_scope():
+                        save_result = secure_document_operation(
+                            operation="save",
+                            doc=self.chapter_doc,
+                            justification=f"Re-enable member {member_id} in chapter {self.chapter_name}",
+                            required_permissions=["Chapter:write"],
+                        )
 
                     if not save_result.success:
                         frappe.throw(_("Unable to re-enable member. Please check permissions."))
@@ -378,13 +380,15 @@ class MemberManager(BaseManager):
                 existing_member.chapter_join_date = None
                 existing_member.leave_reason = None
 
-                save_result = secure_document_operation(
-                    operation="save",
-                    doc=self.chapter_doc,
-                    justification=f"Reactivate membership request for {member_id} in chapter {self.chapter_name}",
-                    required_permissions=["Chapter:write"],
-                    system_operation=acting_as_member,
-                )
+                # The member asks for their own row to come back (as Pending); a board seat approves it.
+                with roster_service_scope():
+                    save_result = secure_document_operation(
+                        operation="save",
+                        doc=self.chapter_doc,
+                        justification=f"Reactivate membership request for {member_id} in chapter {self.chapter_name}",
+                        required_permissions=["Chapter:write"],
+                        system_operation=acting_as_member,
+                    )
 
                 if not save_result.success:
                     frappe.throw(_("Unable to reactivate membership request. Please check permissions."))

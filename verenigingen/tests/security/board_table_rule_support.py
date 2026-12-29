@@ -436,11 +436,11 @@ class BoardRuleCase(EnhancedTestCase):
     # (a separate matter, not under test here): a flow that reaches it was not refused by the rule.
     WITHDRAWAL_SENTENCE = "access was not withdrawn"
 
-    def _flow_outcome_as_staff(self, flow, check=lambda: None):
+    def _flow_outcome_as_staff(self, flow, check=lambda: None, user=None):
         """Run ``flow`` in a Staff session; return everything it reported (its result or exception, and the Error
         Log rows it wrote, which is where a swallowed refusal ends up) as one text, and ``check()``'s value
-        read before the rollback."""
-        staff, _volunteer = self._create_staff_user()
+        read before the rollback. ``user`` runs the flow instead of a new Staff user."""
+        staff = user or self._create_staff_user()[0]
         logged_before = frappe.get_all("Error Log", pluck="name")
         frappe.db.savepoint("board_rule_flow")
         frappe.set_user(staff)
