@@ -13,6 +13,7 @@ from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.support.mollie_settings import pin_verenigingen_settings
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor_creation_unit import (
     DuesCreationTestBase,
     FakeMolliePayment,
@@ -24,7 +25,7 @@ AMOUNT = 22.5
 LOST_CONNECTION = 2006
 
 
-class TestMollieRecoveryHalfInvoice5016(DuesCreationTestBase):
+class TestMollieRecoveryHalfInvoice5016(NoWorkerDispatch, DuesCreationTestBase):
     def setUp(self):
         super().setUp()
         self.member = self._member_with_customer()

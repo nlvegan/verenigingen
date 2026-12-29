@@ -20,6 +20,7 @@ from verenigingen.tests.support.mollie_settings import (
     pin_payments_settings,
     pin_verenigingen_settings,
 )
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -42,10 +43,20 @@ def set_account_disabled(account, disabled):
     frappe.clear_document_cache("Account", account)
 
 
-def enable_account_again(account):
-    """For ``addCleanup``: a repair commits, so the account a test disabled would stay disabled."""
-    set_account_disabled(account, False)
-    frappe.db.commit()
+def use_own_income_account(test):
+    """An income account for one test to disable: a repair commits, so a shared one would stay disabled."""
+    parent = frappe.db.get_value("Account", test.income_account, "parent_account")
+    account = frappe.new_doc("Account")
+    account.update(
+        {
+            "account_name": f"Dues {frappe.generate_hash(length=8)}",
+            "company": test.company,
+            "parent_account": parent,
+        }
+    )
+    account.insert()
+    pin_payments_settings(test, dues_income_account=account.name)
+    return account.name
 
 
 def repair_invoices(*names):
@@ -72,7 +83,7 @@ def assert_lock_errors_and_a_lost_connection_pass(test, call, undo=None):
             (undo or partial(frappe.db.rollback, save_point="before_case_5022"))()
 
 
-class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
+class TestRepairIsAllOrNothing5022(NoWorkerDispatch, DuesCreationTestBase):
     def setUp(self):
         super().setUp()
         self.other_income = frappe.db.get_value(
@@ -87,8 +98,7 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
             "name",
         )
         self.assertTrue(self.other_income, "fixture: the company needs a second income account")
-        pin_payments_settings(self, dues_income_account=self.income_account)
-        self.addCleanup(enable_account_again, self.income_account)
+        self.income_account = use_own_income_account(self)
 
     def _half_done_invoice(self, income_account):
         """Submitted, open, without ledger rows."""

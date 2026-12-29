@@ -14,11 +14,13 @@ import frappe.database
 from erpnext.accounts.utils import FiscalYearError, get_fiscal_year
 from frappe.utils import add_days, getdate
 
+from verenigingen.tests.fixtures.singleton_backup import CommittingSingletonBackup
 from verenigingen.tests.payment.test_mollie_half_documents_5022 import (
-    enable_account_again,
     repair_invoices,
     set_account_disabled,
+    use_own_income_account,
 )
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.mollie.services import dues_payment_processor
 from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor_creation_unit import (
     DuesCreationTestBase,
@@ -31,19 +33,47 @@ PAID = 10.0
 COVERAGE = (date(2025, 1, 1), date(2025, 12, 31))
 
 
-class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
+class TestInvoiceRepairKeepsPayment5024(NoWorkerDispatch, DuesCreationTestBase):
     def setUp(self):
         super().setUp()
         self.member = frappe.get_doc("Member", self._member_with_customer().name)
         self.receivable = frappe.db.get_value("Company", self.company, "default_receivable_account")
-        self.addCleanup(enable_account_again, self.income_account)
+        self.income_account = use_own_income_account(self)
 
     # -- fixtures ------------------------------------------------------------------------------------
 
-    def _start_reading(self):
-        """Commit the fixtures, then read: from here on this transaction sees the database as it is now."""
-        frappe.db.commit()
-        frappe.db.count("Sales Invoice")
+    def _repair_while_another_session(self, action, *invoices):
+        """Repair ``invoices``; during the repair of the first, another session runs ``action`` and commits."""
+        write = recovery._write_missing_ledger_entries
+        done = []
+
+        def act_once_and_write(doc):
+            if not done:
+                done.append(True)
+                with self._another_session():
+                    action()
+            return write(doc)
+
+        with patch.object(recovery, "_write_missing_ledger_entries", act_once_and_write):
+            outcome = repair_invoices(*invoices)
+        self.assertTrue(done, "the other session never ran")
+        return outcome
+
+    def _other_invoice(self):
+        """A second invoice of the same customer that lost its ledger rows."""
+        name = self._unpaid_invoice(AMOUNT).name
+        frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": name})
+        return name
+
+    def _unpaid_invoice(self, amount, submit=True):
+        return _make_eur_invoice(
+            self.company,
+            self.member.customer,
+            self.income_account,
+            amount,
+            submit=submit,
+            selling_price_list=self._ensure_selling_price_list("EUR"),
+        )
 
     @contextmanager
     def _another_session(self):
@@ -202,15 +232,15 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         """Only the GL Entry is missing: with its Payment Ledger row an invoice still accepts payments."""
         invoice = self._booked_invoice()
         frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
-        self._start_reading()
-        with self._another_session():
-            payment = self._payment_entry(invoice)
+        payments = []
 
-        outcome = repair_invoices(invoice)
+        outcome = self._repair_while_another_session(
+            lambda: payments.append(self._payment_entry(invoice)), self._other_invoice(), invoice
+        )
 
-        self.assertEqual(outcome["repaired"], 1, outcome)
+        self.assertEqual(outcome["repaired"], 2, outcome)
         self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
-        self.assertEqual(self._linked(payment), [{"reference_name": invoice, "allocated_amount": PAID}])
+        self.assertEqual(self._linked(payments[0]), [{"reference_name": invoice, "allocated_amount": PAID}])
 
     def _with_one_of_two_advances_linked(self, linked_amount):
         payments = [self._payment_entry(), self._payment_entry()]
@@ -253,13 +283,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
     def test_an_advance_that_was_used_since_refuses_the_repair(self):
         payment = self._payment_entry()
         invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - PAID)
-        other = _make_eur_invoice(
-            self.company,
-            self.member.customer,
-            self.income_account,
-            AMOUNT,
-            selling_price_list=self._ensure_selling_price_list("EUR"),
-        )
+        other = self._unpaid_invoice(AMOUNT)
         other.set_advances()
         other.advances[0].allocated_amount = PAID
         other.update_against_document_in_jv()
@@ -315,34 +339,31 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertEqual(self._ledger(invoice), [])
 
     def test_a_repair_that_was_overtaken_changes_nothing(self):
-        """Another session repaired the invoice after this one had started to read."""
+        """Another session repaired the invoice while this one was busy with the invoice before it."""
         invoice = self._half_done_invoice()
-        self._start_reading()
-        with self._another_session():
-            self.assertEqual(repair_invoices(invoice)["repaired"], 1)
+        theirs = []
 
-        outcome = repair_invoices(invoice)
+        ours = self._repair_while_another_session(
+            lambda: theirs.append(repair_invoices(invoice)), self._other_invoice(), invoice
+        )
 
-        self.assertEqual((outcome["skipped"], outcome["repaired"]), (1, 0), outcome)
+        self.assertEqual(theirs[0]["repaired"], 1, theirs)
+        self.assertEqual((ours["repaired"], ours["skipped"]), (1, 1), ours)
         self.assertEqual(len(self._ledger(invoice)), 2)
         self.assertEqual(self._claims(invoice), [AMOUNT])
 
     def test_the_invoice_is_locked_before_anything_is_written(self):
         invoice = self._half_done_invoice()
         seen = []
-        write = recovery._write_missing_ledger_entries
 
-        def look_from_another_session(doc):
-            with self._another_session():
-                try:
-                    frappe.db.sql("SELECT name FROM `tabSales Invoice` WHERE name = %s FOR UPDATE NOWAIT", doc.name)
-                    seen.append("free")
-                except frappe.QueryTimeoutError:
-                    seen.append("locked")
-            return write(doc)
+        def try_to_lock():
+            try:
+                frappe.db.sql("SELECT name FROM `tabSales Invoice` WHERE name = %s FOR UPDATE NOWAIT", invoice)
+                seen.append("free")
+            except frappe.QueryTimeoutError:
+                seen.append("locked")
 
-        with patch.object(recovery, "_write_missing_ledger_entries", look_from_another_session):
-            outcome = repair_invoices(invoice)
+        outcome = self._repair_while_another_session(try_to_lock, invoice)
 
         self.assertEqual((seen, outcome["repaired"]), (["locked"], 1), outcome)
 
@@ -381,13 +402,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
     # -- invoices without an amount ------------------------------------------------------------------
 
     def test_an_invoice_without_an_amount_is_left_out(self):
-        free = _make_eur_invoice(
-            self.company,
-            self.member.customer,
-            self.income_account,
-            0,
-            selling_price_list=self._ensure_selling_price_list("EUR"),
-        ).name
+        free = self._unpaid_invoice(0).name
         broken = self._half_done_invoice()
 
         found = recovery.repair_invoices_missing_gl_entries(dry_run=True)
@@ -401,23 +416,11 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     def _fully_discounted_invoice(self, accounting):
         """Total 0. With discount accounting on, ERPNext books the discount against the income."""
-        setting = ("Selling Settings", "enable_discount_accounting")
-        before = frappe.db.get_single_value(*setting)
-
-        def restore():
-            frappe.db.set_single_value(*setting, before)
-            frappe.db.commit()
-
-        self.addCleanup(restore)
-        frappe.db.set_single_value(*setting, accounting)
-        invoice = _make_eur_invoice(
-            self.company,
-            self.member.customer,
-            self.income_account,
-            AMOUNT,
-            submit=False,
-            selling_price_list=self._ensure_selling_price_list("EUR"),
-        )
+        backup = CommittingSingletonBackup("Selling Settings")
+        backup.backup()
+        self.addCleanup(backup.restore)
+        frappe.db.set_single_value("Selling Settings", "enable_discount_accounting", accounting)
+        invoice = self._unpaid_invoice(AMOUNT, submit=False)
         invoice.apply_discount_on = "Grand Total"
         invoice.additional_discount_percentage = 100
         invoice.additional_discount_account = frappe.db.get_value(
