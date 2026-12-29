@@ -367,6 +367,11 @@ class ContributionAmendmentApprovalService(StatefulService):
                             "Please create a dues schedule first."
                         ).format(self.request.member)
                     )
+            elif in_dunning := self._schedule_in_dunning():
+                # Never a new one here: the arrears, the failure count and the payment plan belong to this
+                # schedule, and only through them it is billed again. The type of the membership stays.
+                self._change_schedule(in_dunning, membership.membership_type, self.request.requested_amount)
+                self.request.processing_notes = f"Dues schedule {in_dunning} updated for amendment."
             else:
                 # For membership type changes or other complex changes, create new schedule
                 dues_schedule_name = self.create_dues_schedule_for_amendment()
@@ -380,6 +385,26 @@ class ContributionAmendmentApprovalService(StatefulService):
             raise
         except Exception as e:
             frappe.throw(_("Error applying fee change: {0}").format(str(e)))
+
+    def _schedule_in_dunning(self) -> Optional[str]:
+        """The live schedule of the member, if it is not billed now because the member is behind with paying."""
+        live = DuesScheduleRepository().get_live_schedule(self.request.member, fields=["name", "status"])
+        return live.name if live and live.status in _DUNNING_STATUSES else None
+
+    def _change_schedule(self, schedule_name: str, membership_type: str, dues_rate: float) -> None:
+        """Give the schedule itself the approved amount and frequency; everything else of it stays."""
+        self._replacement_billing_period()  # refuses if it is not the approved one
+        result = DuesScheduleRepository().update_schedule_for_type_change(
+            schedule_name=schedule_name,
+            new_membership_type=membership_type,
+            new_dues_rate=dues_rate,
+            # None keeps the schedule's own frequency (#1937)
+            new_billing_frequency=self.request.replacement_billing_frequency or None,
+            reason=f"Amendment {self.request.name}: {self.request.reason}",
+        )
+        if not result.success:
+            frappe.throw(_("Failed to update dues schedule: {0}").format("; ".join(result.errors)))
+        self.request.new_dues_schedule = schedule_name
 
     def _update_existing_schedule(self) -> None:
         """Update the existing dues schedule with new fee amount."""
@@ -481,20 +506,9 @@ class ContributionAmendmentApprovalService(StatefulService):
             existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name"])
 
             if existing_schedule_info:
-                self._replacement_billing_period()  # refuses if it is not the approved one
-                update_result = repo.update_schedule_for_type_change(
-                    schedule_name=existing_schedule_info.name,
-                    new_membership_type=self.request.requested_membership_type,
-                    new_dues_rate=new_dues_rate,
-                    # None keeps the schedule's own frequency (#1937)
-                    new_billing_frequency=self.request.replacement_billing_frequency or None,
-                    reason=f"Amendment {self.request.name}: {self.request.reason}",
+                self._change_schedule(
+                    existing_schedule_info.name, self.request.requested_membership_type, new_dues_rate
                 )
-                if not update_result.success:
-                    frappe.throw(
-                        _("Failed to update dues schedule: {0}").format("; ".join(update_result.errors))
-                    )
-                self.request.new_dues_schedule = existing_schedule_info.name
             else:
                 # No existing schedule - create new one
                 dues_schedule_name = self.create_dues_schedule_for_amendment()
@@ -583,17 +597,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             # Deactivate the existing live dues schedule
             repo = DuesScheduleRepository()
-            existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name", "status"])
-
-            dunning = {}
-            if existing_schedule_info and existing_schedule_info.status in _DUNNING_STATUSES:
-                # Another amount does not end a suspension, a grace period or a payment plan
-                dunning = frappe.db.get_value(
-                    "Membership Dues Schedule",
-                    existing_schedule_info.name,
-                    ["status", "grace_period_until", "suspended_by_dunning", "payment_plan"],
-                    as_dict=True,
-                )
+            existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name"])
 
             if existing_schedule_info:
                 cancel_result = repo.cancel_schedule(
@@ -632,7 +636,6 @@ class ContributionAmendmentApprovalService(StatefulService):
                 dues_schedule.custom_frequency_unit,
             ) = period
             dues_schedule.status = "Active"
-            dues_schedule.update(dunning)
             dues_schedule.auto_generate = 1
             dues_schedule.test_mode = 0
             dues_schedule.effective_date = self.request.effective_date or today()

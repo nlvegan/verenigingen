@@ -10,11 +10,21 @@ one, somebody has to say so before the amendment is made. Through to the invoice
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
 from frappe.utils import add_days, flt, getdate, today
 
 from verenigingen.services.approval import ContributionAmendmentApprovalService
+from verenigingen.services.billing.bulk_invoice_generation_service import (
+    get_bulk_invoice_generation_service,
+)
+from verenigingen.services.billing.sepa_return_dunning_service import (
+    COUNTED,
+    record_failed_collection,
+    reset_failures_after_clean_window,
+)
 from verenigingen.templates.pages import membership_adjustment
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_write_statement
+from verenigingen.tests.fixtures.singleton_backup import committing_backup_singleton
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request import (
@@ -367,6 +377,127 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
                         (kept.status, getdate(kept.grace_period_until), kept.suspended_by_dunning),
                         (status, getdate(until), suspended),
                     )
+
+    # ------------------------------------------------------------------ and is billed again after dunning
+
+    def _amend_in_dunning_4933(self, status):
+        """While the schedule has this status; the amendment is applied by the hourly job."""
+        schedule = frappe.db.get_value(SCHEDULE, {"member": self.member.name, "is_template": 0})
+        self.assertEqual(frappe.db.get_value(SCHEDULE, schedule, "status"), status, "precondition")
+        doc = self._insert_4933(amendment_type="Fee Change", replacement_billing_frequency="Annual")
+        if doc.status != "Approved":
+            doc.approve_amendment()
+        self._hourly_jobs_4933(1)
+        self.assertEqual(frappe.db.get_value(CAR, doc.name, "status"), "Applied")
+        self.assertNotIn(self._live_4933()[0].name, self._billed_by_the_bulk_run_4933())
+        self.assertEqual(
+            frappe.db.get_value("Membership", self.membership.name, "membership_type"),
+            self.membership.membership_type,
+            "a fee change does not change the type of the membership",
+        )
+
+    def _billed_by_the_bulk_run_4933(self):
+        return get_bulk_invoice_generation_service().get_eligible_schedules(today()).eligible_schedules
+
+    def assert_billed_again_4933(self):
+        (live,) = self._live_4933()
+        self.assertEqual(frappe.db.get_value(SCHEDULE, live.name, "status"), "Active")
+        # PROBE SHORTCUT: the paid period is over, by moving its invoice back
+        self._last_month_4933(live.name)
+        self.assertIn(live.name, self._billed_by_the_bulk_run_4933())
+        self.assertEqual(self._invoice_of_4933(live.name), (120.0, 12))
+
+    def _last_month_4933(self, schedule):
+        for invoice in frappe.get_all(
+            "Sales Invoice",
+            {"membership_dues_schedule_display": schedule},
+            ["name", "custom_coverage_start_date", "custom_coverage_end_date"],
+        ):
+            frappe.db.set_value(
+                "Sales Invoice",
+                invoice.name,
+                {
+                    "custom_coverage_start_date": add_days(today(), -31),
+                    "custom_coverage_end_date": add_days(today(), -1),
+                },
+            )
+        frappe.db.set_value(SCHEDULE, schedule, "next_invoice_date", today())
+
+    def _failed_collections_4933(self, times):
+        """An unpaid dues invoice whose collection the bank returned this many times."""
+        frappe.db.set_single_value("Verenigingen Settings", "grace_period_auto_apply", 1)
+        schedule = frappe.get_doc(SCHEDULE, {"member": self.member.name, "is_template": 0})
+        invoice = schedule.generate_invoice(force=True)
+        self.track_doc("Sales Invoice", invoice.name)
+        for number in range(times):
+            self.assertEqual(
+                record_failed_collection(invoice.name, f"return-{invoice.name}-{number}", reason_code="AM04"),
+                COUNTED,
+            )
+        return invoice
+
+    def _pays_4933(self, invoice):
+        account = {"company": invoice.company, "account_type": "Cash", "is_group": 0}
+        payment = get_payment_entry(
+            "Sales Invoice", invoice.name, bank_account=frappe.db.get_value("Account", account)
+        )
+        payment.update({"reference_no": "arrears-4933", "reference_date": today()})
+        payment.insert().submit()
+        self.track_doc("Payment Entry", payment.name)
+        reset_failures_after_clean_window()
+
+    @committing_backup_singleton("Verenigingen Settings")  # the job commits
+    def test_a_fee_change_in_a_grace_period_is_billed_after_the_arrears_are_paid(self):
+        invoice = self._failed_collections_4933(1)
+        self._amend_in_dunning_4933("Grace Period")
+        self._pays_4933(invoice)
+        self.assert_billed_again_4933()
+
+    @committing_backup_singleton("Verenigingen Settings")  # the job commits
+    def test_a_fee_change_while_suspended_is_billed_after_the_arrears_are_paid(self):
+        invoice = self._failed_collections_4933(3)
+        self._amend_in_dunning_4933("Suspended")
+        self._pays_4933(invoice)
+        self.assert_billed_again_4933()
+
+    def _payment_plan_4933(self):
+        plan = frappe.get_doc(
+            {
+                "doctype": "Payment Plan",
+                "member": self.member.name,
+                "membership_dues_schedule": frappe.db.get_value(
+                    SCHEDULE, {"member": self.member.name, "is_template": 0}
+                ),
+                "plan_type": "Equal Installments",
+                "total_amount": 30,
+                "number_of_installments": 2,
+                "frequency": "Monthly",
+                "start_date": today(),
+                "status": "Draft",
+            }
+        ).insert()
+        self.track_doc("Payment Plan", plan.name)
+        self.assertTrue(plan.activate_plan())
+        return plan
+
+    def test_a_fee_change_during_a_payment_plan_is_billed_after_the_plan_was_cancelled(self):
+        plan = self._payment_plan_4933()
+        self._amend_in_dunning_4933("Payment Plan Active")
+        plan.reload()
+        plan.cancel_plan("test")
+        self.assert_billed_again_4933()
+
+    def test_a_fee_change_during_a_payment_plan_is_billed_after_the_plan_was_completed(self):
+        """Nothing reopens the schedule when the plan is complete; staff cancel the plan for that."""
+        plan = self._payment_plan_4933()
+        self._amend_in_dunning_4933("Payment Plan Active")
+        for number in (1, 2):
+            plan.reload()
+            plan.process_payment(number, 15, f"plan-{number}", today())
+        plan.reload()
+        self.assertEqual(plan.status, "Completed")
+        plan.cancel_plan("test")
+        self.assert_billed_again_4933()
 
     # ------------------------------------------------------------------ the amount
 
