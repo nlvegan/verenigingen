@@ -28,6 +28,7 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils.mandate_candidates import ended_mandate_of_row
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
     MAX_CREDITOR_NAME_LENGTH,
@@ -51,6 +52,10 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPASequenceType,
     SEPATransaction,
 )
+
+# An Expired mandate too (#4905): a file that the bank may already have is made again with the same rows.
+# A row that is new to the file never gets here with one, see `_refuse_an_ended_mandate`.
+USABLE_FOR_A_FILE = ("Active", "Expired")
 
 # The monthly job, the daily optimizer and the payment retry skip an invoice that has a row in a
 # batch, also a row that is not in its file. Only the batch form offers it again.
@@ -616,6 +621,8 @@ class SEPAXMLAdapter:
             in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
+                if not in_existing_file:
+                    self._refuse_an_ended_mandate(batch_doc, invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     # Release first: when it fails, the row stays "not in the file" and must not be in it.
@@ -723,6 +730,14 @@ class SEPAXMLAdapter:
             if not batch_processing_service.row_is_booked_in_full(row):
                 asking[row.invoice] = row.parent
         return asking
+
+    @staticmethod
+    def _refuse_an_ended_mandate(batch_doc, invoice_item) -> None:
+        """Leave out a row whose mandate ended before the collection date (#4905). A row of an existing
+        file is repeated: the bank may already have it."""
+        ended = ended_mandate_of_row(invoice_item.mandate_reference, batch_doc.batch_date)
+        if ended:
+            frappe.throw(ended)
 
     def _refuse_a_second_debit(self, batch_doc, invoice_item) -> None:
         """Leave out a row that would debit what the member already paid, or what another batch asks (#4741).
@@ -997,7 +1012,7 @@ class SEPAXMLAdapter:
             # Try to find by mandate_id first
             mandate_data = frappe.db.get_value(
                 "SEPA Mandate",
-                {"mandate_id": mandate_reference, "status": "Active"},
+                {"mandate_id": mandate_reference, "status": ["in", USABLE_FOR_A_FILE]},
                 ["sign_date", "bic", "iban", "name"],
                 as_dict=True,
             )
@@ -1065,7 +1080,7 @@ class SEPAXMLAdapter:
                 "SEPA Mandate",
                 filters={
                     "mandate_id": ["in", list(mandate_refs_to_lookup)],
-                    "status": "Active",
+                    "status": ["in", USABLE_FOR_A_FILE],
                 },
                 fields=["mandate_id", "sign_date", "bic", "iban"],
             )

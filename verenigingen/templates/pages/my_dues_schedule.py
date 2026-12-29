@@ -25,18 +25,19 @@ def get_context(context):
     # Get current dues schedule
     current_schedule = get_current_dues_schedule(member)
 
+    from verenigingen.services.payment.sepa_mandate_manager import (
+        get_sepa_mandate_manager,
+        member_needs_mandate_signature,
+    )
+
     # Get payment method dynamically
     payment_method = None
     if current_schedule:
         # Check for active SEPA mandate
-        active_mandate = frappe.db.exists(
-            "SEPA Mandate", {"member": member, "status": "Active", "is_active": 1, "used_for_memberships": 1}
-        )
+        active_mandate = get_sepa_mandate_manager().has_active_mandate(member)
         payment_method = "SEPA Direct Debit" if active_mandate else "Bank Transfer"
 
     # Approved as a SEPA applicant who has not signed yet (#1836): until then dues are paid by transfer
-    from verenigingen.services.payment.sepa_mandate_manager import member_needs_mandate_signature
-
     mandate_to_sign = member_needs_mandate_signature(member)
 
     # Get payment data

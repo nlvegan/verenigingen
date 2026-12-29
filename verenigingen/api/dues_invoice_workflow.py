@@ -427,7 +427,7 @@ def validate_sepa_eligibility(invoice_list: List[str] = None) -> OperationResult
                             # nobody "fixes" an ambiguity by creating another mandate.
                             "reason": _("Multiple active SEPA mandates - cancel all but one")
                             if choice.is_ambiguous
-                            else _("No active SEPA mandate found"),
+                            else choice.ended_reason or _("No active SEPA mandate found"),
                             "customer": invoice.customer,
                         }
                     )
