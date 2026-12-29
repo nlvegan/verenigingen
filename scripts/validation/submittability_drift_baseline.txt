@@ -19,6 +19,7 @@ verenigingen/tests/payment/test_mollie_webhook_wrapper_coverage_b2.py::submit::D
 verenigingen/tests/payment/test_payment_gateways_sweep2_coverage.py::cancel::Donation::1
 verenigingen/tests/payment/test_payment_gateways_sweep2_coverage.py::docstatus:compare::Donation::1
 verenigingen/tests/payment/test_payment_plan_system_proper.py::submit::Payment Plan::1
+verenigingen/tests/services/test_team_removal_role_withdrawal.py::submit::Membership Termination Request::1
 verenigingen/tests/services/test_termination_execution_service.py::submit::Membership Termination Request::2
 verenigingen/verenigingen_payments/ing_checkout/api/mandate.py::cancel::ING Checkout Mandate::1
 verenigingen/verenigingen_payments/mollie/tests/test_webhook_wrapper_unified_sweep.py::submit::Donation::1
