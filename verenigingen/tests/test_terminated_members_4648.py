@@ -999,6 +999,24 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
         self.assertTrue(any(paid in d and "untouched: already paid" in d for d in trail), trail)
         self.assertTrue(any(batched in d and "open Direct Debit Batch" in d for d in trail), trail)
 
+    def test_the_dialog_knows_the_invoices_that_go_without_a_tick(self):
+        """The dialog compares these start dates with the date that staff choose: the preview has no date."""
+        from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+            get_termination_impact_preview,
+        )
+
+        who = self.member_with_dues_invoice_4648("Preview")
+        paid = self.future_invoice_4648(who)
+        self.pay_4648(paid)
+        future = self.future_invoice_4648(who)
+
+        starts = get_termination_impact_preview(who.member)["cancellable_invoice_starts"]
+        self.assertEqual([start for start in starts if start > today()], [add_days(today(), 60)])
+
+        self.terminate_4648(who, "Quit")  # box untouched
+        self.assertEqual(self.invoice_state_4648(future).docstatus, 2)
+        self.assertEqual(self.invoice_state_4648(paid).docstatus, 1)
+
     def test_future_coverage_cancel_leaves_another_members_invoice_alone(self):
         m, o = self.shared_customer_pair_4648()
         foreign = self.future_invoice_4648(frappe._dict(member=o.member, schedule=o.schedule, customer=m.customer))

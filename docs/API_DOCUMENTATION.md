@@ -183,7 +183,7 @@ Admin-only endpoints for reviewing and processing membership applications.
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
 | `get_termination_preview(member_name)` | Login | -- | Returns preview of termination impact |
-| `execute_safe_termination(member_name, termination_type, termination_date, request_name)` | Login | -- | Executes a membership termination |
+| `execute_safe_termination(member_name, termination_type, termination_date, request_name)` | Login | -- | Executes a membership termination. Without `request_name`, all open dues invoices stay open |
 
 ---
 

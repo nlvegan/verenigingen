@@ -466,6 +466,7 @@ def get_termination_impact_preview(member: str):
         # Add customer linkage info
         member_doc = frappe.get_doc("Member", member)
         impact["customer_linked"] = bool(member_doc.customer)
+        impact["cancellable_invoice_starts"] = readiness_data.get("cancellable_invoice_starts", [])
 
         return impact
     else:

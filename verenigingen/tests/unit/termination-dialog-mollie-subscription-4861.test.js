@@ -125,7 +125,7 @@ describe('termination dialog and the open dues invoices (#5046)', () => {
 		expect(text).toContain('Not ticked: open dues invoices stay open');
 		expect(text).toContain('Ticked: 2 open dues invoice(s) are cancelled');
 		expect(text).toContain('1 other outstanding invoice(s)');
-		expect(text).toContain('after the termination date are always cancelled');
+		expect(text).toContain('A termination request always cancels open dues invoices for periods that start after the termination date');
 		expect(text).not.toMatch(/will cancel/i);
 	});
 
@@ -137,5 +137,21 @@ describe('termination dialog and the open dues invoices (#5046)', () => {
 		const ticked = submit({ cancel_outstanding_invoices: 1 });
 		expect(ticked.doc.cancel_outstanding_invoices).toBe(1);
 		expect(ticked.confirmation).toContain('Cancel outstanding invoices');
+	});
+
+	test('without a tick, the confirmation names the invoices for periods after the chosen date', () => {
+		const { submit } = openDialog4861({
+			cancellable_invoices: 3,
+			cancellable_invoice_starts: ['2026-12-01', '2027-01-01', '2027-02-01']
+		});
+		const line = (n) => `Cancel ${n} open dues invoice(s) for periods that start after the termination date`;
+		const text = (termination_date, ticked = 0) =>
+			submit({ termination_date, cancel_outstanding_invoices: ticked }).confirmation;
+		expect(text('2026-12-15')).toContain(line(2));
+		expect(text('2027-01-01')).toContain(line(1)); // a period that starts on the day itself is not after it
+		expect(text('2027-02-01')).not.toContain('after the termination date');
+		expect(text('2026-12-15', 1)).not.toContain('after the termination date'); // all of them go
+		const none = openDialog4861({}).submit({ termination_date: '2026-12-15' });
+		expect(none.confirmation).not.toContain('after the termination date');
 	});
 });

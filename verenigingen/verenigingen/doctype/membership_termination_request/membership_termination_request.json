@@ -252,7 +252,7 @@
       "fieldname": "cancel_outstanding_invoices",
       "fieldtype": "Check",
       "label": "Cancel Outstanding Invoices",
-      "description": "Not ticked: open dues invoices stay open. Ticked: they are cancelled, which cannot be undone; paid, partly paid, in-batch and non-dues invoices are left alone. Open dues invoices for periods that start after the termination date are always cancelled."
+      "description": "Not ticked: open dues invoices stay open. Ticked: they are cancelled, which cannot be undone; paid, partly paid, in-batch and non-dues invoices are left alone. A termination request always cancels open dues invoices for periods that start after the termination date."
     },
     {
       "fieldname": "column_break_4",

@@ -46,6 +46,7 @@ def validate_termination_readiness(member_name: str):
             "ready": True,
             "warnings": [],
             "blockers": [],
+            "cancellable_invoice_starts": [],  # not in "impact": its values are counts that are added up
             "impact": {
                 "active_memberships": 0,
                 "sepa_mandates": 0,
@@ -130,6 +131,15 @@ def validate_termination_readiness(member_name: str):
 
             plan = plan_invoice_cancellation(member.customer, member.name)
             readiness["impact"]["cancellable_invoices"] = len(plan["cancel"])
+            # Those that start after the date staff choose are cancelled without a tick too (#5046)
+            readiness["cancellable_invoice_starts"] = [
+                str(start)
+                for start in frappe.get_all(
+                    "Sales Invoice",
+                    filters={"name": ["in", plan["cancel"]], "custom_coverage_start_date": ["is", "set"]},
+                    pluck="custom_coverage_start_date",
+                )
+            ]
 
             active_dues_schedules = frappe.db.count(
                 "Membership Dues Schedule",
