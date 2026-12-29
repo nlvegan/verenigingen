@@ -1485,9 +1485,20 @@ def _unwithdrawn_detail(user, teams):
 def _roles_are_still_there(user):
     """Whether the roles of `user` still differ from what their live teams and seats give.
 
-    Judged on the final state: a later step may have taken them away. A recalculation that cannot
-    run counts as "still there" (nothing is known to be repaired).
+    Judged on the final state: a later step may have taken them away. A recalculation or a check that
+    cannot run counts as "still there" (nothing is known to be repaired), and so does a failure to write the
+    Error Log for it: staff must get the ToDo. A deadlock, lock wait or job timeout passes through.
     """
+    try:
+        return _judge_roles_still_there(user)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        return True
+
+
+def _judge_roles_still_there(user):
     from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
     from verenigingen.utils.team_role_profile_hooks import team_lead_role_is_right
 
@@ -1827,10 +1838,6 @@ def reactivate_user_account_safe(member_name, reason):
         if not user_email or not frappe.db.exists("User", user_email):
             return True
 
-        from verenigingen.services.member.account.user_role_profile_calculator import (
-            enabling_handled_by_caller,
-        )
-
         user_doc = frappe.get_doc("User", user_email)
         user_doc.enabled = 1
 
@@ -1839,8 +1846,7 @@ def reactivate_user_account_safe(member_name, reason):
         append_to_text_field(user_doc, "bio", reactivation_note)
 
         try:
-            with enabling_handled_by_caller():  # recalculated just below
-                user_doc.save()
+            user_doc.save()
         except frappe.PermissionError as pe:
             frappe.logger().error(f"Permission denied for user reactivation {user_email}: {str(pe)}")
             return False
@@ -2085,10 +2091,6 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
 
             # Only reactivate if it was disabled (not if it was disabled for other reasons)
             if not user_doc.enabled:
-                from verenigingen.services.member.account.user_role_profile_calculator import (
-                    enabling_handled_by_caller,
-                )
-
                 user_doc.enabled = 1
 
                 # Add unsuspension note
@@ -2096,8 +2098,7 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 append_to_text_field(user_doc, "bio", user_unsuspension_note)
 
                 try:
-                    with enabling_handled_by_caller():  # the places are restored, and recalculated, below
-                        _save_user_keeping_direct_roles(user_doc)
+                    _save_user_keeping_direct_roles(user_doc)
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails

@@ -1588,61 +1588,124 @@ def refuse_withdrawal(user: str, error, team: str = None) -> None:
     frappe.throw(message, RoleProfileWithdrawalError)
 
 
-ENABLING_HANDLED_FLAG = "user_enabling_roles_handled_by_caller"
+TEAM_LEAD_ROLE = "Team Lead"
+LEFTOVER_DIRECT_ROLES = "enabling_direct_roles_to_keep"
 
 
-@contextmanager
-def enabling_handled_by_caller():
-    """Saves of a User in this block that switch the account on do not recalculate its roles.
+def withdraw_leftovers_on_enabling(doc, method=None):
+    """User.before_validate: an account that is switched on loses what a failed withdrawal left on it.
 
-    For callers that recalculate (or set the roles) themselves, so that the work is not done twice.
-    """
-    with restored_flags(ENABLING_HANDLED_FLAG):
-        frappe.flags[ENABLING_HANDLED_FLAG] = True
-        yield
+    It acts on the document being saved and before anything is written, so there is no second save (the
+    caller's object stays current) and a refusal has written nothing: ``enabled`` is still 0 in the database.
+    It only TAKES AWAY, and only (1) a role profile that the sync recorded as its own
+    (``read_sync_granted_profiles``), that the account held before this save and that the person's live
+    teams, seats and memberships no longer give, with the roles only it gave, and (2) the "Team Lead" role
+    when no team has them as lead. It grants nothing, creates no Employee, and leaves alone what was given
+    by hand: a profile the sync did not record, a role no profile gives. Without a record nothing is taken.
 
-
-def recalculate_roles_on_enabling(doc, method=None):
-    """User.on_update: an account that is switched on gets the roles of its LIVE teams and seats.
-
-    A disabled account may still hold what a seat gave it (a withdrawal that failed while it was
-    disabled), and ticking "Enabled" on the form would bring that back. Not for a new user, for a user
-    without a Member, for Administrator, or for an account whose roles are managed by hand
-    (``user_protection``): those keep their behaviour.
+    Not for a new user, an account that is already enabled, Administrator, a user without a Member, or a
+    staff account (``user_protection``). When what the person should hold cannot
+    be determined the enabling is refused with a plain message; a deadlock, lock wait or job timeout passes.
     """
     if (
         not doc.enabled
+        or doc.is_new()
         or doc.flags.in_insert
-        or frappe.flags.get(ENABLING_HANDLED_FLAG)
+        or doc.name in frappe.STANDARD_USERS
         or not doc.has_value_changed("enabled")
-        or doc.name == "Administrator"
-        or not frappe.db.exists("Member", {"user": doc.name})
     ):
         return
-    from verenigingen.services.termination.termination_integration import user_protection
-
-    if user_protection(doc.name)[0]:
-        return
-    _recalculate_roles_for_enabling(doc.name)
-
-
-def _recalculate_roles_for_enabling(user: str) -> None:
-    """The existing recalculation; a failure refuses the enabling (the save rolls back)."""
     try:
-        result = sync_user_role_profile(user, dry_run=False)
+        found = _find_leftovers(doc)
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
         reraise_if_job_timeout(e)
-        result = _sync_failed(user, e)
-    if result.get("failed"):
-        person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
-        frappe.throw(
-            _("The account of {0} was not enabled: its roles could not be recalculated.").format(person)
-            + " "
-            + _("An administrator must repair the account first."),
-            RoleProfileWithdrawalError,
+        _refuse_enabling_undetermined(doc.name, e)
+    if found:
+        _take_leftovers_off(doc, *found)
+
+
+def _find_leftovers(doc):
+    """(record, profiles to take away, whether the Team Lead role goes), or None when nothing is to be done.
+
+    Reads the live teams with strict reads: one that cannot be read raises, it never counts as "none"."""
+    recorded = read_sync_granted_profiles(doc.name)
+    if recorded is None:
+        return None
+    previous = doc.get_doc_before_save()
+    held_before = {row.role_profile for row in previous.role_profiles} if previous else set()
+    candidates = [
+        row.role_profile
+        for row in doc.role_profiles
+        if row.role_profile in held_before and row.role_profile in recorded
+    ]
+    lead_role = any(row.role == TEAM_LEAD_ROLE for row in doc.roles)
+    if not (candidates or lead_role) or not frappe.db.exists("Member", {"user": doc.name}):
+        return None
+    from verenigingen.services.termination.termination_integration import user_protection
+
+    if user_protection(doc.name)[0]:
+        return None
+    with restored_flags(STRICT_READS_FLAG):
+        frappe.flags[STRICT_READS_FLAG] = True
+        derived = set(calculate_user_role_profile_set(doc.name)) if candidates else set()
+        leads = bool(frappe.db.exists("Team", {"team_lead": doc.name})) if lead_role else True
+    leftover = [name for name in candidates if name not in derived]
+    return (recorded, leftover, not leads) if leftover or not leads else None
+
+
+def _refuse_enabling_undetermined(user: str, e: Exception) -> None:
+    """What the person should hold could not be determined: the enabling is refused, nothing is written."""
+    frappe.log_error(
+        title="Enabling refused: roles could not be judged",
+        message=f"User {user}: {e}\n{frappe.get_traceback()}",
+    )
+    person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
+    frappe.throw(
+        _("The account of {0} was not enabled: what its roles should be could not be determined.").format(
+            person
         )
+        + " "
+        + _("An administrator must repair the account first."),
+        RoleProfileWithdrawalError,
+    )
+
+
+def _profile_roles(profile: str) -> set:
+    if not frappe.db.exists("Role Profile", profile):
+        return set()
+    return {row.role for row in frappe.get_cached_doc("Role Profile", profile).roles}
+
+
+def _take_leftovers_off(doc, recorded: list, leftover: list, lead_leftover: bool) -> None:
+    """Edit the User being saved: drop the profiles, their roles that no kept profile gives, the lead role.
+
+    Roles no profile gave are put back by ``keep_direct_roles_after_enabling`` (User.validate rebuilds the
+    roles from the profiles that are left, which would drop them)."""
+    held = [row.role_profile for row in doc.role_profiles]
+    kept = [name for name in held if name not in leftover]
+    given_by_kept = set().union(*[_profile_roles(name) for name in kept]) if kept else set()
+    given_by_leftover = set().union(*[_profile_roles(name) for name in leftover]) if leftover else set()
+    given_by_held = given_by_kept | given_by_leftover
+    drop = given_by_leftover - given_by_kept
+    if lead_leftover:
+        drop.add(TEAM_LEAD_ROLE)
+    doc.flags[LEFTOVER_DIRECT_ROLES] = [
+        row.role for row in doc.roles if row.role not in given_by_held and row.role not in drop
+    ]
+    doc.role_profiles = [row for row in doc.role_profiles if row.role_profile not in leftover]
+    doc.roles = [row for row in doc.roles if row.role not in drop]
+    record_sync_granted_profiles(doc, [name for name in recorded if name not in leftover])
+
+
+def keep_direct_roles_after_enabling(doc, method=None):
+    """User.validate (runs after the controller's own): give back the roles no profile gives, which the
+    controller's rebuild from the remaining profiles dropped. Only after ``withdraw_leftovers_on_enabling``.
+    """
+    for role in doc.flags.pop(LEFTOVER_DIRECT_ROLES, None) or []:
+        if not any(row.role == role for row in doc.roles):
+            doc.append("roles", {"role": role})
 
 
 def _alert_staff_of_failed_withdrawal(user: str, error) -> None:

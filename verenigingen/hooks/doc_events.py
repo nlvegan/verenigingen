@@ -524,13 +524,20 @@ doc_events = {
     # them under both ran every one of them twice per newly created User/Role Profile/
     # Has Role. on_trash is a separate operation and is kept.
     "User": {
+        # before anything is written, on the document being saved; the second runs after the controller's
+        # own validate, which rebuilds the roles from the profiles that are left
+        "before_validate": [
+            "verenigingen.services.member.account.user_role_profile_calculator.withdraw_leftovers_on_enabling",
+        ],
+        "validate": [
+            "verenigingen.services.member.account.user_role_profile_calculator.keep_direct_roles_after_enabling",
+        ],
         "on_update": [
             "verenigingen.utils.security.cache_invalidation.invalidate_user_role_cache_on_user_update",
             "verenigingen.services.field_sync_service.sync_fields",
             "verenigingen.utils.user_desk_settings.ensure_desk_settings_for_role_profile",
             "verenigingen.events.subscribers.chapter_subscribers.cleanup_chapter_user_permissions_for_admins",
             "verenigingen.services.chapter.board_seat_withdrawal_service.end_seats_for_disabled_user",
-            "verenigingen.services.member.account.user_role_profile_calculator.recalculate_roles_on_enabling",
         ],
     },
     "Role Profile": {

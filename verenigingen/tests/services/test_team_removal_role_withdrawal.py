@@ -10,14 +10,18 @@ The failure is injected at the MySQLdb driver (``driver_fault``), below every la
 no business method is mocked. Granting a seat keeps the older log-and-continue behaviour.
 """
 
+import json
 from unittest.mock import patch
 
 import frappe
 import MySQLdb
 
 from verenigingen.services.member.account.user_role_profile_calculator import (
+    PROFILE_TEAM_LEADER,
+    PROFILE_VOLUNTEER,
     RoleProfileWithdrawalError,
     get_user_role_profiles,
+    read_sync_granted_profiles,
     record_withdrawal_failure_alert,
     refuse_withdrawal,
     tolerate_failed_withdrawal,
@@ -37,6 +41,8 @@ from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resy
 
 SYNC_FRAME = {"sync_user_role_profile"}
 ORDINARY_DRIVER_ERROR = 1064  # not a 1205/1213: those already propagate (#1888)
+# the reads that decide what a person should hold (the old enabling ran them inside the sync)
+JUDGMENT_FRAMES = SYNC_FRAME | {"calculate_user_role_profile_set", "calculate_user_role_profile"}
 ALERT_JOB = "verenigingen.services.member.account.user_role_profile_calculator.record_withdrawal_failure_alert"
 
 
@@ -825,31 +831,240 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertTrue(fired)
         self.assertEqual([user for user, _error, _team in failed], [user_b])
 
-    # --------------------------------------- an account that is enabled again after a failed withdrawal
+    # ------------------------------------------------------------ the final judgment of a termination
 
-    ENABLING_HELPER = (
-        "verenigingen.services.member.account.user_role_profile_calculator._recalculate_roles_for_enabling"
-    )
+    def _judge_the_final_state(self, user, team):
+        """What the end of a termination does for a person whose withdrawal failed (their account is enabled)."""
+        from verenigingen.services.termination.termination_integration import report_unwithdrawn_access
+
+        report_unwithdrawn_access([(user, "1064 injected", team.name)], self._member_of_seat_user(user))
+
+    def test_the_lead_role_half_of_the_final_judgment_makes_the_todo(self):
+        """The profile is right, only a "Team Lead" role is left behind: staff must still be told."""
+        team, user, volunteer, _profile = self._lead_team()
+        self._empty_the_team(frappe.get_doc("Team", team.name))
+        ensure_role_survives_profile_resync(user, "Team Lead")  # what a failed role removal leaves
+        self.assertFalse(frappe.db.exists("Team", {"team_lead": user}))
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self._judge_the_final_state(user, team)
+        self.assertTrue(self._todos_of(user), "a stray Team Lead role on an enabled account made no ToDo")
+
+    def test_control_a_correct_final_state_makes_no_todo(self):
+        team, user, _volunteer, _profile = self._lead_team()  # still leads: profile and role are right
+        self._judge_the_final_state(user, team)
+        self.assertEqual(self._todos_of(user), [])
+
+    def test_an_ordinary_error_in_the_final_judgment_counts_as_still_there_and_does_not_escape(self):
+        team, user, _volunteer, _profile = self._lead_team()
+        # the recalculation cannot run AND the Error Log row that would record that cannot be written
+        with driver_fault(
+            ORDINARY_DRIVER_ERROR,
+            frames={"_roles_are_still_there"},
+            predicate=lambda text, args: user in str(args) or "tabError Log" in text,
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            self._judge_the_final_state(user, team)
+        self.assertTrue(fired)
+        self.assertTrue(self._todos_of(user), "staff were not told")
+
+    def test_an_ordinary_error_in_the_lead_role_check_counts_as_still_there_and_does_not_escape(self):
+        team, user, _volunteer, _profile = self._lead_team()
+        with driver_fault(
+            ORDINARY_DRIVER_ERROR,
+            frames={"team_lead_role_is_right"},
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            self._judge_the_final_state(user, team)
+        self.assertTrue(fired)
+        self.assertTrue(self._todos_of(user), "staff were not told")
+
+    def test_a_lock_error_in_the_final_judgment_still_propagates(self):
+        team, user, _volunteer, _profile = self._lead_team()
+        with driver_fault(
+            1213,
+            frames={"team_lead_role_is_right"},
+            error_class=MySQLdb.OperationalError,
+        ) as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                self._judge_the_final_state(user, team)
+        self.assertTrue(fired)
+
+    # --------------------------------------- an account that is enabled again after a failed withdrawal
+    #
+    # Enabling only takes away what a failed withdrawal left behind (a profile the sync recorded as its own
+    # that the live teams no longer give, the roles only it gave, a "Team Lead" role nobody leads for). It acts
+    # on the document being saved, before anything is written, and grants nothing.
 
     def _enable_on_the_form(self, user):
-        """What ticking "Enabled" on the User form does: load, set, save."""
+        """What ticking "Enabled" on the User form does: load, set, save. Returns the saved document."""
         account = frappe.get_doc("User", user)
         account.enabled = 1
         account.save()
+        return account
 
-    def test_enabling_the_account_by_hand_after_a_failed_withdrawal_recalculates_the_roles(self):
-        """The failed withdrawal left the seat's profile on a disabled account. Enabling it recalculates
-        from the live teams, so the old profile and roles do not come back."""
-        team, user, volunteer, profile = self._lead_team()
+    def _leftover_account(self):
+        """A disabled account that still holds the profile of a seat it no longer has: the withdrawal failed.
+
+        (user, profile, team). Reached through a real termination under a driver fault, not by a write."""
+        team, user, _volunteer, profile = self._lead_team()
         self._terminate_under_fault(user)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
         self.assertIn(profile, get_user_role_profiles(user), "the failed recalculation left no profile")
+        self.assertIn(profile, read_sync_granted_profiles(user) or [], "the sync did not record the profile")
+        return user, profile, team
+
+    def _hand_given_role(self, user):
+        role = f"Hand Role {frappe.generate_hash(length=6)}"
+        frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert()
+        self.track_doc("Role", role)
+        ensure_role_survives_profile_resync(user, role)
+        self.assertIn(role, frappe.get_roles(user))
+        return role
+
+    def _fault_in_the_enabling_judgment(self, user):
+        """Everything the enabling reads about ``user`` to decide what they should hold fails (persistent)."""
+        return driver_fault(
+            ORDINARY_DRIVER_ERROR,
+            frames=JUDGMENT_FRAMES,
+            predicate=lambda text, args: user in str(args) and "tabError Log" not in text,
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        )
+
+    def _held_state(self, user):
+        return (
+            sorted(get_user_role_profiles(user)),
+            sorted(frappe.get_all("Has Role", filters={"parent": user, "parenttype": "User"}, pluck="role")),
+            frappe.db.count("Employee", {"user_id": user}),
+        )
+
+    def test_enabling_the_account_by_hand_after_a_failed_withdrawal_takes_the_leftover_away(self):
+        user, profile, _team = self._leftover_account()
         self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
         self.assertNotIn(profile, get_user_role_profiles(user))
         self.assertNotIn(self.seat_role, frappe.get_roles(user))
+        self.assertNotIn(profile, read_sync_granted_profiles(user) or [], "the record still names it")
+
+    def test_the_document_that_was_saved_can_be_saved_again(self):
+        """The leftover is taken away ON the saved document: no nested save makes it stale."""
+        user, profile, _team = self._leftover_account()
+        account = self._enable_on_the_form(user)
+        account.bio = "second save of the same object"
+        account.save()  # raised TimestampMismatchError when the enabling saved the user a second time
+        self.assertEqual(frappe.db.get_value("User", user, "bio"), "second save of the same object")
+        self.assertNotIn(profile, [row.role_profile for row in account.role_profiles])
+
+    def test_a_refused_enabling_has_written_nothing_and_enabled_is_still_0(self):
+        """A caller that catches the refusal and carries on has not enabled the account."""
+        user, profile, _team = self._leftover_account()
+        with self._fault_in_the_enabling_judgment(user) as fired:
+            with self.assertRaises(RoleProfileWithdrawalError) as caught:
+                self._enable_on_the_form(user)
+        self.assertTrue(fired, "the driver fault never fired while the enabling judged the account")
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertIn(profile, get_user_role_profiles(user), "the refused enabling changed the profiles")
+        self.assertIn("not enabled", str(caught.exception))
+        self.assertNotIn("Traceback", str(caught.exception))
+        self.assertNotIn("1064", str(caught.exception))
+
+    def test_a_team_that_cannot_be_read_refuses_the_enabling_instead_of_counting_as_no_team(self):
+        """The plausible wrong fix reads an unreadable team as "none" and so takes a live seat's profile away.
+        Only the team reads fail here; the person still has the seat."""
+        _team, [(user, _volunteer)] = self._team_with_seats(profile=(profile := self._seat_profile()))
+        self.assertIn(profile, read_sync_granted_profiles(user) or [], "fixture: the sync recorded the seat's profile")
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        with driver_fault(
+            ORDINARY_DRIVER_ERROR,
+            frames={"get_team_profiles"},
+            predicate=lambda text, args: "tabVolunteer" in text or "tabTeam" in text,  # the log line is written
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            with self.assertRaises(RoleProfileWithdrawalError):
+                self._enable_on_the_form(user)
+        self.assertTrue(fired, "the driver fault never fired in the team reads")
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertIn(profile, get_user_role_profiles(user))
+
+    def test_a_lock_error_while_judging_the_enabling_passes_through_unchanged(self):
+        user, _profile, _team = self._leftover_account()
+        with driver_fault(
+            1213,
+            frames=JUDGMENT_FRAMES,
+            predicate=lambda text, args: user in str(args),
+            error_class=MySQLdb.OperationalError,
+        ) as fired:
+            with self.assertRaises(frappe.QueryDeadlockError):
+                self._enable_on_the_form(user)
+        self.assertTrue(fired)
+
+    def test_a_directly_given_role_and_a_hand_given_builtin_profile_stay(self):
+        user, profile, _team = self._leftover_account()
+        hand_profile = PROFILE_TEAM_LEADER  # built-in, derived by the calculator, but given by hand here
+        account = frappe.get_doc("User", user)
+        account.append("role_profiles", {"role_profile": hand_profile})
+        account.save()
+        by_hand = self._hand_given_role(user)  # after the profile: saving a User drops roles no profile gives
+        self.assertIn(hand_profile, get_user_role_profiles(user))
+        self.assertNotIn(hand_profile, read_sync_granted_profiles(user) or [], "fixture: it must not be recorded")
+        self._enable_on_the_form(user)
+        self.assertNotIn(profile, get_user_role_profiles(user), "the leftover was not taken away")
+        self.assertIn(hand_profile, get_user_role_profiles(user))
+        self.assertIn(by_hand, frappe.get_roles(user))
+
+    def test_without_a_record_of_what_the_sync_granted_nothing_is_taken(self):
+        """No record: develop's behaviour. The leftover stays, and so does a hand-given built-in profile
+        (the recalculation of the sync would have taken it for its own)."""
+        user, profile, _team = self._leftover_account()
+        account = frappe.get_doc("User", user)
+        account.append("role_profiles", {"role_profile": PROFILE_TEAM_LEADER})
+        account.save()
+        frappe.db.set_value("User", user, "custom_sync_granted_profiles", None, update_modified=False)
+        self.assertIsNone(read_sync_granted_profiles(user))
+        self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertIn(profile, get_user_role_profiles(user))
+        self.assertIn(PROFILE_TEAM_LEADER, get_user_role_profiles(user))
+
+    def test_a_profile_the_caller_adds_in_the_same_save_is_not_judged(self):
+        """Only what the account held BEFORE the save is a leftover; a profile put on it by this very save
+        (an account creation or a form edit that enables it) is the caller's own, though the record names it."""
+        user, profile, _team = self._leftover_account()
+        record = [*(read_sync_granted_profiles(user) or []), PROFILE_VOLUNTEER]
+        frappe.db.set_value("User", user, "custom_sync_granted_profiles", json.dumps(record), update_modified=False)
+        account = frappe.get_doc("User", user)
+        self.assertNotIn(PROFILE_VOLUNTEER, [row.role_profile for row in account.role_profiles])
+        account.append("role_profiles", {"role_profile": PROFILE_VOLUNTEER})
+        account.enabled = 1
+        account.save()
+        self.assertIn(PROFILE_VOLUNTEER, get_user_role_profiles(user))
+        self.assertNotIn(profile, get_user_role_profiles(user), "the real leftover was not taken away")
+
+    def test_enabling_grants_nothing_and_creates_no_employee(self):
+        """A person who qualifies for profiles they do not hold gets none by being enabled."""
+        user, _profile, _team = self._leftover_account()
+        before_profiles, before_roles, employees = self._held_state(user)
+        self._enable_on_the_form(user)
+        after_profiles, after_roles, employees_after = self._held_state(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertTrue(set(after_profiles) <= set(before_profiles), f"granted {set(after_profiles) - set(before_profiles)}")
+        self.assertTrue(set(after_roles) <= set(before_roles), f"granted {set(after_roles) - set(before_roles)}")
+        self.assertEqual(employees_after, employees)
+
+    def test_an_account_that_is_already_enabled_is_not_judged(self):
+        user, profile, _team = self._leftover_account()
+        frappe.db.set_value("User", user, "enabled", 1, update_modified=False)
+        with self._fault_in_the_enabling_judgment(user):
+            account = frappe.get_doc("User", user)
+            account.bio = "an ordinary save of an enabled account"
+            account.save()  # no refusal, and no judgment at all
+        self.assertIn(profile, get_user_role_profiles(user))
 
     def test_enabling_an_account_whose_member_still_has_a_live_seat_keeps_the_roles(self):
-        """Control: nobody left the team, so the recalculation finds the seat and the roles stay."""
+        """Control: nobody left the team, so the seat is still given and nothing is taken."""
         _team, [(user, _volunteer)] = self._team_with_seats(profile=(profile := self._seat_profile()))
         self.assertIn(profile, get_user_role_profiles(user))
         frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
@@ -858,21 +1073,46 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertIn(profile, get_user_role_profiles(user))
         self.assertIn(self.seat_role, frappe.get_roles(user))
 
-    def test_enabling_is_refused_when_the_roles_cannot_be_recalculated(self):
-        team, user, volunteer, profile = self._lead_team()
-        self._terminate_under_fault(user)
-        with _fault_in_recalculation_of(user) as fired:
-            with self.assertRaises(RoleProfileWithdrawalError) as caught:
-                self._enable_on_the_form(user)
-        self.assertTrue(fired, "the driver fault never fired inside the recalculation")
-        self.assertIn("could not be recalculated", str(caught.exception))
-        self.assertNotIn("Traceback", str(caught.exception))
+    def _account_without_profiles_holding_the_lead_role(self, lead):
+        """A disabled account with no role profile (so saving the User does not drop a role no profile gives),
+        holding "Team Lead"; the sync has recorded the user (an empty record). ``lead``: they lead a team."""
+        if lead:
+            _team, user, _volunteer, _profile = self._lead_team()
+        else:
+            _team, [(user, _volunteer)] = self._team_with_seats()
+        account = frappe.get_doc("User", user)
+        account.set("role_profiles", [])
+        account.save()
+        ensure_role_survives_profile_resync(user, "Team Lead")
+        frappe.db.set_value("User", user, "custom_sync_granted_profiles", "[]", update_modified=False)
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        self.assertEqual(bool(frappe.db.exists("Team", {"team_lead": user})), lead)
+        return user
+
+    def test_the_team_lead_role_nobody_leads_for_is_taken_away_on_enabling(self):
+        """The lead half of the judgment: the "Team Lead" role goes with the last lead place."""
+        user = self._account_without_profiles_holding_the_lead_role(lead=False)
+        self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertFalse(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+
+    def test_control_a_live_lead_keeps_the_team_lead_role_on_enabling(self):
+        user = self._account_without_profiles_holding_the_lead_role(lead=True)
+        self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+
+    def test_a_team_lead_role_is_not_taken_when_the_sync_has_recorded_nothing_for_the_user(self):
+        user = self._account_without_profiles_holding_the_lead_role(lead=False)
+        frappe.db.set_value("User", user, "custom_sync_granted_profiles", None, update_modified=False)
+        self._enable_on_the_form(user)
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
 
     def test_enabling_leaves_users_without_a_member_and_staff_accounts_as_they_were(self):
         orphan = self.create_test_user(f"nomember.{frappe.generate_hash(length=6)}@test.invalid")
         self.track_doc("User", orphan.name)
         frappe.db.set_value("User", orphan.name, "enabled", 0, update_modified=False)
-        _team, user, _volunteer, profile = self._lead_team()
+        user, profile, _team = self._leftover_account()
         # a profile that carries System Manager, or saving the user would drop the role again
         suffix = frappe.generate_hash(length=6)
         frappe.get_doc(
@@ -883,23 +1123,55 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         staff.append("role_profiles", {"role_profile": f"Staff Profile {suffix}"})
         staff.save()
         self.assertIn("System Manager", frappe.get_roles(user))
-        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
-        with patch(self.ENABLING_HELPER) as helper, _fault_in_recalculation_of(user):
+        with self._fault_in_the_enabling_judgment(user), self._fault_in_the_enabling_judgment(orphan.name) as fired:
             self._enable_on_the_form(orphan.name)
-            self._enable_on_the_form(user)  # a staff account is not recalculated, so no refusal either
-        self.assertEqual(
-            sorted(call.args[0] for call in helper.call_args_list), [], "a user without a task was recalculated"
-        )
+            self._enable_on_the_form(user)  # a staff account is left alone, so no refusal either
+        self.assertFalse(fired, "an account that is not judged was read")
+        self.assertIn(profile, get_user_role_profiles(user), "the staff account was changed")
 
-    def test_the_callers_that_recalculate_themselves_do_not_recalculate_twice(self):
-        _team, user, _volunteer, _profile = self._lead_team()
+    def test_unsuspending_without_restoring_the_teams_takes_a_failed_suspension_leftover_away(self):
+        """The suspension's withdrawal failed; the person is unsuspended WITHOUT their places coming back, so
+        nothing gives them the seat's profile and enabling takes it away (the places are not restored)."""
+        team, user, volunteer, profile = self._lead_team()
         member = self._member_of_seat_user(user)
-        suspend_member_safe(member, "pause")
-        with patch(self.ENABLING_HELPER) as helper:
-            unsuspend_member_safe(member, "back")
-        self.assertEqual(helper.call_count, 0, "unsuspend recalculated the roles a second time")
-        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
-        with patch(self.ENABLING_HELPER) as helper:
-            reactivate_user_account_safe(member, "appeal")
-        self.assertEqual(helper.call_count, 0, "a reactivation recalculated the roles a second time")
+        by_hand = self._hand_given_role(user)
+        with patch("frappe.enqueue"), _fault_in_recalculation_of(user) as fired:
+            suspend_member_safe(member, "pause")
+        self.assertTrue(fired)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
+        self.assertIn(profile, get_user_role_profiles(user), "fixture: the failed withdrawal left the profile")
+        result = unsuspend_member_safe(member, "back", restore_teams=False)
+        self.assertEqual(result["errors"], [], result)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertNotIn(profile, get_user_role_profiles(user))
+        self.assertNotIn(self.seat_role, frappe.get_roles(user))
+        self.assertIn(by_hand, frappe.get_roles(user))
+        self.assertEqual(frappe.db.get_value("Team Member", {"parent": team.name, "volunteer": volunteer}, "is_active"), 0)
+
+    def test_an_employee_set_to_active_in_erpnext_enables_the_account_and_grants_nothing(self):
+        """ERPNext switches the User on when its Employee becomes Active (a User save that enables it).
+        That must not fail, must take the leftover away like any enabling, and must give nothing."""
+        from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+
+        user, profile, _team = self._leftover_account()
+        before_profiles, before_roles, _employees = self._held_state(user)
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": f"Ent{frappe.generate_hash(length=5)}",
+                "gender": "Other",
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+                "company": get_eur_test_company(),
+                "user_id": user,
+            }
+        )
+        employee.insert()
+        self.track_doc("Employee", employee.name)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        after_profiles, after_roles, employees = self._held_state(user)
+        self.assertEqual(employees, 1, "only the Employee the test made")
+        self.assertTrue(set(after_profiles) <= set(before_profiles), f"granted {set(after_profiles) - set(before_profiles)}")
+        self.assertTrue(set(after_roles) <= set(before_roles), f"granted {set(after_roles) - set(before_roles)}")
+        self.assertNotIn(profile, after_profiles)
