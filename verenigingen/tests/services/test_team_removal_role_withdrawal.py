@@ -494,6 +494,23 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self._assert_one_todo_per_recipient(user, team, both=True)
         self.assertIn("left untouched (see ToDo)", self._audit_details(request))
 
+    def test_a_staff_account_left_alone_without_any_failure_gets_a_todo_that_claims_no_failed_recalculation(self):
+        """Control: nothing failed, the account is only left untouched (see ToDo). The ToDo must not say
+        that a recalculation failed."""
+        team, user, volunteer, _profile = self._lead_team()
+        staff = frappe.get_doc("User", user)
+        staff.append("roles", {"role": "System Manager"})
+        staff.save()
+        ensure_role_survives_profile_resync(user, "System Manager")
+        request = self._terminate_seat_user_member(user)
+        with patch("frappe.enqueue"), patch("frappe.db.begin"), patch("frappe.db.commit"):
+            TerminationExecutionService().execute(request)
+        todos = self._todos_of(user)
+        self.assertTrue(todos, "a staff account that was left alone must have a ToDo")
+        for todo in todos:
+            self.assertIn("staff account", todo.description)
+            self.assertNotIn("could not be recalculated", todo.description)
+
     def test_an_account_whose_save_fails_stays_enabled_so_staff_are_alerted(self):
         team, user, volunteer, _profile = self._lead_team()
         request = self._terminate_seat_user_member(user)
