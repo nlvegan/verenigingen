@@ -47,6 +47,10 @@ from verenigingen.services.billing.agreed_dues import (
     rejoin_rate,
     template_terms,
 )
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
 from verenigingen.utils.status_transition_guard import (
@@ -699,6 +703,14 @@ class MembershipCreationService(StatelessService):
             agreed_amount: The amount the reviewer or the import gave; 0 counts, None is "not given"
             from_application: False for an import: without an amount only the old agreement can continue
         """
+        if membership_type_has_no_dues_schedule(membership_type.name):
+            # A Lifetime membership has no schedule (#4450); the first invoice below is unaffected.
+            self.logger.info(
+                f"MembershipCreationService: {no_dues_schedule_message(membership_type.name)}; "
+                f"none created for {member_doc.name}"
+            )
+            return
+
         from verenigingen.services.billing.dues_schedule_lifecycle_service import (
             get_dues_schedule_lifecycle_service,
         )

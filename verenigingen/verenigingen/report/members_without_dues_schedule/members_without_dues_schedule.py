@@ -8,7 +8,9 @@ from frappe.utils import date_diff, getdate, today
 from verenigingen.services.billing.agreed_dues import agreed_dues_rate, billing_period
 from verenigingen.services.billing.billing_period_calculator import (
     BILLING_PERIOD_TO_FREQUENCY,
+    NO_DUES_SCHEDULE_TYPES_SQL,
     estimate_overdue_dues,
+    membership_type_has_no_dues_schedule,
 )
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 
@@ -88,6 +90,7 @@ def get_data(filters=None):
 
     data = []
     today_date = getdate(today())
+    lifetime_members = _members_with_lifetime_membership()
 
     for member in members:
         if not member.customer:
@@ -122,6 +125,9 @@ def get_data(filters=None):
         )
 
         # Analyze schedule status
+        if not schedules and member.name in lifetime_members:
+            continue  # a Lifetime membership has no schedule by design (#4450), so nothing is missing
+
         if not schedules:
             # No active dues schedule
             row = {
@@ -425,6 +431,20 @@ def fix_member_schedule_issues(member_list: str | list):
         return {"success": False, "error": str(e)}
 
 
+def _members_with_lifetime_membership():
+    """Members whose Active memberships are ALL of a Lifetime type: they have no schedule by design."""
+    return set(
+        frappe.db.sql_list(
+            f"""
+            SELECT member FROM `tabMembership`
+            WHERE status = 'Active' AND docstatus = 1
+            GROUP BY member
+            HAVING SUM(membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}) = 0
+            """
+        )
+    )
+
+
 def _lifetime_skip_reason(used_membership, default_membership_type_info):
     """Why this member gets no dues schedule, or None when a schedule is due.
 
@@ -439,7 +459,7 @@ def _lifetime_skip_reason(used_membership, default_membership_type_info):
         type_name = default_membership_type_info["name"]
     else:
         return None
-    if frappe.db.get_value("Membership Type", type_name, "billing_period") != "Lifetime":
+    if not membership_type_has_no_dues_schedule(type_name):
         return None
     return (
         f"No dues schedule created: membership type '{type_name}' is Lifetime "

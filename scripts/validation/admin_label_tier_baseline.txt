@@ -87,8 +87,6 @@ verenigingen/utils/logger_config.py::get_security_log_info::high_security_api(AD
 verenigingen/utils/optimized_queries.py::OptimizedChapterQueries.get_chapter_assignments_bulk::high_security_api(ADMIN)
 verenigingen/utils/performance_dashboard.py::get_optimization_suggestions::high_security_api(ADMIN)
 verenigingen/utils/performance_dashboard.py::get_performance_dashboard::high_security_api(ADMIN)
-verenigingen/utils/safe_member_optimizer.py::clear_optimization_caches::high_security_api(ADMIN)
-verenigingen/utils/safe_member_optimizer.py::enable_safe_optimization::high_security_api(ADMIN)
 verenigingen/utils/security/audit_logging.py::get_audit_statistics::high_security_api(ADMIN)
 verenigingen/utils/security/audit_logging.py::search_audit_logs::high_security_api(ADMIN)
 verenigingen/utils/security/security_monitoring.py::get_security_dashboard::high_security_api(ADMIN)

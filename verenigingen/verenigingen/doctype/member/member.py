@@ -119,12 +119,11 @@ class Member(
         for service layer separation.
 
         Operations:
-            1. Safe performance optimization (metadata caching, link batching)
-            2. Member/Application ID generation (conditional)
-            3. Chapter display updates (when needed)
-            4. Address normalization (when address changes)
+            1. Member/Application ID generation (conditional)
+            2. Chapter display updates (when needed)
+            3. Address normalization (when address changes)
+            4. Counter reset handling
             5. Application status defaults
-            6. Counter reset handling
         """
         from verenigingen.services.member.lifecycle.member_before_save_service import (
             get_member_before_save_service,
