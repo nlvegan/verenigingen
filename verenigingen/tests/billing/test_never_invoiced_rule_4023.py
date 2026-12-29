@@ -15,8 +15,9 @@ from frappe.utils import add_days, getdate, today
 
 from verenigingen.patches.v2_2 import anchor_uninvoiced_schedules_at_current_period_4023 as patch
 from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
+from verenigingen.services.billing.coverage_calculator import calculate_coverage_for_payment_date
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
-from verenigingen.tests.billing.test_first_invoice_coverage_4023 import IMPORT_DAYS_BACK
+from verenigingen.tests.billing.test_first_invoice_coverage_4023 import DAYS_BACK, IMPORT_DAYS_BACK
 from verenigingen.tests.billing.test_report_not_billed_decided_4023 import RATE, ReportCase
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 from verenigingen.tests.support.verenigingen_settings import pin_setting, pinned_setting
@@ -419,6 +420,46 @@ class TestPatchWithALifetimeMembership4023r(_Case4023r):
 
         expected = _starts_before_4023r(start, add_days(self.today, 1))[-1]
         self.assertEqual(self._anchor_after_patch_4023n(schedule), expected)
+
+
+class TestFirstInvoiceWithALifetimeMembership4023r(_Case4023r):
+    """No patch and no anchor here: the first period itself starts at the ordinary membership's start."""
+
+    def _with_an_older_lifetime_4023n(self, start):
+        member, membership, schedule = self._approved_member(SIGN, start)
+        lifetime = self._lifetime_type(membership.membership_type)
+        older = add_days(self.today, -WINDOW_BACK)
+        # Made before the ordinary one, as in practice: billing compares the schedule with the newest row (#5032).
+        self._add_membership(
+            membership, membership_type=lifetime, start_date=older, status="Active", creation=f"{older} 09:00:00"
+        )
+        return member, schedule
+
+    def test_the_first_invoice_starts_at_the_ordinary_membership(self):
+        start = add_days(self.today, -DAYS_BACK[SIGN])  # long enough ago for the first invoice to be due
+        _member, schedule = self._with_an_older_lifetime_4023n(start)
+
+        invoice = self._generate_first_invoice(schedule)
+
+        self.assertEqual(getdate(invoice.custom_coverage_start_date), start)
+        violations = frappe.get_all("Error Log", {"method": ["like", f"Period Anchor Violation - {schedule.name[:50]}%"]})
+        self.assertEqual(violations, [], "the generator's own check uses the same start")
+
+    def test_an_ordinary_membership_that_starts_later_is_not_billed_for_the_time_before(self):
+        start = add_days(self.today, 20)
+        _member, schedule = self._with_an_older_lifetime_4023n(start)
+        patch.execute()
+
+        schedule.reload()
+        self.assertEqual(getdate(schedule.calculate_next_coverage_period()[0]), start)
+
+    def test_a_payment_is_placed_on_the_ordinary_membership_grid(self):
+        start = add_days(self.today, -10)
+        member, _schedule = self._with_an_older_lifetime_4023n(start)
+
+        coverage_start, _end = calculate_coverage_for_payment_date(member.name, self.today)
+
+        self.assertEqual(getdate(coverage_start), start)
 
 
 class TestOneRuleForPatchAndReport4023r(_Case4023r):

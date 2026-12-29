@@ -31,21 +31,17 @@ after a failure) is skipped; a run that finds nothing to do changes nothing.
 import frappe
 from frappe.utils import getdate, today
 
-from verenigingen.services.billing.billing_period_calculator import NO_DUES_SCHEDULE_TYPES_SQL
+from verenigingen.services.billing.billing_period_calculator import FIRST_BILLABLE_START_SQL
 from verenigingen.services.billing.never_invoiced_rule import has_own_submitted_invoice
 from verenigingen.services.billing.running_period_anchor import running_period_start_containing
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 
 # Candidates only. Whether a candidate was ever invoiced is decided by the same Python rule the
 # coverage report uses (never_invoiced_rule), so the two cannot differ.
-# The grid is the ordinary membership's: a Lifetime membership has no periods (#4450). Its start counts
-# only for a member who has nothing else, whose older schedule must not bill the past either.
-FIRST_START = f"""COALESCE(
-        MIN(CASE WHEN ms.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL} THEN ms.start_date END),
-        MIN(ms.start_date))"""
+# The start is the one the first invoice uses (first_billable_membership_start).
 CANDIDATE_SCHEDULES = f"""
     SELECT d.name, d.member, m.customer, d.billing_frequency, d.custom_frequency_number,
-           d.custom_frequency_unit, {FIRST_START} AS start_date
+           d.custom_frequency_unit, {FIRST_BILLABLE_START_SQL} AS start_date
     FROM `tabMembership Dues Schedule` d
     JOIN `tabMember` m ON m.name = d.member
     JOIN `tabMembership` ms ON ms.member = d.member AND ms.status = 'Active' AND ms.docstatus = 1
@@ -53,7 +49,7 @@ CANDIDATE_SCHEDULES = f"""
       AND d.coverage_anchor_date IS NULL
       AND IFNULL(d.billing_frequency, '') != ''
     GROUP BY d.name
-    HAVING {FIRST_START} < %s
+    HAVING {FIRST_BILLABLE_START_SQL} < %s
 """
 
 

@@ -426,6 +426,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
         try:
             from verenigingen.services.billing.billing_period_calculator import (
                 calculate_coverage_end,
+                first_billable_membership_start,
                 is_coverage_start_anchored,
             )
             from verenigingen.services.billing.coverage_calculator import CoverageCalculator
@@ -439,15 +440,9 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
             anchor_date = None
             if previous_coverage_end is None:
-                # Mirrors CoverageCalculator._get_membership_start_date(): earliest
-                # active, submitted Membership start - the same anchor the correct
-                # (sequential) coverage path itself would roll a first period from.
-                anchor_date = frappe.db.get_value(
-                    "Membership",
-                    {"member": self.member_name, "status": "Active", "docstatus": 1},
-                    "start_date",
-                    order_by="start_date asc",
-                )
+                # The same start the correct (sequential) coverage path itself would roll
+                # a first period from: see CoverageCalculator._get_membership_start_date().
+                anchor_date = first_billable_membership_start(self.member_name)
 
             start_ok = is_coverage_start_anchored(
                 coverage_start,

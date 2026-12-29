@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import first_billable_membership_start
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.member_utils import member_solely_holds_customer
 from verenigingen.utils.operation_result import OperationResult
@@ -560,16 +561,9 @@ class CoverageCalculator(StatelessService):
         if not self.member_name:
             return None
 
-        # Query the active membership for this member. Ordered because a member with
-        # more than one active membership would otherwise anchor their whole coverage
-        # sequence on an arbitrary row; the earliest start is the one the sequence
-        # actually began from.
-        membership_start = frappe.db.get_value(
-            "Membership",
-            {"member": self.member_name, "status": "Active", "docstatus": 1},
-            "start_date",
-            order_by="start_date asc",
-        )
+        # A member with more than one active membership: the earliest ordinary start is the one
+        # the sequence actually began from.
+        membership_start = first_billable_membership_start(self.member_name)
 
         return getdate(membership_start) if membership_start else None
 
@@ -811,12 +805,7 @@ def _coverage_period_from_member_sequence(
             # membership start below would anchor a period the member was never billed.
             return None
 
-    membership_start = frappe.db.get_value(
-        "Membership",
-        {"member": member_name, "status": "Active", "docstatus": 1},
-        "start_date",
-        order_by="start_date asc",
-    )
+    membership_start = first_billable_membership_start(member_name)
     if membership_start and getdate(membership_start) <= payment_date:
         return _roll_to_period_containing(
             getdate(membership_start),

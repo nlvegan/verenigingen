@@ -765,6 +765,25 @@ NO_DUES_SCHEDULE_TYPES_SQL = (
 )
 
 
+# The start a member's periods are counted from, over the rows ``ms`` of `tabMembership`: the earliest
+# ordinary one. A Lifetime membership has no periods; its start counts only when there is nothing else.
+FIRST_BILLABLE_START_SQL = f"""COALESCE(
+        MIN(CASE WHEN ms.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL} THEN ms.start_date END),
+        MIN(ms.start_date))"""
+
+
+def first_billable_membership_start(member_name):
+    """The start date a member's first period runs from (active, submitted memberships), or None."""
+    return frappe.db.sql(
+        f"""
+        SELECT {FIRST_BILLABLE_START_SQL}
+        FROM `tabMembership` ms
+        WHERE ms.member = %s AND ms.status = 'Active' AND ms.docstatus = 1
+        """,
+        (member_name,),
+    )[0][0]
+
+
 def membership_type_has_no_dues_schedule(membership_type) -> bool:
     """True when this Membership Type's billing period is Lifetime: a member of it is billed once."""
     if not membership_type:
