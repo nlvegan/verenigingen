@@ -13,6 +13,7 @@ config (``paynl_test_service_id`` / ``paynl_test_token_code`` /
 ``paynl_test_api_token`` in common_site_config.json, never committed) by
 ensure_ing_checkout_test_credentials(). When they are absent — e.g. CI without
 the credentials — every test skips, so the module stays green.
+Also needs ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1``: the test process refuses outside connections (#4753).
 
 SCOPE / WHAT IS NOT COVERED HERE
 --------------------------------
