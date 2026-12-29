@@ -5,13 +5,17 @@ are written for the invoice itself. The broken invoice comes from the real cause
 app did before #5016) while the dues income account is disabled, so docstatus 1 is written and no ledger row is.
 """
 
+from contextlib import contextmanager
 from datetime import date
 from unittest.mock import patch
 
 import frappe
+import frappe.database
+from erpnext.accounts.utils import FiscalYearError, get_fiscal_year
 from frappe.utils import add_days, getdate
 
 from verenigingen.tests.payment.test_mollie_half_documents_5022 import (
+    enable_account_again,
     repair_invoices,
     set_account_disabled,
 )
@@ -32,8 +36,34 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         super().setUp()
         self.member = frappe.get_doc("Member", self._member_with_customer().name)
         self.receivable = frappe.db.get_value("Company", self.company, "default_receivable_account")
+        self.addCleanup(enable_account_again, self.income_account)
 
     # -- fixtures ------------------------------------------------------------------------------------
+
+    def _start_reading(self):
+        """Commit the fixtures, then read: from here on this transaction sees the database as it is now."""
+        frappe.db.commit()
+        frappe.db.count("Sales Invoice")
+
+    @contextmanager
+    def _another_session(self):
+        mine = frappe.local.db
+        other = frappe.database.get_db(
+            socket=mine.socket,
+            host=mine.host,
+            user=mine.user,
+            password=mine.password,
+            port=mine.port,
+            cur_db_name=mine.cur_db_name,
+        )
+        other.connect()
+        frappe.local.db = other
+        try:
+            yield
+            other.commit()
+        finally:
+            frappe.local.db = mine
+            other.close()
 
     def _booked_invoice(self):
         name = self.processor._create_simple_invoice(
@@ -68,8 +98,9 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     def _add_advance(self, doc):
         doc.set_advances()
-        self.assertEqual(len(doc.advances), 1, "fixture: no advance found")
-        doc.advances[0].allocated_amount = PAID
+        self.assertTrue(doc.advances, "fixture: no advance found")
+        for advance in doc.advances:
+            advance.allocated_amount = PAID
         doc.save()
 
     def _payment_entry(self, invoice=None):
@@ -167,6 +198,58 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertEqual(self._linked(payment), linked)
         self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
 
+    def test_a_payment_committed_after_the_first_read_counts(self):
+        """Only the GL Entry is missing: with its Payment Ledger row an invoice still accepts payments."""
+        invoice = self._booked_invoice()
+        frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
+        self._start_reading()
+        with self._another_session():
+            payment = self._payment_entry(invoice)
+
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual(outcome["repaired"], 1, outcome)
+        self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
+        self.assertEqual(self._linked(payment), [{"reference_name": invoice, "allocated_amount": PAID}])
+
+    def _with_one_of_two_advances_linked(self, linked_amount):
+        payments = [self._payment_entry(), self._payment_entry()]
+        invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - 2 * PAID)
+        doc = frappe.get_doc("Sales Invoice", invoice)
+        self.assertEqual({a.reference_name for a in doc.advances}, set(payments), "fixture")
+        doc.make_gl_entries()
+        doc.reload()
+        doc.advances = doc.advances[:1]
+        doc.advances[0].allocated_amount = linked_amount
+        first = doc.advances[0].reference_name
+        doc.update_against_document_in_jv()
+        for ledger in ("GL Entry", "Payment Ledger Entry"):
+            frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice})
+        second = next(p for p in payments if p != first)
+        self.assertEqual(self._linked(first), [{"reference_name": invoice, "allocated_amount": linked_amount}])
+        self.assertEqual(self._linked(second), [], "fixture")
+        return invoice, first, second
+
+    def test_the_advance_that_is_missing_is_linked_next_to_one_that_is_there(self):
+        invoice, first, second = self._with_one_of_two_advances_linked(PAID)
+
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual(outcome["repaired"], 1, outcome)
+        for payment in (first, second):
+            self.assertEqual(self._linked(payment), [{"reference_name": invoice, "allocated_amount": PAID}])
+        self.assertEqual(self._state(invoice), (1, AMOUNT - 2 * PAID))
+
+    def test_an_advance_linked_for_another_amount_refuses_the_repair_and_is_named(self):
+        invoice, first, second = self._with_one_of_two_advances_linked(4.0)
+        self.expectErrorLog("Invoice Repair Error")
+
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual((outcome["repaired"], outcome["errors"]), (0, 1), outcome)
+        self.assertIn(first, outcome["results"][0]["error"])
+        self.assertEqual((self._ledger(invoice), self._linked(second)), ([], []))
+
     def test_an_advance_that_was_used_since_refuses_the_repair(self):
         payment = self._payment_entry()
         invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - PAID)
@@ -232,15 +315,53 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertEqual(self._ledger(invoice), [])
 
     def test_a_repair_that_was_overtaken_changes_nothing(self):
-        """Another repair wrote the rows after this one had looked: no second set, and none deleted."""
-        invoice = self._booked_invoice()
-        before = self._ledger(invoice)
+        """Another session repaired the invoice after this one had started to read."""
+        invoice = self._half_done_invoice()
+        self._start_reading()
+        with self._another_session():
+            self.assertEqual(repair_invoices(invoice)["repaired"], 1)
 
-        with self.assertRaisesRegex(frappe.ValidationError, "in the meantime"):
-            recovery._write_missing_ledger_entries(invoice)
+        outcome = repair_invoices(invoice)
 
-        self.assertEqual(self._ledger(invoice), before)
+        self.assertEqual((outcome["skipped"], outcome["repaired"]), (1, 0), outcome)
+        self.assertEqual(len(self._ledger(invoice)), 2)
         self.assertEqual(self._claims(invoice), [AMOUNT])
+
+    def test_the_invoice_is_locked_before_anything_is_written(self):
+        invoice = self._half_done_invoice()
+        seen = []
+        write = recovery._write_missing_ledger_entries
+
+        def look_from_another_session(doc):
+            with self._another_session():
+                try:
+                    frappe.db.sql("SELECT name FROM `tabSales Invoice` WHERE name = %s FOR UPDATE NOWAIT", doc.name)
+                    seen.append("free")
+                except frappe.QueryTimeoutError:
+                    seen.append("locked")
+            return write(doc)
+
+        with patch.object(recovery, "_write_missing_ledger_entries", look_from_another_session):
+            outcome = repair_invoices(invoice)
+
+        self.assertEqual((seen, outcome["repaired"]), (["locked"], 1), outcome)
+
+    def test_a_refused_repair_leaves_no_new_fiscal_year(self):
+        invoice = self._half_done_invoice()
+        long_ago = date(1996, 5, 5)
+        frappe.db.set_value("Sales Invoice", invoice, "posting_date", long_ago)
+        years = {"year_start_date": ["<=", long_ago], "year_end_date": [">=", long_ago]}
+        self.assertFalse(frappe.db.exists("Fiscal Year", years), "fixture")
+        self.expectErrorLog("Invoice Repair Error")
+        set_account_disabled(self.income_account, True)
+
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual(outcome["errors"], 1, outcome)
+        self.assertIn(self.income_account, outcome["results"][0]["error"])
+        self.assertFalse(frappe.db.exists("Fiscal Year", years))
+        with self.assertRaises(FiscalYearError, msg="the cache must not keep the undone year"):
+            get_fiscal_year(long_ago, company=self.company)
 
     def test_what_the_failed_submit_skipped_is_done(self):
         """The submit hooks run after the ledger: the renewal date and the member's payment history."""
@@ -277,3 +398,53 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertNotIn(free, names)
         self.assertEqual((named["skipped"], named["repaired"]), (1, 0), named)
         self.assertEqual(self._state(free), (1, 0))
+
+    def _fully_discounted_invoice(self, accounting):
+        """Total 0. With discount accounting on, ERPNext books the discount against the income."""
+        setting = ("Selling Settings", "enable_discount_accounting")
+        before = frappe.db.get_single_value(*setting)
+
+        def restore():
+            frappe.db.set_single_value(*setting, before)
+            frappe.db.commit()
+
+        self.addCleanup(restore)
+        frappe.db.set_single_value(*setting, accounting)
+        invoice = _make_eur_invoice(
+            self.company,
+            self.member.customer,
+            self.income_account,
+            AMOUNT,
+            submit=False,
+            selling_price_list=self._ensure_selling_price_list("EUR"),
+        )
+        invoice.apply_discount_on = "Grand Total"
+        invoice.additional_discount_percentage = 100
+        invoice.additional_discount_account = frappe.db.get_value(
+            "Account", {"company": self.company, "root_type": "Expense", "is_group": 0, "disabled": 0}
+        )
+        invoice.save()
+        invoice.submit()
+        self.assertEqual(invoice.grand_total, 0, "fixture")
+        return invoice.name
+
+    def test_a_fully_discounted_invoice_gets_the_rows_of_the_discount_back(self):
+        invoice = self._fully_discounted_invoice(accounting=1)
+        booked = self._ledger(invoice)
+        self.assertEqual(len(booked), 2, "fixture: ERPNext must have booked the discount")
+        frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
+
+        found = recovery.repair_invoices_missing_gl_entries(dry_run=True)
+        self.assertIn((invoice, "dry_run"), [(row["invoice"], row["status"]) for row in found["results"]])
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual(outcome["repaired"], 1, outcome)
+        self.assertEqual(self._ledger(invoice), booked)
+
+    def test_a_fully_discounted_invoice_without_discount_accounting_is_skipped(self):
+        invoice = self._fully_discounted_invoice(accounting=0)
+        self.assertEqual(self._ledger(invoice), [], "fixture")
+
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual((outcome["skipped"], outcome["repaired"]), (1, 0), outcome)

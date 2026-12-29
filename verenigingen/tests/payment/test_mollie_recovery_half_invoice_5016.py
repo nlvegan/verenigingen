@@ -12,6 +12,7 @@ import frappe
 from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+from verenigingen.tests.support.mollie_settings import pin_verenigingen_settings
 from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor_creation_unit import (
     DuesCreationTestBase,
     FakeMolliePayment,
@@ -30,7 +31,7 @@ class TestMollieRecoveryHalfInvoice5016(DuesCreationTestBase):
         mollie_customer = f"cst_{frappe.generate_hash(length=10)}"
         frappe.db.set_value("Member", self.member.name, "mollie_customer_id", mollie_customer)
         membership_type = self.create_test_membership_type(amount=AMOUNT)
-        frappe.db.set_single_value("Verenigingen Settings", "default_membership_type", membership_type.name)
+        pin_verenigingen_settings(self, default_membership_type=membership_type.name)
 
         self.payment = FakeMolliePayment(
             id=f"tr_{frappe.generate_hash(length=20)}", value=f"{AMOUNT:.2f}", customer_id=mollie_customer

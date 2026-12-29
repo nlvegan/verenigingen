@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from verenigingen.utils.boolean_utils import is_dry_run
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
@@ -554,10 +555,12 @@ def repair_invoices_missing_gl_entries(
     This can happen when invoices were submitted without a valid Fiscal Year.
     The function ensures the fiscal year exists, then writes the missing ledger entries for the invoice
     itself. The invoice is not replaced, so linked payments, batches and the member's records stay
-    right (#5024). An invoice without an amount has no ledger entries and is left out.
+    right (#5024). An invoice for which ERPNext writes no entries (nothing to pay, no booked discount)
+    is left out.
 
     All or nothing per invoice: if the entries cannot be written, nothing changes, the result says why
-    and the next invoice goes on (#5022). A 1213/1205 or a lost connection stops the run.
+    and the next invoice goes on (#5022). Commits before each invoice, so a 1213/1205 or a lost
+    connection stops the run but keeps the invoices repaired before it.
 
     Args:
         invoice_names: List of Sales Invoice names to repair. If None, finds all problematic invoices.
@@ -593,7 +596,14 @@ def repair_invoices_missing_gl_entries(
             LEFT JOIN `tabGL Entry` gle ON gle.voucher_no = si.name AND gle.voucher_type = 'Sales Invoice'
             WHERE si.docstatus = 1
             AND gle.name IS NULL
-            AND si.grand_total != 0
+            AND (
+                si.grand_total != 0
+                OR si.discount_amount != 0
+                OR EXISTS (
+                    SELECT 1 FROM `tabSales Invoice Item` item
+                    WHERE item.parent = si.name AND (item.discount_amount != 0 OR item.base_net_amount != 0)
+                )
+            )
             ORDER BY si.posting_date
             """,
             as_dict=True,
@@ -614,6 +624,11 @@ def repair_invoices_missing_gl_entries(
         }
 
         try:
+            if not dry_run:
+                # A transaction keeps seeing the database as it was at its first plain read. So a new one,
+                # that starts with the lock: a payment or repair committed until then counts.
+                frappe.db.commit()
+                frappe.db.get_value("Sales Invoice", invoice_name, "name", for_update=True)
             invoice = frappe.get_doc("Sales Invoice", invoice_name)
 
             # Check if GL entries already exist
@@ -629,9 +644,9 @@ def repair_invoices_missing_gl_entries(
                 result["results"].append(inv_result)
                 continue
 
-            if not invoice.grand_total:
+            if not invoice.grand_total and not _has_ledger_entries_to_write(invoice):
                 inv_result["status"] = "skipped"
-                inv_result["actions"].append("An invoice without an amount has no GL entries")
+                inv_result["actions"].append("Total 0, and ERPNext writes no GL entries for it")
                 result["skipped"] += 1
                 result["results"].append(inv_result)
                 continue
@@ -647,13 +662,12 @@ def repair_invoices_missing_gl_entries(
             # Get company for fiscal year check
             company = invoice.company
 
-            # Ensure fiscal year exists for the posting date
-            fiscal_year = ensure_fiscal_year_exists(invoice.posting_date, company)
-            inv_result["actions"].append(f"Ensured Fiscal Year: {fiscal_year}")
-
             with atomic_status_transition("invoice_repair"):
-                outstanding = _write_missing_ledger_entries(invoice_name)
+                # Ensure fiscal year exists for the posting date
+                fiscal_year = ensure_fiscal_year_exists(invoice.posting_date, company)
+                outstanding = _write_missing_ledger_entries(invoice)
 
+            inv_result["actions"].append(f"Ensured Fiscal Year: {fiscal_year}")
             inv_result["actions"].append(f"Wrote the missing ledger entries (open amount: {outstanding})")
             inv_result["status"] = "repaired"
             result["repaired"] += 1
@@ -662,6 +676,7 @@ def repair_invoices_missing_gl_entries(
             raise
         except Exception as e:
             reraise_if_connection_lost(e)
+            frappe.cache().delete_value("fiscal_years")  # ERPNext may have cached a year that is undone now
             inv_result["status"] = "error"
             inv_result["error"] = frappe.utils.strip_html(str(e))
             result["errors"] += 1
@@ -675,11 +690,22 @@ def repair_invoices_missing_gl_entries(
     return result
 
 
-def _write_missing_ledger_entries(invoice_name: str) -> float:
+def _has_ledger_entries_to_write(invoice) -> bool:
+    """What ERPNext would write decides, not the total: a full discount can be booked (discount accounting)."""
+    from erpnext.accounts.utils import FiscalYearError
+
+    try:
+        return any(entry.debit or entry.credit for entry in invoice.get_gl_entries())
+    except FiscalYearError:
+        return True  # raised while building an entry; the repair makes the year
+
+
+def _write_missing_ledger_entries(invoice) -> float:
     """Do for a submitted invoice what its failed submit did not; returns the open amount afterwards.
 
-    The ledger steps are those of ERPNext's own Repost Accounting Ledger. That document itself is not
-    used: it runs later in a background job, and only for doctypes allowed in Accounts Settings.
+    The caller holds the lock on the invoice and has seen that it has no GL entries. The ledger steps are
+    those of ERPNext's own Repost Accounting Ledger. That document itself is not used: it runs later in a
+    background job, and only for doctypes allowed in Accounts Settings.
     """
     from erpnext.accounts.utils import _delete_pl_entries
 
@@ -687,23 +713,18 @@ def _write_missing_ledger_entries(invoice_name: str) -> float:
     from verenigingen.services.billing.sales_invoice_hooks import extend_membership_renewal_on_submit
     from verenigingen.utils.background_jobs import queue_credit_note_payment_history_update_handler
 
-    # Locked: a second repair waits here, and then finds the rows that the first one wrote
-    invoice = frappe.get_doc("Sales Invoice", invoice_name, for_update=True)
     invoice.check_permission("submit")
     if invoice.docstatus != 1:
-        frappe.throw(_("Sales Invoice {0} is not submitted").format(invoice_name))
-    own_rows = {"voucher_type": invoice.doctype, "voucher_no": invoice.name}
-    if frappe.db.get_value("GL Entry", own_rows, "name", for_update=True):
-        frappe.throw(_("Sales Invoice {0} has got its GL entries in the meantime").format(invoice_name))
+        frappe.throw(_("Sales Invoice {0} is not submitted").format(invoice.name))
 
     # The failed submit can have left its Payment Ledger row: ERPNext writes that one first
     _delete_pl_entries(invoice.doctype, invoice.name)
     invoice.make_gl_entries()
 
     # The rest of the submit came after the ledger. Each step does nothing when it was already done.
-    if not _advances_are_linked(invoice):
-        invoice.reload()
-        invoice.update_against_document_in_jv()
+    invoice.reload()
+    invoice.advances = _advances_to_link(invoice)
+    invoice.update_against_document_in_jv()
     invoice.reload()
     extend_membership_renewal_on_submit(invoice)
     emit_invoice_submitted(invoice)
@@ -711,16 +732,35 @@ def _write_missing_ledger_entries(invoice_name: str) -> float:
     return invoice.outstanding_amount
 
 
-def _advances_are_linked(invoice) -> bool:
-    advances = [row.reference_name for row in invoice.get("advances") if row.allocated_amount]
-    return not advances or bool(
-        frappe.db.exists(
-            "Payment Ledger Entry",
-            {
-                "against_voucher_type": invoice.doctype,
-                "against_voucher_no": invoice.name,
-                "voucher_no": ["in", advances],
-                "delinked": 0,
-            },
+def _advances_to_link(invoice) -> list:
+    """The chosen advances that are not linked to the invoice yet; refuses one linked for another amount."""
+    rows_per_payment = {}
+    for row in invoice.get("advances"):
+        if row.allocated_amount:
+            rows_per_payment.setdefault((row.reference_type, row.reference_name), []).append(row)
+
+    missing = []
+    for (doctype, name), rows in rows_per_payment.items():
+        linked = -sum(
+            frappe.get_all(
+                "Payment Ledger Entry",
+                {
+                    "against_voucher_type": invoice.doctype,
+                    "against_voucher_no": invoice.name,
+                    "voucher_type": doctype,
+                    "voucher_no": name,
+                    "delinked": 0,
+                },
+                pluck="amount_in_account_currency",
+            )
         )
-    )
+        chosen = sum(row.allocated_amount for row in rows)
+        if not flt(linked, 2):
+            missing.extend(rows)
+        elif flt(linked - chosen, 2):
+            frappe.throw(
+                _("{0} is linked to this invoice for {1}, but {2} was chosen as advance").format(
+                    name, flt(linked, 2), flt(chosen, 2)
+                )
+            )
+    return missing
