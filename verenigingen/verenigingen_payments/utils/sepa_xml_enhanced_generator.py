@@ -104,6 +104,11 @@ class SEPADebtor:
     town: Optional[str] = None
 
 
+def whole_cents(amount) -> Decimal:
+    """The amount as the file gives it. Rounded here once, so every sum is a sum of these (#5013)."""
+    return Decimal(str(amount or 0)).quantize(Decimal("0.01"))
+
+
 @dataclass
 class SEPATransaction:
     """SEPA Direct Debit Transaction"""
@@ -117,6 +122,9 @@ class SEPATransaction:
     sequence_type: SEPASequenceType
     purpose_code: Optional[str] = None
     category_purpose: Optional[str] = None
+
+    def __post_init__(self):
+        self.amount = whole_cents(self.amount)
 
 
 @dataclass
@@ -217,9 +225,6 @@ class EnhancedSEPAXMLGenerator:
             # Generate payment information blocks
             for payment_info in payment_infos:
                 self._generate_payment_info(cstmr_drct_dbt_initn, payment_info)
-
-            # Validate final XML structure
-            self._validate_xml_structure(root)
 
             # Convert to string with proper formatting
             xml_string = self._format_xml_output(root)
@@ -574,9 +579,16 @@ class EnhancedSEPAXMLGenerator:
 
     def _generate_creditor_agent(self, parent: ET.Element, creditor: SEPACreditor):
         """Generate creditor agent information"""
-        cdtr_agt = ET.SubElement(parent, "CdtrAgt")
-        fin_instn_id = ET.SubElement(cdtr_agt, "FinInstnId")
-        ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(creditor.bic)
+        self._add_agent(parent, "CdtrAgt", creditor.bic)
+
+    @staticmethod
+    def _add_agent(parent: ET.Element, tag: str, bic: Optional[str]):
+        """A bank. The rules want it in the file, also when its BIC is not known: then NOTPROVIDED."""
+        fin_instn_id = ET.SubElement(ET.SubElement(parent, tag), "FinInstnId")
+        if bic:
+            ET.SubElement(fin_instn_id, "BICFI").text = normalize_bic(bic)
+        else:
+            ET.SubElement(ET.SubElement(fin_instn_id, "Othr"), "Id").text = "NOTPROVIDED"
 
     def _generate_creditor_scheme_id(self, parent: ET.Element, creditor: SEPACreditor):
         """Generate creditor scheme identification"""
@@ -607,23 +619,9 @@ class EnhancedSEPAXMLGenerator:
         # Mandate Related Information
         self._generate_mandate_info(drct_dbt_tx, transaction.mandate)
 
-        # Creditor Reference (if needed)
-        if transaction.purpose_code:
-            cdtr_ref = ET.SubElement(drct_dbt_tx, "CdtrRef")
-            ET.SubElement(cdtr_ref, "Tp").text = transaction.purpose_code
-
         # Debtor Agent
-        if transaction.debtor.bic:
-            dbtr_agt = ET.SubElement(drct_dbt_tx_inf, "DbtrAgt")
-            fin_instn_id = ET.SubElement(dbtr_agt, "FinInstnId")
-            ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(transaction.debtor.bic)
-        else:
-            # Derive BIC from IBAN if possible
-            derived_bic = derive_bic_from_iban(transaction.debtor.iban)
-            if derived_bic:
-                dbtr_agt = ET.SubElement(drct_dbt_tx_inf, "DbtrAgt")
-                fin_instn_id = ET.SubElement(dbtr_agt, "FinInstnId")
-                ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(derived_bic)
+        debtor = transaction.debtor
+        self._add_agent(drct_dbt_tx_inf, "DbtrAgt", debtor.bic or derive_bic_from_iban(debtor.iban))
 
         # Debtor
         self._generate_debtor_info(drct_dbt_tx_inf, transaction.debtor)
@@ -672,9 +670,7 @@ class EnhancedSEPAXMLGenerator:
                 ET.SubElement(schme_nm, "Prtry").text = "SEPA"
 
             if mandate.original_debtor_agent:
-                orgnl_dbtr_agt = ET.SubElement(amdmnt_inf_dtls, "OrgnlDbtrAgt")
-                fin_instn_id = ET.SubElement(orgnl_dbtr_agt, "FinInstnId")
-                ET.SubElement(fin_instn_id, "BIC").text = normalize_bic(mandate.original_debtor_agent)
+                self._add_agent(amdmnt_inf_dtls, "OrgnlDbtrAgt", mandate.original_debtor_agent)
 
     def _generate_debtor_info(self, parent: ET.Element, debtor: SEPADebtor):
         """Generate debtor information"""
@@ -692,12 +688,6 @@ class EnhancedSEPAXMLGenerator:
                 "town": debtor.town,
             },
         )
-
-    def _validate_xml_structure(self, root: ET.Element):
-        """Validate final XML structure against SEPA requirements"""
-        # This is a placeholder for comprehensive XML schema validation
-        # In a production implementation, you would validate against the actual XSD schema
-        pass
 
     def _format_xml_output(self, root: ET.Element) -> str:
         """Format XML output with proper indentation"""

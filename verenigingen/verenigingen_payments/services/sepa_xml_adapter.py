@@ -16,6 +16,7 @@ Key responsibilities:
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from functools import partial
 from typing import Dict, List, Optional
 
 import frappe
@@ -51,6 +52,7 @@ from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import
     SEPAPaymentInfo,
     SEPASequenceType,
     SEPATransaction,
+    whole_cents,
 )
 
 # The monthly job, the daily optimizer and the payment retry skip an invoice that has a row in a
@@ -74,6 +76,12 @@ def _sanitize_sepa_name(text: str, field_name: str, max_length: int = MAX_CREDIT
     sanitises to nothing stays empty, so the caller's per-row skip still applies.
     """
     return (sanitize_sepa_text(text, field_name) or "")[:max_length].rstrip()
+
+
+def _send_if_still_queued(email_queue: str) -> None:
+    """The alert is undone together with the file, when that is refused after all (#5010)."""
+    if frappe.db.exists("Email Queue", email_queue):
+        frappe.get_doc("Email Queue", email_queue).send()
 
 
 @dataclass
@@ -568,7 +576,7 @@ class SEPAXMLAdapter:
 
             # EmailService only queues (#2336); send this one right after the commit, like sendmail(now=True).
             if email_queue := result.data["email_queue"]:
-                frappe.db.after_commit.add(frappe.get_doc("Email Queue", email_queue).send)
+                frappe.db.after_commit.add(partial(_send_if_still_queued, email_queue))
 
             frappe.logger().info(
                 f"Queued SEPA validation alert for batch {batch_name} to {result.data['recipients_count']} recipients"
@@ -866,7 +874,7 @@ class SEPAXMLAdapter:
             return
         rows = [r for r in batch_doc.invoices if not row_left_out_of_file(r.status, r.result_code)]
         entry_count = len(rows)
-        total_amount = sum(flt(r.amount) for r in rows)
+        total_amount = flt(sum(whole_cents(r.amount) for r in rows))
         if batch_doc.entry_count == entry_count and flt(batch_doc.total_amount) == flt(total_amount):
             return
         batch_doc.entry_count = entry_count

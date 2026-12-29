@@ -23,7 +23,7 @@ ROW_BIC = "RABONL2U"
 def _fields(xml_string):
     root = ET.fromstring(xml_string)
     sign = [e.text for e in root.findall(f".//{_q('DtOfSgntr')}")]
-    bic = [e.text for e in root.findall(f".//{_q('DbtrAgt')}//{_q('BIC')}")]
+    bic = [e.text for e in root.findall(f".//{_q('DbtrAgt')}//{_q('BICFI')}")]
     return sign, bic
 
 

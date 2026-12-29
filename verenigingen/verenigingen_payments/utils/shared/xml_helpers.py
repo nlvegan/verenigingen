@@ -74,23 +74,21 @@ def get_element_text(
 def build_postal_address(parent: ET.Element, address: dict) -> None:
     """Append a SEPA ``PstlAdr`` block to *parent* if any address field is set.
 
-    The sub-element tag names and their order match the creditor block in
-    ``SEPAXMLEnhancedGenerator._generate_creditor_info`` and the debtor block
-    in ``_generate_debtor_info`` exactly:
+    The order is that of the ISO 20022 schema (PostalAddress24), which refuses any other:
 
     .. code-block:: xml
 
         <PstlAdr>
-            <Ctry>NL</Ctry>
-            <AdrLine>Street 1</AdrLine>   <!-- only when address_line_1 set -->
-            <AdrLine>Apt 2</AdrLine>       <!-- only when address_line_2 set -->
             <PstCd>1234 AB</PstCd>         <!-- only when postal_code set    -->
             <TwnNm>Amsterdam</TwnNm>       <!-- only when town set            -->
+            <Ctry>NL</Ctry>
+            <AdrLine>Street 1</AdrLine>    <!-- only when address_line_1 set -->
+            <AdrLine>Apt 2</AdrLine>       <!-- only when address_line_2 set -->
         </PstlAdr>
 
     The outer ``<PstlAdr>`` is only added when at least one of the four
     optional fields (``address_line_1``, ``address_line_2``, ``postal_code``,
-    ``town``) is truthy — matching the ``any([…])`` guard in the original.
+    ``town``) is truthy.
 
     Args:
         parent: The XML element to which ``PstlAdr`` will be appended
@@ -107,13 +105,12 @@ def build_postal_address(parent: ET.Element, address: dict) -> None:
         return
 
     pstl_adr = ET.SubElement(parent, "PstlAdr")
-    ET.SubElement(pstl_adr, "Ctry").text = address.get("country")
-
-    if address_line_1:
-        ET.SubElement(pstl_adr, "AdrLine").text = address_line_1
-    if address_line_2:
-        ET.SubElement(pstl_adr, "AdrLine").text = address_line_2
     if postal_code:
         ET.SubElement(pstl_adr, "PstCd").text = postal_code
     if town:
         ET.SubElement(pstl_adr, "TwnNm").text = town
+    ET.SubElement(pstl_adr, "Ctry").text = address.get("country")
+    if address_line_1:
+        ET.SubElement(pstl_adr, "AdrLine").text = address_line_1
+    if address_line_2:
+        ET.SubElement(pstl_adr, "AdrLine").text = address_line_2

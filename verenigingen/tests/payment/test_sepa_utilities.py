@@ -33,7 +33,6 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     InvoiceManagementUtilities,
     SEPAUtilities,
     SEPAXMLCanonicalizer,
-    SEPAXMLValidator,
 )
 
 # A real, MOD-97-valid Dutch IBAN (ING test account used across the suite).
@@ -474,22 +473,6 @@ class TestSEPAXMLCanonicalizer(unittest.TestCase):
     def test_invalid_xml_raises_valueerror(self):
         with self.assertRaises(ValueError):
             SEPAXMLCanonicalizer.canonicalize(b"<not-closed")
-
-
-# ---------------------------------------------------------------------------
-# SEPAXMLValidator - xmlschema is NOT installed in this env
-# ---------------------------------------------------------------------------
-class TestSEPAXMLValidator(unittest.TestCase):
-    def test_returns_valid_with_warning_when_xmlschema_missing(self):
-        # xmlschema is not installed here -> graceful skip, valid=True
-        result = SEPAXMLValidator.validate_sepa_xml_schema("<doc/>")
-        self.assertTrue(result["valid"])
-        self.assertIn("warnings", result)
-        self.assertTrue(any("xmlschema" in w for w in result["warnings"]))
-
-    def test_batch_name_accepted(self):
-        result = SEPAXMLValidator.validate_sepa_xml_schema("<doc/>", batch_name="BATCH-1")
-        self.assertTrue(result["valid"])
 
 
 # ---------------------------------------------------------------------------

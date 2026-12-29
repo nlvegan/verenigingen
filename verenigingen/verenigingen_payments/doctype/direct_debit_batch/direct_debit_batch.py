@@ -76,7 +76,6 @@ from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
     FileManagementUtilities,
-    SEPAXMLValidator,
 )
 
 
@@ -985,10 +984,6 @@ class DirectDebitBatch(Document):
     def mark_invoices_as_paid(self):
         """Mark all invoices in the batch as paid"""
         return batch_processing_service.mark_batch_invoices_as_paid(self)
-
-    def _validate_sepa_xml_schema(self, xml_string):
-        """Validate SEPA XML against pain.008.001.08 schema (Recommendation #3)"""
-        return SEPAXMLValidator.validate_sepa_xml_schema(xml_string, self.name)
 
 
 # Helper Functions

@@ -2,8 +2,8 @@
 
 The official pain.008.001.08 XSD types DbtrAcct/CdtrAcct IBAN as IBAN2007Identifier and
 every BIC as BICFIDec2014Identifier; neither admits a space or a lower-case letter in the
-BIC. The app's own minimal XSD types both as xs:string, so it cannot catch this. The two
-official patterns are asserted here directly (the official XSD is NOT vendored).
+BIC. The two official patterns are asserted here directly; the whole schema is checked in
+test_direct_debit_file_check_5010.
 
 Debtor side: real adapter + generator on a real Direct Debit Batch whose Active mandate is
 STORED with a spaced, lower-case IBAN and BIC (written with ``db.set_value`` as a probe
@@ -65,7 +65,7 @@ class TestNormalisersAreTheOneKey4455(_SEPASeqBase):
 class TestSepaXmlCompactIbanBic4455(_SEPASeqBase):
     def _assert_schema_compact(self, xml):
         root = ET.fromstring(xml)
-        ibans, bics = _all(root, "IBAN"), _all(root, "BIC")
+        ibans, bics = _all(root, "IBAN"), _all(root, "BICFI")
         self.assertTrue(ibans and bics, "premise: the XML carries IBANs and BICs")
         for iban in ibans:
             self.assertIsNotNone(IBAN2007.fullmatch(iban), f"IBAN {iban!r} fails IBAN2007Identifier")
@@ -143,5 +143,5 @@ class TestSepaXmlCompactIbanBic4455(_SEPASeqBase):
         root = ET.fromstring(xml)
         (tx,) = root.findall(f".//{_q('DrctDbtTxInf')}")
         self.assertEqual(tx.findtext(f"./{_q('DbtrAcct')}//{_q('IBAN')}"), normalize_iban(iban))
-        self.assertEqual(tx.findtext(f"./{_q('DbtrAgt')}//{_q('BIC')}"), DBTR_BIC)
+        self.assertEqual(tx.findtext(f"./{_q('DbtrAgt')}//{_q('BICFI')}"), DBTR_BIC)
         self._assert_schema_compact(xml)

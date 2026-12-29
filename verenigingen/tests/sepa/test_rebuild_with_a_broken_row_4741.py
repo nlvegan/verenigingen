@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.email.doctype.email_queue.email_queue import EmailQueue
+from frappe.utils import CallbackManager
 from MySQLdb import ProgrammingError
 from rq.timeouts import JobTimeoutException
 
@@ -277,3 +278,18 @@ class TestAlertPassesErrorsOn4741(MailBodyEscapingBase):
             self.addCleanup(frappe.delete_doc, "Email Queue", name, force=True)
         self.assertEqual(len(queued), 1)
         EmailQueue.send.assert_not_called()
+
+    def test_an_alert_that_is_undone_with_its_file_is_not_sent(self):
+        """#5010: a refused file goes back to a savepoint, and that keeps what waits for the commit."""
+        for undone in (False, True):
+            with self.subTest(undone=undone):
+                waiting = CallbackManager()
+                frappe.db.savepoint("alert_5010")
+                with patch.object(frappe.db, "after_commit", waiting):
+                    self._alert_4741()
+                if undone:
+                    frappe.db.rollback(save_point="alert_5010")
+                EmailQueue.send.reset_mock()
+                waiting.run()
+                self.assertEqual(EmailQueue.send.call_count, 0 if undone else 1)
+                frappe.db.rollback(save_point="alert_5010")

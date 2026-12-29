@@ -752,7 +752,7 @@ def create_test_sepa_xml():
                 <ReqdColltnDt>2025-08-01</ReqdColltnDt>
                 <Cdtr><Nm>Test Company</Nm></Cdtr>
                 <CdtrAcct><Id><IBAN>NL91ABNA0417164300</IBAN></Id></CdtrAcct>
-                <CdtrAgt><FinInstnId><BIC>ABNANL2A</BIC></FinInstnId></CdtrAgt>
+                <CdtrAgt><FinInstnId><BICFI>ABNANL2A</BICFI></FinInstnId></CdtrAgt>
                 <CdtrSchmeId>
                     <Id><PrvtId><Othr><Id>NL13ZZZ123456780000</Id><SchmeNm><Prtry>SEPA</Prtry></SchmeNm></Othr></PrvtId></Id>
                 </CdtrSchmeId>
@@ -765,7 +765,7 @@ def create_test_sepa_xml():
                             <DtOfSgntr>2025-01-01</DtOfSgntr>
                         </MndtRltdInf>
                     </DrctDbtTx>
-                    <DbtrAgt><FinInstnId><BIC>INGBNL2A</BIC></FinInstnId></DbtrAgt>
+                    <DbtrAgt><FinInstnId><BICFI>INGBNL2A</BICFI></FinInstnId></DbtrAgt>
                     <Dbtr><Nm>Test Customer</Nm></Dbtr>
                     <DbtrAcct><Id><IBAN>NL71INGB0012345678</IBAN></Id></DbtrAcct>
                     <RmtInf><Ustrd>Test payment</Ustrd></RmtInf>
