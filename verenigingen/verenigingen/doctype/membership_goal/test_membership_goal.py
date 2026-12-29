@@ -699,13 +699,14 @@ class TestGoalScoring4734(EnhancedTestCase):
         goal = self._goal_4734("Churn Reduction", 5, *self.OLD_PERIOD).insert()
         self.assertEqual((goal.current_value, goal.status), (100, "Missed"))
 
-    def _dashboard_status_4734(self, goal, value):
+    def _dashboard_4734(self, goal, value):
+        """Status and current value that the page shows. Reading the page stores nothing (#4914)."""
+        stored = self._figures_4734(goal)
         with patch.object(MembershipGoal, self.RATE_METHOD[goal.goal_type], return_value=value):
             rows = get_goals_progress(goal.goal_year)
+        self.assertEqual(self._figures_4734(goal), stored)
         row = next(r for r in rows if r.name == goal.name)
-        stored = frappe.db.get_value("Membership Goal", goal.name, "status")
-        self.assertEqual(row.status, stored)
-        return stored
+        return row.status, row.current_value
 
     def _inserted_4734(self, goal_type, value, target, end):
         goal = self._goal_4734(goal_type, target, add_days(today(), -9), add_days(today(), end))
@@ -717,7 +718,7 @@ class TestGoalScoring4734(EnhancedTestCase):
         for goal_type in ("Churn Reduction", "Retention Rate"):
             with self.subTest(goal_type=goal_type):
                 goal = self._inserted_4734(goal_type, 90, 90, end=3)
-                self.assertEqual(self._dashboard_status_4734(goal, 90), "In Progress")
+                self.assertEqual(self._dashboard_4734(goal, 90), ("In Progress", 90))
 
     def test_dashboard_keeps_the_final_status_of_an_ended_rate_goal(self):
         """The rates count today's members, so they drift after the period; the final status may not."""
@@ -725,15 +726,13 @@ class TestGoalScoring4734(EnhancedTestCase):
             with self.subTest(goal_type=goal_type):
                 goal = self._inserted_4734(goal_type, 90, 90, end=-1)
                 self.assertEqual(goal.status, "Achieved")
-                self.assertEqual(self._dashboard_status_4734(goal, drifted), "Achieved")
+                self.assertEqual(self._dashboard_4734(goal, drifted), ("Achieved", 90))
 
     def test_dashboard_rechecks_a_rate_goal_achieved_before_its_end_date(self):
         """Stored by the old code: Achieved while running, so it is not a final status."""
         goal = self._inserted_4734("Retention Rate", 90, 90, end=-1)
         frappe.db.set_value("Membership Goal", goal.name, "last_updated", add_days(now(), -4))
-        with patch.object(MembershipGoal, "calculate_retention_rate", return_value=10):
-            get_goals_progress(goal.goal_year)
-        self.assertEqual(frappe.db.get_value("Membership Goal", goal.name, "status"), "Missed")
+        self.assertEqual(self._dashboard_4734(goal, 10), ("Missed", 10))
 
     FIGURES = ("status", "current_value", "achievement_percentage", "last_updated")
 
@@ -790,8 +789,7 @@ class TestGoalScoring4734(EnhancedTestCase):
                 with self.subTest(goal_type=goal_type, end=end):
                     goal = self._inserted_4734(goal_type, 95, 90, end=end)
                     self.assertEqual(goal.status, "Achieved")
-                    self.assertEqual(self._dashboard_status_4734(goal, 10), "Achieved")
-                    self.assertEqual(self._figures_4734(goal)[1], 10)
+                    self.assertEqual(self._dashboard_4734(goal, 10), ("Achieved", 10))
                     self.assertEqual(self._edit_4734(goal, 20, description="new text")[:2], ("Achieved", 20))
                     with patch("frappe.db.commit"):  # Mock justified: keep the job in the test transaction
                         update_all_goals()

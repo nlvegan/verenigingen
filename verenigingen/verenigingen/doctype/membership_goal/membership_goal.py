@@ -47,11 +47,13 @@ class MembershipGoal(Document):
                 self.set(field, final.get(field))
             return
 
+        # Taken now: without a save the stored version is this document, which the scoring changes.
+        final_status = final.status if final else None
         self.current_value = self.calculate_current_value()
         self.score_current_value()
         self.last_updated = now_datetime()
-        if final:
-            self.status = final.status
+        if final_status:
+            self.status = final_status
 
     def score_current_value(self):
         """Set achievement percentage and status from the current value, without recounting members."""
