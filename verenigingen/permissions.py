@@ -2831,8 +2831,8 @@ def _board_invoice_member_condition(user, member_column):
         condition += (
             " OR m.`name` IN (SELECT cm.`member` FROM `tabChapter Member` cm"
             " JOIN `tabMember` mm ON mm.`name` = cm.`member`"
-            f" WHERE cm.`parent` IN ({marks}) AND cm.`enabled` = 1"
-            " AND (cm.`status` = 'Active' OR (cm.`status` = 'Pending' AND mm.`application_status` = 'Pending'))"
+            f" WHERE cm.`parent` IN ({marks}) AND cm.enabled = 1"
+            " AND (cm.status = 'Active' OR (cm.status = 'Pending' AND mm.`application_status` = 'Pending'))"
             " AND mm.`status` NOT IN ('Quit', 'Banned', 'Deceased'))"
         )
         params += chapters
