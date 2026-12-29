@@ -74,6 +74,8 @@ class MT940Import(Document):
 
                 # Extract and set date range information
                 self.extract_date_range_from_result(result)
+                if self.import_type != "Mollie Bulk Import":
+                    self._show_every_line(result)
             else:
                 self.import_status = "Failed"
                 self.import_summary = result.get("message", "Import failed")
@@ -87,6 +89,21 @@ class MT940Import(Document):
             self.error_log = frappe.get_traceback()
             self.save()
             raise
+
+    def _show_every_line(self, result):
+        """No line is lost without a word (#5011): not one that failed, nor one that the summary only counts."""
+        if result.get("errors"):
+            self.import_status = "Completed With Errors"
+            self.error_log = "\n".join(result["errors"])
+        repeated = [f"{line}: stored already." for line in result.get("repeated_lines") or []]
+        not_shown = [
+            line
+            for line in (result.get("lines_to_check") or []) + repeated
+            if line not in self.import_summary
+        ]
+        if not_shown:
+            self.import_summary += "\nThe comments below list the lines that are only counted here."
+            self.add_comment("Comment", "<br>".join(frappe.utils.escape_html(line) for line in not_shown))
 
     def extract_date_range_from_result(self, result):
         """Extract date range from import result and create descriptive name"""

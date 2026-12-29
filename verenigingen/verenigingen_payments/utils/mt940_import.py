@@ -4,12 +4,15 @@ import os
 import re
 import tempfile
 import traceback
-from collections import Counter
+from collections import Counter, defaultdict
+from functools import partial
+from types import SimpleNamespace
 
 import frappe
 from frappe.utils import getdate, today
 
 from verenigingen.utils.csv_safety import neutralise_csv_cell
+from verenigingen.utils.db_advisory_lock import get_lock, release_lock
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
@@ -34,8 +37,21 @@ DEFAULT_TRANSACTION_DESCRIPTION = "MT940 Transaction"
 # ING internal account reference pattern (e.g., 'L96981341' for linked savings accounts)
 ING_INTERNAL_ACCOUNT_PATTERN = r"^L\d{6,10}$"
 
-# How many lines to check the import result writes out; the rest is counted (#5011)
+# How many lines to check of each kind the import result writes out; the rest is counted (#5011)
 MAX_LINES_SHOWN = 20
+
+# Why staff should look at a line, the most certain and unusual kinds first (#5011)
+NOT_STORED = "not stored because of an error; the Error Log of this import says which."
+UNREADABLE = "a line of this statement was lost while reading the file."
+READ_ONCE = "in the file twice, read once."
+REVERSED = (
+    "money that went back (RC), stored as a withdrawal. An import before this one stored such a line as a "
+    "deposit: look for an equal deposit, and cancel it when it is this one."
+)
+ONE_REFERENCE = "in the file more than once with the same bank reference; counted as one payment."
+CANCELLED = "stored before and cancelled, so not created again."
+MAYBE_SECOND = "an equal line was stored before; the file cannot tell a repeat from a second equal payment."
+CHECK_ORDER = (NOT_STORED, UNREADABLE, READ_ONCE, REVERSED, ONE_REFERENCE, CANCELLED, MAYBE_SECOND)
 
 # Transaction ID hash length (128 bits for collision resistance)
 TRANSACTION_HASH_LENGTH = 32
@@ -722,6 +738,14 @@ def get_mt940_transaction_reference(sepa_data, transaction_data):
     return reference if reference and reference != "NONREF" else ""
 
 
+def _signed_amount(transaction_data):
+    """The amount as the account sees it. The mt940 library makes only D negative; a reversed credit (RC)
+    takes money back as well, and a reversed debit (RD) returns it (#5011)."""
+    amount_obj = transaction_data.get("amount") or 0
+    amount = getattr(amount_obj, "amount", amount_obj)
+    return -abs(amount) if transaction_data.get("status") == "RC" else amount
+
+
 def get_enhanced_transaction_type(mt940_transaction):
     """
     Enhanced transaction type classification using Banking app approach.
@@ -753,13 +777,7 @@ def get_enhanced_transaction_type(mt940_transaction):
             return sepa_type
 
     # Priority 4: Amount-based fallback with transaction direction
-    amount_obj = transaction_data.get("amount")
-    if amount_obj:
-        amount = float(amount_obj.amount) if hasattr(amount_obj, "amount") else float(amount_obj)
-    else:
-        amount = 0
-
-    if amount > 0:
+    if _signed_amount(transaction_data) > 0:
         return "Incoming Transfer"
     else:
         return "Outgoing Transfer"
@@ -777,11 +795,10 @@ def get_enhanced_duplicate_hash(mt940_transaction, sepa_data):
     # Extract date and amount from transaction data
     trans_date = transaction_data.get("date", "")
     amount_obj = transaction_data.get("amount")
+    amount_val = _signed_amount(transaction_data)
     if amount_obj:
-        amount_val = amount_obj.amount if hasattr(amount_obj, "amount") else amount_obj
         currency_val = getattr(amount_obj, "currency", "EUR") if hasattr(amount_obj, "currency") else "EUR"
     else:
-        amount_val = 0
         currency_val = "EUR"
 
     values_to_hash = [
@@ -899,27 +916,99 @@ def _has_bank_reference(transaction):
     return transaction.data.get("bank_reference") not in (None, "", "NONREF")
 
 
-def _describe_line_to_check(transaction, sepa_data, reason):
-    """One skipped line in words for staff. No IBAN: the text is stored and shown."""
-    data = transaction.data
-    amount = getattr(data.get("amount"), "amount", data.get("amount"))
-    return f"{data.get('date')}, {amount}, {sepa_data['counterparty'] or 'no name'}: {reason}"
+def _split_statements(mt940_content):
+    """The text of each statement. A page that opens with an intermediate balance (:60M:) continues the last one."""
+    statements = []
+    for part in re.split(r"(?m)^(?=:20:)", mt940_content):
+        if statements and (re.search(r"(?m)^:60M:", part) or ":61:" not in statements[-1]):
+            statements[-1] += part
+        else:
+            statements.append(part)
+    return statements
 
 
-def _why_check_skipped_line(transaction, transaction_id, bank_account):
-    """Why staff should look at a line that was skipped because it is stored already, or None when it is
-    certainly a repeat: the bank gave the line its own reference, and nobody cancelled it."""
-    if frappe.db.exists(
-        "Bank Transaction",
-        {"transaction_id": transaction_id, "bank_account": bank_account, "docstatus": 2},
-    ):
-        return "stored before and cancelled, so not created again."
-    if not _has_bank_reference(transaction):
-        return "an equal line was stored before; the file cannot tell a repeat from a second equal payment."
-    return None
+def _parse_mt940(mt940_content):
+    """The parsed container; the library expects a file path."""
+    import mt940
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".sta", delete=False) as temp_file:
+        temp_file.write(mt940_content)
+    try:
+        return mt940.parse(temp_file.name)
+    finally:
+        os.unlink(temp_file.name)
+
+
+def _stored_lines(bank_account, transaction_ids):
+    """{transaction_id: [docstatus, ...]} of the rows for these lines; a cancelled row counts too.
+
+    A locking read, because it also sees what an import stored that finished after this transaction began.
+    """
+    stored = defaultdict(list)
+    if transaction_ids:
+        for transaction_id, docstatus in frappe.db.sql(
+            """SELECT transaction_id, docstatus FROM `tabBank Transaction`
+            WHERE bank_account = %s AND transaction_id IN %s LOCK IN SHARE MODE""",
+            (bank_account, tuple(transaction_ids)),
+        ):
+            stored[transaction_id].append(docstatus)
+    return stored
+
+
+def _key_without_the_mark(transaction, sepa_data):
+    """The key that a reversed credit (RC) got before #5011, when it was stored as a deposit."""
+    unmarked = SimpleNamespace(data={**transaction.data, "status": None})
+    return get_enhanced_duplicate_hash(unmarked, sepa_data)[:TRANSACTION_HASH_LENGTH]
+
+
+def _describe_line(transaction, sepa_data):
+    """One line in words for staff. No IBAN: the text is stored and shown."""
+    return (
+        f"{transaction.data.get('date')}, {_signed_amount(transaction.data)}, "
+        f"{sepa_data['counterparty'] or 'no name'}"
+    )
+
+
+def _import_message(created, skipped, to_check, repeated_lines):
+    parts = [f"Import completed: {created} transactions created, {skipped} skipped"]
+    if to_check:
+        parts.append("Please check these lines:")
+    for reason in CHECK_ORDER:
+        lines = to_check[reason]
+        parts += [f"{line}: {reason}" for line in lines[:MAX_LINES_SHOWN]]
+        if len(lines) > MAX_LINES_SHOWN:
+            parts.append(f"and {len(lines) - MAX_LINES_SHOWN} more like the line above")
+    if repeated_lines:
+        parts.append(
+            f"{len(repeated_lines)} lines were skipped: stored already with the same bank reference."
+        )
+    return "\n".join(parts)
+
+
+def import_lock_name(bank_account):
+    return f"mt940_import:{bank_account}"
 
 
 def process_mt940_document(mt940_content, bank_account, company):
+    """Import a file, one at a time for each bank account: two at once do not see each other's rows (#5011)."""
+    lock = import_lock_name(bank_account)
+    if not get_lock(lock, timeout=0):
+        return {
+            "success": False,
+            "message": (
+                "Another import for this bank account is still running, so nothing was imported from this file. "
+                "Wait until it is finished and import the file again."
+            ),
+        }
+    try:
+        return _import_mt940_content(mt940_content, bank_account, company)
+    finally:
+        # Only once the rows are visible to others. A commit clears the rollback callbacks and the reverse.
+        for transaction_end in (frappe.db.after_commit, frappe.db.after_rollback):
+            transaction_end.add(partial(release_lock, lock))
+
+
+def _import_mt940_content(mt940_content, bank_account, company):
     """
     Process MT940 document content using the WoLpH/mt940 library.
 
@@ -928,7 +1017,7 @@ def process_mt940_document(mt940_content, bank_account, company):
     try:
         # Try to import the mt940 library
         try:
-            import mt940
+            import mt940  # noqa: F401
         except ImportError:
             return {
                 "success": False,
@@ -936,203 +1025,212 @@ def process_mt940_document(mt940_content, bank_account, company):
             }
 
         mt940_content, repeated_statements = _drop_repeated_statements(mt940_content)
+        to_check = defaultdict(list)  # {reason: [line, ...]}
+        to_check[READ_ONCE] = [f"Statement {reference}" for reference in repeated_statements]
+        repeated_lines = []
 
-        # Write content to temporary file (mt940 library expects file path)
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".sta", delete=False) as temp_file:
-            temp_file.write(mt940_content)
-            temp_file_path = temp_file.name
+        # Each statement on its own: equal lines in one statement are separate payments, and the library does
+        # not tell which statement a line is from.
+        lines, statement_ibans = [], []
+        for number, text in enumerate(_split_statements(mt940_content)):
+            parsed = _parse_mt940(text)
+            # The account (:25:) is on the parsed container, not on its lines.
+            iban = (getattr(parsed, "data", None) or {}).get("account_identification")
+            if iban:
+                statement_ibans.append(iban)
+            in_text, read = len(re.findall(r"(?m)^:61:", text)), len(parsed)
+            if read < in_text:
+                reference = (re.search(r"(?m)^:20:(.*)$", text) or [text, ""])[1].strip()
+                to_check[UNREADABLE].append(
+                    f"Statement {reference}: {in_text} lines, but {read} could be read"
+                )
+            lines += [(number, transaction) for transaction in parsed]
+        transaction_list = [transaction for _number, transaction in lines]
+        statement_iban = statement_ibans[-1] if statement_ibans else None
+
+        if not transaction_list:
+            return {"success": False, "message": "No transactions found in MT940 file"}
+
+        # Get bank account IBAN for validation
+        bank_account_iban = frappe.db.get_value("Bank Account", bank_account, "bank_account_no")
+
+        # Reject up front if a statement belongs to a different account than the
+        # selected Bank Account — before creating any records. Compare with
+        # whitespace/case normalisation so trivial formatting differences (e.g.
+        # spaced IBAN groups) don't false-reject a matching account.
+        for iban in statement_ibans if bank_account_iban else ():
+            if normalize_iban(str(bank_account_iban)) != normalize_iban(str(iban)):
+                return {
+                    "success": False,
+                    "message": (
+                        f"IBAN mismatch: Bank Account IBAN {bank_account_iban} does not "
+                        f"match MT940 statement IBAN {iban}"
+                    ),
+                }
+
+        # Process transactions
+        transactions_created = 0
+        transactions_skipped = 0
+        errors = []
+
+        # Batch preload party lookups to eliminate N+1 query pattern
+        # Extract all counterparty IBANs first
+        all_ibans = []
+        keys = set()
+        for stmt in transaction_list:
+            sepa_data = extract_sepa_data_enhanced(stmt)
+            if sepa_data.get("counterparty_iban"):
+                all_ibans.append(sepa_data["counterparty_iban"])
+            keys.add(get_enhanced_duplicate_hash(stmt, sepa_data)[:TRANSACTION_HASH_LENGTH])
+            keys.add(_key_without_the_mark(stmt, sepa_data))
+        preloaded_lookups = batch_preload_party_lookups(all_ibans)
+        stored = _stored_lines(bank_account, keys)
+        wrong_deposits = {key for key, states in stored.items() if set(states) != {2}}
+        equal_lines = Counter()  # {(statement, line): how often it was seen}
+
+        # Use savepoint for transaction isolation - allows atomic rollback on failure
+        # This prevents orphaned Customer/Bank Account records if import fails partway
+        savepoint_name = f"mt940_import_{frappe.generate_hash()[:8]}"
 
         try:
-            # Parse the MT940 file
-            transactions = mt940.parse(temp_file_path)
+            frappe.db.savepoint(savepoint_name)
 
-            # Convert to list to check if any transactions found
-            transaction_list = list(transactions)
+            for number, statement in lines:
+                # (Statement/bank-account IBAN validation happens once before this
+                # loop — see above. The per-transaction objects carry no
+                # account_identification.)
+                # In MT940 library, each statement object IS a transaction, not a container
+                # The library structure treats each parsed item as a single transaction
+                description = str(statement.data.get("date"))
+                try:
+                    # Generate transaction ID to check for duplicates within this import.
+                    # NOTE: extract_sepa_data_enhanced and get_enhanced_duplicate_hash are
+                    # already module-level functions. A previous self-import here
+                    # (`from ...mt940_import import extract_sepa_data_enhanced`) made those
+                    # names function-local, which raised UnboundLocalError at the earlier
+                    # preload call (all_ibans loop) and broke every import that contained a
+                    # counterparty IBAN. Use the module-level names directly.
+                    sepa_data = extract_sepa_data_enhanced(statement)
+                    description = _describe_line(statement, sepa_data)
+                    transaction_id = get_enhanced_duplicate_hash(statement, sepa_data)[
+                        :TRANSACTION_HASH_LENGTH
+                    ]
 
-            if not transaction_list:
-                return {"success": False, "message": "No transactions found in MT940 file"}
-
-            # Get bank account IBAN for validation
-            bank_account_iban = frappe.db.get_value("Bank Account", bank_account, "bank_account_no")
-
-            # The statement-level account identification (MT940 :25:) lives on the
-            # parsed *container*, not on the individual Transaction objects. Read it
-            # from `transactions` before iterating. (The previous per-transaction
-            # `statement.data["account_identification"]` check never matched real
-            # mt940 output, so the bank-account guard below was dead code.)
-            statement_iban = (getattr(transactions, "data", None) or {}).get("account_identification")
-
-            # Reject up front if the statement belongs to a different account than the
-            # selected Bank Account — before creating any records. Compare with
-            # whitespace/case normalisation so trivial formatting differences (e.g.
-            # spaced IBAN groups) don't false-reject a matching account.
-            if bank_account_iban and statement_iban:
-                _norm_bank = normalize_iban(str(bank_account_iban))
-                _norm_stmt = normalize_iban(str(statement_iban))
-                if _norm_bank != _norm_stmt:
-                    return {
-                        "success": False,
-                        "message": (
-                            f"IBAN mismatch: Bank Account IBAN {bank_account_iban} does not "
-                            f"match MT940 statement IBAN {statement_iban}"
-                        ),
-                    }
-
-            # Process transactions
-            transactions_created = 0
-            transactions_skipped = 0
-            errors = []
-
-            equal_lines = Counter()  # How often each line was seen in this file (#5011)
-            lines_to_check = [
-                f"Statement {reference} is in the file twice and was read once."
-                for reference in repeated_statements
-            ]
-
-            # Batch preload party lookups to eliminate N+1 query pattern
-            # Extract all counterparty IBANs first
-            all_ibans = []
-            for stmt in transaction_list:
-                sepa_data = extract_sepa_data_enhanced(stmt)
-                if sepa_data.get("counterparty_iban"):
-                    all_ibans.append(sepa_data["counterparty_iban"])
-            preloaded_lookups = batch_preload_party_lookups(all_ibans)
-
-            # Use savepoint for transaction isolation - allows atomic rollback on failure
-            # This prevents orphaned Customer/Bank Account records if import fails partway
-            savepoint_name = f"mt940_import_{frappe.generate_hash()[:8]}"
-
-            try:
-                frappe.db.savepoint(savepoint_name)
-
-                for statement in transaction_list:
-                    # (Statement/bank-account IBAN validation happens once before this
-                    # loop — see above. The per-transaction objects carry no
-                    # account_identification.)
-                    # In MT940 library, each statement object IS a transaction, not a container
-                    # The library structure treats each parsed item as a single transaction
-                    try:
-                        # Generate transaction ID to check for duplicates within this import.
-                        # NOTE: extract_sepa_data_enhanced and get_enhanced_duplicate_hash are
-                        # already module-level functions. A previous self-import here
-                        # (`from ...mt940_import import extract_sepa_data_enhanced`) made those
-                        # names function-local, which raised UnboundLocalError at the earlier
-                        # preload call (all_ibans loop) and broke every import that contained a
-                        # counterparty IBAN. Use the module-level names directly.
-                        sepa_data = extract_sepa_data_enhanced(statement)
-                        transaction_id = get_enhanced_duplicate_hash(statement, sepa_data)[:32]
-
-                        # Equal lines are separate payments, unless the bank gave both one reference.
-                        equal_lines[transaction_id] += 1
-                        if _has_bank_reference(statement) and equal_lines[transaction_id] > 1:
-                            why_check = "in the file more than once with the same bank reference; counted as one payment."
-                        elif create_enhanced_bank_transaction_from_mt940(
+                    # Equal lines are separate payments, unless the bank gave both one reference. Between
+                    # statements, as between files, the highest number of equal lines counts and not the sum.
+                    equal_lines[number, transaction_id] += 1
+                    occurrence = equal_lines[number, transaction_id]
+                    if _has_bank_reference(statement) and occurrence > 1:
+                        to_check[ONE_REFERENCE].append(description)
+                    elif len(stored[transaction_id]) < occurrence:
+                        create_enhanced_bank_transaction_from_mt940(
                             statement,
                             bank_account,
                             company,
                             preloaded_lookups=preloaded_lookups,
-                            occurrence=equal_lines[transaction_id],
+                            known_new=True,
+                        )
+                        stored[transaction_id].append(1)
+                        transactions_created += 1
+                        if (
+                            statement.data.get("status") == "RC"
+                            and _key_without_the_mark(statement, sepa_data) in wrong_deposits
                         ):
-                            transactions_created += 1
-                            continue
-                        else:
-                            why_check = _why_check_skipped_line(statement, transaction_id, bank_account)
+                            to_check[REVERSED].append(description)
+                        continue
+                    elif 2 in stored[transaction_id]:
+                        to_check[CANCELLED].append(description)
+                    elif _has_bank_reference(statement):
+                        repeated_lines.append(description)
+                    else:
+                        to_check[MAYBE_SECOND].append(description)
+                    transactions_skipped += 1
 
-                        transactions_skipped += 1
-                        if why_check:
-                            lines_to_check.append(_describe_line_to_check(statement, sepa_data, why_check))
+                except NON_RESUMABLE_DB_ERRORS:
+                    # It undid the rows before this line too, so this is not one line that failed.
+                    raise
+                except Exception as e:
+                    to_check[NOT_STORED].append(description)
+                    errors.append(f"Transaction error: {description}: {str(e)}")
+                    frappe.logger().error(f"[MT940] Error processing transaction: {str(e)}")
 
-                    except Exception as e:
-                        errors.append(f"Transaction error: {str(e)}")
-                        frappe.logger().error(f"[MT940] Error processing transaction: {str(e)}")
+            # Release savepoint on success (implicit commit of savepoint).
+            # A nested commit can occur mid-import - e.g. the API security audit
+            # logger commits unconditionally when it stores an audit event
+            # (utils/security/audit_logging.py). A COMMIT clears all savepoints,
+            # so the named savepoint may no longer exist here even though the
+            # import succeeded and its rows are already persisted. Treat a
+            # missing savepoint on release as a no-op rather than failing an
+            # otherwise-successful import.
+            release_savepoint_if_present(savepoint_name)
 
-                # Release savepoint on success (implicit commit of savepoint).
-                # A nested commit can occur mid-import - e.g. the API security audit
-                # logger commits unconditionally when it stores an audit event
-                # (utils/security/audit_logging.py). A COMMIT clears all savepoints,
-                # so the named savepoint may no longer exist here even though the
-                # import succeeded and its rows are already persisted. Treat a
-                # missing savepoint on release as a no-op rather than failing an
-                # otherwise-successful import.
-                release_savepoint_if_present(savepoint_name)
-
-            except NON_RESUMABLE_DB_ERRORS:
-                # The return below reports "import failed and rolled back". On a 1205/1213
-                # neither half of that sentence is knowable here: the server has discarded
-                # or half-applied the transaction, and the rows this batch created may or
-                # may not survive. Let the caller see the real error and retry the import.
-                raise
-            except Exception as batch_error:
-                # Rollback entire batch on critical failure. The savepoint may have been
-                # cleared by a nested commit (see release note above); if so the partial
-                # rows are already committed and cannot be rolled back here, so don't let a
-                # missing-savepoint error mask the real batch error. That is what
-                # rollback_to_savepoint() does -- this file hand-wrote both halves of it
-                # before they were helpers (#561).
-                rollback_to_savepoint(savepoint_name)
-                frappe.log_error(
-                    title="MT940 Import Batch Failed",
-                    message=f"Bank Account: {bank_account}, Error: {str(batch_error)}",
-                )
-                return {
-                    "success": False,
-                    "message": f"Import failed and rolled back: {str(batch_error)}",
-                    "transactions_created": 0,
-                    "transactions_skipped": 0,
-                    "errors": [str(batch_error)],
-                }
-
-            # Calculate date range from processed transactions - each statement IS a transaction
-            transaction_dates = []
-            processed_dates = set()  # Track unique dates to avoid duplicates
-
-            for statement in transaction_list:
-                # Extract date from statement data
-                transaction_data = getattr(statement, "data", {})
-                if transaction_data and "date" in transaction_data:
-                    date_obj = transaction_data["date"]
-                    date_str = str(date_obj)
-
-                    # Only add unique dates to avoid counting the same date multiple times
-                    if date_str not in processed_dates:
-                        transaction_dates.append(date_obj)
-                        processed_dates.add(date_str)
-
-            # Determine date range
-            from_date = min(transaction_dates) if transaction_dates else getdate(today())
-            to_date = max(transaction_dates) if transaction_dates else getdate(today())
-
-            message = f"Import completed: {transactions_created} transactions created, {transactions_skipped} skipped"
-            if lines_to_check:
-                message += "\nPlease check these lines:\n" + "\n".join(lines_to_check[:MAX_LINES_SHOWN])
-                if len(lines_to_check) > MAX_LINES_SHOWN:
-                    message += f"\nand {len(lines_to_check) - MAX_LINES_SHOWN} more"
-
+        except NON_RESUMABLE_DB_ERRORS:
+            # The return below reports "import failed and rolled back". On a 1205/1213
+            # neither half of that sentence is knowable here: the server has discarded
+            # or half-applied the transaction, and the rows this batch created may or
+            # may not survive. Let the caller see the real error and retry the import.
+            raise
+        except Exception as batch_error:
+            # Rollback entire batch on critical failure. The savepoint may have been
+            # cleared by a nested commit (see release note above); if so the partial
+            # rows are already committed and cannot be rolled back here, so don't let a
+            # missing-savepoint error mask the real batch error. That is what
+            # rollback_to_savepoint() does -- this file hand-wrote both halves of it
+            # before they were helpers (#561).
+            rollback_to_savepoint(savepoint_name)
+            frappe.log_error(
+                title="MT940 Import Batch Failed",
+                message=f"Bank Account: {bank_account}, Error: {str(batch_error)}",
+            )
             return {
-                "success": True,
-                "message": message,
-                "lines_to_check": lines_to_check,
-                "transactions_created": transactions_created,
-                "transactions_skipped": transactions_skipped,
-                "errors": errors[:10],  # Limit errors shown
-                "iban": statement_iban,
-                "statement_date": str(getdate(today())),
-                "statement_from_date": str(from_date),
-                "statement_to_date": str(to_date),
-                "transaction_count": len(transaction_dates),
+                "success": False,
+                "message": f"Import failed and rolled back: {str(batch_error)}",
+                "transactions_created": 0,
+                "transactions_skipped": 0,
+                "errors": [str(batch_error)],
             }
 
-        finally:
-            # Clean up temporary file
-            if os.path.exists(temp_file_path):
-                os.unlink(temp_file_path)
+        # Calculate date range from processed transactions - each statement IS a transaction
+        transaction_dates = []
+        processed_dates = set()  # Track unique dates to avoid duplicates
+
+        for statement in transaction_list:
+            # Extract date from statement data
+            transaction_data = getattr(statement, "data", {})
+            if transaction_data and "date" in transaction_data:
+                date_obj = transaction_data["date"]
+                date_str = str(date_obj)
+
+                # Only add unique dates to avoid counting the same date multiple times
+                if date_str not in processed_dates:
+                    transaction_dates.append(date_obj)
+                    processed_dates.add(date_str)
+
+        # Determine date range
+        from_date = min(transaction_dates) if transaction_dates else getdate(today())
+        to_date = max(transaction_dates) if transaction_dates else getdate(today())
+
+        return {
+            "success": True,
+            "message": _import_message(transactions_created, transactions_skipped, to_check, repeated_lines),
+            "lines_to_check": [f"{line}: {reason}" for reason in CHECK_ORDER for line in to_check[reason]],
+            "repeated_lines": repeated_lines,
+            "transactions_created": transactions_created,
+            "transactions_skipped": transactions_skipped,
+            "errors": errors,
+            "iban": statement_iban,
+            "statement_date": str(getdate(today())),
+            "statement_from_date": str(from_date),
+            "statement_to_date": str(to_date),
+            "transaction_count": len(transaction_dates),
+        }
 
     except Exception as e:
         return {"success": False, "message": f"Failed to process MT940 document: {str(e)}"}
 
 
 def create_enhanced_bank_transaction_from_mt940(
-    mt940_transaction, bank_account, company, preloaded_lookups=None, occurrence=1
+    mt940_transaction, bank_account, company, preloaded_lookups=None, known_new=False
 ):
     """
     Enhanced Bank Transaction creation inspired by Banking app approach.
@@ -1149,8 +1247,8 @@ def create_enhanced_bank_transaction_from_mt940(
         bank_account: ERPNext Bank Account name
         company: Company name
         preloaded_lookups: Optional dict from batch_preload_party_lookups() for N+1 optimization
-        occurrence: 1 for the first of the equal lines in the file, 2 for the second, and so on (#5011).
-            The line counts as stored when at least that many equal rows are; a cancelled row counts too.
+        known_new: the caller counted the equal lines already (#5011); otherwise a line of which an equal one
+            is stored is not created again.
     """
     try:
         # Extract enhanced SEPA data
@@ -1162,7 +1260,7 @@ def create_enhanced_bank_transaction_from_mt940(
 
         # Check if transaction already exists
         stored = {"transaction_id": transaction_id, "bank_account": bank_account}
-        if frappe.db.count("Bank Transaction", stored) >= occurrence:
+        if not known_new and frappe.db.exists("Bank Transaction", stored):
             return False  # Already exists
 
         # Create new Bank Transaction with enhanced data
@@ -1176,11 +1274,10 @@ def create_enhanced_bank_transaction_from_mt940(
 
         # Handle amount and direction - amount is in the data structure
         amount_obj = transaction_data.get("amount")
+        amount = float(_signed_amount(transaction_data))
         if amount_obj:
-            amount = float(amount_obj.amount) if hasattr(amount_obj, "amount") else float(amount_obj)
             bt.currency = getattr(amount_obj, "currency", "EUR") if hasattr(amount_obj, "currency") else "EUR"
         else:
-            amount = 0.0
             bt.currency = "EUR"
 
         bt.deposit = max(amount, 0)
@@ -1259,7 +1356,8 @@ def create_enhanced_bank_transaction_from_mt940(
         # Party matching - try to link to existing Customer/Supplier
         # Incoming transactions (deposits) -> look for Customer
         # Outgoing transactions (withdrawals) -> look for Supplier
-        is_incoming = amount > 0
+        # A reversed credit goes back to the Customer who paid it.
+        is_incoming = amount > 0 or transaction_data.get("status") == "RC"
         party_match = find_party_by_iban_or_name(
             iban=sepa_data["counterparty_iban"],
             counterparty_name=sepa_data["counterparty"],

@@ -11,6 +11,8 @@ import frappe
 from verenigingen.tests.fixtures import mt940_sample_statements as S
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.payment.test_mt940_import_integration import MT940BankAccountFixtureMixin
+from verenigingen.tests.utils.force_delete import force_delete
+from verenigingen.utils.db_advisory_lock import database_lock_name
 from verenigingen.verenigingen_payments.utils import mt940_import as M
 
 COMPANY = "_Test Company 2"
@@ -20,15 +22,15 @@ TAIL = ":62F:C231211EUR1000,00\n-\n"
 NO_REFERENCE = "cannot tell"
 
 
-def line(amount="25,00", bank_reference="", eref="NOTPROVIDED"):
+def line(amount="25,00", bank_reference="", eref="NOTPROVIDED", mark="C"):
     return (
-        f":61:2312111211C{amount}NTRFNONREF{bank_reference}\n"
+        f":61:2312111211{mark}{amount}NTRFNONREF{bank_reference}\n"
         f":86:/CNTP/{PAYER_IBAN}/RABONL2U/Vaste Gever/Amsterdam/NL//REMI/USTD//Gift/EREF/{eref}/\n"
     )
 
 
-def statement(*lines):
-    return HEAD + "".join(lines) + TAIL
+def statement(*lines, closing="1000,00"):
+    return HEAD + "".join(lines) + TAIL.replace("1000,00", closing)
 
 
 class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
@@ -105,7 +107,8 @@ class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
         result = self._import(content, created=0, skipped=2)
 
         self.assertEqual(result["lines_to_check"], [])
-        self.assertEqual(result["message"], "Import completed: 0 transactions created, 2 skipped")
+        self.assertEqual(len(result["repeated_lines"]), 2)
+        self.assertIn("2 lines were skipped: stored already with the same bank reference", result["message"])
 
     def test_equal_lines_with_one_reference_of_the_bank_are_one_payment_and_named(self):
         result = self._import(S.DUPLICATE_ENTRIES, created=1, skipped=1)
@@ -166,3 +169,189 @@ class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
         """#1267: that key is for references a system gave out, not for what a payer typed."""
         self._import(statement(line(eref="EB-2024"), line(eref="EB-2024")), created=2, skipped=0)
         self.assertEqual(len(self._stored()), 2)
+
+    def _directions(self):
+        rows = frappe.get_all(
+            "Bank Transaction",
+            {"bank_account": self.bank_account, "docstatus": 1},
+            ["deposit", "withdrawal"],
+        )
+        return sorted(row.deposit - row.withdrawal for row in rows)
+
+    def test_the_direction_of_every_mark(self):
+        """RC takes back a credit, so the money goes out. RD takes back a debit, so it comes in."""
+        for mark, expected in (("C", 25.0), ("D", -25.0), ("RC", -25.0), ("RD", 25.0)):
+            with self.subTest(mark):
+                self._import(statement(line(mark=mark)), created=1, skipped=0)
+                self.assertEqual(self._directions(), [expected])
+                self._import(statement(line(mark=mark)), created=0, skipped=1)
+                self._cleanup_bank_transactions()
+
+    def test_a_payment_and_its_reversal(self):
+        self._import(statement(line(), line(mark="RC")), created=2, skipped=0)
+        self.assertEqual(self._directions(), [-25.0, 25.0])
+
+    def test_a_reversal_that_was_stored_as_a_deposit_before(self):
+        """The old deposit is wrong, but it looks the same as a real one: staff decide."""
+        reversal = statement(line(mark="RC", bank_reference="//B1"))
+        # What the import stored before: the amount without a look at the mark.
+        self._import(statement(line(bank_reference="//B1")), created=1, skipped=0)
+
+        result = self._import(reversal, created=1, skipped=0)
+
+        self.assertEqual(self._directions(), [-25.0, 25.0])
+        self.assertEqual(len(result["lines_to_check"]), 1, result)
+        self.assertIn("as a deposit", result["lines_to_check"][0])
+        self.assertEqual(self._import(reversal, created=0, skipped=1)["lines_to_check"], [])
+
+    def test_overlapping_statements_in_one_file_count_as_two_files_do(self):
+        shared = line()
+        first = statement(shared, line("40,00"))
+        second = statement(shared, line("60,00"), closing="1060,00")
+
+        result = self._import(first + second, created=3, skipped=1)
+
+        self.assertEqual(len(self._stored()), 1)
+        self.assertEqual(len([row for row in result["lines_to_check"] if NO_REFERENCE in row]), 1, result)
+
+    def test_the_statement_with_the_most_equal_lines_counts(self):
+        first = statement(line())
+        second = statement(line(), line(), line(), closing="1050,00")
+        self._import(first + second, created=3, skipped=1)
+        self.assertEqual(len(self._stored()), 3)
+
+    def test_equal_lines_on_two_pages_of_one_statement_are_two_payments(self):
+        first = statement(line()).replace(":62F:", ":62M:")
+        second = statement(line(), closing="1025,00").replace(":60F:", ":60M:").replace("/001", "/002")
+        self._import(first + second, created=2, skipped=0)
+
+    def test_a_statement_of_another_account_in_the_file_is_refused(self):
+        other = statement(line("60,00")).replace("NL02ABNA0123456789", PAYER_IBAN)
+        frappe.db.set_value("Bank Account", self.bank_account, "bank_account_no", "NL02ABNA0123456789")
+        result = M.process_mt940_document(other + statement(line()), self.bank_account, self.company)
+        self.assertFalse(result["success"], result)
+        self.assertEqual(self._directions(), [])
+
+    def test_the_unusual_lines_are_not_hidden_by_ordinary_repeats(self):
+        repeats = [line(f"{amount},00") for amount in range(100, 125)]
+        self._import(statement(*repeats, line(bank_reference="//B1")), created=26, skipped=0)
+        cancelled = frappe.get_doc("Bank Transaction", self._stored()[0])
+        cancelled.cancel()
+
+        message = self._import(statement(*repeats, line(bank_reference="//B1")), created=0, skipped=26)["message"]
+
+        self.assertIn("cancelled", message)
+        self.assertLess(message.index("cancelled"), message.index(NO_REFERENCE))
+        self.assertEqual(message.count(NO_REFERENCE), M.MAX_LINES_SHOWN)
+        self.assertIn("and 5 more", message)
+
+    def test_a_line_that_the_reader_drops_is_named(self):
+        """The mt940 library reads two lines without a transaction type as one."""
+        result = self._import(
+            statement(line("40,00"), line()).replace("NTRFNONREF", "-1"), created=1, skipped=0
+        )
+        self.assertIn("2 lines, but 1 could be read", result["message"])
+
+    def _other_connection(self):
+        other = frappe.database.get_db(
+            socket=frappe.db.socket,
+            host=frappe.db.host,
+            user=frappe.db.user,
+            password=frappe.db.password,
+            port=frappe.db.port,
+            cur_db_name=frappe.db.cur_db_name,
+        )
+        other.connect()
+        self.addCleanup(other.close)
+        return other
+
+    def test_a_second_import_at_the_same_moment_is_refused(self):
+        other = self._other_connection()
+        name = database_lock_name(M.import_lock_name(self.bank_account))
+        self.assertEqual(other.sql("SELECT GET_LOCK(%s, 0)", name)[0][0], 1)
+
+        result = M.process_mt940_document(statement(line()), self.bank_account, self.company)
+
+        self.assertFalse(result["success"], result)
+        self.assertIn("Another import", result["message"])
+        self.assertEqual(self._directions(), [])
+
+        other.sql("SELECT RELEASE_LOCK(%s)", name)
+        self._import(statement(line()), created=1, skipped=0)
+        # Held until the rows are visible to the next import.
+        self.assertEqual(other.sql("SELECT GET_LOCK(%s, 0)", name)[0][0], 0)
+        frappe.db.commit()
+        self.assertEqual(other.sql("SELECT GET_LOCK(%s, 0)", name)[0][0], 1)
+
+    def test_rows_of_an_import_that_finished_after_this_one_began_are_seen(self):
+        self._import(statement(line()), created=1, skipped=0)
+        (row,) = self._stored()
+        key = frappe.db.get_value("Bank Transaction", row, "transaction_id")
+        # Shortcut: the row gets its key from another connection, as if that import had just committed.
+        frappe.db.set_value("Bank Transaction", row, "transaction_id", "other")
+        frappe.db.commit()
+        self.assertEqual(frappe.db.count("Bank Transaction", {"transaction_id": key}), 0)
+        other = self._other_connection()
+        other.sql("UPDATE `tabBank Transaction` SET transaction_id = %s WHERE name = %s", (key, row))
+        other.commit()
+
+        result = M.process_mt940_document(statement(line()), self.bank_account, self.company)
+
+        # MariaDB 11.8 refuses the read instead (snapshot isolation): nothing is created then either.
+        self.assertEqual(result.get("transactions_created", 0), 0, result)
+
+    def _import_document(self, content):
+        file = frappe.get_doc(
+            {"doctype": "File", "file_name": f"{frappe.generate_hash(length=8)}.sta", "content": content, "is_private": 1}
+        ).insert()
+        document = frappe.get_doc(
+            {
+                "doctype": "MT940 Import",
+                "bank_account": self.bank_account,
+                "company": self.company,
+                "mt940_file": file.file_url,
+            }
+        ).insert()
+        # The import commits, so these rows survive the rollback.
+        self.addCleanup(force_delete, "File", file.name)
+        self.addCleanup(force_delete, "MT940 Import", document.name)
+        # Runs first: a submitted document cannot be deleted.
+        self.addCleanup(frappe.db.set_value, "MT940 Import", document.name, "docstatus", 2)
+        document.submit()
+        return document
+
+    def test_the_form_says_which_line_failed(self):
+        real = M.insert_and_submit_atomically
+
+        def one_fails(doc):
+            if doc.deposit == 40:
+                raise frappe.ValidationError("this line fails")
+            return real(doc)
+
+        # Mock justified: fault injection for one line; the real insert runs for the others
+        with patch.object(M, "insert_and_submit_atomically", one_fails):
+            document = self._import_document(statement(line(), line("40,00")))
+
+        self.assertEqual(document.import_status, "Completed With Errors")
+        self.assertIn("40.00, Vaste Gever: not stored", document.import_summary)
+        self.assertIn("this line fails", document.error_log)
+
+    def test_a_deadlock_is_not_one_failed_line(self):
+        """It undoes the rows before it, so the import cannot say that they were created."""
+        # Mock justified: fault injection of the driver's error
+        with patch.object(M, "insert_and_submit_atomically", side_effect=frappe.QueryDeadlockError("1213")):
+            result = M.process_mt940_document(statement(line()), self.bank_account, self.company)
+        self.assertFalse(result["success"], result)
+
+    def test_the_form_lists_the_lines_that_the_summary_only_counts(self):
+        content = statement(line(bank_reference="//B1"))
+        self.assertEqual(self._import_document(content).import_status, "Completed")
+        document = self._import_document(content)
+        self.assertEqual(document.import_status, "Completed")
+        comments = frappe.get_all(
+            "Comment",
+            {"reference_doctype": "MT940 Import", "reference_name": document.name, "comment_type": "Comment"},
+            pluck="content",
+        )
+        self.assertEqual(len(comments), 1)
+        self.assertIn("2023-12-11, 25.00, Vaste Gever", comments[0])
