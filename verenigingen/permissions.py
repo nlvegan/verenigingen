@@ -2751,6 +2751,7 @@ def has_application_permission(doc, user=None, ptype=None):
 # Sales Invoice scope ----------------------------------------------------------------------------
 # A chapter board seat reads (and runs the Overdue Member Payments report and the dues charts over)
 # the invoices of the chapters where it holds an ACTIVE seat, plus its own member's, nothing else.
+# Its own member's includes an invoice that names no Member, on a Customer that member alone holds (#2493).
 # The grant is `read` and `report` on the board role (CORE_GRANTS); this pair narrows it. It binds a
 # user whose Sales Invoice read comes from the board role alone, also when that user holds Staff (a
 # national seat): Staff has no Sales Invoice row of its own. Fail closed: only another role whose

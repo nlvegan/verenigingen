@@ -282,7 +282,9 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         for label, seat in self._limited_and_national_seats_si():
             with self.subTest(scope=label):
                 own = self._own_unnamed_invoice_si(seat.member)
-                self.assertEqual(self._reaches_si(seat.user, own), (True, True))
+                for blank in (None, ""):
+                    frappe.db.set_value("Sales Invoice", own, "member", blank, update_modified=False)
+                    self.assertEqual(self._reaches_si(seat.user, own), (True, True), repr(blank))
                 self.assertEqual(self._reaches_si(seat.user, self.inv_unlinked), (False, False), "not theirs")
                 with self.as_user(seat.user):
                     self.assertFalse(frappe.has_permission("Sales Invoice", "write", doc=own, user=seat.user))
