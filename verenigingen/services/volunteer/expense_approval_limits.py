@@ -38,6 +38,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt, fmt_money
 
+from verenigingen.utils.board_seat import get_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import get_member_name_for_board_access, get_volunteer_for_member
 
@@ -86,21 +87,26 @@ def get_chapter_limits(chapter: str) -> tuple:
     return regular, financial
 
 
-def get_seat_permission_levels(user: str, chapter: str) -> set:
+def get_seat_permission_levels(user: str, chapter: str, live_only: bool = False) -> set:
     """``Chapter Role.permissions_level`` of the user's active seats on ``chapter`` (Basic, Admin or
     Financial). A seat whose Chapter Role is missing or inactive yields UNRATED: still a seat, never
     a level. Identity is Member.user only (#1546): this is an authorization decision.
+
+    ``live_only`` also drops a seat whose ``to_date`` has passed (``utils.board_seat.get_live_seats``).
+    The default keeps what the expense approval limits have always read.
     """
     member = get_member_name_for_board_access(user)
     volunteer = get_volunteer_for_member(member) if member else None
     if not volunteer:
         return set()
     levels = set()
-    seats = frappe.get_all(
-        "Chapter Board Member",
-        filters={"parent": chapter, "volunteer": volunteer, "is_active": 1},
-        pluck="chapter_role",
-    )
+    filters = {"parent": chapter, "volunteer": volunteer}
+    if live_only:
+        seats = get_live_seats(filters, pluck="chapter_role")
+    else:
+        seats = frappe.get_all(
+            "Chapter Board Member", filters={**filters, "is_active": 1}, pluck="chapter_role"
+        )
     for role_name in seats:
         role = frappe.db.get_value(
             "Chapter Role", role_name, ["permissions_level", "is_active"], as_dict=True

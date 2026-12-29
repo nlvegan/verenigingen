@@ -21,15 +21,18 @@ Administrator (patches, scheduled jobs, installation) is not restricted.
 Every change to a seat, by any user or job, is also recorded in the audit log (``record_seat_changes``).
 """
 
+import json
 from contextlib import contextmanager
 
 import frappe
 from frappe import _
-from frappe.utils import getdate
+from frappe.utils import cint, getdate, today
 
 from verenigingen.utils.constants import Roles
 
 ADMIN_LEVEL = "Admin"
+_TABLES = {"board_members": "Chapter Board Member", "members": "Chapter Member"}
+_PLACE = ("parent", "parenttype", "parentfield")
 
 
 @contextmanager
@@ -88,7 +91,9 @@ def record_seat_changes(chapter: str, changes: list) -> None:
     Written to the app's audit log (API Audit Log, via ``get_audit_logger``), NOT to the Version of the
     Chapter: ``update_child_table`` saves (every BoardManager add/remove) set ``ignore_version``, and a row
     saved on its own has no Version at all. The record is written in the caller's transaction, so it exists
-    exactly when the change does. If it cannot be stored the change is refused, not made unrecorded."""
+    exactly when the change does. If it cannot be stored the change is refused, not made unrecorded,
+    except inside ``board_seat_service_scope`` (a termination must always go through): there the failure
+    is written to the Error Log, naming chapter, volunteer, old and new seat, and the change goes on."""
     from verenigingen.utils.security.audit_logging import get_audit_logger
 
     for old, new in changes:
@@ -100,15 +105,25 @@ def record_seat_changes(chapter: str, changes: list) -> None:
             "new": new,
         }
         # CRITICAL is the longest retention the audit cleanup job has (7 years); a seat history is kept that long.
-        event_id = get_audit_logger().log_event("data_modification", "critical", details=details)
-        if not frappe.db.exists("API Audit Log", event_id):
+        # The record is long-lived and widely read: it does not carry the live session id.
+        event_id = get_audit_logger().log_event(
+            "data_modification", "critical", details=details, include_session_id=False
+        )
+        if frappe.db.exists("API Audit Log", event_id):
+            continue
+        if not getattr(frappe.local, "board_seat_service_scope", False):
             frappe.throw(
                 _("The board table change could not be recorded in the audit log, so it was not made.")
             )
+        frappe.log_error(
+            title="Board seat change could not be recorded",
+            message=json.dumps(details, default=str, indent=1),
+        )
 
 
 def enforce_chapter_save(chapter_doc, old_doc=None) -> None:
     """Refuse a save of ``chapter_doc`` that the acting user may not make (called from Chapter.validate)."""
+    _refuse_rows_of_other_parents(chapter_doc, old_doc)
     old_rows = (old_doc.get("board_members") if old_doc else None) or []
     changes = _seat_changes(old_rows, chapter_doc.get("board_members") or [])
     roster_adds = _roster_adds(chapter_doc, old_doc)
@@ -131,6 +146,43 @@ def enforce_roster_add(chapter: str) -> None:
     """A Chapter Member row inserted on its own is a roster add."""
     if chapter:
         _enforce(chapter, [], [True])
+
+
+def enforce_row_in_place(row) -> None:
+    """A Chapter Board Member / Chapter Member row saved on its own keeps its parent, parenttype and parentfield.
+
+    A row belongs to one chapter's table; moving it is a removal there and an addition here, which no
+    flow does. Refused for every user and job (a new row has nothing stored to compare with)."""
+    if row.is_new():
+        return
+    stored = frappe.db.get_value(row.doctype, row.name, list(_PLACE), as_dict=True)
+    if stored and any(stored[f] != row.get(f) for f in _PLACE):
+        _refuse_move()
+
+
+def _refuse_rows_of_other_parents(chapter_doc, old_doc) -> None:
+    """Refuse a Chapter save that carries the name of a table row stored under another parent.
+
+    Frappe would update that row and move it here. Only rows that are not among this chapter's stored
+    rows are looked up; a row of this chapter that was merely sent back is not."""
+    for table, doctype in _TABLES.items():
+        stored = {r.name for r in (old_doc.get(table) if old_doc else None) or [] if r.name}
+        for row in chapter_doc.get(table) or []:
+            if row.name and row.name not in stored:
+                place = frappe.db.get_value(doctype, row.name, list(_PLACE), as_dict=True)
+                if place and (place.parent, place.parenttype, place.parentfield) != (
+                    chapter_doc.name,
+                    "Chapter",
+                    table,
+                ):
+                    _refuse_move()
+
+
+def _refuse_move():
+    frappe.throw(
+        _("A board or roster row belongs to one chapter and cannot be moved to another chapter."),
+        frappe.PermissionError,
+    )
 
 
 def _enforce(chapter, changes, roster_adds) -> None:
@@ -166,12 +218,21 @@ def _refuse_board_write(national=False):
 
 
 def _seat_fields(row) -> dict:
-    """The fields that decide a seat, as comparable values (dates as strings, empty as None)."""
-    out = {f: row.get(f) or None for f in ("volunteer", "chapter_role")}
-    out["is_active"] = 1 if row.get("is_active") else 0
+    """The fields that decide a seat, as Frappe will store them (text read like the stored type).
+
+    The rule runs in validate, before Frappe turns text into numbers and dates, so "0" is the number 0,
+    blank text is empty, and a date-time sent for a date is its date."""
+    out = {f: _text(row.get(f)) for f in ("volunteer", "chapter_role")}
+    out["is_active"] = 1 if cint(row.get("is_active")) else 0
     for f in ("from_date", "to_date"):
-        out[f] = str(getdate(row.get(f))) if row.get(f) else None
+        value = _text(row.get(f))
+        out[f] = str(getdate(value)) if value else None
     return out
+
+
+def _text(value):
+    value = value.strip() if isinstance(value, str) else value
+    return value or None
 
 
 def _seat_changes(old_rows, new_rows) -> list:
@@ -196,7 +257,10 @@ def _roster_adds(chapter_doc, old_doc) -> list:
 
 
 def _is_ending_own_seat(old, new, own_volunteers) -> bool:
-    """Stepping down: the user's own active seat becomes inactive, nothing else about the seat changes."""
+    """Stepping down: the user's own active seat becomes inactive and nothing else about it changes.
+
+    The form fills today's date into an empty end date when the box is unticked and keeps an end date
+    that was already there, so the end date may stay as stored, be empty, or be today."""
     return bool(
         old
         and new
@@ -204,6 +268,7 @@ def _is_ending_own_seat(old, new, own_volunteers) -> bool:
         and old["is_active"] == 1
         and new["is_active"] == 0
         and all(old[f] == new[f] for f in ("volunteer", "chapter_role", "from_date"))
+        and new["to_date"] in (None, old["to_date"], today())
     )
 
 
@@ -211,7 +276,7 @@ def _stored_seat_levels(user: str, chapter: str) -> set:
     from verenigingen.services.volunteer.expense_approval_limits import get_seat_permission_levels
 
     return (
-        get_seat_permission_levels(user, chapter)
+        get_seat_permission_levels(user, chapter, live_only=True)
         if chapter and frappe.db.exists("Chapter", chapter)
         else set()
     )

@@ -147,7 +147,6 @@ class Chapter(Document):
         self._ensure_route()
         self._auto_fix_required_fields()
         self.validate_role_profile_configuration()
-        self.validate_chapter_access()  # Moved from hooks.py
 
         # Comprehensive validation using validator - streamlined approach
         validation_result = self.validator.validate_before_save()
@@ -605,17 +604,6 @@ class Chapter(Document):
             national_allowed=bool(national) and national == self.name,
             system_mapping=bool(self.flags.get("system_profile_mapping")),
         )
-
-    def validate_chapter_access(self):
-        """
-        Validate chapter access permissions to prevent unauthorized edits.
-
-        EXTRACTED: Moved to ChapterValidationService.validate_chapter_access()
-        for service layer separation (Chapter Phase 2).
-        """
-        from verenigingen.services.chapter.chapter_validation_service import get_chapter_validation_service
-
-        get_chapter_validation_service().validate_chapter_access(self)
 
     def is_board_member(self, member_name=None, user=None, volunteer_name=None):
         """Check if user is board member - delegates to BoardManager"""

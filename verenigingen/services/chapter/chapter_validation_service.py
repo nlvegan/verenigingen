@@ -4,11 +4,9 @@
 """
 ChapterValidationService - Chapter validation and auto-fix logic
 
-This service handles validation and automatic field correction for Chapter records,
-including security access validation and required field auto-fixing.
+This service handles automatic field correction for Chapter records (required field auto-fixing).
 
 Extracted from chapter.py:
-- validate_chapter_access() - Lines 352-373 (22 LOC)
 - _auto_fix_required_fields() - Lines 636-668 (34 LOC)
 
 Architecture:
@@ -16,14 +14,8 @@ Architecture:
 - Chapter document passed as parameter
 - Comprehensive error handling with logging
 
-Security:
-- Validates access to national board chapter
-- Prevents Verenigingen Administrators from editing national board
-- Administrator and System Manager bypass checks
-
-Dependencies:
-- frappe.session for user context
-- Verenigingen Settings for national board configuration
+Who may change the national chapter's board table is decided by
+services/chapter/board_table_write_rule.py; a Verenigingen Administrator may edit that chapter.
 """
 
 from typing import TYPE_CHECKING
@@ -40,69 +32,15 @@ if TYPE_CHECKING:
 
 class ChapterValidationService(StatelessService):
     """
-    Service for validating Chapter records and auto-fixing required fields.
+    Service for auto-fixing required fields of Chapter records.
 
     This service handles:
-    - Chapter access permission validation
-    - National board chapter protection
     - Required field auto-fixing for test and production data
     """
 
     def __init__(self) -> None:
         """Initialize the chapter validation service."""
         super().__init__(service_name="ChapterValidationService")
-
-    def validate_chapter_access(self, chapter_doc: "Document") -> None:
-        """
-        Validate chapter access permissions to prevent unauthorized edits.
-
-        Security Rules:
-            - Administrator: Full access to all chapters
-            - System Manager: Full access to all chapters
-            - Verenigingen Administrator: Cannot edit national board chapter
-            - Other roles: Standard permission framework applies
-
-        Args:
-            chapter_doc: Chapter document instance
-
-        Raises:
-            frappe.exceptions.PermissionError: If Verenigingen Admin tries to edit national board
-
-        Example:
-            >>> ChapterValidationService.validate_chapter_access(chapter_doc)
-            # Validates access or throws PermissionError
-        """
-        try:
-            # Administrator and System Manager always have access
-            if frappe.session.user == "Administrator" or Roles.SYSTEM_MANAGER in frappe.get_roles():
-                return
-
-            # Get national board chapter configuration
-            settings = frappe.get_single("Verenigingen Settings")
-            if not settings.get("national_board_chapter"):
-                return
-
-            # Block Verenigingen Administrators from editing national board chapter
-            if chapter_doc.name == settings.national_board_chapter:
-                user_roles = frappe.get_roles()
-                if Roles.VERENIGINGEN_ADMIN in user_roles and Roles.SYSTEM_MANAGER not in user_roles:
-                    frappe.throw(
-                        _(
-                            "Verenigingen Administrators cannot edit the National Board chapter. "
-                            "Please contact an administrator."
-                        ),
-                        frappe.PermissionError,
-                    )
-
-        except frappe.PermissionError:
-            # Deliberate security denial — must propagate. The broad except below
-            # is a fail-open guard for *unexpected* errors during the settings/role
-            # lookup (don't lock everyone out on a misconfiguration); it must not
-            # swallow the intentional access block raised just above.
-            raise
-        except Exception as e:
-            self.logger.error(f"Error validating chapter access for {chapter_doc.name}: {str(e)}")
-            # Don't block access on unexpected validation errors (fail-open by design)
 
     def auto_fix_required_fields(self, chapter_doc: "Document") -> None:
         """

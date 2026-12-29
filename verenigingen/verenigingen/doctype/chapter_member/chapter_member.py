@@ -14,6 +14,12 @@ class ChapterMember(Document):
     # CommunicationManager.notify_member_added and the chapter_membership_changed "joined"
     # subscriber; the board's mail by Chapter.on_update (#1843).
 
+    def validate(self):  # child-validate-ok: saved on its own, a row must stay in its chapter
+        """A roster row saved on its own stays in its chapter's table."""
+        from verenigingen.services.chapter.board_table_write_rule import enforce_row_in_place
+
+        enforce_row_in_place(self)
+
     def before_insert(self):
         """A roster row inserted on its own is a direct add (a Chapter save never reaches this hook)."""
         from verenigingen.services.chapter.board_table_write_rule import enforce_roster_add

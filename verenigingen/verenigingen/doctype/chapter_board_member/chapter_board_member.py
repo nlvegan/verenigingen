@@ -238,12 +238,16 @@ class ChapterBoardMember(Document):
         # validator ChapterValidator.validate_all() uses for the parent.append()+
         # save() path (verenigingen/verenigingen/doctype/chapter/validators/
         # board_member_validator.py) -- one rule, one implementation, two call sites.
-        from verenigingen.services.chapter.board_table_write_rule import enforce_row_write
+        from verenigingen.services.chapter.board_table_write_rule import (
+            enforce_row_in_place,
+            enforce_row_write,
+        )
         from verenigingen.verenigingen.doctype.chapter.validators.board_member_validator import (
             BoardMemberValidator,
         )
 
         # A row written on its own meets the same rule as a Chapter save (a Chapter save never gets here).
+        enforce_row_in_place(self)
         stored = None if self.is_new() else frappe.db.get_value(self.doctype, self.name, "*", as_dict=True)
         enforce_row_write(self.parent, stored, self)
 
