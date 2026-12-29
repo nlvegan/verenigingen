@@ -1,16 +1,13 @@
 """
 Two write rules, each judged on the STORED record.
 
-1. `Member.user` (the member's login). Once it is set, only Roles.ADMIN_ROLES may change
-   or clear it. Filling an empty field stays open to whoever may write the member
-   (the account-creation flows do that), and the app's own writers that go through
-   `db_set` / `db.set_value` are not writes the rule sees.
+1. `Member.user` (the member's login). Once it is set, only Roles.ADMIN_ROLES change or
+   clear it. An empty link can be filled by whoever may write the member.
 
 2. Role Profile mapping rows (Chapter Role Profile Mapping, Team Role Profile Assignment,
-   MijnRood Role Mapping). The mapping guard used to run only in the PARENT's save, but a
-   row can also be saved, inserted or deleted on its own through the resource route. The
-   row now runs the same guard (same arguments: national_allowed, slot, the stored pairs
-   of its parent), and a row never moves to another parent.
+   MijnRood Role Mapping). A row saved on its own gets the same guard as its parent's save
+   (same arguments: national_allowed, slot, the stored pairs of its parent), and a row stays
+   with the parent it is stored under.
 """
 
 import json
@@ -149,6 +146,36 @@ class TestMemberUserLinkIsStaffOnceSet(EnhancedTestCase):
             doc = frappe.get_doc("Member", member.name)
             doc.user = self.other_user
             doc.save()
+        self.assertEqual(self._stored_user(member.name), self.other_user)
+
+    def test_an_empty_string_counts_as_clearing_a_set_login(self):
+        with self.as_user(self.seat.user):
+            with self.assertRaises(frappe.PermissionError):
+                self._save_as_doc({"user": ""})
+        self.assertEqual(self._stored_user(), self.own_user)
+
+    def test_a_member_changing_their_own_email_keeps_the_login_linked(self):
+        new_email = f"renamed-{frappe.generate_hash(length=8)}0@example.com"
+        with self.as_user(self.own_user):
+            doc = frappe.get_doc("Member", self.target.name)
+            doc.email = new_email
+            doc.save()
+        self.assertEqual(self._stored_user(), new_email)
+        self.assertTrue(frappe.db.exists("User", new_email))
+
+    def test_account_creation_in_a_seat_session_fills_an_empty_login(self):
+        from verenigingen.services.member.account.member_user_account_service import (
+            get_member_user_account_service,
+        )
+
+        member = self.create_test_member(first_name="Fill", last_name="Empty", email=self.other_user)
+        self._enrol_in_chapter_for_login_tests(member.name)
+        self.assertFalse(self._stored_user(member.name))
+        with self.as_user(self.seat.user):
+            result = get_member_user_account_service().create_member_user_account(
+                member.name, send_welcome_email=False
+            )
+        self.assertTrue(result.success, getattr(result, "message", result))
         self.assertEqual(self._stored_user(member.name), self.other_user)
 
 

@@ -1,14 +1,10 @@
 """
-The mapping guard for a role profile mapping row saved, inserted or moved on its own.
+The mapping guard for a role profile mapping row saved on its own.
 
-`role_profile_mapping_guard.validate_mapped_profiles` runs in the PARENT's validate
-(Chapter, Team, MijnRood Sync Settings). A mapping row can also be written through the
-resource route (`PUT /api/resource/<row doctype>/<name>`, `POST`, `doc.save()` on the
-row), and Frappe never runs the parent's validate for that before the row is stored.
-The row's own `validate` calls `validate_mapping_row`, which applies the same guard
-with the same arguments (slot, the pairs stored for the parent, national_allowed,
-system flag), judged on the stored rows. A row also keeps the parent it is stored
-under, and a parent save only carries rows that are stored under that parent.
+A row saved on its own gets the same guard as its parent's save: the same slot, the same
+stored pairs of the parent, the same `national_allowed` and system flag, judged on the
+stored rows. A row stays with the parent it is stored under, and a parent save only
+carries rows that are stored under that parent.
 """
 
 import frappe
