@@ -5,14 +5,17 @@ be recognised, or the same file again creates them a second time.
 """
 
 import hashlib
+import os
+import tempfile
+from unittest.mock import patch
 
 import frappe
 
+from verenigingen.templates.pages import mt940_import as page
 from verenigingen.tests.fixtures import mt940_sample_statements as S
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.payment.test_mt940_equal_lines_5011 import COMPANY, PAYER_IBAN, line, statement
 from verenigingen.tests.payment.test_mt940_import_integration import MT940BankAccountFixtureMixin
-from verenigingen.utils.error_handling import PermissionError as VPermissionError
 from verenigingen.verenigingen_payments.utils import mt940_import as M
 
 OTHER_IBAN = "NL20INGB0001234567"
@@ -181,23 +184,53 @@ class TestMT940PageImport5019(MT940BankAccountFixtureMixin, EnhancedTestCase):
         self._import(content, created=0, skipped=1)
 
     # --- who may use it -----------------------------------------------------------------
-    def test_who_may_import(self):
-        """The same as before, and the same as on the form."""
-        for number, (profile, allowed) in enumerate(
-            (
-                ("Verenigingen System Administrator", True),
-                ("Verenigingen Administrator", True),
-                ("Verenigingen Treasurer", True),
-                ("Verenigingen Staff", False),
-                ("Verenigingen Chapter Board Member", False),
-            )
-        ):
-            content = statement(line(f"{50 + number},00"))
-            with self.subTest(profile), self.as_role(profile):
-                self.assertEqual(bool(frappe.has_permission("MT940 Import", "submit")), allowed)
-                if allowed:
-                    self._import(content, created=1, skipped=0)
-                else:
+    WHO_MAY_IMPORT = (
+        ("Verenigingen System Administrator", True),
+        ("Verenigingen Administrator", True),
+        ("Verenigingen Treasurer", True),
+        ("Verenigingen National Board Member", False),
+        ("Verenigingen Staff", False),
+        ("Verenigingen Chapter Board Member", False),
+    )
+
+    def _files_of_the_import(self, call):
+        """What `call` leaves in the folder for temporary files."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
+            call()
+            return os.listdir(folder)
+
+    def test_form_page_and_import_share_one_rule(self):
+        calls = (lambda content: M.import_mt940_file(self.bank_account, S.as_base64(content)), self._upload)
+        for number, (profile, allowed) in enumerate(self.WHO_MAY_IMPORT):
+            for which, call in enumerate(calls):
+                content = statement(line(f"{50 + 10 * which + number},00"))
+                files = frappe.db.count("File")
+                with self.subTest(profile, call=which), self.as_role(profile):
+                    self.assertEqual(bool(frappe.has_permission("MT940 Import", "submit")), allowed)
+                    before = self._rows()
+                    if allowed:
+                        self.assertEqual(call(content)["transactions_created"], 1)
+                        self.assertEqual(len(self._rows()), len(before) + 1)
+                        continue
                     self.expectErrorLog()
-                    with self.assertRaises(VPermissionError):
-                        self._upload(content)
+
+                    def refused():
+                        with self.assertRaises(frappe.PermissionError):
+                            call(content)
+                        with self.assertRaises(frappe.PermissionError):
+                            M.import_mt940_file("", "")
+
+                    self.assertEqual(self._files_of_the_import(refused), [])
+                    self.assertEqual(self._rows(), before)
+                    self.assertEqual(frappe.db.count("File"), files)
+
+    def test_the_page_opens_for_who_may_import(self):
+        for profile, allowed in self.WHO_MAY_IMPORT:
+            with self.subTest(profile), self.as_role(profile):
+                if allowed:
+                    context = frappe._dict()
+                    page.get_context(context)
+                    self.assertTrue(context.title)
+                else:
+                    with self.assertRaises(frappe.PermissionError):
+                        page.get_context(frappe._dict())

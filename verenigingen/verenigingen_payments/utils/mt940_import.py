@@ -9,6 +9,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import frappe
+from frappe import _
 from frappe.database import get_db
 from frappe.utils import getdate, today
 
@@ -558,6 +559,12 @@ def _ensure_bank_account_link(iban: str, party: str, party_type: str) -> None:
         raise
 
 
+def require_import_permission():
+    """One rule for the form, the page and the import: who may submit an "MT940 Import" may import."""
+    if not frappe.has_permission("MT940 Import", "submit"):
+        frappe.throw(_("You don't have permission to import bank transactions"), frappe.PermissionError)
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def import_mt940_file(bank_account, file_content, company=None):
@@ -572,6 +579,7 @@ def import_mt940_file(bank_account, file_content, company=None):
     Returns:
         dict: Import results with success/error information
     """
+    require_import_permission()
     try:
         # Validate inputs
         if not bank_account:

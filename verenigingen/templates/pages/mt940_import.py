@@ -1,13 +1,13 @@
 import frappe
 from frappe import _
 
+from verenigingen.verenigingen_payments.utils.mt940_import import require_import_permission
+
 
 def get_context(context):
     """Get context for MT940 import page"""
 
-    # Check permissions
-    if not frappe.has_permission("Bank Transaction", "write"):
-        frappe.throw(_("You don't have permission to import bank transactions"), frappe.PermissionError)
+    require_import_permission()
 
     context.title = _("Import MT940 Bank Statement")
 
