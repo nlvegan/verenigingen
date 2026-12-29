@@ -573,7 +573,7 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         frappe.db.set_value("Member", member, "status", "Quit")
         with self.assertRaises(frappe.ValidationError) as refused:
             self._retry(application)
-        self.assertIn("Reinstate the member first", str(refused.exception))
+        self.assertIn("make the invoice by hand", str(refused.exception))
         self.assertEqual(self._invoices_of(member), [])
         self.assertTrue(self._marker(application), "the marker is kept: the invoice was never created")
         from verenigingen.api.membership_application_review import get_approved_applications_without_invoice

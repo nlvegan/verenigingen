@@ -1737,10 +1737,12 @@ def _application_awaiting_invoice(application_name):
     )
     if not row:
         frappe.throw(_("The member of this application no longer exists"))
-    # The marker is kept on a refusal: the invoice was never created, and a reinstated member can be retried.
+    # The marker is kept on a refusal: the invoice was never created, and a suspended member can be retried later.
     if row.status != "Active":
         frappe.throw(
-            _("The member is {0}, so no invoice is created. Reinstate the member first.").format(row.status)
+            _(
+                "The member is {0}, so no invoice is created. If the member still owes it, make the invoice by hand."
+            ).format(row.status)
         )
     application.first_invoice = frappe._dict(frappe.parse_json(application.first_invoice) or {})
     return application
