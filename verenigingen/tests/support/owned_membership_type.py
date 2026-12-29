@@ -19,6 +19,12 @@ def make_owned_membership_type(test_case, **overrides):
     Removal is registered with `addCleanup`, template first: the template links to the type, so the
     type's delete is refused while it exists. The delete is NOT swallowed.
     """
+    membership_type = _insert_membership_type(overrides)
+    test_case.addCleanup(_remove_membership_type, membership_type.name)
+    return membership_type
+
+
+def _insert_membership_type(overrides):
     role_profile = frappe.db.get_value("Role Profile", "Verenigingen Member", "name") or frappe.db.get_value(
         "Role Profile", {}, "name"
     )
@@ -29,9 +35,26 @@ def make_owned_membership_type(test_case, **overrides):
         "role_profile": role_profile,
     }
     values.update(overrides)
-    membership_type = frappe.get_doc(values).insert()
-    test_case.addCleanup(_remove_membership_type, membership_type.name)
+    return frappe.get_doc(values).insert()
+
+
+def make_class_owned_membership_type(test_class, **overrides):
+    """The same type for a whole class, from `setUpClass`: committed, because the harness rolls back after
+    each test, and removed by a class cleanup that commits (#4753)."""
+    return _create_committed_type(test_class, overrides)
+
+
+def _create_committed_type(test_class, overrides):
+    membership_type = _insert_membership_type(overrides)
+    test_class.addClassCleanup(_cleanup_committed_type, membership_type.name)
+    frappe.db.commit()
     return membership_type
+
+
+def _cleanup_committed_type(name):
+    frappe.db.rollback()  # or the commit below keeps what the class left uncommitted
+    _remove_membership_type(name)
+    frappe.db.commit()
 
 
 def _remove_membership_type(name):

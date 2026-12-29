@@ -240,6 +240,37 @@ class TestMemberPermissions(EnhancedTestCase):
             "Should see members without employee link despite Employee User Permission",
         )
 
+    def test_user_permission_on_doctype_does_not_hide_a_member_with_history_rows(self):
+        """The DocType names in Member's child rows are bookkeeping, not data to restrict on (#4655).
+
+        Frappe checks User Permissions on the Link fields of child rows too, so without
+        ignore_user_permissions a permission for one DocType hid every Member with such a row.
+        """
+        user = self.staff_user.name
+        frappe.get_doc(
+            {"doctype": "User Permission", "user": user, "allow": "DocType", "for_value": "Item"}
+        ).insert()
+        frappe.clear_cache(user=user)
+        member = frappe.get_doc("Member", self.member1.name)
+        self.assertTrue(frappe.has_permission("Member", "read", doc=member, user=user), "precondition")
+
+        for table, fieldname, value in (
+            ("payment_history", "invoice_doctype", "Sales Invoice"),
+            ("payment_history", "reference_doctype", "Membership"),
+            ("payment_history", "payment_entry_doctype", "Payment Entry"),
+            ("payment_history", "sepa_mandate_doctype", "SEPA Mandate"),
+            ("sepa_mandates", "sepa_mandate_doctype", "SEPA Mandate"),
+        ):
+            with self.subTest(table=table, fieldname=fieldname):
+                member.set(table, [{fieldname: value}])
+                self.assertEqual(member.get(table)[0].get(fieldname), value)
+                self.assertTrue(frappe.has_permission("Member", "read", doc=member, user=user))
+                member.set(table, [])
+
+        # Control: the User Permission is in force, a DocType link without the flag is refused.
+        member.import_source_type = "Sales Invoice"
+        self.assertFalse(frappe.has_permission("Member", "read", doc=member, user=user))
+
     def test_no_duplicate_permission_query_hooks(self):
         """Verify only one permission_query_conditions hook for Member"""
         hooks = frappe.get_hooks("permission_query_conditions", {})

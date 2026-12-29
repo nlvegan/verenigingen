@@ -245,12 +245,19 @@ class TestRolledBackBatchUnlocksInvoices3055(EnhancedTestCase):
 
     def _make_payable3055(self):
         """PROBE SHORTCUT (declared): the live control's invoice is Paid after mark-paid, which the
-        create path would refuse for being Paid before it ever reaches the batch lock. Reset it to
-        Unpaid with its row Pending so only the lock can refuse it."""
+        create path would refuse for being Paid before it ever reaches the batch lock. Cancel its
+        payment (a debit that is booked in full does not hold the invoice, #4741) and put its row back
+        to Pending, so only the lock can refuse it."""
         # The create path also resolves the member from the invoice's dues schedule (declared above).
         self._make_eligible3055(self.rolled3055)
         live = self._make_eligible3055(self.live3055)
-        frappe.db.set_value("Sales Invoice", live, {"outstanding_amount": 25, "status": "Unpaid"})
+        (payment,) = frappe.get_all(
+            "Payment Entry Reference", filters={"reference_name": live, "docstatus": 1}, pluck="parent"
+        )
+        frappe.get_doc("Payment Entry", payment).cancel()
+        self.assertEqual(frappe.db.get_value("Sales Invoice", live, "outstanding_amount"), 25)
+        # ERPNext says "Submitted": _make_eligible3055 moved only the invoice's own due date.
+        frappe.db.set_value("Sales Invoice", live, "status", "Unpaid")
         frappe.db.set_value("Direct Debit Batch Invoice", {"parent": self.live3055.name}, "status", "Pending")
 
     def test_optimizer_offers_the_rolled_back_invoice(self):
