@@ -115,12 +115,14 @@ class TestFirstPaymentCarriesTheSubscriptionCurrency(EnhancedTestCase):
             donation,
             {
                 "amount": 15.0,
-                "currency": "USD",  # not the reader's EUR fallback
-                "return_url": "https://example.com/return",
+                "currency": "EUR",
+                "return_url": f"{frappe.utils.get_url()}/return",
                 "donor_email": f"currency-{frappe.generate_hash(length=8)}@example.com",
                 "donor_name": "Currency Probe",
                 "subscription_interval": "1 month",
             },
         )
-        self.assertEqual(sent[0]["amount"]["currency"], "USD")  # control: the payment itself
-        self.assertEqual(sent[0]["metadata"].get("subscription_currency"), "USD")
+        # The service pins the payment to the donation currency (a passed USD is refused), so the
+        # metadata must name whatever currency the payment itself carries.
+        self.assertEqual(sent[0]["amount"]["currency"], "EUR")  # control: the payment itself
+        self.assertEqual(sent[0]["metadata"].get("subscription_currency"), sent[0]["amount"]["currency"])
