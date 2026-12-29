@@ -16,8 +16,6 @@
 # `# failed-write-ok: <reason>`. The one legitimate reason it may GROW is a
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
-#
-# Totals at generation: 98 sites across 85 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 84
 
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
