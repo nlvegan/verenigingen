@@ -170,13 +170,25 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
     def test_an_advance_that_was_used_since_refuses_the_repair(self):
         payment = self._payment_entry()
         invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - PAID)
-        frappe.get_doc("Payment Entry", payment).cancel()
+        other = _make_eur_invoice(
+            self.company,
+            self.member.customer,
+            self.income_account,
+            AMOUNT,
+            selling_price_list=self._ensure_selling_price_list("EUR"),
+        )
+        other.set_advances()
+        other.advances[0].allocated_amount = PAID
+        other.update_against_document_in_jv()
+        used = [{"reference_name": other.name, "allocated_amount": PAID}]
+        self.assertEqual(self._linked(payment), used, "fixture: the other invoice must use the payment")
         self.expectErrorLog("Invoice Repair Error")
 
         outcome = repair_invoices(invoice)
 
         self.assertEqual((outcome["repaired"], outcome["errors"]), (0, 1), outcome)
         self.assertIn("Payment Entry has been modified", outcome["results"][0]["error"])
+        self.assertEqual(self._linked(payment), used)
         self.assertEqual(self._ledger(invoice), [])
 
     # -- the invoice itself --------------------------------------------------------------------------
