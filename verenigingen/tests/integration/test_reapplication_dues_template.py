@@ -15,6 +15,8 @@ is the Member BEFORE approval (what the reapplication wrote onto it), materialis
 confirmed application, because approve_application would carry the member on to Active.
 """
 
+from contextlib import nullcontext
+
 import frappe
 from frappe.utils import add_days, add_months, flt, getdate, today
 from freezegun import freeze_time
@@ -477,8 +479,18 @@ class TestReapplicationDuesTemplate(ApprovalCase):
 
     # -- after a Lifetime membership (#4903, #4450) --------------------------
 
-    def _former_lifetime_member(self, email, amount):
-        """Staff filled in what the member pays once; then the member quit."""
+    def _set_by_staff(self, member, amount):
+        with self.as_user(self.admin_user.email):
+            doc = frappe.get_doc("Member", member)
+            doc.update({"dues_rate": amount, "fee_override_reason": "agreed with staff"})
+            doc.save(ignore_version=False)  # with the change log, which Frappe leaves out in tests
+
+    def _former_lifetime_member(self, email, amount, days_ago=0):
+        """Staff filled in what the member pays once; then the member quit, all on one day."""
+        with freeze_time(add_days(today(), -days_ago)) if days_ago else nullcontext():
+            return self._lifetime_member_who_quits(email, amount)
+
+    def _lifetime_member_who_quits(self, email, amount):
         lifetime = self.factory.ensure_membership_type(
             f"Reapp Lifetime {frappe.generate_hash(length=6)}", {"amount": 300, "billing_period": "Annual"}
         )
@@ -492,12 +504,10 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         )
         self.assertTrue(self._approve_as(application, membership_type=lifetime.name)["success"])
         member = self._member_of(application)
-        self.assertEqual(self._schedules(member), [], "precondition: Lifetime has no schedule")
-        self._quit(member)
-        with self.as_user(self.admin_user.email):
-            doc = frappe.get_doc("Member", member)
-            doc.update({"dues_rate": amount, "fee_override_reason": "paid once"})
-            doc.save()
+        live = {"member": member, "is_template": 0, "status": ["!=", "Cancelled"]}
+        self.assertFalse(frappe.db.exists("Membership Dues Schedule", live), "Lifetime has no schedule")
+        self._set_by_staff(member, amount)
+        self._quit(member, today())
         return member, lifetime
 
     def test_a_former_lifetime_member_is_approved_on_the_standard_amount(self):
@@ -517,6 +527,45 @@ class TestReapplicationDuesTemplate(ApprovalCase):
             "Sales Invoice", {"member": member, "membership": schedule.membership}, pluck="grand_total"
         )
         self.assertEqual([flt(total) for total in invoices], [standard])
+
+    def _dues_after_new_application(self, member):
+        doc = frappe.get_doc("Member", member)
+        doc.selected_membership_type = self.membership_type.name
+        _reset_application_dues_choice(doc, {})
+        return flt(doc.dues_rate)
+
+    def test_only_the_latest_membership_decides_whether_the_amount_is_cleared(self):
+        """Lifetime long ago, then monthly, with 8 from staff: the 8 has nothing to do with the Lifetime one."""
+        email = self._fresh_email()
+        member, _ = self._former_lifetime_member(email, 500, days_ago=40)
+        self._approve_for_schedule(self._apply_for_membership(email))
+        self._set_by_staff(member, 8)
+        self._quit(member, today())
+        self.assertEqual(self._dues_after_new_application(member), 8)
+        # Without the old schedule only the memberships can say where the 8 belongs.
+        frappe.db.delete("Membership Dues Schedule", {"member": member, "is_template": 0})
+        self.assertEqual(self._dues_after_new_application(member), 8)
+
+    def test_an_amount_that_staff_set_after_the_lifetime_membership_stays(self):
+        member, _ = self._former_lifetime_member(self._fresh_email(), 500, days_ago=40)
+        self._set_by_staff(member, 8)
+        self.assertEqual(self._dues_after_new_application(member), 8)
+        frappe.db.delete("Version", {"ref_doctype": "Member", "docname": member})
+        self.assertEqual(self._dues_after_new_application(member), 0, "nothing shows when it was set")
+        frappe.db.set_value("Member", member, "fee_override_date", today())
+        self.assertEqual(self._dues_after_new_application(member), 8, "the date on the member shows it")
+
+    def test_an_amount_of_the_latest_lifetime_membership_is_cleared(self):
+        member, _ = self._former_lifetime_member(self._fresh_email(), 500)
+        self.assertEqual(self._dues_after_new_application(member), 0)
+
+    def test_an_earlier_monthly_membership_does_not_keep_the_lifetime_amount(self):
+        email = self._fresh_email()
+        with freeze_time(add_days(today(), -40)):
+            member = self._approved_member(email)
+            self._quit(member, today())
+        self.assertEqual(self._former_lifetime_member(email, 500)[0], member)
+        self.assertEqual(self._dues_after_new_application(member), 0)
 
     def test_a_lifetime_amount_stays_for_a_new_lifetime_application(self):
         email = self._fresh_email()
