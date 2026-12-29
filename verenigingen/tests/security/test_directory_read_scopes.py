@@ -249,6 +249,8 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
                 "doctype": "Movement",
                 "movement_name": f"Rs Movement {self.suffix_rs}",
                 "status": "Active",
+                "is_national": 0,
+                "chapter": self.chapter_rs.name,  # the seat holder below changes their own chapter's movement
                 "related_tags": [{"tag": tag}],
             }
         )
@@ -406,6 +408,17 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
         finally:
             frappe.set_user(original)
 
+    def _panel_computed_for_rs(self, user, movement):
+        """The panel ``user``'s save would compute (a seatless user may no longer save a Movement)."""
+        original = frappe.session.user
+        frappe.set_user(user)
+        try:
+            doc = frappe.get_doc("Movement", movement.name)
+            doc.update_tag_discovery()
+            return doc.get("tag_discovery_info") or ""
+        finally:
+            frappe.set_user(original)
+
     def test_tag_discovery_panel_lists_only_volunteers_the_saving_user_may_read(self):
         s = self._scenario_rs()
         movement = self._movement_rs(s)
@@ -423,7 +436,12 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
             f"boardonly-rs-{self.suffix_rs}@example.org", roles=["Verenigingen Chapter Board Member"]
         ).name
         self.assertEqual(self._shown_rs(clerk), set(), "fixture: this user reads no volunteer")
-        stale = self._discovery_html_rs(clerk, movement)
+        self.assertIn(
+            s.mate.volunteer,
+            frappe.db.get_value("Movement", movement.name, "tag_discovery_info"),
+            "fixture: the stored panel is the full version",
+        )
+        stale = self._panel_computed_for_rs(clerk, movement)
         self.assertIn("No additional volunteers found", stale)
         self.assertNotIn(s.mate.volunteer, stale)
 
