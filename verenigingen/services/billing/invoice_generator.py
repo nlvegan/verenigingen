@@ -811,6 +811,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
             Sales Invoice document (not yet submitted)
         """
         from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
+        from verenigingen.verenigingen.doctype.membership.membership import get_billed_membership
 
         settings = frappe.get_single("Verenigingen Settings")
 
@@ -861,8 +862,10 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
         # Link to member and membership
         invoice.member = self.member_name
-        if member_doc.current_membership_plan:
-            invoice.membership = member_doc.current_membership_plan
+        # Of the schedule and not of the member, who can have another membership as well (#4904)
+        invoice.membership = get_billed_membership(
+            self.member_name, getattr(self.schedule, "membership", None)
+        )
 
         # Set payment terms or default due date
         if payment_config["payment_terms"]:

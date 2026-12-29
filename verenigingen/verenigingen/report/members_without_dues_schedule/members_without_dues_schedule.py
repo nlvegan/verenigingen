@@ -461,6 +461,10 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
 
         membership_name = None
         submitted_here = False
+        # The submit below takes over a schedule that is there already, link included (#4864).
+        schedule_before = frappe.db.exists(
+            "Membership Dues Schedule", {"member": member_id, "status": "Active"}
+        )
         draft_membership = []
         if not existing_membership:
             # A DRAFT is the pending membership, so it wins over an expired/non-active
@@ -584,6 +588,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             # finding it linked to that membership is this action's success (#4456).
             if (
                 submitted_here
+                and existing_schedule != schedule_before
                 and frappe.db.get_value("Membership Dues Schedule", existing_schedule, "membership")
                 == membership_name
             ):

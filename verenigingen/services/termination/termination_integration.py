@@ -108,7 +108,8 @@ def cancel_dues_schedule_safe(dues_schedule_name):
     Handles edge cases with docstatus and data integrity issues
     """
     try:
-        dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name)
+        # Locked, so read as it is now: a stale copy is refused on save (#4864)
+        dues_schedule = frappe.get_doc("Membership Dues Schedule", dues_schedule_name, for_update=True)
 
         # Check if already cancelled
         if dues_schedule.status == "Cancelled":
@@ -185,6 +186,24 @@ def cancel_dues_schedule_safe(dues_schedule_name):
     except Exception as e:
         frappe.logger().error(f"Failed to cancel dues schedule {dues_schedule_name}: {str(e)}")
         return False
+
+
+def cancel_member_dues_schedules_safe(member_name):
+    """Cancel every live schedule of a member who leaves, whatever membership it names (#4864).
+
+    Returns the names that were cancelled and the names that were not.
+    """
+    from verenigingen.services.billing.dues_schedule_lifecycle_service import LIVE_SCHEDULE_STATUSES
+
+    cancelled, failed = [], []
+    for name in frappe.get_all(
+        "Membership Dues Schedule",
+        filters={"member": member_name, "is_template": 0, "status": ["in", LIVE_SCHEDULE_STATUSES]},
+        pluck="name",
+        order_by="status asc",  # Active first: while one is Active, no other of the member can be saved
+    ):
+        (cancelled if cancel_dues_schedule_safe(name) else failed).append(name)
+    return cancelled, failed
 
 
 def cancel_sepa_mandate_safe(mandate_id, reason=None, cancellation_date=None):
@@ -315,6 +334,8 @@ def update_invoice_safe(invoice_name, termination_note):
         return False
 
 
+# Starts the note on every invoice that a termination cancels; the retry of a first invoice looks for it.
+TERMINATION_INVOICE_NOTE = "Cancelled due to membership termination"
 _OPEN_INVOICE_STATUSES = ["Unpaid", "Overdue", "Partly Paid", "Partially Paid"]
 _INVOICE_FIELDS = [
     "name",
@@ -494,9 +515,7 @@ def _cancel_one_invoice(invoice_name, termination_reason):
     try:
         invoice = frappe.get_doc("Sales Invoice", invoice_name)
         if termination_reason:
-            append_to_text_field(
-                invoice, "remarks", f"Cancelled due to membership termination: {termination_reason}"
-            )
+            append_to_text_field(invoice, "remarks", f"{TERMINATION_INVOICE_NOTE}: {termination_reason}")
         invoice.cancel()
         frappe.db.release_savepoint(savepoint_name)
     except NON_RESUMABLE_DB_ERRORS:

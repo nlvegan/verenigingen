@@ -201,11 +201,10 @@ class TestOneBatchRowPerInvoice(TwoActiveMembershipsFixture):
     def test_a_renewed_members_invoices_are_still_batched(self):
         """The regression this fix nearly shipped.
 
-        `Membership.create_or_update_dues_schedule` takes the "existing schedule"
-        branch on a renewal and updates only `membership_type` -- it never
-        re-points `mds.membership`. `process_membership_statuses` then marks the
-        previous membership Expired. So after an ordinary renewal the schedule
-        names an EXPIRED membership while the member holds a live Active one.
+        A renewal takes the existing schedule over. Since #4864 its link moves to the
+        new membership; a schedule taken over before that still names the previous one,
+        which `process_membership_statuses` marks Expired. Both shapes occur, and in both
+        the invoice from before the renewal must give one row, never none and never two.
 
         A first draft of #616 required the invoice's own membership to be Active,
         and this shape was measured to drop the invoice entirely -- every renewed
@@ -215,17 +214,22 @@ class TestOneBatchRowPerInvoice(TwoActiveMembershipsFixture):
         authority, and it stays Active across a renewal.
         """
         chain = self._build_chain("RenewedMember", second_membership=True)
-        # The renewal shape: the schedule still names the FIRST membership, and
-        # that membership has since expired.
         frappe.db.set_value("Membership", chain["membership"].name, "status", "Expired")
 
-        mine = self._optimizer_rows_for_chain(chain)
-        self.assertEqual(
-            len(mine),
-            1,
-            f"a renewed member's dues invoice produced {len(mine)} batch rows: {mine}",
-        )
-        self.assertEqual(mine[0]["membership"], chain["membership"].name)
+        for carrier in (chain["second_membership"].name, chain["membership"].name):
+            with self.subTest(expired=carrier == chain["membership"].name):
+                if carrier == chain["membership"].name:
+                    # PROBE SHORTCUT: a schedule that was taken over before #4864.
+                    frappe.db.set_value(
+                        "Membership Dues Schedule", chain["schedule"].name, "membership", carrier
+                    )
+                mine = self._optimizer_rows_for_chain(chain)
+                self.assertEqual(
+                    len(mine),
+                    1,
+                    f"a renewed member's dues invoice produced {len(mine)} batch rows: {mine}",
+                )
+                self.assertEqual(mine[0]["membership"], carrier)
 
     def test_a_schedule_without_a_membership_link_is_rejected_not_thrown_on(self):
         """`Direct Debit Batch Invoice.membership` is a required Link.
@@ -322,25 +326,34 @@ class TestOneBatchRowPerInvoice(TwoActiveMembershipsFixture):
             "a batch row named one member's IBAN and another member's membership",
         )
 
-    def test_the_row_names_the_invoices_own_membership(self):
+    def test_the_row_names_the_membership_that_carries_the_schedule(self):
         """Not just ONE row -- the RIGHT one.
 
         `Direct Debit Batch Invoice.membership` is a required Link to Membership,
         so an arbitrary tiebreak (the shape #604 removed from the mandate join)
-        would satisfy the row count above while still labelling the debit with a
-        membership the invoice was never raised for. The invoice's own dues
-        schedule is the only thing that knows which membership it belongs to.
+        would satisfy the row count above while still labelling the debit with any
+        membership of the member. The invoice's own dues schedule decides: the row names
+        the membership that carries that schedule now. A takeover moves the schedule to the
+        newer membership (#4864), also for an invoice from before it. The label decides
+        nothing about the debit.
 
         Against the pre-fix code the count assertion fires first, so this is not
         independent of the row-count test above. What it guards is the OTHER
         family of fixes -- a `GROUP BY` or a `LIMIT 1` that returns one row and
-        the wrong one.
+        the wrong one. Hence both links: a fixed choice of the first or the newest
+        membership fails one of them.
         """
         chain = self._build_chain("TwoMemOwn", second_membership=True)
-        mine = self._optimizer_rows_for_chain(chain)
-        self.assertEqual(len(mine), 1, f"one invoice produced {len(mine)} batch rows: {mine}")
+        schedule = chain["schedule"].name
+        newer, older = chain["second_membership"].name, chain["membership"].name
         self.assertEqual(
-            mine[0]["membership"],
-            chain["membership"].name,
-            "the batch row named a membership this invoice was not raised for",
+            frappe.db.get_value("Membership Dues Schedule", schedule, "membership"),
+            newer,
+            "precondition: the newer membership took the schedule over",
         )
+        for carrier in (newer, older):
+            with self.subTest(newer=carrier == newer):
+                frappe.db.set_value("Membership Dues Schedule", schedule, "membership", carrier)
+                mine = self._optimizer_rows_for_chain(chain)
+                self.assertEqual(len(mine), 1, f"one invoice produced {len(mine)} batch rows: {mine}")
+                self.assertEqual(mine[0]["membership"], carrier)

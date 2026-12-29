@@ -22,6 +22,7 @@
   "review_date",
   "review_notes",
   "invoice_failed_on",
+  "first_invoice",
   "rejection_category",
   "superseded_by",
   "payload"
@@ -163,6 +164,15 @@
    "read_only": 1
   },
   {
+   "description": "What the approval was to invoice when that failed: membership, amount and period. The retry bills exactly this.",
+   "fieldname": "first_invoice",
+   "fieldtype": "JSON",
+   "hidden": 1,
+   "label": "First invoice",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "payload",
    "fieldtype": "JSON",
    "label": "Payload",
@@ -170,7 +180,7 @@
   }
  ],
  "links": [],
- "modified": "2026-11-04 12:00:00.000000",
+ "modified": "2026-12-25 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Membership Application Submission",
