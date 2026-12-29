@@ -15,6 +15,9 @@ because setUp skips rows that exist and this test removes one first.)
 The ratchet scans the Link-typed values: `reference_doctype`, `ref_doctype`, `document_type`,
 `doc_type`, `dt`, `parent_document_type`, `report_ref_doctype`, `options` where
 `fieldtype == "Link"`, and `link_to` where `link_type == "DocType"`, at any nesting depth.
+
+A second ratchet (#4655): every key of a fixture row, and of its child rows, must be a field of
+its DocType. The import drops an unknown key without a word, so it looks like a setting and is none.
 """
 
 import glob
@@ -23,6 +26,7 @@ import os
 import unittest
 
 import frappe
+from frappe.model import child_table_fields, default_fields, optional_fields, table_fields
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.utils.stock_email_templates import _cleanup_stock_email_templates, _load_fixture_rows
@@ -45,6 +49,36 @@ KNOWN_DANGLING = {
     ("property_setter.json", "Member CSV Import-naming_series-options", "doc_type", "Member CSV Import"),
     ("property_setter.json", "Donation Agreement-naming_series-options", "doc_type", "Donation Agreement"),
 }
+
+# Keys no field stands behind, still shipped: (file, DocType, key). Exact set, as above: it can only shrink.
+KNOWN_DEAD_KEYS_4655 = {
+    ("periodic_donation_agreement_workflow.json", "Workflow Document State", "style"),
+    ("role_profile.json", "Role Profile", "module_profile"),
+    ("user.json", "User", "list_sidebar"),
+}
+
+
+def _dead_keys_4655(row, doctype):
+    """Yield (DocType, key) for every key of a fixture row or child row that is not a field."""
+    meta = frappe.get_meta(doctype)
+    for key, value in row.items():
+        df = meta.get_field(key)
+        if df is None:
+            if key not in (*default_fields, *child_table_fields, *optional_fields):
+                yield doctype, key
+        elif df.fieldtype in table_fields:
+            for child in value or []:
+                yield from _dead_keys_4655(child, df.options)
+
+
+def _dead_fixture_keys_4655():
+    found = set()
+    for path in sorted(glob.glob(os.path.join(FIXTURES, "*.json"))):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        for row in data if isinstance(data, list) else [data]:
+            found |= {(os.path.basename(path), *dead) for dead in _dead_keys_4655(row, row["doctype"])}
+    return found
 
 
 def _doctype_refs_3754(node):
@@ -100,6 +134,24 @@ class TestFixtureLinkDoctypes3754(EnhancedTestCase):
         """Control: the known-bad rows are real, so the sweep is not vacuous."""
         for _file, _name, _key, doctype in KNOWN_DANGLING:
             self.assertFalse(frappe.db.exists("DocType", doctype))
+
+    def test_every_fixture_key_is_a_field_of_its_doctype(self):
+        self.assertEqual(_dead_fixture_keys_4655(), KNOWN_DEAD_KEYS_4655)
+
+    def test_the_key_sweep_tells_a_dead_key_from_a_field(self):
+        """Control: a made-up key is reported on the row and on a child row; real and standard keys are not."""
+        row = {
+            "doctype": "Role Profile",
+            "name": "x",
+            "docstatus": 0,
+            "role_profile": "x",
+            "no_such_key_4655": 1,
+            "roles": [{"doctype": "Has Role", "parentfield": "roles", "role": "x", "no_such_child_key_4655": 1}],
+        }
+        self.assertEqual(
+            set(_dead_keys_4655(row, "Role Profile")),
+            {("Role Profile", "no_such_key_4655"), ("Has Role", "no_such_child_key_4655")},
+        )
 
 
 class TestStockRowSurvivesTheLoadTest3754(EnhancedTestCase):
