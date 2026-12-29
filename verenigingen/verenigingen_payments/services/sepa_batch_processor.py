@@ -15,6 +15,7 @@ from frappe.utils import add_days, cstr, flt, getdate, today
 
 from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.utils.batch_performance_optimizer import (
     get_batch_performance_optimizer,
 )
@@ -89,10 +90,11 @@ class SEPABatchProcessor:
 
         if batch.invoices:
             batch.calculate_totals()
-            batch.save()
+            with server_context(AUTOMATED_BATCH_PROCESSING):
+                batch.save()
 
-            # Handle validation and notifications for automated processing
-            self.handle_automated_batch_validation(batch)
+                # Handle validation and notifications for automated processing
+                self.handle_automated_batch_validation(batch)
 
             frappe.db.commit()
 
@@ -117,9 +119,8 @@ class SEPABatchProcessor:
         batch.currency = "EUR"
         batch.status = "Draft"
 
-        # Set flag for automated processing
-        batch._automated_processing = True
-
+        # Automated processing (the server context AUTOMATED_BATCH_PROCESSING) is entered by the
+        # caller around the save; it is not an attribute of the document.
         return batch
 
     def create_batch_document(self, schedules, collection_date):
@@ -132,9 +133,8 @@ class SEPABatchProcessor:
         batch.currency = "EUR"
         batch.status = "Draft"
 
-        # Set flag for automated processing (affects validation behavior)
-        batch._automated_processing = True
-
+        # Automated processing (affects validation behavior) is the server context
+        # AUTOMATED_BATCH_PROCESSING, entered by the caller around the save.
         return batch
 
     # =========================================================================
@@ -390,7 +390,7 @@ class SEPABatchProcessor:
                 ),
                 "member": member_data["name"],
                 "member_name": member_data["full_name"],
-                "amount": invoice_data["grand_total"],
+                "amount": invoice_data["outstanding_amount"],
                 "currency": invoice_data["currency"],
                 "iban": mandate_data["iban"],
                 "mandate_reference": mandate_data["mandate_id"],
@@ -406,7 +406,7 @@ class SEPABatchProcessor:
             self._create_mandate_usage_record(
                 mandate_data["name"],
                 invoice_data["name"],
-                invoice_data["grand_total"],
+                invoice_data["outstanding_amount"],
                 sequence_type,
             )
         except Exception as e:
@@ -456,7 +456,7 @@ class SEPABatchProcessor:
                 "membership": schedule.membership,
                 "member": schedule.member,
                 "member_name": member.full_name,
-                "amount": invoice.grand_total,
+                "amount": invoice.outstanding_amount,
                 "currency": invoice.currency,
                 "bank_account": mandate.name,
                 "iban": mandate.iban,
@@ -471,7 +471,7 @@ class SEPABatchProcessor:
         self._create_mandate_usage_record(
             mandate.name,
             invoice.name,
-            invoice.grand_total,
+            invoice.outstanding_amount,
             correct_sequence_type,
         )
 

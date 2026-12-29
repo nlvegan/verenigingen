@@ -10,6 +10,7 @@ from frappe.utils import today
 
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 
 
 class TestSEPASequenceTypeValidation(VereningingenTestCase):
@@ -79,7 +80,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -133,7 +134,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -176,7 +177,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -203,7 +204,6 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         batch.batch_type = "CORE"
         batch.sequence_type = "RCUR"
         batch.currency = "EUR"
-        batch._automated_processing = True  # Set automated flag
 
         batch.append(
             "invoices",
@@ -212,7 +212,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -222,7 +222,8 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         )
 
         # Should insert successfully in automated mode (doesn't throw)
-        batch.insert()
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch.insert()
         self.track_doc("Direct Debit Batch", batch.name)
 
         # But should have critical errors recorded
@@ -249,7 +250,6 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         batch.batch_type = "CORE"
         batch.sequence_type = "RCUR"
         batch.currency = "EUR"
-        batch._automated_processing = True
 
         batch.append(
             "invoices",
@@ -258,7 +258,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": self.mandate.mandate_id,
@@ -267,7 +267,8 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
             },
         )
 
-        batch.insert()
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch.insert()
         self.track_doc("Direct Debit Batch", batch.name)
 
         # Test notification handler
@@ -328,7 +329,6 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
         batch.batch_type = "CORE"
         batch.sequence_type = "RCUR"
         batch.currency = "EUR"
-        batch._automated_processing = True
 
         # Add invoice with missing mandate
         batch.append(
@@ -338,7 +338,7 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
                 "membership": self.membership.name,
                 "member": self.member.name,
                 "member_name": self.member.full_name,
-                "amount": 100.00,
+                "amount": self.invoice.outstanding_amount,
                 "currency": "EUR",
                 "iban": self.member.iban,
                 "mandate_reference": "NONEXISTENT-MANDATE",  # This mandate doesn't exist
@@ -347,7 +347,8 @@ class TestSEPASequenceTypeValidation(VereningingenTestCase):
             },
         )
 
-        batch.insert()
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch.insert()
         self.track_doc("Direct Debit Batch", batch.name)
 
         # Should have critical error for missing mandate

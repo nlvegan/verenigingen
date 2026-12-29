@@ -16,8 +16,6 @@
 # `# failed-write-ok: <reason>`. The one legitimate reason it may GROW is a
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
-#
-# Totals at generation: 102 sites across 87 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 88
 
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
@@ -51,7 +49,6 @@ verenigingen/e_boekhouden/utils/eboekhouden_improved_item_naming.py::migrate_exi
 verenigingen/e_boekhouden/utils/invoice_helpers.py::get_or_create_payment_terms::1
 verenigingen/e_boekhouden/utils/security_helper.py::batch_insert::1
 verenigingen/e_boekhouden/utils/uom_manager.py::UOMManager._ensure_uom_exists::1
-verenigingen/email/email_group_sync.py::add_to_email_group::1
 verenigingen/email/email_group_sync.py::create_initial_email_groups::2
 verenigingen/mijnrood_sync/services/event_application/related_records_orchestrator.py::MijnRoodRelatedRecordsOrchestrator._ensure_address::1
 verenigingen/mijnrood_sync/services/event_application/volunteer_sync_service.py::MijnRoodVolunteerSyncService._ensure_chapter_board_membership::1
@@ -76,10 +73,9 @@ verenigingen/services/member/approval/member_approval_service.py::resolve_member
 verenigingen/services/member/donor/donor_auto_creation.py::create_donor_from_customer::1
 verenigingen/services/member/lifecycle/member_cleanup_service.py::MemberCleanupService.handle_member_deletion::5
 verenigingen/services/member_merge_service.py::MemberMergeService._delete_source_member_and_dependencies::2
-verenigingen/services/mollie_debug_service.py::MollieDebugService.admin_revoke_mandate::2
 verenigingen/services/termination/termination_integration.py::end_board_positions_safe::1
 verenigingen/services/termination/termination_integration.py::restore_team_memberships_safe::1
-verenigingen/services/termination/termination_integration.py::suspend_team_memberships_safe::2
+verenigingen/services/termination/termination_integration.py::suspend_team_memberships_safe::1
 verenigingen/setup/add_settings_fields.py::add_missing_email_settings_fields::1
 verenigingen/setup/role_profile_setup.py::setup_role_profiles::1
 verenigingen/setup/role_profile_setup.py::setup_role_profiles_cli::1

@@ -65,6 +65,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     utility_api,
 )
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, in_server_context
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
@@ -154,7 +155,7 @@ class DirectDebitBatch(Document):
         So one check here covers the class rather than one dedup per producer, and
         it fails the batch loudly instead of quietly collecting twice.
 
-        WHY IT THROWS EVEN UNDER `_automated_processing`, and the cost. The
+        WHY IT THROWS EVEN UNDER THE automated_batch_processing CONTEXT, and the cost. The
         sequence-type criticals below are recorded on the document and acted on by
         `sepa_batch_notifications.handle_automated_batch_validation`, which flips
         the batch to status "Failed" and notifies. `dd_batch_optimizer.
@@ -265,19 +266,22 @@ class DirectDebitBatch(Document):
         A unique key cannot express this: "open" depends on the parent batch's status.
         Step 1 reads this transaction's snapshot, so a holder released since the snapshot
         refuses spuriously; that fails closed and a retry succeeds.
+
+        A row that no longer asks the bank for anything does not count in either read (#4741), as
+        when the file is made: see `get_batches_asking_for`.
         """
-        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_holders
+        from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_batches_asking_for
 
         invoices = self._invoices_to_check_against_other_batches()
         if not invoices:
             return
-        holders = get_open_batch_holders(invoices, exclude_batch=self.name)
+        holders = get_batches_asking_for(invoices, exclude_batch=self.name)
         if not holders:
             frappe.db.sql(
                 "SELECT name FROM `tabSales Invoice` WHERE name IN %(invoices)s ORDER BY name FOR UPDATE",
                 {"invoices": tuple(invoices)},
             )
-            holders = get_open_batch_holders(invoices, exclude_batch=self.name, for_share=True)
+            holders = get_batches_asking_for(invoices, exclude_batch=self.name, for_share=True)
         if holders:
             self._refuse_invoices_held_elsewhere(holders)
 
@@ -347,6 +351,13 @@ class DirectDebitBatch(Document):
             omitted = validation_result.get("omitted_invoice_count", 0)
             if omitted:
                 detail += _(" (and {0} more invalid invoice(s) not shown)").format(omitted)
+            if batch_processing_service.is_stored_as_submitted(self):
+                # trigger_sepa_generation: a submitted batch is not saved and cannot be edited.
+                frappe.throw(
+                    _("This batch contains {0} invalid invoice(s): {1}").format(
+                        validation_result["invalid_invoice_count"], detail
+                    )
+                )
             frappe.throw(
                 _(
                     "This batch contains {0} invalid invoice(s) and cannot be saved. "
@@ -360,7 +371,7 @@ class DirectDebitBatch(Document):
         `validate_sequence_types` only asks that SOME Active mandate carries the row's
         `mandate_reference`; the row's IBAN and mandate id end up verbatim in the SEPA
         XML, so a row naming member A with member B's mandate debits B for A's invoice.
-        Always throws, including under `_automated_processing`: that flag downgrades
+        Always throws, including under the automated_batch_processing server context: that context downgrades
         sequence-type criticals to a recorded status nothing reads, and a debit of the
         wrong person must never take that route. Runs on every save and so on submit
         (Frappe runs `validate` inside `submit`).
@@ -533,7 +544,7 @@ class DirectDebitBatch(Document):
 
             # In automated context, we'll handle this gracefully
             # In manual context, throw error immediately
-            if not getattr(self, "_automated_processing", False):
+            if not in_server_context(AUTOMATED_BATCH_PROCESSING):
                 error_messages = []
                 for error in critical_errors:
                     error_messages.append(f"Invoice {error['invoice']}: {error['issue']}")

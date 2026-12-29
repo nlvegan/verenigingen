@@ -21,6 +21,7 @@ from verenigingen.utils.security.authorization import (
     SEPAPermissionLevel,
     require_sepa_permission,
 )
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.utils.transaction_errors import rollback_to_savepoint
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
@@ -239,7 +240,7 @@ def get_eligible_invoices_for_batching():
         SELECT
             si.name as invoice,
             si.customer,
-            si.grand_total as amount,
+            si.outstanding_amount as amount,
             si.currency,
             si.posting_date,
             mds.membership as membership,
@@ -310,7 +311,7 @@ def get_eligible_invoices_for_batching():
             AND sm.used_for_memberships = 1
         WHERE
             si.docstatus = 1
-            AND si.status IN ('Unpaid', 'Overdue')
+            AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
             AND si.outstanding_amount > 0
             -- SEPA Core Direct Debit is EUR-only (#1218, #1286). This query
             -- selects `si.currency` into the result set but never filtered on
@@ -516,7 +517,7 @@ def validate_all_pending_invoices():
             LEFT JOIN `tabMembership Dues Schedule` mds ON si.membership_dues_schedule_display = mds.name
             WHERE
                 si.docstatus = 1
-                AND si.status IN ('Unpaid', 'Overdue')
+                AND si.status IN ('Unpaid', 'Overdue', 'Partly Paid')
                 AND si.outstanding_amount > 0
         """,
             as_dict=True,
@@ -838,9 +839,6 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
         }
     )
 
-    # Set flag for automated processing (affects validation behavior)
-    batch_doc._automated_processing = True
-
     for invoice, mandate_name in undeterminable:
         _record_undeterminable_sequence_type(batch_doc, invoice, mandate_name)
 
@@ -888,9 +886,10 @@ def create_dd_batch_document(batch_invoices, target_date, batch_number, config, 
                     "Mandate Usage Creation Error",
                 )
 
-    # Save and validate
+    # Save and validate (automated processing: a server context, which affects validation behavior)
     try:
-        batch_doc.insert()
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch_doc.insert()
     except frappe.ValidationError:
         rollback_to_savepoint(savepoint)
         raise

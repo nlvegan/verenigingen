@@ -183,6 +183,10 @@ print(result)
    - Update member records for failed collections
    - Consider mandate status updates
 
+   - An invoice booked for less than the bank was asked for stays blocked for a new SEPA file. If the bank
+     did collect the whole debit, book the rest too: a Payment Entry on that invoice with the batch in the
+     field "SEPA Batch", filled in before submitting
+
 3. **Update Transaction Status**
    - Mark successful transactions as Processed
    - Mark failed transactions appropriately
@@ -295,7 +299,9 @@ if not result.success:
 1. **DO NOT re-upload** - Contact bank first
 2. Check SEPA Batch Upload Log for previous upload record
 3. Verify with bank portal if upload was received
-4. If confirmed duplicate in bank system, cancel one batch
+4. If confirmed duplicate in bank system, have the bank withdraw one of the two files first. Cancel
+   that batch in Verenigingen only after the bank confirms it: a cancelled batch frees its invoices
+   for a new file, and the member is debited twice if the bank still holds the old one
 
 ---
 

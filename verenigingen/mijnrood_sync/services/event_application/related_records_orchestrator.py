@@ -34,6 +34,10 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
     get_mapping_service,
 )
 from verenigingen.mijnrood_sync.utils import safe_int
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -366,7 +370,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         """Queue the configuration-fault alert for a division id no Chapter answers (#2309)."""
         event_name = getattr(event, "name", "") or ""
         self.queue_alert(
-            config_fault_alerts.division_unmapped_claim(division_id, reason),
+            config_fault_alerts.division_unmapped_claim(division_id, reason, member_name),
             lambda: config_fault_alerts.send_division_unmapped_alert(
                 division_id, reason, detail, member_name, event_name
             ),
@@ -408,7 +412,7 @@ class MijnRoodRelatedRecordsOrchestrator:
         # the alert text differs: an abandoned event was not applied and is to be re-applied
         abandoned = (getattr(event, "name", "") or "") if after_rollback else None
         queue(
-            member_step_alerts.step_failed_claim(step, member_name, reason),
+            member_step_alerts.step_failed_claim(step, member_name, reason, abandoned),
             lambda: member_step_alerts.send_step_failed_alert(step, member_name, reason, abandoned),
             "MijnRood step-failure alert failed",
         )
@@ -674,6 +678,15 @@ class MijnRoodRelatedRecordsOrchestrator:
         Returns:
             Human-readable status message, or None if skipped.
         """
+        membership_type = frappe.db.get_value("Membership", membership_name, "membership_type")
+        if membership_type_has_no_dues_schedule(membership_type):
+            self.logger.info(
+                "Dues schedule backfill skipped for %s: %s",
+                member_doc.name,
+                no_dues_schedule_message(membership_type),
+            )
+            return None
+
         from verenigingen.utils.csv.data_transformers import (
             get_dues_schedule_template_from_payment_period,
         )
@@ -698,7 +711,6 @@ class MijnRoodRelatedRecordsOrchestrator:
         )
 
         try:
-            membership_type = frappe.db.get_value("Membership", membership_name, "membership_type")
             schedule_name = MembershipDuesSchedule.create_from_template(
                 member_doc.name,
                 template_name=template_name,

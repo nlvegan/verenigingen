@@ -879,6 +879,19 @@ def _queue_volunteer_account_creation(member_name, volunteer_name, roles=None, r
     return None, reason
 
 
+def get_readable_volunteer_names(status=None):
+    """Names of the volunteers the session user may read, as the Volunteer list would show them.
+
+    ``get_list`` applies the doctype permission and the Volunteer permission query (own row, a board
+    seat's chapter, a team lead's team, staff everyone); raw SQL applies neither. A caller without
+    Volunteer read gets an empty list, not an error, so callers can join on it with ``IN``.
+    """
+    if not frappe.has_permission("Volunteer", "read"):
+        return []
+    filters = {"status": status} if status else None
+    return frappe.get_list("Volunteer", filters=filters, pluck="name", limit_page_length=0)
+
+
 @frappe.whitelist()
 @standard_api(operation_type=OperationType.UTILITY)
 def search_volunteers_by_skill(skill_name: str, category=None, min_level=None):
@@ -892,8 +905,12 @@ def search_volunteers_by_skill(skill_name: str, category=None, min_level=None):
     Returns:
         List of volunteers with matching skills
     """
-    conditions = ["v.status = 'Active'"]
-    params = {"skill_name": f"%{skill_name}%"}
+    visible = get_readable_volunteer_names(status="Active")
+    if not visible:
+        return []
+
+    conditions = ["v.status = 'Active'", "v.name IN %(visible)s"]
+    params = {"skill_name": f"%{skill_name}%", "visible": tuple(visible)}
 
     if category:
         conditions.append("vs.skill_category = %(category)s")
