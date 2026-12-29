@@ -794,6 +794,11 @@ function validate_mandates(frm) {
 }
 
 function generate_sepa_file_dialog(frm) {
+	// The server makes the file from the saved batch.
+	if (frm.is_dirty()) {
+		frappe.msgprint(__('Save the batch first. The SEPA file is made from the saved batch.'));
+		return;
+	}
 	const dialog = new frappe.ui.Dialog({
 		title: __('Generate SEPA File'),
 		fields: [
@@ -815,11 +820,10 @@ function generate_sepa_file_dialog(frm) {
 		],
 		primary_action_label: __('Generate'),
 		primary_action(values) {
-			frm.set_value('batch_date', values.collection_date);
-
 			frappe.call({
 				method: 'generate_sepa_xml',
 				doc: frm.doc,
+				args: { collection_date: values.collection_date },
 				callback(r) {
 					if (!r.exc) {
 						frm.reload_doc();

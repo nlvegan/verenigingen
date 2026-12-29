@@ -140,7 +140,7 @@ class TestRulebookValidatesTheRealXml3936(_SEPASeqBase):
         )
         result = validate_batch_against_rulebook(batch.name)
         self.assertFalse(result["success"], result)
-        self.assertIn("EUR currency is supported", result["error"])
+        self.assertIn("SEPA collects only EUR", result["error"])
 
     def test_missing_batch_is_a_failure_result(self):
         result = validate_batch_against_rulebook("DDB-DOES-NOT-EXIST-3936")

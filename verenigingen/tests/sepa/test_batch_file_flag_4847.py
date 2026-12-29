@@ -117,7 +117,15 @@ class TestTheRecordOfTheFile4847(MandatePurposeBase4847):
 
         def new_batch(**record):
             copy = frappe.copy_doc(source)
-            copy.update({"sepa_file_generated": 0, "sepa_file": None, "sepa_message_id": None, **record})
+            nothing_happened = {
+                "status": "Draft",
+                "sepa_file_generated": 0,
+                "sepa_file": None,
+                "sepa_message_id": None,
+                "sepa_payment_info_id": None,
+                "sepa_generation_date": None,
+            }
+            copy.update({**nothing_happened, **record})
             copy.invoices[0].update(
                 {
                     "invoice": chain["invoice"].name,

@@ -37,6 +37,7 @@ class DirectDebitBatchInvoice(Document):
                 ).format(self.parent or "")
             )
         sepa_batch_file.refuse_if_draft_has_file(self.parent)
+        sepa_batch_file.refuse_a_changed_row_history(self.get_doc_before_save(), self)
         if mandate_candidates.row_needs_purpose_check(self.get_doc_before_save(), self):
             mandate_candidates.refuse_row_for_another_purpose(self.idx, self)
 

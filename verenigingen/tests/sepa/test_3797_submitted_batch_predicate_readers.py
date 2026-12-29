@@ -72,8 +72,7 @@ class TestReadersUseThePredicate(_SubmittedBatchBase):
         batch = self._sepa.create_test_direct_debit_batch(invoice_count=2)
         self._track("Direct Debit Batch", batch.name)
         batch.db_set("sepa_file_generated", 1)
-        batch.status = "Partially Collected"
-        batch.save()
+        batch.db_set("status", "Partially Collected")
         batch.submit()
         frappe.db.set_value("Direct Debit Batch", batch.name, "submitted_on", None, update_modified=False)
         batch.reload()

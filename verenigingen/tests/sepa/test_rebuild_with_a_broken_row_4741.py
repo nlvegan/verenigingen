@@ -76,14 +76,16 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
 
     def test_an_error_while_reading_the_row_does_not_free_it(self):
         broken, _control, name = self._sent_with_two_rows_4741()
-        with driver_fault(
-            1064,
-            frames={"_refuse_a_second_debit"},
-            match=broken["invoice"].name,
-            error_class=ProgrammingError,
-        ) as fired:
+        real = SEPAXMLAdapter._build_transaction
+
+        def fails_for_one(adapter, row):
+            if row.invoice == broken["invoice"].name:
+                raise ProgrammingError(1064, "injected 1064")
+            return real(adapter, row)
+
+        # Mock justified: fault injection, a database error for one of the two rows.
+        with patch.object(SEPAXMLAdapter, "_build_transaction", fails_for_one):
             self._assert_refused_4741(broken, name, "injected 1064")
-        self.assertTrue(fired, "the fault never fired")
         self.assertEqual(self._rebuilt_4741(name)[0], "50.00")
 
     def test_the_debit_of_the_first_file_is_booked_and_can_come_back(self):

@@ -469,12 +469,12 @@ class TestTwoSessions4741(SecondDebitBase4741):
         both_inside = threading.Barrier(2)
         real = SEPAXMLAdapter._refuse_a_second_debit
 
-        def meet_then_check(adapter, batch_doc, row):
+        def meet_then_check(adapter, batch_doc, row, *asked):
             try:
                 both_inside.wait(timeout=8)
             except threading.BrokenBarrierError:
                 pass  # the other session waits for a lock
-            real(adapter, batch_doc, row)
+            real(adapter, batch_doc, row, *asked)
             passed.append(batch_doc.name)
 
         start, outcome, passed = threading.Barrier(2), {}, []

@@ -8,9 +8,14 @@ from contextlib import contextmanager
 
 import frappe
 from frappe import _
-from frappe.utils import cstr, flt, formatdate, getdate, today
+from frappe.utils import cstr, flt, formatdate, get_datetime, getdate, today
 
-from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE, batch_is_submitted
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, in_server_context
+from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    ROW_NOT_IN_FILE_CODE,
+    SHORTFALL_BATCH_STATUS,
+    batch_is_submitted,
+)
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
 
 BATCH = "Direct Debit Batch"
@@ -33,7 +38,7 @@ def lock_batch(batch_name):
     """The batch as it is stored now, or None. What is read here stays true until the transaction ends."""
     rows = frappe.db.sql(
         f"""
-        SELECT name, docstatus, status, batch_date, submitted_on, batch_log, {", ".join(NOT_SENT)}
+        SELECT name, docstatus, status, submitted_on, batch_log, {", ".join(NOT_SENT)}
         FROM `tabDirect Debit Batch` WHERE name = %s FOR UPDATE
         """,
         (batch_name,),
@@ -46,6 +51,123 @@ def refuse_changes_to_the_file(before, after) -> None:
     """``before`` is the stored draft and ``after`` what a save would make of it."""
     if not (before and before.docstatus == 0 and before.sepa_file_generated):
         return
+    changes = _changes_to_the_file(before, after)
+    if changes:
+        _refuse(before.name, _("Not saved: {0}.").format(", ".join(changes)))
+
+
+# What happened to the file, and what the bank answered. The app's own actions write these with ``db_set``.
+HISTORY_FIELDS = ("status", "submitted_on", "sepa_payment_info_id", "sepa_generation_date")
+ROW_HISTORY_FIELDS = ("status", "result_code", "result_message")
+
+
+def refuse_a_changed_history(before, after) -> None:
+    """The app writes what happened to a batch, and every save keeps it: of the form, the list, an import or
+    the API. ``before`` is the stored batch, or None for a new one.
+    """
+    changes = _changed_history(before, after, HISTORY_FIELDS, {"status": _new_statuses(before)})
+    old_rows = {row.name: row for row in (before.invoices if before else [])}
+    for row in after.invoices:
+        changes += [
+            _("row {0}: {1}").format(row.idx, label)
+            for label in _changed_row_history(old_rows.get(row.name), row)
+        ]
+    if changes:
+        frappe.throw(
+            _(
+                "Batch {0} is not saved. This is written by the app itself: {1}. Reload the page, and use the "
+                "buttons on the batch."
+            ).format(after.name or "", ", ".join(changes))
+        )
+
+
+def refuse_a_changed_row_history(before, row) -> None:
+    """For a row that is saved on its own."""
+    changes = _changed_row_history(before, row)
+    if changes:
+        frappe.throw(
+            _("Row {0} of batch {1} is not saved. This is written by the app itself: {2}.").format(
+                row.idx, row.parent, ", ".join(changes)
+            )
+        )
+
+
+def _changed_row_history(before, row) -> list[str]:
+    return _changed_history(before, row, ROW_HISTORY_FIELDS, {"status": ("Pending",)})
+
+
+def _new_statuses(before) -> tuple:
+    """The monthly run saves a new batch that already says that it could not add every invoice."""
+    if not before and in_server_context(AUTOMATED_BATCH_PROCESSING):
+        return ("Draft", SHORTFALL_BATCH_STATUS)
+    return ("Draft",)
+
+
+def _changed_history(before, after, fieldnames, new_values) -> list[str]:
+    """The labels that differ. Without ``before``, a field must be empty or have one of its ``new_values``."""
+    changed = []
+    for fieldname in fieldnames:
+        df = after.meta.get_field(fieldname)
+        value = _plain(df, after)
+        if before:
+            same = value == _plain(df, before)
+        else:
+            same = not value or value in new_values.get(fieldname, ())
+        if not same:
+            changed.append(_(df.label))
+    return changed
+
+
+def check_the_right_to_make_the_file(batch_name) -> None:
+    """Asked for the stored batch, and before anything of it is read."""
+    frappe.has_permission(BATCH, "write", doc=batch_name, throw=True)
+
+
+def refuse_an_unsaved_batch() -> None:
+    frappe.throw(_("Save the batch first. The SEPA file is made from the saved batch."))
+
+
+def load_stored(batch) -> None:
+    """Fill ``batch`` with what is stored now, locked. The file is made from that.
+
+    Refused when ``batch`` would give another file: changes in the form that are not saved, or a save by
+    somebody else after ``batch`` was read.
+    """
+    stored = frappe.get_doc(BATCH, batch.name, for_update=True)
+    changes = _changes_to_the_file(stored, batch)
+    if changes:
+        frappe.throw(
+            _(
+                "The SEPA file is made from the saved batch, and batch {0} was saved with other values: {1}. "
+                "Save the batch first, or reload the page."
+            ).format(batch.name, ", ".join(changes))
+        )
+    batch.flags.for_update = True  # without it, this reads what was stored when the request began
+    batch.load_from_db()
+    batch.flags.for_update = False
+
+
+def choose_collection_date(batch, collection_date) -> None:
+    """The date that staff choose when they make the file. ``batch`` is stored and locked."""
+    try:
+        date = getdate(collection_date)
+    except frappe.ValidationError:
+        date = None
+    if not date:
+        frappe.throw(_("{0} is not a date.").format(collection_date))
+    if date == getdate(batch.batch_date):
+        return
+    if batch.sepa_file_generated:
+        _refuse(
+            batch.name,
+            _("Not changed: {0}.").format(_(batch.meta.get_label("batch_date"))),
+            draft=batch.docstatus == 0,
+        )
+    refuse_a_date_in_the_past(batch, date)
+    batch.db_set("batch_date", date)
+
+
+def _changes_to_the_file(before, after) -> list[str]:
     changes = _changed_fields(before, after, FILE_FIELDS)
     old_rows = {row.name: row for row in before.invoices}
     for row in after.invoices:
@@ -55,9 +177,7 @@ def refuse_changes_to_the_file(before, after) -> None:
             continue
         fields = [df.fieldname for df in row.meta.fields if df.fieldname in row.meta.get_valid_columns()]
         changes += [_("row {0}: {1}").format(old.idx, label) for label in _changed_fields(old, row, fields)]
-    changes += [_("row {0} was removed").format(row.idx) for row in old_rows.values()]
-    if changes:
-        _refuse(before.name, _("Not saved: {0}.").format(", ".join(changes)))
+    return changes + [_("row {0} was removed").format(row.idx) for row in old_rows.values()]
 
 
 def refuse_if_draft_has_file(batch_name) -> None:
@@ -66,11 +186,19 @@ def refuse_if_draft_has_file(batch_name) -> None:
         _refuse(batch_name)
 
 
-def refuse_if_batch_has_file(batch_name) -> None:
-    """For a row on its own. Frappe lets staff delete a row of a submitted batch."""
+def refuse_if_batch_has_file(batch_name):
+    """For a row that is saved or deleted on its own. Returns the locked batch."""
     stored = lock_batch(batch_name)
     if stored and stored.docstatus != 2 and stored.sepa_file_generated:
         _refuse(batch_name, draft=stored.docstatus == 0)
+    return stored
+
+
+def refuse_unless_draft_without_file(batch_name) -> None:
+    """For an action that changes or removes rows."""
+    stored = refuse_if_batch_has_file(batch_name)
+    if stored and stored.docstatus != 0:
+        frappe.throw(_("Batch {0} is not a draft, so its rows are not changed.").format(batch_name))
 
 
 def _refuse(batch_name, what="", draft=True) -> None:
@@ -124,17 +252,18 @@ def warning_about_an_old_file() -> str:
     return _("If the old file was sent to the bank, do not send the new one: members could be debited twice.")
 
 
-def refuse_a_date_in_the_past(batch) -> None:
+def refuse_a_date_in_the_past(batch, date=None) -> None:
     """For a batch without a file: the bank cannot collect on a day that is over."""
-    if batch.batch_date and getdate(batch.batch_date) < getdate(today()):
+    date = date or batch.batch_date
+    if date and getdate(date) < getdate(today()):
         frappe.throw(
             _(
                 "Batch date {0} is in the past. A SEPA collection cannot be scheduled "
                 "for a past date -- set the batch date to today or a future date."
-            ).format(batch.batch_date)
+            ).format(date)
             + (
                 " "
-                + _("Batch {0} is submitted: cancel it and make a new batch.").format(batch.name)
+                + _("Batch {0} is submitted: choose a later date when you make the file.").format(batch.name)
                 + " "
                 + warning_about_an_old_file()
                 if frappe.db.get_value(BATCH, batch.name, "docstatus") == 1
@@ -165,6 +294,8 @@ def _plain(df, doc):
         return flt(value, 2)
     if df.fieldtype == "Date":
         return getdate(value) if value else None
+    if df.fieldtype == "Datetime":
+        return get_datetime(value).replace(microsecond=0) if value else None
     return cstr(value)
 
 

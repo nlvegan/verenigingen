@@ -438,6 +438,19 @@ class TestEveryOfferedRemedyIsImplemented(_ConflictResolutionBase):
         self.assertEqual(written, mandate.iban.replace(" ", "").upper())
         self.assertNotEqual(written, stale)
 
+    def test_a_failed_row_can_be_collected_again_after_the_remedy(self):
+        """In a draft without a file, the action makes the row Pending."""
+        batch, _member, _mandate = self._batch_for_one_member([25.0])
+        row_name = batch.invoices[0].name
+        failed = {"status": "Failed", "result_message": "IBAN is not valid for this debtor"}
+        for action in ("update_iban", "update_mandate"):
+            with self.subTest(action=action):
+                frappe.db.set_value("Direct Debit Batch Invoice", row_name, failed)
+                result = apply_conflict_resolutions(batch.name, [{"action": action, "entry_id": row_name}])
+                self.assertTrue(result["resolution_results"][0]["success"], result)
+                stored = frappe.db.get_value("Direct Debit Batch Invoice", row_name, ["status", "result_message"])
+                self.assertEqual(stored, ("Pending", ""))
+
     def test_manual_review_says_it_has_no_automated_remedy(self):
         batch, _member, _mandate = self._batch_for_one_member([25.0])
 

@@ -113,9 +113,9 @@ class BatchWithAFileBase4918(SecondDebitBase4741):
     def _booked_by_hand_4918(self, chain, batch):
         return self._bank_made_entry_4741(chain, 25, custom_sepa_batch=batch.name)
 
-    def _member_left_4918(self, chain):
+    def _member_status_4918(self, chain, status="Quit"):
         """Shortcut: of a termination, only the status is of interest here."""
-        frappe.db.set_value("Member", chain["member"].name, "status", "Quit")
+        frappe.db.set_value("Member", chain["member"].name, "status", status)
 
 
 class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
@@ -207,7 +207,7 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
         def mandate_ended(chain):
             frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Cancelled")
 
-        for change in (cancelled_invoice, mandate_ended, self._member_left_4918):
+        for change in (cancelled_invoice, mandate_ended):
             for others in ((), ("AndAnother",)):
                 name = change.__name__.title().replace("_", "")
                 with self.subTest(change=name, others=len(others)):
@@ -320,7 +320,7 @@ class TestABatchWithAFileIsFixed4918(BatchWithAFileBase4918):
         # Nor when its mandate is cancelled, also not for staff in the form.
         frappe.db.set_value("SEPA Mandate", left_out["mandate"].name, "status", "Cancelled")
         # Nor when the member leaves (#4648).
-        self._member_left_4918(left_out)
+        self._member_status_4918(left_out)
         frappe.get_doc(BATCH, batch.name).submit()
         self.assertEqual(self._stored_4741(batch.name), asked)
 
@@ -388,10 +388,12 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         self.assertNotEqual(new.sepa_file, batch.sepa_file)
 
     def test_a_member_left_after_the_file_was_made(self):
-        """The row cannot be removed from the draft while it has the file, and can after the button."""
+        """The row stays while the bank may have the file, and can be removed after the button."""
         (left, stays), batch, _asked = self._draft_and_file_4918("LeftA", "LeftB")
-        self._member_left_4918(left)
-        self._refused_4918(batch, self._stored_doc_4918(batch).submit, left["invoice"].name, "Quit", BUTTON)
+        self._member_status_4918(left)
+        doc = self._stored_doc_4918(batch)
+        doc.remove(doc.invoices[0])
+        self._refused_4918(batch, doc.save, BUTTON)
         sepa_file_was_not_sent(batch.name, confirmed=1)
 
         message = self._refused_any_4918(self._stored_doc_4918(batch).save, "remove the row from the batch")
@@ -404,13 +406,49 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         self._submit_4918(batch)
         self.assertEqual(self._stored_4741(batch.name), asked)
 
+    def test_a_member_left_after_the_file_was_sent(self):
+        """The bank collects it, so the draft is submitted, booked and returned like any other (#4648).
+
+        A termination cancels the mandate too, if staff do not change that.
+        """
+        for status in ("Quit", "Banned", "Deceased"):
+            for mandate in ("Active", "Cancelled"):
+                with self.subTest(status=status, mandate=mandate):
+                    tag = f"Sent{status}{mandate}"
+                    (left, stays), batch, asked = self._draft_and_file_4918(tag + "A", tag + "B")
+                    self._member_status_4918(left, status)
+                    frappe.db.set_value("SEPA Mandate", left["mandate"].name, "status", mandate)
+                    with self.as_role("Verenigingen Staff"):
+                        frappe.get_doc(BATCH, batch.name).save()
+                        frappe.get_doc(BATCH, batch.name).submit()
+                    self.assertEqual(self._stored_4741(batch.name), asked)
+                    process_batch(batch.name)
+                    self.assertEqual(mark_invoices_as_paid(batch.name), 2)
+                    for chain in (left, stays):
+                        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+                    self.assertEqual(self._return_4741(left, 25.0)["status"], "processed")
+                    self.assertEqual(self._invoice_state_4741(left)[1], 25.0)
+
+    def test_a_mandate_that_ended_while_the_member_stays(self):
+        """Only a member who left is let through. This one is still refused, as before."""
+        (first, _second), batch, _asked = self._draft_and_file_4918("EndedA", "EndedB")
+        frappe.db.set_value("SEPA Mandate", first["mandate"].name, "status", "Cancelled")
+        self._refused_4918(batch, frappe.get_doc(BATCH, batch.name).submit, first["invoice"].name, BUTTON)
+
     def test_a_member_left_after_the_batch_was_submitted(self):
-        """A submitted batch goes on: "not sent", the same rows again, to the bank, and booked."""
-        (chain,), batch, asked = self._draft_and_file_4918("LeftSubmitted")
+        """The bank may have the file, so the batch goes on. After "not sent" a new file skips the member (#4648)."""
+        (left, stays), batch, asked = self._draft_and_file_4918("LeftSubmittedA", "LeftSubmittedB")
         self._submit_4918(batch)
-        self._member_left_4918(chain)
+        self._member_status_4918(left)
+        frappe.db.savepoint("sent")
+        process_batch(batch.name)
+        self.assertEqual(mark_invoices_as_paid(batch.name), 2)
+        frappe.db.rollback(save_point="sent")
+
+        self.assertEqual(self._stored_4741(batch.name), asked)
         sepa_file_was_not_sent(batch.name, confirmed=1)
-        self.assertEqual(self._generate_4741(batch.name), asked)
+        new = self._generate_4741(batch.name)
+        self.assertEqual(new, ("25.00", {build_end_to_end_id(stays["invoice"].name): "25.00"}))
         process_batch(batch.name)
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
 
@@ -438,7 +476,8 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         _chains, draft, _asked = self._draft_and_file_4918("PastDraft")
         _chains, submitted, _asked = self._draft_and_file_4918("PastSubmitted")
         self._submit_4918(submitted)
-        for batch, advice in ((draft, "a future date"), (submitted, f"cancel it and make a new batch. {WARNING}")):
+        later = f"choose a later date when you make the file. {WARNING}"
+        for batch, advice in ((draft, "a future date"), (submitted, later)):
             with self.subTest(docstatus=batch.name):
                 frappe.db.set_value(BATCH, batch.name, "batch_date", add_days(today(), -1))
                 # Until then it is about the existing file, and the date does not stop it.
@@ -637,7 +676,7 @@ class TestAFileIsNotMadeAgain4809(BatchWithAFileBase4918):
         self.assertEqual(self._generate_4741(batch.name), asked)
 
 
-class TestTwoPeopleAtTheSameMoment4918(BatchWithAFileBase4918):
+class TwoSessionsBase4918(BatchWithAFileBase4918):
     """What another session committed after this one started to read.
 
     COMMIT is raw SQL on purpose, as in TestTwoSessions4741: the other session must see the batch, and the
@@ -652,20 +691,20 @@ class TestTwoPeopleAtTheSameMoment4918(BatchWithAFileBase4918):
             frappe.db.sql("SET SESSION innodb_snapshot_isolation = OFF")
             self.addCleanup(frappe.db.sql, f"SET SESSION innodb_snapshot_isolation = {int(before)}")
 
-    def _meanwhile_4918(self, batch, values):
-        """This session has its snapshot; then another one commits ``values`` on the batch."""
+    def _meanwhile_4918(self, batch, values, doctype=BATCH, name=None):
+        """This session has its snapshot; then another one commits ``values``, on the batch if not told else."""
         frappe.db.sql("COMMIT")
         frappe.db.get_value(BATCH, batch.name, "submitted_on")
         site = frappe.local.site
-        self._in_another_session_4918(site, batch.name, values)
+        self._in_another_session_4918(site, doctype, name or batch.name, values)
 
     @staticmethod
-    def _in_another_session_4918(site, name, values):
+    def _in_another_session_4918(site, doctype, name, values):
         def write():
             frappe.init(site=site)
             frappe.connect()
             try:
-                frappe.db.set_value(BATCH, name, values)
+                frappe.db.set_value(doctype, name, values)
                 frappe.db.sql("COMMIT")
             finally:
                 frappe.destroy()
@@ -674,6 +713,8 @@ class TestTwoPeopleAtTheSameMoment4918(BatchWithAFileBase4918):
         thread.start()
         thread.join(timeout=60)
 
+
+class TestTwoPeopleAtTheSameMoment4918(TwoSessionsBase4918):
     def _submitted_4918(self, name):
         _chains, batch, _asked = self._draft_and_file_4918(name)
         return self._submit_4918(batch)

@@ -13,6 +13,7 @@ Key responsibilities:
 - Track and report skipped transactions for operational alerting
 """
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -616,11 +617,12 @@ class SEPAXMLAdapter:
         stored_in_file = self._rows_stored_as_in_the_file(batch_doc)
 
         cannot_be_repeated = []
+        asked = defaultdict(float)  # per invoice, in this file
         for invoice_item in batch_doc.invoices:
             # Asked before the release below, which already changes the row in memory when it fails.
             in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
-                self._refuse_a_second_debit(batch_doc, invoice_item)
+                self._refuse_a_second_debit(batch_doc, invoice_item, asked[invoice_item.invoice])
                 if (
                     invoice_item.name,
                     invoice_item.invoice,
@@ -632,6 +634,7 @@ class SEPAXMLAdapter:
                     # Release first: when it fails, the row stays "not in the file" and must not be in it.
                     self._release_row_left_out_earlier(invoice_item)
                     transactions.append(transaction)
+                    asked[invoice_item.invoice] += flt(invoice_item.amount)
             except NON_RESUMABLE_DB_ERRORS:
                 # A deadlock says nothing about this row; the caller abandons the whole generation.
                 raise
@@ -652,7 +655,9 @@ class SEPAXMLAdapter:
                     continue
                 # Track skipped transaction
                 if self._validation_summary:
-                    self._validation_summary.add_skipped(invoice_item.invoice, error_msg[:MAX_REASON_LENGTH])
+                    self._validation_summary.add_skipped(
+                        invoice_item.invoice or "UNKNOWN", error_msg[:MAX_REASON_LENGTH]
+                    )
                 self._record_row_left_out(invoice_item, error_msg)
 
         if cannot_be_repeated:
@@ -734,7 +739,7 @@ class SEPAXMLAdapter:
                 asking[row.invoice] = row.parent
         return asking
 
-    def _refuse_a_second_debit(self, batch_doc, invoice_item) -> None:
+    def _refuse_a_second_debit(self, batch_doc, invoice_item, already_asked=0) -> None:
         """Leave out a row that would debit what the member already paid, or what another batch asks (#4741).
 
         The file can be made long after the submit (deferred generation), and a submitted row keeps its
@@ -749,15 +754,57 @@ class SEPAXMLAdapter:
             other = SEPAXMLAdapter._other_batch_holding(invoice_item.invoice, batch_doc.name)
             if other:
                 frappe.throw(_("another batch ({0}) collects this invoice").format(other))
+        self._refuse_a_row_that_does_not_fit_its_invoice(batch_doc, invoice_item, already_asked)
+
+    def _refuse_a_row_that_does_not_fit_its_invoice(self, batch_doc, invoice_item, already_asked) -> None:
+        """What a save checks too. The invoice can have changed since, and a row can be older than the check."""
+        if batch_processing_service.row_in_existing_file(batch_doc, invoice_item):
+            return
+        left = batch_processing_service.member_who_left(invoice_item, for_update=not self._dry_run)
+        if left:
+            frappe.throw(_("{0} is terminated ({1})").format(*left))
+        self._refuse_a_mandate_without_a_signature(invoice_item)
+        # The invoice is locked already (`_find_invoices_asked_elsewhere`), so read what is true now.
         invoice = frappe.db.get_value(
-            "Sales Invoice", invoice_item.invoice, "outstanding_amount", as_dict=True
+            "Sales Invoice",
+            invoice_item.invoice,
+            ["outstanding_amount", "currency", "docstatus"],
+            as_dict=True,
+            for_update=not self._dry_run,
         )
-        if invoice and batch_processing_service.row_exceeds_remainder(batch_doc, invoice_item, invoice):
-            frappe.throw(
-                _("the row collects {0}, but only {1} is still owed").format(
-                    f"{flt(invoice_item.amount):.2f}", f"{flt(invoice['outstanding_amount']):.2f}"
-                )
-            )
+        if not invoice:
+            frappe.throw(_("the invoice does not exist"))
+        if invoice.docstatus != 1:
+            frappe.throw(_("the invoice is not submitted"))
+        if invoice.currency != "EUR":
+            frappe.throw(_("the invoice is in {0}, and SEPA collects only EUR").format(invoice.currency))
+        if batch_processing_service.invoice_is_for_another_member(batch_doc, invoice_item):
+            frappe.throw(_("the invoice does not belong to the row's member"))
+        owner = (self._mandate_cache.get(invoice_item.mandate_reference) or {}).get("member")
+        if owner and owner != invoice_item.member:
+            frappe.throw(_("the mandate does not belong to the row's member"))
+        problem = batch_processing_service.row_problem(batch_doc, invoice_item, invoice, already_asked)
+        if problem:
+            frappe.throw(problem)
+
+    def _refuse_a_mandate_without_a_signature(self, invoice_item) -> None:
+        """Leave out only this row, so that the strict check of the sign dates does not stop everybody (#3943).
+
+        That check still refuses a file that is made again. Without it, an Active mandate may lack the date.
+        """
+        _date, missing = self._get_mandate_sign_date(invoice_item)
+        if not missing:
+            return
+        reference = invoice_item.mandate_reference
+        if not reference:
+            frappe.throw(_("the row has no SEPA mandate"))
+        status = frappe.db.get_value("SEPA Mandate", {"mandate_id": reference}, "status")
+        if not status:
+            frappe.throw(_("SEPA mandate {0} does not exist").format(reference))
+        if status != "Active":
+            frappe.throw(_("SEPA mandate {0} is {1}").format(reference, _(status)))
+        if self._is_strict_mode():
+            frappe.throw(_("SEPA mandate {0} has no sign date").format(reference))
 
     @staticmethod
     def _rows_stored_as_in_the_file(batch_doc) -> set:
@@ -1106,7 +1153,7 @@ class SEPAXMLAdapter:
                     "mandate_id": ["in", list(mandate_refs_to_lookup)],
                     "status": "Active",
                 },
-                fields=["mandate_id", "sign_date", "bic", "iban"],
+                fields=["mandate_id", "sign_date", "bic", "iban", "member"],
             )
 
             for mandate in mandates:
@@ -1116,6 +1163,7 @@ class SEPAXMLAdapter:
                     "sign_date": getdate(mandate.sign_date) if mandate.sign_date else None,
                     "bic": mandate.bic,
                     "iban": mandate.iban,
+                    "member": mandate.member,
                 }
 
             frappe.logger().info(f"Pre-fetched {len(mandates)} mandates for SEPA XML generation")

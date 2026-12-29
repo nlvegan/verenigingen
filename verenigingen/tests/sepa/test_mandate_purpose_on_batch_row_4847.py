@@ -439,9 +439,9 @@ class TestExistingBatch4847(MandatePurposeBase4847):
     def test_an_edit_after_the_submit(self):
         _chain, name = self._old_sent_4847("OldEdit")
         batch = frappe.get_doc("Direct Debit Batch", name)
-        batch.status = "Submitted"
+        batch.approval_notes = "edited"
         batch.save()
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch", name, "status"), "Submitted")
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", name, "approval_notes"), "edited")
 
     def test_a_file_that_is_made_again_repeats_the_row(self):
         chain, name = self._old_sent_4847("OldRebuild")
@@ -548,13 +548,14 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
             row.save()
 
     def test_a_change_in_the_form_that_is_not_saved(self):
-        """The button sends the form's own copy of the batch, and the file is made from that copy."""
+        """The button sends the form's own copy of the batch, and the file is made from the stored batch."""
         good = self._chain_4741("Unsaved")
         gift = self._with_donation_mandate_4847(good)
         batch = self._draft_with_a_file_4847(good)
         copy = frappe.get_doc("Direct Debit Batch", batch.name)
         self._use_mandate_4847(copy.invoices[0], gift["mandate"])
-        self._refused_4847(copy.generate_sepa_xml, gift, "for donations")
+        with self.assertRaisesRegex(frappe.ValidationError, "Save the batch first"):
+            copy.generate_sepa_xml()
 
         # Nor does that copy decide whether there is a file.
         claims = self._chain_4741("ClaimsAFile")

@@ -244,11 +244,11 @@ class TestWhichExistingBatchesTheGuardCanStrand(_DuplicateInvoiceBase):
         self.assertEqual(len(listed), 2)
         self.assertEqual(len(set(listed)), 1)  # the duplicate really is there
 
-        batch.status = "Partially Failed"  # allow_on_submit
+        batch.approval_notes = "edited after the submit"  # allow_on_submit
         batch.save()  # must NOT raise
 
         batch.reload()
-        self.assertEqual(batch.status, "Partially Failed")
+        self.assertEqual(batch.approval_notes, "edited after the submit")
 
     def test_a_draft_batch_with_a_planted_duplicate_can_no_longer_be_saved(self):
         """The gap, pinned so it is a decision rather than a surprise.
@@ -271,7 +271,7 @@ class TestWhichExistingBatchesTheGuardCanStrand(_DuplicateInvoiceBase):
         clone.db_insert()
         batch.reload()
 
-        batch.status = "Failed"
+        batch.batch_description = "edited"
         with self.assertRaises(frappe.ValidationError) as ctx:
             batch.save()
         self.assertIn(row["invoice"], str(ctx.exception))

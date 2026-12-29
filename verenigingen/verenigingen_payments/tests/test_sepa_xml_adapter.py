@@ -44,6 +44,15 @@ def tearDownModule():
         frappe.db.delete("SEPA Mandate", {"mandate_id": reference})
 
 
+def seed_sales_invoice(name):
+    """Shortcut: only what the adapter reads. A row whose invoice does not exist is left out."""
+    if frappe.db.exists("Sales Invoice", name):
+        return
+    invoice = frappe.new_doc("Sales Invoice")
+    invoice.update({"name": name, "docstatus": 1, "currency": "EUR", "outstanding_amount": 50})
+    invoice.db_insert()
+
+
 def seed_mandate(
     reference, sign_date=date(2024, 6, 15), bic="ABNANL2A", status="Active", iban="NL91ABNA0417164300"
 ):
@@ -545,6 +554,8 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
         mock_batch.sequence_type = "RCUR"
         mock_batch.entry_count = 2
         mock_batch.total_amount = 100.00
+        for name in ("INV-VALID-001", "INV-BADIBAN-002"):
+            seed_sales_invoice(name)
         mock_batch.invoices = [
             self._mock_invoice("INV-VALID-001", "NL91ABNA0417164300", "Valid Member"),
             self._mock_invoice("INV-BADIBAN-002", "NL00BANK0000000000", "Bad Iban Member"),
@@ -787,6 +798,7 @@ class TestAdapterNeverGuessesASequenceType(FrappeTestCase):
         batch.batch_type = "CORE"
         for index, seq in enumerate(row_types):
             seed_mandate(f"MAND-S2839-{index}", sign_date=date(2024, 6, 15))
+            seed_sales_invoice(f"INV-S2839-{index}")
             batch.append(
                 "invoices",
                 {

@@ -507,20 +507,20 @@ class TestDirectChildWrite1222(_CrossBatchBase1222):
         child = frappe.get_doc(
             "Direct Debit Batch Invoice", self._first_batch_row_name_1222(batch, row["invoice"])
         )
-        child.result_message = "touched directly"
+        child.member_name = "touched directly"
         child.save()
         self.assertEqual(
-            frappe.db.get_value("Direct Debit Batch Invoice", child.name, "result_message"),
+            frappe.db.get_value("Direct Debit Batch Invoice", child.name, "member_name"),
             "touched directly",
         )
 
     def test_control_a_row_saved_through_its_parent_is_not_refused_by_the_child_rule(self):
         row = self._member_mandate_row()
         batch = self._insert_batch_1222([row])
-        batch.invoices[0].result_message = "via parent"
+        batch.invoices[0].member_name = "via parent"
         batch.save()
         self.assertEqual(
-            frappe.db.get_value("Direct Debit Batch Invoice", batch.invoices[0].name, "result_message"),
+            frappe.db.get_value("Direct Debit Batch Invoice", batch.invoices[0].name, "member_name"),
             "via parent",
         )
 

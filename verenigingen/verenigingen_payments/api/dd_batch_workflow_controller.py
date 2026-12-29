@@ -21,6 +21,7 @@ from verenigingen.utils.security.authorization import (
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.verenigingen_payments.utils import sepa_batch_file
 
 
 @high_security_api(operation_type=OperationType.FINANCIAL)
@@ -384,17 +385,19 @@ def trigger_sepa_generation(batch_name: str):
     Returns:
         Generation result
     """
+    # Outside the try: a refusal is not a failure to log or re-wrap.
+    sepa_batch_file.check_the_right_to_make_the_file(batch_name)
     try:
+        # Check user has permission
+        user_roles = frappe.get_roles()
+        if Roles.SYSTEM_MANAGER not in user_roles and Roles.FINANCIAL_MANAGER not in user_roles:
+            frappe.throw(_("You don't have permission to generate SEPA files"))
+
         batch = frappe.get_doc("Direct Debit Batch", batch_name)
 
         # Check batch is in approved state
         if batch.approval_status != "Approved":
             frappe.throw(_("Batch must be approved before SEPA generation"))
-
-        # Check user has permission
-        user_roles = frappe.get_roles()
-        if Roles.SYSTEM_MANAGER not in user_roles and Roles.FINANCIAL_MANAGER not in user_roles:
-            frappe.throw(_("You don't have permission to generate SEPA files"))
 
         # #1455 (maintainer ruling, Option A): SEPA generation is the point
         # money is about to move, so refuse here -- with the same
