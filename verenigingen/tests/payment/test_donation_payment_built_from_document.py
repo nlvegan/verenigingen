@@ -59,7 +59,7 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
         self.service = object.__new__(CompletePaymentService)
         self.service.client = self.client
 
-    def _donation(self, amount=100.0, email="g28-donor@example.com"):
+    def _unpaid_mollie_donation(self, amount=100.0, email="g28-donor@example.com"):
         donor = self.create_test_donor(donor_email=email)
         doc = frappe.get_doc(
             {
@@ -116,22 +116,22 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
     # -- refusals (each RED on the old code: the dict's value was sent as given) -------------
 
     def test_an_amount_below_the_donation_is_refused(self):
-        donation = self._donation(amount=100.0)
+        donation = self._unpaid_mollie_donation(amount=100.0)
         form = self._honest_form(donation, amount="1.00")
         self._assert_refused_and_nothing_sent(donation, form, "does not match donation")
 
     def test_an_amount_above_the_donation_is_refused(self):
-        donation = self._donation(amount=100.0)
+        donation = self._unpaid_mollie_donation(amount=100.0)
         form = self._honest_form(donation, amount="150.00")
         self._assert_refused_and_nothing_sent(donation, form, "does not match donation")
 
     def test_a_mismatch_is_refused_on_the_recurring_path_too(self):
-        donation = self._donation(amount=100.0)
+        donation = self._unpaid_mollie_donation(amount=100.0)
         form = self._honest_form(donation, amount="1.00", donor_email="g28-r@example.com", donor_name="R")
         self._assert_refused_and_nothing_sent(donation, form, "does not match donation", recurring=True)
 
     def test_a_refusal_leaves_an_error_log_a_maintainer_can_read(self):
-        donation = self._donation(amount=100.0)
+        donation = self._unpaid_mollie_donation(amount=100.0)
         form = self._honest_form(donation, amount="1.00")
         with patch(f"{_SERVICE_MODULE}.frappe.log_error") as log_error:
             with self.assertRaises(MolliePaymentError):
@@ -141,12 +141,12 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
         self.assertIn("does not match donation", logged)
 
     def test_another_currency_is_refused(self):
-        donation = self._donation()
+        donation = self._unpaid_mollie_donation()
         form = self._honest_form(donation, currency="USD")
         self._assert_refused_and_nothing_sent(donation, form, "currency")
 
     def test_a_return_url_on_another_host_is_refused(self):
-        donation = self._donation()
+        donation = self._unpaid_mollie_donation()
         for url in (
             "https://evil.example/phish",
             # the own host appearing in the path, the query, or as userinfo is not the own host
@@ -161,21 +161,21 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
                 self._assert_refused_and_nothing_sent(donation, form, "Return URL")
 
     def test_an_unknown_payment_method_is_refused(self):
-        donation = self._donation()
+        donation = self._unpaid_mollie_donation()
         form = self._honest_form(donation, method="not-a-mollie-method")
         self._assert_refused_and_nothing_sent(donation, form, "Unsupported payment method")
 
     # -- the sequence type is the service's own -------------------------------------------
 
     def test_a_passed_sequence_type_is_not_sent_on_a_one_off(self):
-        donation = self._donation()
+        donation = self._unpaid_mollie_donation()
         form = self._honest_form(donation, sequenceType="first")
         self.service.create_donation_payment(donation, form)
         (sent,) = self.client.created_payments
         self.assertNotIn("sequenceType", sent)
 
     def test_a_passed_sequence_type_cannot_change_a_recurring_payment(self):
-        donation = self._donation()
+        donation = self._unpaid_mollie_donation()
         form = self._honest_form(
             donation, sequenceType="recurring", donor_email="g28-seq@example.com", donor_name="S"
         )
@@ -186,14 +186,14 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
     # -- controls: honest callers still get the same payload as before ---------------------
 
     def test_an_honest_one_off_sends_the_documents_payment(self):
-        donation = self._donation(amount=42.5)
+        donation = self._unpaid_mollie_donation(amount=42.5)
         form = self._honest_form(donation)
         result = self.service.create_donation_payment(donation, form)
         self.assertEqual(result["status"], "redirect_required")
         self.assertEqual(self.client.created_payments, [self._expected_payload(donation, form)])
 
     def test_an_honest_recurring_payment_is_still_a_first_payment(self):
-        donation = self._donation(amount=12.0)
+        donation = self._unpaid_mollie_donation(amount=12.0)
         form = self._honest_form(
             donation,
             donor_email="g28-honest@example.com",
@@ -215,7 +215,7 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
         self.assertEqual(sent, expected)
 
     def test_a_known_payment_method_is_passed_on(self):
-        donation = self._donation()
+        donation = self._unpaid_mollie_donation()
         form = self._honest_form(donation, method="ideal")
         self.service.create_donation_payment(donation, form)
         (sent,) = self.client.created_payments
@@ -223,7 +223,7 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
 
     def test_a_retry_of_an_unpaid_donation_sends_the_same_payment(self):
         """The retry path rebuilds the dict from the stored Donation; it must still go through."""
-        donation = self._donation(amount=30.0)
+        donation = self._unpaid_mollie_donation(amount=30.0)
         donation.db_set("payment_id", "tr_previous_attempt")
         donation.reload()
         form = self._honest_form(donation)
@@ -232,14 +232,14 @@ class TestDonationPaymentBuiltFromDocument(EnhancedTestCase):
 
     def test_a_cent_of_rounding_between_dict_and_donation_is_not_a_mismatch(self):
         """The donation keeps what was typed; the dict carries the cent-rounded value."""
-        donation = self._donation(amount=25.004)
+        donation = self._unpaid_mollie_donation(amount=25.004)
         form = self._honest_form(donation, amount="25.00")
         self.service.create_donation_payment(donation, form)
         self.assertEqual(len(self.client.created_payments), 1)
 
     def test_what_is_sent_is_the_documents_amount_not_the_dicts(self):
         """Within the tolerance the document wins: the cent-off dict value is not what is sent."""
-        donation = self._donation(amount=25.01)
+        donation = self._unpaid_mollie_donation(amount=25.01)
         form = self._honest_form(donation, amount="25.00")
         self.service.create_donation_payment(donation, form)
         (sent,) = self.client.created_payments
