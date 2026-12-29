@@ -9,6 +9,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import frappe
+from frappe.database import get_db
 from frappe.utils import getdate, today
 
 from verenigingen.utils.csv_safety import neutralise_csv_cell
@@ -942,16 +943,35 @@ def _parse_mt940(mt940_content):
 def _stored_lines(bank_account, transaction_ids):
     """{transaction_id: [docstatus, ...]} of the rows for these lines; a cancelled row counts too.
 
-    A locking read, because it also sees what an import stored that finished after this transaction began.
+    Read on this connection and on a new one. This transaction may have begun before the last import was
+    committed, and then does not see its rows. A locking read would, but it locks every bank transaction, as
+    transaction_id has no index. A commit would too, but the "MT940 Import" form is half submitted by now.
     """
     stored = defaultdict(list)
-    if transaction_ids:
-        for transaction_id, docstatus in frappe.db.sql(
-            """SELECT transaction_id, docstatus FROM `tabBank Transaction`
-            WHERE bank_account = %s AND transaction_id IN %s LOCK IN SHARE MODE""",
-            (bank_account, tuple(transaction_ids)),
-        ):
-            stored[transaction_id].append(docstatus)
+    if not transaction_ids:
+        return stored
+    db = frappe.db
+    fresh = get_db(
+        socket=db.socket,
+        host=db.host,
+        user=db.user,
+        password=db.password,
+        port=db.port,
+        cur_db_name=db.cur_db_name,
+    )
+    rows = {}
+    try:
+        for connection in (db, fresh):
+            for name, transaction_id, docstatus in connection.sql(
+                """SELECT name, transaction_id, docstatus FROM `tabBank Transaction`
+                WHERE bank_account = %s AND transaction_id IN %s""",
+                (bank_account, tuple(transaction_ids)),
+            ):
+                rows[name] = (transaction_id, docstatus)
+    finally:
+        fresh.close()
+    for transaction_id, docstatus in rows.values():
+        stored[transaction_id].append(docstatus)
     return stored
 
 
@@ -971,7 +991,7 @@ def _describe_line(transaction, sepa_data):
 
 def _import_message(created, skipped, to_check, repeated_lines):
     parts = [f"Import completed: {created} transactions created, {skipped} skipped"]
-    if to_check:
+    if any(to_check.values()):
         parts.append("Please check these lines:")
     for reason in CHECK_ORDER:
         lines = to_check[reason]

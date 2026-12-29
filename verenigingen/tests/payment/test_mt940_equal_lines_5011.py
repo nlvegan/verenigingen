@@ -4,9 +4,12 @@ Two equal lines in one file are two payments, unless the bank gave both the same
 again, or one that overlaps it, creates nothing double. What the file cannot tell is named in the result.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from unittest.mock import patch
 
 import frappe
+from frappe.utils.background_jobs import execute_job
 
 from verenigingen.tests.fixtures import mt940_sample_statements as S
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -283,26 +286,121 @@ class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
         frappe.db.after_commit.run()
         self.assertEqual(other.sql("SELECT GET_LOCK(%s, 0)", name)[0][0], 1)
 
-    def test_rows_of_an_import_that_finished_after_this_one_began_are_seen(self):
-        parsed = S.parse_first(statement(line()))
-        key = M.get_enhanced_duplicate_hash(parsed, M.extract_sepa_data_enhanced(parsed))[:32]
-        self.assertEqual(self._stored(), [], "premise: this transaction has begun")
-        other = self._other_connection()
-        # Shortcut: a bare row stands for what the other import stored.
-        other.sql(
-            """INSERT INTO `tabBank Transaction` (name, bank_account, transaction_id, deposit, docstatus)
-            VALUES (%s, %s, %s, 25, 1)""",
-            (frappe.generate_hash(length=10), self.bank_account, key),
+    # --- two real sessions ----------------------------------------------------------------
+    def _start_import(self, content, bank_account=None):
+        """An import in a session of its own, committed as a background job is. Returns a function that waits
+        for it and gives the result."""
+        pool = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(pool.shutdown)
+        job = pool.submit(
+            execute_job,
+            site=frappe.local.site,
+            method="verenigingen.verenigingen_payments.utils.mt940_import.process_mt940_document",
+            event=None,
+            job_name="import 5011",
+            kwargs={
+                "mt940_content": content,
+                "bank_account": bank_account or self.bank_account,
+                "company": self.company,
+            },
+            user="Administrator",
         )
-        other.commit()
-        self.addCleanup(other.commit)
-        self.addCleanup(other.sql, "DELETE FROM `tabBank Transaction` WHERE bank_account = %s", self.bank_account)
-        self.assertEqual(self._stored(), [], "premise: an ordinary read does not see it")
+        return lambda: job.result(timeout=60)
 
-        result = M.process_mt940_document(statement(line()), self.bank_account, self.company)
+    def _stored_by_another_session(self, content):
+        self.assertEqual(self._start_import(content)()["transactions_created"], 1)
+        frappe.db.rollback()  # a new transaction, which sees the row
+        (name,) = self._stored(40.0)
+        return name
 
-        # MariaDB 11.8 refuses the read instead (snapshot isolation): nothing is created then either.
-        self.assertEqual(result.get("transactions_created", 0), 0, result)
+    def _pause_before_the_first_insert(self):
+        """(reached, go_on): the first import that comes to an insert waits there, after its read."""
+        reached, go_on, real = Event(), Event(), M.insert_and_submit_atomically
+
+        def held(doc):
+            if not reached.is_set():
+                reached.set()
+                go_on.wait(30)
+            return real(doc)
+
+        # Mock justified: fixes the order of two sessions; the real insert runs.
+        patcher = patch.object(M, "insert_and_submit_atomically", held)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(go_on.set)
+        return reached, go_on
+
+    def _do_not_wait_for_locks(self):
+        before = frappe.db.sql("SELECT @@innodb_lock_wait_timeout")[0][0]
+        frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 1")
+        self.addCleanup(frappe.db.sql, f"SET SESSION innodb_lock_wait_timeout = {int(before)}")
+
+    def test_the_same_file_in_two_sessions_is_stored_once(self):
+        content = statement(line(), line())
+        reached, go_on = self._pause_before_the_first_insert()
+        other = self._start_import(content)
+        self.assertTrue(reached.wait(30))
+        self.assertEqual(self._stored(), [], "premise: this transaction has begun")
+
+        refused = M.process_mt940_document(content, self.bank_account, self.company)
+        self.assertIn("Another import", refused["message"])
+
+        go_on.set()
+        self.assertEqual(other()["transactions_created"], 2)
+        self.assertEqual(self._stored(), [], "premise: an ordinary read does not see the rows")
+        self._import(content, created=0, skipped=2)
+
+    def test_two_accounts_at_the_same_moment(self):
+        """Each has read what is stored before the other writes."""
+        first = self.bank_account
+        self.OWN_ACCOUNT_NAME = "MT940 Equal Lines Test Account Two"
+        second = self.bank_account = self._ensure_bank_account()
+        self._cleanup_bank_transactions()
+        self.addCleanup(self._cleanup_bank_transactions)
+        self.addCleanup(setattr, self, "bank_account", second)
+        self.addCleanup(self._cleanup_bank_transactions)
+        self.addCleanup(setattr, self, "bank_account", first)
+        both_have_read, real = Barrier(2, timeout=30), M._stored_lines
+
+        def read_together(*args):
+            stored = real(*args)
+            both_have_read.wait()
+            return stored
+
+        # Mock justified: fixes the order of two sessions; the real read runs.
+        with patch.object(M, "_stored_lines", read_together):
+            running = [self._start_import(statement(line(), line()), account) for account in (first, second)]
+            results = [result() for result in running]
+
+        for result in results:
+            self.assertEqual((result.get("transactions_created"), result.get("errors")), (2, []), result)
+
+    def test_an_old_transaction_can_be_saved_during_an_import(self):
+        old = self._stored_by_another_session(statement(line("40,00")))
+        reached, go_on = self._pause_before_the_first_insert()
+        running = self._start_import(statement(line()))
+        self.assertTrue(reached.wait(30))
+        self._do_not_wait_for_locks()
+
+        frappe.db.set_value("Bank Transaction", old, "description", "saved during the import")
+
+        frappe.db.rollback()
+        go_on.set()
+        self.assertEqual(running()["transactions_created"], 1)
+
+    def test_an_import_does_not_wait_for_an_open_transaction_of_someone_else(self):
+        old = self._stored_by_another_session(statement(line("40,00")))
+        other = self._other_connection()
+        other.sql("UPDATE `tabBank Transaction` SET description = 'open' WHERE name = %s", old)
+        self.addCleanup(other.rollback)
+        self._do_not_wait_for_locks()
+
+        self._import(statement(line()), created=1, skipped=0)
+
+        other.rollback()
+
+    def test_a_clean_import_does_not_ask_to_check_lines(self):
+        self.assertNotIn("check", self._import(statement(line()), created=1, skipped=0)["message"])
 
     def _import_document(self, content):
         file = frappe.get_doc(
