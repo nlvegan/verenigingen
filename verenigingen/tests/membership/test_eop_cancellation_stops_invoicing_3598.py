@@ -286,9 +286,14 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
                 self.assertEqual(result.can_generate, billed, result.reason)
 
         frappe.db.set_value("Membership Dues Schedule", schedule, "billing_frequency", "Daily")
-        for _ in range(3):
-            self.assertIsNotNone(self._generate_3598(schedule), "the last three days are billed by the day")
-        self.assertIsNone(self._generate_3598(schedule), "and nothing from the end on")
+        # From the 29th to the 31st the period began on the 28th, and an invoice may not get a date before the last
+        next_start = frappe.db.get_value("Membership Dues Schedule", schedule, "next_invoice_date")
+        with freeze_time(next_start):
+            for _ in range(3):
+                self.assertIsNotNone(
+                    self._generate_3598(schedule), "the last three days are billed by the day"
+                )
+            self.assertIsNone(self._generate_3598(schedule), "and nothing from the end on")
 
     def test_the_catch_up_of_the_coverage_report_leaves_the_same_days_free(self):
         """The report bills missed periods without the eligibility check. Here the member asks to leave
