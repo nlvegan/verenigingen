@@ -436,7 +436,11 @@ class TeamValidationService(StatelessService):
         """A team lead edits this mapping, and it decides their own roles (#1616).
         The national board profiles never belong on a team."""
         from verenigingen.services.member.account.role_profile_mapping_guard import validate_mapped_profiles
+        from verenigingen.services.member.account.role_profile_mapping_row_guard import (
+            refuse_rows_of_other_parents,
+        )
 
+        refuse_rows_of_other_parents(team_doc, "role_specific_profiles")
         mapped = {("default", team_doc.default_role_profile)} | {
             (row.team_role, row.role_profile) for row in team_doc.role_specific_profiles or []
         }

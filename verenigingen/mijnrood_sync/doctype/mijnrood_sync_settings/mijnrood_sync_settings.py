@@ -314,7 +314,11 @@ class MijnRoodSyncSettings(Document):
             validate_editor_holds_roles,
             validate_mapped_profiles,
         )
+        from verenigingen.services.member.account.role_profile_mapping_row_guard import (
+            refuse_rows_of_other_parents,
+        )
 
+        refuse_rows_of_other_parents(self, "role_mapping")
         previous = frappe.get_all(
             "MijnRood Role Mapping",
             filters={"parenttype": self.doctype, "parent": self.name},
