@@ -31,10 +31,15 @@ that way. `MandateChoice` therefore carries the refusal as its own state.
 from typing import Optional
 
 import frappe
+from frappe import _
+from frappe.utils import add_days, formatdate, getdate, today
 
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 
 MANDATE_FIELDS = ["name", "mandate_id", "iban", "bic", "sign_date", "expiry_date", "status"]
+
+# The reminder mail goes out this many days before the end date, and from then on the member can renew.
+RENEWAL_DAYS = 30
 
 PURPOSE_FLAGS = ("used_for_memberships", "used_for_donations", "used_for_other")
 
@@ -76,12 +81,153 @@ PURPOSE_LABELS = {
 }
 
 
-class MandateChoice:
-    """One Active mandate, nothing, or a refusal -- three outcomes, not two."""
+def mandate_past_end_date(expiry_date, on_date=None) -> bool:
+    """True when a mandate with this end date may not be collected on `on_date` (default: today).
 
-    def __init__(self, mandate: Optional[dict], candidates: int):
+    The one rule for every route (#4905). The status alone is not enough: a mandate stays Active until
+    something saves it or the daily job runs, and it can end between today and the collection date. The
+    end date itself is the last valid day, as in `SEPAMandateLifecycleService.set_status_based_on_dates`.
+    """
+    return bool(expiry_date) and getdate(expiry_date) < getdate(on_date)
+
+
+def mandate_ends_soon(expiry_date) -> bool:
+    """True in the last days of a mandate, when the member gets the mail to renew it, and after its end."""
+    return bool(expiry_date) and getdate(expiry_date) <= getdate(add_days(today(), RENEWAL_DAYS))
+
+
+def mandate_in_force_sql(alias: str = "sm", date_param: str = "mandate_date") -> str:
+    """SQL twin of `mandate_past_end_date` for a LEFT JOIN: TRUE while the mandate may be used."""
+    return f"({alias}.expiry_date IS NULL OR {alias}.expiry_date >= %({date_param})s)"
+
+
+def ended_mandate_reason(mandate_id, expiry_date) -> str:
+    """The reason staff read, wherever a mandate is left out because it ended."""
+    if not expiry_date:
+        return _("SEPA mandate {0} has expired").format(mandate_id)
+    return _("SEPA mandate {0} ended on {1}").format(mandate_id, formatdate(expiry_date))
+
+
+def unusable_mandate_of_row(mandate_reference, on_date=None) -> str | None:
+    """Why the mandate that a batch row names may not be collected on `on_date`, or None when it may.
+
+    The one rule for a row that is already in a batch: only an Active mandate that has not ended (#4905)
+    may be used (#3943). Such a row is left out of the file and does not stop the other members.
+    """
+    if not mandate_reference:
+        return _("The row has no SEPA mandate")
+    mandate = frappe.db.get_value(
+        "SEPA Mandate",
+        {"mandate_id": mandate_reference},
+        ["name", "member", "status", "expiry_date", "cancelled_date", *PURPOSE_FLAGS],
+        as_dict=True,
+    )
+    if not mandate:
+        return _("SEPA mandate {0} does not exist").format(mandate_reference)
+    if mandate.status == "Active" and not mandate_past_end_date(mandate.expiry_date, on_date):
+        return None
+    return _stopped_mandate_reason(mandate_reference, mandate) + _other_mandate_hint(mandate, on_date)
+
+
+def _stopped_mandate_reason(mandate_id, mandate) -> str:
+    if mandate.status == "Cancelled" and mandate.cancelled_date:
+        return _("SEPA mandate {0} was cancelled on {1}").format(
+            mandate_id, formatdate(mandate.cancelled_date)
+        )
+    if mandate.status == "Cancelled":
+        return _("SEPA mandate {0} was cancelled").format(mandate_id)
+    if mandate.status == "Suspended":
+        return _("SEPA mandate {0} is suspended").format(mandate_id)
+    if mandate.status == "Draft":
+        return _("SEPA mandate {0} is a draft").format(mandate_id)
+    return ended_mandate_reason(mandate_id, mandate.expiry_date)
+
+
+def _other_mandate_hint(mandate, on_date) -> str:
+    """Names the member's one other mandate that serves all that this one was for, or gives nothing.
+
+    Staff decide: another mandate has its own reference, sign date and sequence type.
+    """
+    purposes = {flag: 1 for flag in PURPOSE_FLAGS if mandate.get(flag)}
+    if not mandate.member or not purposes:
+        return ""
+    others = frappe.get_all(
+        "SEPA Mandate",
+        filters={"member": mandate.member, "status": "Active", "name": ["!=", mandate.name], **purposes},
+        fields=["mandate_id", "expiry_date"],
+    )
+    valid = [other for other in others if not mandate_past_end_date(other.expiry_date, on_date)]
+    if len(valid) != 1:
+        return ""
+    return ". " + _("The member also has the valid mandate {0}, which is not used automatically.").format(
+        valid[0].mandate_id
+    )
+
+
+def leave_out_ended_mandates(rows, on_date, invoice_field: str, refusal_title: str) -> list:
+    """The rows of a collection query whose mandate may be used on `on_date`; the rest is logged once.
+
+    Each row carries `mandate_end_date`. One Error Log per run names every invoice left out. An invoice
+    that also has a row with a usable mandate is collected on that one, so it is not in the log.
+    """
+    usable = [row for row in rows if not mandate_past_end_date(row.get("mandate_end_date"), on_date)]
+    collected = {row.get(invoice_field) for row in usable}
+    ended = [
+        row
+        for row in rows
+        if mandate_past_end_date(row.get("mandate_end_date"), on_date)
+        and row.get(invoice_field) not in collected
+    ]
+    if not ended:
+        return usable
+    listed = "\n".join(
+        f"- {row.get(invoice_field)}, member {row.get('member') or row.get('member_id')}: "
+        + ended_mandate_reason(row.get("mandate_reference"), row.get("mandate_end_date"))
+        for row in ended
+    )
+    frappe.log_error(
+        title=refusal_title,
+        message=(
+            f"{len(ended)} invoice(s) are not collected on {getdate(on_date)}, because the SEPA mandate "
+            f"is past its end date. The member needs a new mandate, or pays in another way.\n{listed}"
+        ),
+    )
+    return usable
+
+
+def blank_ended_mandates(rows, key: str, on_date=None) -> list:
+    """For the invoice picker: a row without its ended mandate, with the reason in `mandate_problem`.
+
+    `rows` can hold several mandates per `key`; one that can still be used wins from an ended one.
+    """
+    usable = {row[key] for row in rows if not mandate_past_end_date(row.expiry_date, on_date)}
+    result = []
+    for row in rows:
+        if mandate_past_end_date(row.expiry_date, on_date):
+            if row[key] in usable:
+                continue
+            row.mandate_problem = ended_mandate_reason(row.mandate_id, row.expiry_date)
+            row.iban = row.bic = row.mandate_id = row.sign_date = None
+            usable.add(row[key])  # one row per key is enough to give the reason
+        result.append(row)
+    return result
+
+
+class MandateChoice:
+    """One Active mandate, nothing, or a refusal -- three outcomes, not two.
+
+    `ended` is the newest Active mandate that is past its end date, when no usable one was found.
+    """
+
+    def __init__(self, mandate: Optional[dict], candidates: int, ended: Optional[dict] = None):
         self.mandate = mandate
         self.candidates = candidates
+        self.ended = ended
+
+    @property
+    def ended_reason(self) -> str | None:
+        """What to tell staff when the member only has a mandate past its end date, else None."""
+        return ended_mandate_reason(self.ended.mandate_id, self.ended.expiry_date) if self.ended else None
 
     @property
     def is_ambiguous(self) -> bool:
@@ -94,7 +240,7 @@ class MandateChoice:
 
 
 def unambiguous_active_mandate(
-    member: str, refusal_title: str, purpose: str = "used_for_memberships"
+    member: str, refusal_title: str, purpose: str = "used_for_memberships", on_date=None
 ) -> MandateChoice:
     """The member's single Active SEPA Mandate FOR A PURPOSE, or a refusal.
 
@@ -115,6 +261,7 @@ def unambiguous_active_mandate(
         refusal_title: Error Log title, per flow, so an operator can filter the list
             by WHICH flow refused.
         purpose: One of PURPOSE_FLAGS, or None for no purpose filter.
+        on_date: The collection date (default: today). A mandate past its end date then is no candidate.
     """
     if not member:
         return MandateChoice(None, 0)
@@ -131,8 +278,10 @@ def unambiguous_active_mandate(
         order_by="creation desc",
     )
 
+    ended = next((row for row in rows if mandate_past_end_date(row.expiry_date, on_date)), None)
+    rows = [row for row in rows if not mandate_past_end_date(row.expiry_date, on_date)]
     if not rows:
-        return MandateChoice(None, 0)
+        return MandateChoice(None, 0, ended)
     if len(rows) == 1:
         return MandateChoice(rows[0], 1)
 
@@ -140,7 +289,9 @@ def unambiguous_active_mandate(
     return MandateChoice(None, len(rows))
 
 
-def members_with_ambiguous_mandate(members, refusal_title: str, purpose: str = "used_for_memberships") -> set:
+def members_with_ambiguous_mandate(
+    members, refusal_title: str, purpose: str = "used_for_memberships", on_date=None
+) -> set:
     """Which of `members` have no single Active mandate for `purpose` to debit.
 
     `unambiguous_active_mandate` above asks that question one member at a time,
@@ -229,7 +380,8 @@ def members_with_ambiguous_mandate(members, refusal_title: str, purpose: str = "
 
     by_member = {}
     for row in frappe.get_all("SEPA Mandate", filters=filters, fields=["member", *MANDATE_FIELDS]):
-        by_member.setdefault(row.member, []).append(row)
+        if not mandate_past_end_date(row.expiry_date, on_date):
+            by_member.setdefault(row.member, []).append(row)
 
     refused = set()
     for member, rows in by_member.items():
@@ -299,7 +451,8 @@ def cancel_active_mandates(member: str, reason: str, purposes=None, new_status: 
     rather than cancels -- `enforce_terminal_status` treats Cancelled and Expired as
     irreversible, Suspended as recoverable -- and converging these flows must not
     quietly make a recoverable state terminal. Either satisfies the guard; only
-    `Active` does not.
+    `Active` does not. A mandate past its end date becomes Expired, whatever
+    `new_status` says: it ended by itself (#4905).
 
     Measured on veg11: all 66 Active mandates are memberships-only, and there are no
     donation-only or dual-purpose mandates -- so this union is defensive today
@@ -314,7 +467,7 @@ def cancel_active_mandates(member: str, reason: str, purposes=None, new_status: 
     active = frappe.get_all(
         "SEPA Mandate",
         filters={"member": member, "status": "Active"},
-        fields=["name", *PURPOSE_FLAGS],
+        fields=["name", "expiry_date", *PURPOSE_FLAGS],
     )
     # Only mandates that OVERLAP the incoming purposes are superseded. Cancelling a
     # member's donation mandate because they re-signed for memberships would end a
@@ -330,9 +483,12 @@ def cancel_active_mandates(member: str, reason: str, purposes=None, new_status: 
         doc = frappe.get_doc("SEPA Mandate", row.name)
         # The member's own self-service replacement runs in the member's session (#3699).
         doc.flags[LIFECYCLE_WRITE_FLAG] = True
-        doc.status = new_status
-        doc.is_active = 0
-        if new_status == "Cancelled":
+        # The save itself makes an ended one Expired. That is no transition of the caller, so not set here.
+        ended = mandate_past_end_date(row.expiry_date)
+        if not ended:
+            doc.status = new_status
+            doc.is_active = 0
+        if new_status == "Cancelled" and not ended:
             doc.cancelled_date = frappe.utils.today()
             doc.cancellation_reason = reason
         doc.save()

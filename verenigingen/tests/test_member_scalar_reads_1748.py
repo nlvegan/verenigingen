@@ -258,7 +258,7 @@ class TestSepaAddInvoiceToBatch1748(_CountsMemberReads, EnhancedTestCase):
 
         def run(member_name):
             rows = []
-            batch = SimpleNamespace(append=lambda table, row: rows.append(row))
+            batch = SimpleNamespace(batch_date=None, append=lambda table, row: rows.append(row))
             schedule = SimpleNamespace(name="SCH", member=member_name, membership="MS-1748")
             # Stand-ins: mandate lookup, sequence-type lookup and usage-record write are
             # the neighbouring steps; only the Member read is under test.

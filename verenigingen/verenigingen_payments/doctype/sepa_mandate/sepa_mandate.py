@@ -29,6 +29,7 @@ from verenigingen.verenigingen_payments.services.sepa_mandate_validation_service
 from verenigingen.verenigingen_payments.utils.mandate_candidates import (
     PURPOSE_FLAGS,
     PURPOSE_LABELS,
+    mandate_past_end_date,
 )
 from verenigingen.verenigingen_payments.utils.sepa_mandate_service import (
     invalidate_mandate_cache_for_member,
@@ -226,6 +227,9 @@ class SEPAMandate(Document):
         This is defence in depth, not the only gate: `frappe.db.set_value` on
         ``status`` bypasses ``validate`` entirely, which is why the read side filters
         by purpose AND refuses a pick that is still ambiguous.
+
+        A mandate past its end date does not count, also while its status is still Active: nothing collects
+        on it any more, so it must not stop the new one (#4905).
         """
         if self.status != "Active" or not self.member:
             return
@@ -239,17 +243,17 @@ class SEPAMandate(Document):
             return
 
         for flag in overlapping:
-            existing = frappe.db.get_value(
+            others = frappe.get_all(
                 "SEPA Mandate",
-                {
+                filters={
                     "member": self.member,
                     "status": "Active",
                     flag: 1,
                     "name": ["!=", self.name or ""],
                 },
-                ["name", "mandate_id", "iban"],
-                as_dict=True,
+                fields=["name", "mandate_id", "iban", "expiry_date"],
             )
+            existing = next((row for row in others if not mandate_past_end_date(row.expiry_date)), None)
             if not existing:
                 continue
 

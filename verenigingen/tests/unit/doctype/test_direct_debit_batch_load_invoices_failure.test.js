@@ -176,6 +176,29 @@ describe('Direct Debit Batch: Load Unpaid Invoices failure vs empty (#1220)', ()
 			expect(frm.add_child).toHaveBeenCalledWith('invoices', { invoice: 'SINV-1', amount: 10 });
 			expect(msgprintTexts()).not.toContain(NO_INVOICES);
 		});
+
+		it('shows why an invoice is not added, and adds the others (#4905)', () => {
+			const reason = 'SEPA mandate M-1 ended on 24-12-2026';
+			openDialogAndSubmit((opts) =>
+				opts.callback({
+					message: {
+						success: true,
+						data: [
+							{ invoice: 'SINV-1', amount: 10, unbatchable_reason: '' },
+							{ invoice: 'SINV-2', amount: 10, unbatchable_reason: reason }
+						],
+						meta: {}
+					},
+					total_eligible: 2
+				})
+			);
+
+			expect(frm.add_child).toHaveBeenCalledTimes(1);
+			const shown = msgprintTexts().join(' ');
+			expect(shown).toContain('SINV-2');
+			expect(shown).toContain(reason);
+			expect(shown).not.toContain('no membership could be resolved');
+		});
 	});
 
 	describe('invoices_add (get_invoice_mandate_info: plain 200, not an OperationResult)', () => {
@@ -224,6 +247,12 @@ describe('Direct Debit Batch: Load Unpaid Invoices failure vs empty (#1220)', ()
 			frm.is_new = () => true;
 			addRowWith({});
 			expect(global.frappe.call.mock.calls[0][0].args).toEqual({ invoice: 'SINV-1', batch_name: undefined });
+		});
+
+		it('sends the date on the form, so a mandate that ends before it is refused (#4905)', () => {
+			frm.doc.batch_date = '2026-12-31';
+			addRowWith({});
+			expect(global.frappe.call.mock.calls[0][0].args.batch_date).toBe('2026-12-31');
 		});
 
 		it('does nothing for a missing record (200 with no message at all)', () => {

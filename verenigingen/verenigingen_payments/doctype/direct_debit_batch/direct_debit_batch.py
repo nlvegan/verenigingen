@@ -66,10 +66,13 @@ from verenigingen.utils.security.api_security_framework import (
     utility_api,
 )
 from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, in_server_context
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
+from verenigingen.verenigingen_payments.utils.mandate_candidates import unusable_mandate_of_row
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
     CalculationUtilities,
@@ -366,7 +369,7 @@ class DirectDebitBatch(Document):
             )
 
     def validate_row_mandates_belong_to_row_members(self):
-        """Each row's Active mandate must be its own member's (#3048).
+        """Each row's mandate must be its own member's (#3048).
 
         `validate_sequence_types` only asks that SOME Active mandate carries the row's
         `mandate_reference`; the row's IBAN and mandate id end up verbatim in the SEPA
@@ -388,7 +391,8 @@ class DirectDebitBatch(Document):
                 continue  # reported by validate_sequence_types
             mandate = frappe.db.get_value(
                 "SEPA Mandate",
-                {"mandate_id": row.mandate_reference, "status": "Active"},
+                # Whatever its status: a row on a stopped mandate can stay in the batch (#4905, #3943).
+                {"mandate_id": row.mandate_reference},
                 ["member", "iban"],
                 as_dict=True,
             )
@@ -436,6 +440,8 @@ class DirectDebitBatch(Document):
 
         critical_errors = []
         warnings = []
+        before_save = self.get_doc_before_save()
+        saved_rows = {row.name: row for row in (before_save.invoices if before_save else [])}
 
         for invoice in self.invoices:
             if not invoice.mandate_reference:
@@ -460,26 +466,35 @@ class DirectDebitBatch(Document):
                 critical_errors.append(
                     {
                         "invoice": invoice.invoice,
-                        "issue": "No mandate reference on batch row",
+                        "issue": self._mandate_problems().get(invoice.invoice)
+                        or "No mandate reference on batch row",
                         "mandate_reference": None,
                     }
                 )
+                continue
+
+            unusable = unusable_mandate_of_row(invoice.mandate_reference, self.batch_date)
+            if unusable:
+                problem = {"invoice": invoice.invoice, "mandate_reference": invoice.mandate_reference}
+                # New first: a row that this save adds is not in the file that the draft may already have.
+                if self._row_mandate_is_new(invoice, saved_rows):
+                    critical_errors.append({**problem, "issue": unusable})
+                # A row that a file holds is settled: the bank may collect it, and the batch must go on.
+                elif not batch_processing_service.row_in_existing_file(self, invoice):
+                    # It stopped while it was in this draft. One such row does not stop the batch (#3943).
+                    issue = _(
+                        "{0}. This row will not be in the SEPA file. When the member has a valid mandate, "
+                        "remove the row and add the invoice again."
+                    ).format(unusable.rstrip("."))
+                    warnings.append({**problem, "issue": issue})
+                    if not in_server_context(AUTOMATED_BATCH_PROCESSING):
+                        frappe.msgprint(f"{invoice.invoice}: {issue}", indicator="orange", alert=True)
                 continue
 
             # Get mandate for this member
             mandate_name = frappe.db.get_value(
                 "SEPA Mandate", {"mandate_id": invoice.mandate_reference, "status": "Active"}, "name"
             )
-
-            if not mandate_name:
-                critical_errors.append(
-                    {
-                        "invoice": invoice.invoice,
-                        "issue": "No active mandate found for reference",
-                        "mandate_reference": invoice.mandate_reference,
-                    }
-                )
-                continue
 
             # Get expected sequence type
             try:
@@ -525,7 +540,10 @@ class DirectDebitBatch(Document):
                     # No sequence type set - auto-assign the correct one
                     invoice.sequence_type = expected_type
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 critical_errors.append(
                     {
                         "invoice": invoice.invoice,
@@ -569,6 +587,16 @@ class DirectDebitBatch(Document):
 
         else:
             self.validation_status = "Passed"
+
+    @staticmethod
+    def _row_mandate_is_new(row, saved_rows):
+        """True for a row that this save adds, or points at another invoice or mandate."""
+        saved = saved_rows.get(row.name)
+        return not saved or any(saved.get(f) != row.get(f) for f in ("invoice", "mandate_reference"))
+
+    def _mandate_problems(self):
+        """{invoice: why `before_validate` could not fill in a mandate}."""
+        return self.flags.get("mandate_problems") or {}
 
     def calculate_totals(self):
         """Calculate batch totals - optimized with database aggregation for large batches"""
@@ -648,19 +676,21 @@ class DirectDebitBatch(Document):
 
         before_save = self.get_doc_before_save()
         saved_invoices = {r.name: r.invoice for r in (before_save.invoices if before_save else [])}
+        self.flags.mandate_problems = {}
         for row in self.invoices or []:
             if not row.invoice or not self._row_needs_mandate_fill(row, saved_invoices):
                 continue
             # Same resolution as the picker, but this path is gated by Direct Debit Batch
             # write + DocPerm read on SEPA Mandate/Member, not by the endpoint's
             # @high_security_api(FINANCIAL) Role Profile check.
-            info = resolve_invoice_mandate_info(row.invoice)
+            info = resolve_invoice_mandate_info(row.invoice, self.batch_date)
             if info and info.get("valid"):
                 row.iban = info["iban"]
                 row.bic = info["bic"]
                 row.mandate_reference = info["mandate_reference"]
                 row.mandate_sign_date = info["mandate_date"] or None
             else:
+                self.flags.mandate_problems[row.invoice] = (info or {}).get("error")
                 row.iban = row.bic = row.mandate_reference = None
                 row.mandate_sign_date = None
 

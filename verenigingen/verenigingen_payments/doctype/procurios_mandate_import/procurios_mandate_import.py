@@ -40,6 +40,26 @@ from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
     rollback_to_savepoint,
 )
+from verenigingen.verenigingen_payments.utils.mandate_candidates import mandate_past_end_date
+
+EXISTING_MANDATE_FIELDS = [
+    "name",
+    "mandate_id",
+    "status",
+    "cancelled_date",
+    "member",
+    "used_for_memberships",
+    "expiry_date",
+]
+
+
+def _is_conflict(mandate) -> bool:
+    """An Active membership mandate, unless its end date has passed (#4905): that one stops no new one."""
+    return bool(
+        mandate["status"] == "Active"
+        and mandate["used_for_memberships"]
+        and not mandate_past_end_date(mandate["expiry_date"])
+    )
 
 
 @dataclass
@@ -185,13 +205,13 @@ class ProcuriosMandateImport(BaseCSVImport):
             sepa_rows = frappe.get_all(
                 "SEPA Mandate",
                 filters={"status": "Active"},
-                fields=["name", "mandate_id", "status", "cancelled_date", "member", "used_for_memberships"],
+                fields=EXISTING_MANDATE_FIELDS,
             )
             seen_names = {r.name for r in sepa_rows}
             csv_matches = frappe.get_all(
                 "SEPA Mandate",
                 filters={"mandate_id": ["in", list(csv_mandate_ids)]},
-                fields=["name", "mandate_id", "status", "cancelled_date", "member", "used_for_memberships"],
+                fields=EXISTING_MANDATE_FIELDS,
             )
             for r in csv_matches:
                 if r.name not in seen_names:
@@ -200,7 +220,7 @@ class ProcuriosMandateImport(BaseCSVImport):
         else:
             sepa_rows = frappe.get_all(
                 "SEPA Mandate",
-                fields=["name", "mandate_id", "status", "cancelled_date", "member", "used_for_memberships"],
+                fields=EXISTING_MANDATE_FIELDS,
             )
 
         for sm in sepa_rows:
@@ -213,6 +233,7 @@ class ProcuriosMandateImport(BaseCSVImport):
                     # Carried so the cancel path can decrement the SAME population
                     # the conflict set counts; see `_update_cancellation`.
                     "used_for_memberships": sm.used_for_memberships,
+                    "expiry_date": sm.expiry_date,
                 }
                 # Membership mandates only (#605). `_create_mandate` inserts
                 # `used_for_memberships = 1`, so that is the mandate whose presence
@@ -220,7 +241,7 @@ class ProcuriosMandateImport(BaseCSVImport):
                 # mandate here skipped the member's imported MEMBERSHIP mandate as
                 # a conflict and left them with none -- and every collection path
                 # has resolved mandates by purpose since #597.
-                if sm.status == "Active" and sm.member and sm.used_for_memberships:
+                if sm.member and _is_conflict(sm):
                     caches.members_with_active_mandate.add(sm.member)
                     caches.member_to_active_count[sm.member] = (
                         caches.member_to_active_count.get(sm.member, 0) + 1
@@ -359,8 +380,10 @@ class ProcuriosMandateImport(BaseCSVImport):
                 "status": mandate.status,
                 "cancelled_date": mandate.cancelled_date,
                 "member": member_name,
+                "used_for_memberships": mandate.used_for_memberships,
+                "expiry_date": mandate.expiry_date,
             }
-            if mandate.status == "Active":
+            if _is_conflict(caches.existing_mandate_by_id[row.mandate_id]):
                 caches.members_with_active_mandate.add(member_name)
                 caches.member_to_active_count[member_name] = (
                     caches.member_to_active_count.get(member_name, 0) + 1
@@ -395,7 +418,7 @@ class ProcuriosMandateImport(BaseCSVImport):
         # member out of the conflict set -- so the next row for them reached
         # `_create_mandate` and died on the per-purpose guard, recorded as an
         # error rather than as the conflict it is.
-        was_active = existing.get("status") == "Active" and existing.get("used_for_memberships")
+        was_active = _is_conflict(existing)
 
         savepoint = f"procurios_mandate_cancel_{frappe.generate_hash(length=8)}"
         frappe.db.savepoint(savepoint)
