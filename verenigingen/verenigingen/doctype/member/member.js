@@ -2143,7 +2143,7 @@ function show_unsuspension_dialog(frm) {
                         <ul>
                             <li>Member status will be restored to previous state</li>
                             <li>User account will be reactivated</li>
-                            <li>Team memberships require manual restoration</li>
+                            <li>Team memberships that the suspension ended will be restored</li>
                         </ul>
                     </div>
                 `
@@ -3334,7 +3334,10 @@ function add_mollie_mandate_actions(frm) {
 										frappe.msgprint({
 											title: __('Error'),
 											indicator: 'red',
-											message: r.message?.error || __('Failed to cancel mandate')
+											// The server says what was cancelled and what is still active
+											message: frappe.utils.escape_html(
+												r.message?.error || __('Failed to cancel mandate')
+											)
 										});
 									}
 								}

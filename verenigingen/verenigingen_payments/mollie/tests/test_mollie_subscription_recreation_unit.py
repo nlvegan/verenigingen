@@ -242,6 +242,43 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
         self.assertEqual(row["current_amount"], 25.0)
         self.assertTrue(row["mandate_valid"])
 
+    def test_a_repeated_column_that_is_read_refuses_the_file_4771(self):
+        """The last customer_id won, so another customer's subscription could be recreated."""
+        for header, column, positions in (
+            ("customer_id,subscription_id,customer_id", "customer_id", "1, 3"),
+            ("customer_id,subscription_id,Subscription_ID", "subscription_id", "2, 3"),
+            ("customer_id,subscription_id,description,description", "description", "3, 4"),
+            ("customer_id,subscription_id,next_payment_date,next_payment_date", "next_payment_date", "3, 4"),
+        ):
+            with self.subTest(header=header), patch(_SERVICE) as MockSvc:
+                result = msr.parse_and_validate_csv(f"{header}\ncst_a,sub_a,cst_b,x\n")
+                self.assertEqual(result["status"], "error", msg=result)
+                self.assertIn(
+                    f"'{column}' column occurs more than once (columns {positions})", result["error"]
+                )
+                self.assertNotIn("results", result)
+                MockSvc.return_value.debug_subscription.assert_not_called()
+
+    def test_the_amount_column_is_not_read_so_a_repeat_is_accepted_4771(self):
+        with patch(_SERVICE) as MockSvc:
+            svc = MockSvc.return_value
+            svc.debug_subscription.return_value = {
+                "subscription_data": {"amount": "25.00 EUR", "status": "active", "interval": "1 month"}
+            }
+            result = msr.parse_and_validate_csv(
+                "customer_id,subscription_id,amount,amount\ncst_a,sub_a,30.00,300.00\n"
+            )
+        self.assertEqual(result["status"], "success", msg=result)
+        self.assertEqual(result["results"][0]["planned_amount"], 25.0)
+
+    def test_export_refuses_a_repeated_customer_id_4771(self):
+        self.expectErrorLog("Export subscriptions error")
+        with patch(_SERVICE) as MockSvc:
+            result = msr.export_subscriptions_from_customers("customer_id,name,customer_id\ncst_a,Jan,cst_b\n")
+            self.assertEqual(result["status"], "error", msg=result)
+            self.assertIn("'customer_id' column occurs more than once (columns 1, 3)", result["error"])
+            MockSvc.return_value.debug_customer.assert_not_called()
+
     def test_blocks_non_active_subscription(self):
         csv = "customer_id,subscription_id\ncst_abc,sub_abc\n"
         with patch(_SERVICE) as MockSvc:

@@ -5,12 +5,15 @@ Pure-Python (no bench/site needed). Every positive case pairs with a negative
 control, per this repo's testing convention -- a detector that flags everything
 and one that flags nothing both pass a one-sided test.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from snippet_parse_guard import write_py_snippet
@@ -206,6 +209,62 @@ class TestFindOffendingAppends(unittest.TestCase):
         # statically, so (like a non-dict .append() argument) this is a
         # deliberate false negative, not a bug.
         self.assertEqual(self._findings(EXTEND_NON_LITERAL_LIST_SOURCE), [])
+
+
+def _companion_fields_4655(companion: dict | None) -> list[dict]:
+    fields = [{"fieldname": "widget", "fieldtype": "Dynamic Link", "options": "widget_doctype"}]
+    return fields + ([{"fieldname": "widget_doctype", **companion}] if companion else [])
+
+
+class TestDynamicLinkDefinitions4655(unittest.TestCase):
+    """The companion must be a Link to DocType or a Select (Frappe's check_dynamic_link_options)."""
+
+    def _findings(self, companion: dict | None):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _write_doctype_json(root, "Widget Link", _companion_fields_4655(companion))
+            return [f[1:] for f in validator.find_bad_dynamic_link_definitions([root])]
+
+    def test_flags_a_data_companion(self):
+        self.assertEqual(
+            self._findings({"fieldtype": "Data"}), [("Widget Link", "widget", "widget_doctype", "a Data field")]
+        )
+
+    def test_flags_a_link_to_another_doctype(self):
+        self.assertEqual(
+            self._findings({"fieldtype": "Link", "options": "Widget"}),
+            [("Widget Link", "widget", "widget_doctype", "a Link to 'Widget'")],
+        )
+
+    def test_flags_a_missing_companion(self):
+        self.assertEqual(self._findings(None), [("Widget Link", "widget", "widget_doctype", "not a field")])
+
+    def test_accepts_a_link_to_doctype_and_a_select(self):
+        self.assertEqual(self._findings({"fieldtype": "Link", "options": "DocType"}), [])
+        self.assertEqual(self._findings({"fieldtype": "Select", "options": "User\nTeam"}), [])
+
+    def test_main_fails_on_a_bad_doctype_json_and_passes_on_a_good_one(self):
+        """The file-argument path the pre-commit hook uses."""
+        for companion, expected in (({"fieldtype": "Data"}, 1), ({"fieldtype": "Link", "options": "DocType"}, 0)):
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+                _write_doctype_json(Path(d), "Widget Link", _companion_fields_4655(companion))
+                exit_code = validator.main([str(Path(d) / "widget_link" / "widget_link.json")])
+            self.assertEqual(exit_code, expected, out.getvalue())
+
+    def test_main_without_arguments_checks_the_whole_tree(self):
+        """The no-argument run CI uses."""
+        for companion, expected in (({"fieldtype": "Data"}, 1), ({"fieldtype": "Link", "options": "DocType"}, 0)):
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+                _write_doctype_json(Path(d), "Widget Link", _companion_fields_4655(companion))
+                with mock.patch.object(validator, "SCAN_ROOT", Path(d)):
+                    exit_code = validator.main([])
+            self.assertEqual(exit_code, expected, out.getvalue())
+
+    def test_the_shipped_doctypes_are_clean_and_were_read(self):
+        """The tree itself; the first assertion shows that the sweep reads the shipped definitions."""
+        _, dynlink_fields = validator.build_schema_maps(validator.SCAN_ROOT)
+        self.assertIn("Member Payment History", dynlink_fields)
+        self.assertEqual(validator.find_bad_dynamic_link_definitions([validator.SCAN_ROOT]), [])
 
 
 class TestIsTestPath(unittest.TestCase):

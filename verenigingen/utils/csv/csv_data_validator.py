@@ -61,6 +61,15 @@ class CSVDataValidator:
 
     REQUIRED_FIELDS = ["voornaam", "achternaam"]
 
+    # Mapped and shown in the preview, but no importer code uses them.
+    UNUSED_FIELDS = frozenset({"payment_status", "privacy_accepted"})
+
+    @classmethod
+    def reads_column(cls, header: str) -> bool:
+        """Whether the import uses a column with this header; same lookup as map_row_data."""
+        target_field = cls.FIELD_MAPPING.get(header.lower().strip())
+        return target_field is not None and target_field not in cls.UNUSED_FIELDS
+
     def validate_and_map_data(self, csv_data: List[Dict]) -> Tuple[List[Dict], List[str]]:
         """
         Validate CSV data and map to Member fields.

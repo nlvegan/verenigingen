@@ -14,6 +14,7 @@ import frappe
 
 from verenigingen.utils.status_transition_guard import status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
@@ -47,7 +48,7 @@ class TerminationResults:
     member_updated: bool = False
     user_deactivated: bool = False
 
-    # (user, error) of a team lead removed although the roles could not be recalculated; judged at the end
+    # (user, error, teams) of a person taken off their teams although the roles could not be recalculated; judged at the end
     unwithdrawn_access: list = field(default_factory=list)
 
     def record_action(self, action: str) -> None:
@@ -283,13 +284,16 @@ class SuspendTeamMembershipsOperation(TerminationOperation):
     def execute(self, results: TerminationResults) -> None:
         from frappe.utils import today
 
-        from verenigingen.services.termination.termination_integration import suspend_team_memberships_safe
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            suspend_team_memberships_safe,
+        )
 
         failures = []
         teams_suspended = suspend_team_memberships_safe(
             self.member_name,
             self.termination_request.termination_date or today(),
-            f"Member terminated - Request: {self.termination_request.name}",
+            f"{MEMBER_TERMINATED_REASON} Request: {self.termination_request.name}",
             failures=failures,
             unwithdrawn=results.unwithdrawn_access,
         )
@@ -489,7 +493,7 @@ class CancelOutstandingInvoicesOperation(TerminationOperation):
         )
 
         outstanding_cancel_results = cancel_outstanding_invoices_safe(
-            self.member_doc.customer, termination_reason
+            self.member_doc.customer, termination_reason, member_name=self.member_name
         )
 
         results.outstanding_invoices_cancelled = outstanding_cancel_results.get(
@@ -500,6 +504,11 @@ class CancelOutstandingInvoicesOperation(TerminationOperation):
             results.record_action(
                 f"Cancelled {results.outstanding_invoices_cancelled} outstanding invoice(s)"
             )
+
+        # Said on the request, as actions and not errors: leaving an invoice alone is the safe outcome
+        # and must not read as a failed termination (#4648)
+        for left in outstanding_cancel_results.get("left_alone", []):
+            results.record_action(f"Left invoice {left['invoice']} untouched: {left['reason']}")
 
         for error in outstanding_cancel_results.get("errors", []):
             results.record_error(error)
@@ -525,7 +534,9 @@ class CancelFutureInvoicesOperation(TerminationOperation):
             return
 
         future_invoice_results = cancel_future_invoices_safe(
-            self.member_doc.customer, self.termination_request.termination_date or today()
+            self.member_doc.customer,
+            self.termination_request.termination_date or today(),
+            member_name=self.member_name,
         )
 
         results.invoices_cancelled = future_invoice_results.get("invoices_cancelled", 0)
@@ -539,6 +550,9 @@ class CancelFutureInvoicesOperation(TerminationOperation):
             results.record_action(
                 f"Deleted {results.invoices_deleted} draft invoice(s) with coverage after termination"
             )
+
+        for left in future_invoice_results.get("left_alone", []):
+            results.record_action(f"Left invoice {left['invoice']} untouched: {left['reason']}")
 
         for error in future_invoice_results.get("errors", []):
             results.record_error(error)
@@ -665,14 +679,10 @@ class TerminationExecutor:
         return results.to_dict()
 
     def _judge_unwithdrawn_access(self, results: TerminationResults) -> None:
-        """Once every step has run: the final state of each account decides whether staff are alerted."""
+        """Once every step has run: the final state of each account decides whether staff get a ToDo."""
         from verenigingen.services.termination.termination_integration import report_unwithdrawn_access
 
-        errors, notes = report_unwithdrawn_access(results.unwithdrawn_access, self.operations[0].member_name)
-        for error in errors:
-            results.record_error(error)
-        for note in notes:
-            results.record_action(note)
+        report_unwithdrawn_access(results.unwithdrawn_access, self.operations[0].member_name)
 
     def _execute_operations(self, results: TerminationResults) -> None:
         for operation in self.operations:
@@ -689,6 +699,7 @@ class TerminationExecutor:
             except MemberStatusUpdateFailed:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 error_msg = f"{operation.operation_name} failed: {str(e)}"
                 results.record_error(error_msg)
                 frappe.logger().error(error_msg)

@@ -492,10 +492,14 @@ class TestStaffAlertEvent(FrappeTestCase):
                 "mollie_invoice_payment_unbookable",
                 # "mollie_orphan_subscription" (#4011): literal key, staff_alert=True.
                 "mollie_orphan_subscription",
+                # "termination_subscription_not_cancelled" (#4861): literal key, staff_alert=True.
+                "termination_subscription_not_cancelled",
                 # "system_alert" (#3827): literal key, staff_alert=True (member role failure on a linked account).
                 "system_alert",
                 # "department_approver_sync_skipped" (#2663): literal key, staff_alert=True.
                 "department_approver_sync_skipped",
+                # "sepa_monitoring_alert" (#4858): literal key, staff_alert=True (daily SEPA mandate check).
+                "sepa_monitoring_alert",
             },
             "control: every literal-key call site was found",
         )

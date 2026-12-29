@@ -29,6 +29,7 @@ from frappe import _
 from frappe.utils import today
 
 from verenigingen.mijnrood_sync.field_mapping import get_role_mapping
+from verenigingen.mijnrood_sync.services.event_application.config_fault_alerts import REMOVAL_REASON
 from verenigingen.mijnrood_sync.services.event_application.mapping_service import (
     get_mapping_service,
 )
@@ -419,7 +420,7 @@ class MijnRoodVolunteerSyncService:
             # A revoked contact keeps the board seat of a chapter we cannot find: staff must remove it.
             get_related_records_orchestrator().alert_division_unmapped(
                 division_id,
-                "unmapped (removal)",
+                REMOVAL_REASON,
                 "no Chapter has that division id, so the board seat of a revoked division contact "
                 "could not be removed",
                 member_name,
@@ -893,8 +894,9 @@ class MijnRoodVolunteerSyncService:
             # Security: System-initiated team removal from authoritative MijnRood role revocation
             team_doc.save(ignore_permissions=True)
 
-            # The save fires on_team_members_change → auto_sync_on_role_change(),
-            # but neither can report failure. Verify the post-condition instead.
+            # The save fires on_team_members_change → withdraw_access_sync(), which refuses the
+            # save when the recalculation fails with an error. It cannot see a recalculation
+            # that returns without withdrawing, so verify the post-condition as well.
             self._assert_team_profile_withdrawn(member_name, team_name)
 
             self.logger.info(

@@ -25,7 +25,7 @@ Design / handoff: docs/plans/2026-06-03-procurios-mandate-import-handoff.md §8.
 
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import FrozenSet, List, Optional, Tuple
 
 import frappe
 from frappe.model.document import Document
@@ -186,6 +186,9 @@ class BaseCSVImport(Document):
     guards on this.
     """
 
+    # Exact names of the columns the importer reads. None: it uses or stores every column (Member Import).
+    _READ_COLUMNS: Optional[FrozenSet[str]] = None
+
     @property
     def _parser(self) -> SecureCSVParser:
         if not hasattr(self, "_parser_instance"):
@@ -193,6 +196,9 @@ class BaseCSVImport(Document):
             self._parser_instance = SecureCSVParser(
                 encoding=encoding,
                 delimiter=getattr(self, "csv_delimiter", None),
+                reads_column=self._READ_COLUMNS.__contains__ if self._READ_COLUMNS else None,
+                # The Procurios membership export has the column "Type" twice, with the same value.
+                accept_equal_repeats=True,
             )
         return self._parser_instance
 

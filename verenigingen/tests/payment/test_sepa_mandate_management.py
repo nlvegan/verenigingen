@@ -23,7 +23,9 @@ Run:
 """
 
 import frappe
+import MySQLdb
 
+from verenigingen.tests.fixtures.driver_lock_fault import driver_fault, is_write_statement
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.api import sepa_mandate_management as mgmt
 
@@ -186,6 +188,54 @@ class TestCreateMissingSepaMandatesBic4071(_SepaMemberMixin, EnhancedTestCase):
         self.assertFalse(mandate.bic)
 
 
+class TestCreateMissingSepaMandatesFailedMember4699(_SepaMemberMixin, EnhancedTestCase):
+    """#4699: one member's failure must not leave a half-made mandate, and a lock error must end the sweep.
+
+    Driver faults, keyed on this test's own members: the sweep also visits other members of the site."""
+
+    def setUp(self):
+        super().setUp()
+        self.first, self.second = self._make_sepa_member().name, self._make_sepa_member().name
+
+    def _mandates_4699(self, member):
+        return frappe.get_all("SEPA Mandate", filters={"member": member}, pluck="name")
+
+    def _assert_the_sweep_stops(self, code, error):
+        frappe.db.savepoint("probe_4699_f3")
+        with driver_fault(
+            code,
+            predicate=lambda text, args: is_write_statement(text) and "`tabSEPA Audit Log`" in text,
+            match=self.second,
+            rollback_sql="ROLLBACK TO SAVEPOINT probe_4699_f3",
+        ) as fired:
+            with self.assertRaises(error):
+                mgmt.create_missing_sepa_mandates(dry_run=False)
+        self.assertTrue(fired, "the audit INSERT was never reached")
+
+    def test_a_deadlock_is_not_reported_as_created_mandates(self):
+        self._assert_the_sweep_stops(1213, frappe.QueryDeadlockError)
+
+    def test_a_lock_timeout_is_not_reported_as_one_failed_member(self):
+        self._assert_the_sweep_stops(1205, frappe.QueryTimeoutError)
+
+    def test_a_member_whose_link_fails_keeps_no_mandate_and_the_others_get_theirs(self):
+        self.expectErrorLog("Secure Operation Failed: save on Member")
+        with driver_fault(
+            1064,
+            predicate=lambda text, args: is_write_statement(text) and "`tabMember SEPA Mandate Link`" in text,
+            match=self.second,
+            frames={"create_missing_sepa_mandates"},
+            persistent=True,
+            error_class=MySQLdb.ProgrammingError,
+        ) as fired:
+            results = mgmt.create_missing_sepa_mandates(dry_run=False)["results"]
+        self.assertTrue(fired, "the member link was never written")
+        self.assertIn(self.second, [e["member"] for e in results["errors"]])
+        self.assertNotIn(self.second, [m["member"] for m in results["mandates"]])
+        self.assertEqual(self._mandates_4699(self.second), [], "reported as failed, but the mandate is there")
+        self.assertEqual(len(self._mandates_4699(self.first)), 1)
+
+
 class TestFixSpecificMemberSepaMandate(_SepaMemberMixin, EnhancedTestCase):
     def test_empty_member_name_raises(self):
         with self.assertRaises(frappe.ValidationError):
@@ -249,11 +299,10 @@ class TestPeriodicSepaMandateSync(EnhancedTestCase):
         for key in ("total_issues", "unique_members", "high_severity_issues", "issue_breakdown", "message"):
             self.assertIn(key, results)
         self.assertIsInstance(results["issue_breakdown"], dict)
-        # alert_sent reflects whether high-severity issues were found.
+        # Whether an alert goes out also depends on earlier runs (#4858): see
+        # tests/sepa/test_mandate_checks_say_the_truth_4858.py. Without a serious issue it never does.
         self.assertIn("alert_sent", results)
-        if results["high_severity_issues"] > 0:
-            self.assertTrue(results["alert_sent"])
-        else:
+        if not results["high_severity_issues"] + results["critical_issues"]:
             self.assertFalse(results["alert_sent"])
 
     def test_detects_missing_child_table_entry_as_high_severity(self):
@@ -311,28 +360,13 @@ class TestDetectSepaMandateInconsistencies(EnhancedTestCase):
 
     def test_detects_multiple_current_mandates(self):
         member = self.create_test_member(first_name="MultiCurrent")
-        # Two Active mandates on one member is still legitimate since #584 -- for
-        # DIFFERENT purposes. That is the state this diagnostic is about: both child
-        # links flagged is_current, which nothing in the app can then tell apart.
-        m1 = self.create_test_sepa_mandate(member=member.name)
-        m2 = self.create_test_sepa_mandate(
-            member=member.name, used_for_memberships=0, used_for_donations=1
-        )
-        # Add two child links both flagged current -> multiple_current_mandates.
-        # The Dynamic Link requires sepa_mandate_doctype to be set explicitly.
+        # Two Active mandates for DIFFERENT purposes are normal (#584, #4813). Two for
+        # the SAME purpose are the problem; save() refuses them, so activate the second
+        # one in the database, like a row from before that rule.
+        self.create_test_sepa_mandate(member=member.name)
+        second = self.create_test_sepa_mandate(member=member.name, status="Draft")
+        frappe.db.set_value("SEPA Mandate", second.name, {"status": "Active", "is_active": 1})
         member.reload()
-        for mref in (m1, m2):
-            member.append(
-                "sepa_mandates",
-                {
-                    "sepa_mandate": mref.name,
-                    "sepa_mandate_doctype": "SEPA Mandate",
-                    "mandate_reference": mref.mandate_id,
-                    "is_current": 1,
-                    "status": "Active",
-                    "valid_from": frappe.utils.today(),
-                },
-            )
         member.save()
 
         result = mgmt.detect_sepa_mandate_inconsistencies()
