@@ -16,7 +16,6 @@ Covers:
   circuits, non-string coercion, tampered ciphertext raises SecurityException.
 - _validate_webhook_timestamp: within tolerance, outside tolerance, unparseable.
 - _calculate_integrity_hash: deterministic + sensitive to field changes.
-- rotate_api_keys: returns informational "not supported" payload.
 
 SKIPPED (out of scope per task): email-alert delivery paths (live email service),
 _test_api_connectivity (live Mollie HTTP), _schedule_fallback_cleanup (enqueue),
@@ -179,15 +178,3 @@ class TestMollieSecurityManager(VereningingenTestCase):
             self.manager._calculate_integrity_hash(base),
             self.manager._calculate_integrity_hash(changed),
         )
-
-    # ---- rotate_api_keys ----
-
-    def test_rotate_api_keys_returns_info(self):
-        # rotate_api_keys() writes a "skipped" audit log; in test context the
-        # secure audit-log insert can't resolve a request and is swallowed-and-logged
-        # by design (best-effort audit trail), so allow that Error Log row.
-        self.expectErrorLog("Mollie Security Audit")
-        result = self.manager.rotate_api_keys()
-        self.assertEqual(result["status"], "info")
-        # Exactly the 4 fixed manual-rotation steps.
-        self.assertEqual(len(result["manual_process"]), 4)

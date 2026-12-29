@@ -150,7 +150,6 @@ class TestRebuildWithABrokenRow4741(SecondDebitBase4741):
         self.assertIn("the IBAN on its row in this batch, and submit the batch first", may_be_used)
         frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "iban", chain["mandate"].iban)
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
-        batch._automated_processing = True  # as in _another_batch_4741
         batch.submit()
         self.assertEqual(mark_invoices_as_paid(batch.name), 1)
 

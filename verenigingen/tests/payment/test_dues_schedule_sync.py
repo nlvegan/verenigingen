@@ -17,6 +17,11 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.status_transition_guard import (
+    ANY_DOCUMENT,
+    DUES_SCHEDULE_IGNORE_PERMISSIONS,
+    server_context,
+)
 
 
 class TestDuesScheduleSync(EnhancedTestCase):
@@ -129,8 +134,8 @@ class TestDuesScheduleSync(EnhancedTestCase):
         # Cancel schedule1 before creating its replacement (one active per member).
         schedule1.reload()
         schedule1.status = "Cancelled"
-        schedule1._ignore_permissions = True
-        schedule1.save()
+        with server_context(DUES_SCHEDULE_IGNORE_PERMISSIONS, subject=ANY_DOCUMENT):
+            schedule1.save()
 
         schedule2 = frappe.get_doc(
             {
