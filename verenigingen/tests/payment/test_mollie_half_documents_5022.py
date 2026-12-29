@@ -41,6 +41,10 @@ def set_account_disabled(account, disabled):
     frappe.clear_document_cache("Account", account)
 
 
+def repair_invoices(*names):
+    return recovery.repair_invoices_missing_gl_entries(list(names), dry_run=False)
+
+
 def assert_lock_errors_and_a_lost_connection_pass(test, call):
     """``call`` writes ledger rows; a 1213, 1205 or 2006 there must reach its caller."""
     cases = (
@@ -89,16 +93,13 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
             frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": name})
         return name
 
-    def _repair(self, *names):
-        return recovery.repair_invoices_missing_gl_entries(list(names), dry_run=False)
-
     def test_a_repair_that_fails_changes_nothing_and_the_next_invoice_goes_on(self):
         self.expectErrorLog("Invoice Repair Error")
         broken = self._half_done_invoice(self.income_account)
         healthy = self._half_done_invoice(self.other_income)
         set_account_disabled(self.income_account, True)
 
-        outcome = self._repair(broken, healthy)
+        outcome = repair_invoices(broken, healthy)
 
         self.assertEqual((outcome["errors"], outcome["repaired"]), (1, 1), outcome)
         failed, repaired = outcome["results"]
@@ -118,10 +119,10 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
         self.expectErrorLog("Invoice Repair Error")
         name = self._half_done_invoice(self.income_account)
         set_account_disabled(self.income_account, True)
-        self._repair(name)
+        repair_invoices(name)
         set_account_disabled(self.income_account, False)
 
-        outcome = self._repair(name)
+        outcome = repair_invoices(name)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
         self.assertFalse(submitted_without_ledger_rows(name))
@@ -129,7 +130,7 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
 
     def test_lock_errors_and_a_lost_connection_stop_the_repair(self):
         name = self._half_done_invoice(self.income_account)
-        assert_lock_errors_and_a_lost_connection_pass(self, lambda: self._repair(name))
+        assert_lock_errors_and_a_lost_connection_pass(self, lambda: repair_invoices(name))
 
 
 class TestOrphanInvoice5022(OrchestratorBase):

@@ -11,7 +11,10 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, getdate
 
-from verenigingen.tests.payment.test_mollie_half_documents_5022 import set_account_disabled
+from verenigingen.tests.payment.test_mollie_half_documents_5022 import (
+    repair_invoices,
+    set_account_disabled,
+)
 from verenigingen.verenigingen_payments.mollie.services import dues_payment_processor
 from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor_creation_unit import (
     DuesCreationTestBase,
@@ -117,9 +120,6 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
             "Payment Entry Reference", {"parent": payment}, ["reference_name", "allocated_amount"]
         )
 
-    def _repair(self, *names):
-        return recovery.repair_invoices_missing_gl_entries(list(names), dry_run=False)
-
     # -- the payment stays linked --------------------------------------------------------------------
 
     def test_a_linked_payment_stays_linked_and_counts(self):
@@ -129,7 +129,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         for ledger in ("GL Entry", "Payment Ledger Entry"):
             frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice})
 
-        outcome = self._repair(invoice)
+        outcome = repair_invoices(invoice)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
         self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
@@ -140,7 +140,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         payment = self._payment_entry()
         invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - PAID)
 
-        outcome = self._repair(invoice)
+        outcome = repair_invoices(invoice)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
         self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
@@ -161,19 +161,31 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         for ledger in ("GL Entry", "Payment Ledger Entry"):
             frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice})
 
-        outcome = self._repair(invoice)
+        outcome = repair_invoices(invoice)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
         self.assertEqual(self._linked(payment), linked)
         self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
+
+    def test_an_advance_that_was_used_since_refuses_the_repair(self):
+        payment = self._payment_entry()
+        invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - PAID)
+        frappe.get_doc("Payment Entry", payment).cancel()
+        self.expectErrorLog("Invoice Repair Error")
+
+        outcome = repair_invoices(invoice)
+
+        self.assertEqual((outcome["repaired"], outcome["errors"]), (0, 1), outcome)
+        self.assertIn("Payment Entry has been modified", outcome["results"][0]["error"])
+        self.assertEqual(self._ledger(invoice), [])
 
     # -- the invoice itself --------------------------------------------------------------------------
 
     def test_the_same_invoice_gets_its_ledger_rows_once(self):
         invoice = self._half_done_invoice()
 
-        first = self._repair(invoice)
-        second = self._repair(invoice)
+        first = repair_invoices(invoice)
+        second = repair_invoices(invoice)
 
         self.assertEqual((first["repaired"], second["repaired"], second["skipped"]), (1, 0, 1))
         self.assertEqual(self._state(invoice), (1, AMOUNT))
@@ -190,7 +202,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
         self.assertEqual(self._claims(invoice), [AMOUNT])
 
-        self._repair(invoice)
+        repair_invoices(invoice)
 
         self.assertEqual(self._claims(invoice), [AMOUNT])
         self.assertEqual(self._state(invoice), (1, AMOUNT))
@@ -201,7 +213,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.expectErrorLog("Invoice Repair Error")
         set_account_disabled(self.income_account, True)
 
-        outcome = self._repair(invoice)
+        outcome = repair_invoices(invoice)
 
         self.assertEqual((outcome["repaired"], outcome["errors"]), (0, 1), outcome)
         self.assertEqual(self._claims(invoice), [AMOUNT])
@@ -227,7 +239,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertEqual(renewal(), date(2025, 6, 1), "fixture: the failed submit moved the date")
 
         with patch("verenigingen.events.invoice_events._emit_invoice_event") as emitted:
-            self._repair(invoice)
+            repair_invoices(invoice)
 
         self.assertEqual(renewal(), getdate(add_days(COVERAGE[1], 1)))
         events = [c.args for c in emitted.call_args_list if c.args[0] == "invoice_submitted"]
@@ -246,7 +258,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         broken = self._half_done_invoice()
 
         found = recovery.repair_invoices_missing_gl_entries(dry_run=True)
-        named = self._repair(free)
+        named = repair_invoices(free)
 
         names = [row["invoice"] for row in found["results"]]
         self.assertIn(broken, names)
