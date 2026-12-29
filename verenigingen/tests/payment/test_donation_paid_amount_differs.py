@@ -253,7 +253,8 @@ class TestDonationPaidAmountDiffers(chain.TestMollieDonationFinancialChain):
         self.fake_payment.metadata = {
             "donation": self.donation_name,
             "subscription_setup": "true",
-            "subscription_amount": "25.00",
+            # Not the donation's own amount (25.00): Mollie charges what the metadata says.
+            "subscription_amount": "12.50",
             "subscription_interval": "1 month",
         }
         result = self._pay_amount_g32(10.00)
@@ -262,7 +263,7 @@ class TestDonationPaidAmountDiffers(chain.TestMollieDonationFinancialChain):
         self.assertEqual(frappe.db.get_value("Donation", self.donation_name, "status"), "Recurring")
         for todo in self._todos_g32():
             self.assertIn("1 month", todo.description)
-            self.assertIn("charges EUR 25.00", todo.description)
+            self.assertIn("charges EUR 12.50", todo.description)
 
     # ---- the donor history follows the donation ----------------------------
 
