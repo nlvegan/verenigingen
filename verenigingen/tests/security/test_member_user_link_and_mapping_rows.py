@@ -73,9 +73,9 @@ class TestMemberUserLinkIsStaffOnceSet(EnhancedTestCase):
         self.target = self.create_test_member(
             first_name="Linked", last_name="Target", email=self.own_user, user=self.own_user
         )
-        self._join(self.target.name)
+        self._enrol_in_chapter_for_login_tests(self.target.name)
 
-    def _join(self, member_name):
+    def _enrol_in_chapter_for_login_tests(self, member_name):
         frappe.get_doc(
             {
                 "doctype": "Chapter Member",
@@ -143,7 +143,7 @@ class TestMemberUserLinkIsStaffOnceSet(EnhancedTestCase):
 
     def test_filling_an_empty_login_stays_open_to_a_seat(self):
         member = self.create_test_member(first_name="Empty", last_name="Login", email=self.other_user)
-        self._join(member.name)
+        self._enrol_in_chapter_for_login_tests(member.name)
         self.assertFalse(self._stored_user(member.name))
         with self.as_user(self.seat.user):
             doc = frappe.get_doc("Member", member.name)
@@ -159,7 +159,7 @@ class _MappingRowBase(EnhancedTestCase):
     SLOT = None
     PARENT_FIELD = None
 
-    def _stored_rows(self, parent):
+    def _rows_stored_for_parent(self, parent):
         return frappe.get_all(
             self.ROW,
             filters={"parent": parent, "parenttype": self.PARENT},
@@ -200,12 +200,12 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
         frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", None)
         self.chapter = self.create_test_chapter()
         self.other_chapter = self.create_test_chapter()
-        self.role_a = self._chapter_role("A")
-        self.role_b = self._chapter_role("B")
-        self.row = self._map(self.chapter.name, self.role_a, OWN_PROFILE)
-        self.other_row = self._map(self.other_chapter.name, self.role_b, OWN_PROFILE)
+        self.role_a = self._new_chapter_role_for_rows("A")
+        self.role_b = self._new_chapter_role_for_rows("B")
+        self.row = self._map_row_as_administrator(self.chapter.name, self.role_a, OWN_PROFILE)
+        self.other_row = self._map_row_as_administrator(self.other_chapter.name, self.role_b, OWN_PROFILE)
 
-    def _chapter_role(self, tag):
+    def _new_chapter_role_for_rows(self, tag):
         return (
             frappe.get_doc(
                 {
@@ -219,12 +219,12 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
             .name
         )
 
-    def _map(self, chapter_name, role, profile):
+    def _map_row_as_administrator(self, chapter_name, role, profile):
         doc = frappe.get_doc("Chapter", chapter_name)
         doc.enable_board_role_specific_profiles = 1
         doc.append(self.PARENT_FIELD, {"chapter_role": role, "role_profile": profile})
         doc.save()
-        return self._stored_rows(chapter_name)[-1]
+        return self._rows_stored_for_parent(chapter_name)[-1]
 
     def test_a_seat_cannot_remap_a_row_to_a_profile_it_does_not_hold(self):
         seat = self.create_test_board_member(self.chapter.name)
@@ -253,21 +253,21 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
 
     def test_a_seat_cannot_insert_a_row_with_a_profile_it_does_not_hold(self):
         seat = self.create_test_board_member(self.chapter.name)
-        before = len(self._stored_rows(self.chapter.name))
+        before = len(self._rows_stored_for_parent(self.chapter.name))
         data = self._row_data(self.chapter.name, self.role_b, SYSTEM_PROFILE)
         with self.as_user(seat.user):
             with self.assertRaises(frappe.ValidationError):
                 _post_row(self.ROW, {k: v for k, v in data.items() if k != "doctype"})
             with self.assertRaises(frappe.ValidationError):
                 frappe.get_doc(data).insert()
-        self.assertEqual(len(self._stored_rows(self.chapter.name)), before)
+        self.assertEqual(len(self._rows_stored_for_parent(self.chapter.name)), before)
 
     def test_moving_a_stored_profile_to_another_role_counts_as_new(self):
         """Same pair test as the parent save: a profile mapped to one role, moved to a role of
         its own choosing, is a new pair and needs the editor's roles."""
         seat = self.create_test_board_member(self.chapter.name)
-        admin_row = self._map(self.chapter.name, self.role_b, PLAIN_PROFILE)
-        role_c = self._chapter_role("C")
+        admin_row = self._map_row_as_administrator(self.chapter.name, self.role_b, PLAIN_PROFILE)
+        role_c = self._new_chapter_role_for_rows("C")
         with self.as_user(seat.user):
             with self.assertRaises(frappe.ValidationError):
                 _put_row(self.ROW, admin_row.name, {self.SLOT: role_c})
@@ -275,7 +275,7 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
 
     def test_a_seat_may_still_do_what_its_roles_allow(self):
         seat = self.create_test_board_member(self.chapter.name)
-        stored_by_admin = self._map(self.chapter.name, self.role_b, PLAIN_PROFILE)
+        stored_by_admin = self._map_row_as_administrator(self.chapter.name, self.role_b, PLAIN_PROFILE)
         with self.as_user(seat.user):
             # a profile within the seat holder's own roles
             _put_row(self.ROW, self.row.name, {"role_profile": "Verenigingen Chapter Board Member"})
@@ -333,20 +333,20 @@ class TestChapterMappingRowsOnTheirOwn(_MappingRowBase):
         doc = frappe.get_doc("Chapter", self.chapter.name)
         doc.append(
             self.PARENT_FIELD,
-            {"name": self.other_row.name, "chapter_role": self._chapter_role("C"), "role_profile": OWN_PROFILE},
+            {"name": self.other_row.name, "chapter_role": self._new_chapter_role_for_rows("C"), "role_profile": OWN_PROFILE},
         )
         with self.assertRaises(frappe.PermissionError):
             doc.save()
         self._assert_row_unchanged(self.other_row)
         self.assertEqual(
-            [r.name for r in self._stored_rows(self.other_chapter.name)], [self.other_row.name]
+            [r.name for r in self._rows_stored_for_parent(self.other_chapter.name)], [self.other_row.name]
         )
 
     def test_a_parent_save_with_its_own_rows_passes(self):
         doc = frappe.get_doc("Chapter", self.chapter.name)
         doc.introduction = "own rows only"
         doc.save()
-        self.assertEqual([r.name for r in self._stored_rows(self.chapter.name)], [self.row.name])
+        self.assertEqual([r.name for r in self._rows_stored_for_parent(self.chapter.name)], [self.row.name])
 
 
 class TestTeamMappingRowsOnTheirOwn(_MappingRowBase):
@@ -359,14 +359,14 @@ class TestTeamMappingRowsOnTheirOwn(_MappingRowBase):
         super().setUp()
         self.team = self.create_test_team()
         self.other_team = self.create_test_team()
-        self.role_a = self._team_role("A")
-        self.role_b = self._team_role("B")
-        self.row = self._map(self.team.name, self.role_a, OWN_PROFILE)
-        self.other_row = self._map(self.other_team.name, self.role_b, OWN_PROFILE)
+        self.role_a = self._new_team_role_for_rows("A")
+        self.role_b = self._new_team_role_for_rows("B")
+        self.row = self._map_row_as_administrator(self.team.name, self.role_a, OWN_PROFILE)
+        self.other_row = self._map_row_as_administrator(self.other_team.name, self.role_b, OWN_PROFILE)
         # A Verenigingen Administrator without System Manager may edit any team
         self.editor = _user_with_roles("Teamedit", "Verenigingen Administrator")
 
-    def _team_role(self, tag):
+    def _new_team_role_for_rows(self, tag):
         return (
             frappe.get_doc(
                 {
@@ -379,14 +379,14 @@ class TestTeamMappingRowsOnTheirOwn(_MappingRowBase):
             .name
         )
 
-    def _map(self, team_name, role, profile):
+    def _map_row_as_administrator(self, team_name, role, profile):
         doc = frappe.get_doc("Team", team_name)
         doc.append(self.PARENT_FIELD, {"team_role": role, "role_profile": profile})
         doc.save()
-        return self._stored_rows(team_name)[-1]
+        return self._rows_stored_for_parent(team_name)[-1]
 
     def test_an_editor_cannot_remap_or_add_a_row_beyond_their_roles(self):
-        before = len(self._stored_rows(self.team.name))
+        before = len(self._rows_stored_for_parent(self.team.name))
         with self.as_user(self.editor):
             self.assertNotIn("System Manager", frappe.get_roles())
             self.assertNotIn("Auditor", frappe.get_roles())
@@ -397,7 +397,7 @@ class TestTeamMappingRowsOnTheirOwn(_MappingRowBase):
             with self.assertRaises(frappe.ValidationError):
                 _post_row(self.ROW, {k: v for k, v in self._row_data(self.team.name, self.role_b, PLAIN_PROFILE).items() if k != "doctype"})
         self._assert_row_unchanged(self.row)
-        self.assertEqual(len(self._stored_rows(self.team.name)), before)
+        self.assertEqual(len(self._rows_stored_for_parent(self.team.name)), before)
 
     def test_the_national_profile_never_belongs_on_a_team_row(self):
         with self.assertRaisesRegex(frappe.ValidationError, "national"):
@@ -423,12 +423,12 @@ class TestTeamMappingRowsOnTheirOwn(_MappingRowBase):
         doc = frappe.get_doc("Team", self.team.name)
         doc.append(
             self.PARENT_FIELD,
-            {"name": self.other_row.name, "team_role": self._team_role("C"), "role_profile": OWN_PROFILE},
+            {"name": self.other_row.name, "team_role": self._new_team_role_for_rows("C"), "role_profile": OWN_PROFILE},
         )
         with self.assertRaises(frappe.PermissionError):
             doc.save()
         self._assert_row_unchanged(self.other_row)
-        self.assertEqual([r.name for r in self._stored_rows(self.other_team.name)], [self.other_row.name])
+        self.assertEqual([r.name for r in self._rows_stored_for_parent(self.other_team.name)], [self.other_row.name])
 
 
 class TestMijnroodMappingRowsOnTheirOwn(_MappingRowBase):
@@ -452,10 +452,10 @@ class TestMijnroodMappingRowsOnTheirOwn(_MappingRowBase):
         )
         settings.flags.ignore_validate = True  # set-up only; the rule under test is the row's own
         settings.save()
-        self.row = self._stored_rows(self.PARENT)[0]
+        self.row = self._rows_stored_for_parent(self.PARENT)[0]
         self.editor = _user_with_roles("Mrsync", "Verenigingen Administrator")
 
-    def _stored_rows(self, parent):
+    def _rows_stored_for_parent(self, parent):
         return frappe.get_all(
             self.ROW,
             filters={"parent": parent, "parenttype": self.PARENT},

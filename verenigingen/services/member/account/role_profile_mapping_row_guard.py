@@ -41,7 +41,7 @@ def validate_mapping_row(row):
     validate_mapped_profiles(
         {(row.get(slot_field), row.role_profile)},
         previous,
-        national_allowed=_is_national_chapter(parent_doctype, row.parent),
+        national_allowed=_parent_is_national_chapter(parent_doctype, row.parent),
         system_mapping=system_mapping,
     )
     if row.doctype == "MijnRood Role Mapping" and not system_mapping:
@@ -113,7 +113,7 @@ def _stored_roles(row_doctype, parent):
     }
 
 
-def _is_national_chapter(parent_doctype, parent):
+def _parent_is_national_chapter(parent_doctype, parent):
     if parent_doctype != "Chapter":
         return False
     national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
