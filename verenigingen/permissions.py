@@ -66,6 +66,7 @@ from verenigingen.utils.member_utils import (
     get_member_name_for_board_access,
     get_member_name_for_user,
     get_volunteer_for_member,
+    member_solely_holds_customer,
 )
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -2838,20 +2839,39 @@ def _board_invoice_member_condition(user, member_column):
     return f"{member_column} IN (SELECT m.`name` FROM `tabMember` m WHERE {condition})", params
 
 
-_MEMBER_LINKED_INVOICE = "IFNULL(`tabSales Invoice`.`member`, '') != ''"
+def _own_unnamed_invoice_condition(user, invoice):
+    """(sql, params): `invoice` (table or alias) names no Member and is on the Customer of the user's own
+    Member, who alone holds that Customer. The same rule by which the payment APIs let a member pay it
+    (#2493); (None, []) when the user has no such Customer."""
+    own = frappe.db.get_value("Member", {"user": user}, ["name", "customer"], as_dict=True)
+    if not own or not member_solely_holds_customer(own.name, own.customer):
+        return None, []
+    return f"(IFNULL({invoice}.`member`, '') = '' AND {invoice}.`customer` = %s)", [own.customer]
+
+
+def _sales_invoice_scope_condition(user, scope, invoice):
+    """(sql, params) for the invoices a board-limited user reads; `invoice` is the table or its alias.
+    One rule for the list and for a single document."""
+    if scope == "all":
+        sql, params = f"IFNULL({invoice}.`member`, '') != ''", []
+    else:
+        sql, params = _board_invoice_member_condition(user, f"{invoice}.`member`")
+    own_sql, own_params = _own_unnamed_invoice_condition(user, invoice)
+    if own_sql:
+        return f"({sql} OR {own_sql})", params + own_params
+    return sql, params
 
 
 def get_sales_invoice_permission_query(user):
     """List scope for Sales Invoice: unchanged except for a user limited to the board grant. An invoice
-    without a Member link is not listed, also for a seat that sees every chapter."""
+    without a Member link is not listed, also for a seat that sees every chapter, unless it is the user's
+    own (_own_unnamed_invoice_condition)."""
     if not user:
         user = frappe.session.user
     scope = _sales_invoice_board_scope(user)
     if scope is None:
         return ""
-    if scope == "all":
-        return _MEMBER_LINKED_INVOICE
-    sql, params = _board_invoice_member_condition(user, "`tabSales Invoice`.`member`")
+    sql, params = _sales_invoice_scope_condition(user, scope, "`tabSales Invoice`")
     return sql % tuple(frappe.db.escape(param) for param in params)
 
 
@@ -2868,9 +2888,7 @@ def has_sales_invoice_permission(doc, user=None, ptype=None):
         return True  # nothing stored yet: the doctype's own create rule decides
     if ptype not in ("read", "select", "report"):
         return False  # the board grant is read only, also where the national seat lifts the chapter limit
-    if scope == "all":
-        return bool(frappe.db.get_value("Sales Invoice", doc.name, "member"))
-    sql, params = _board_invoice_member_condition(user, "si.`member`")
+    sql, params = _sales_invoice_scope_condition(user, scope, "si")
     return bool(
         frappe.db.sql(
             f"SELECT 1 FROM `tabSales Invoice` si WHERE si.`name` = %s AND {sql} LIMIT 1",

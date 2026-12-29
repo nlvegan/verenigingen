@@ -260,6 +260,47 @@ class TestBoardSalesInvoiceScope(MemberOwnershipProbeMixin, EnhancedTestCase):
         self.assertIn(own, self._listed(user))
         self.assertTrue(self._can_read(user, own))
 
+    # An invoice that names no Member belongs to the one Member who holds its Customer (#2493).
+
+    def _own_unnamed_invoice_si(self, member, amount=55):
+        """An invoice on `member`'s own Customer that names no Member; the Customer is theirs alone."""
+        invoice = self._si_for_member(member, member=None, amount=amount)
+        customer = frappe.db.get_value("Member", member, "customer")
+        self.assertTrue(customer)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "customer"), customer)
+        self.assertEqual(frappe.get_all("Member", {"customer": customer}, pluck="name"), [member])
+        return invoice
+
+    def _reaches_si(self, user, invoice):
+        return invoice in self._listed(user), bool(self._can_read(user, invoice))
+
+    def _limited_and_national_seats_si(self):
+        yield "own chapters", self._seat_si(self.chapter_a.name, "Admin")
+        yield "every chapter", self._seat_si(self._national_chapter_si().name, "Financial")
+
+    def test_a_seat_reads_its_own_invoice_that_names_no_member(self):
+        for label, seat in self._limited_and_national_seats_si():
+            with self.subTest(scope=label):
+                own = self._own_unnamed_invoice_si(seat.member)
+                self.assertEqual(self._reaches_si(seat.user, own), (True, True))
+                self.assertEqual(self._reaches_si(seat.user, self.inv_unlinked), (False, False), "not theirs")
+                with self.as_user(seat.user):
+                    self.assertFalse(frappe.has_permission("Sales Invoice", "write", doc=own, user=seat.user))
+
+    def test_an_invoice_that_names_no_member_is_not_read_through_a_shared_customer(self):
+        for label, seat in self._limited_and_national_seats_si():
+            with self.subTest(scope=label):
+                own = self._own_unnamed_invoice_si(seat.member)
+                self.assertEqual(self._reaches_si(seat.user, own), (True, True), "control: not shared yet")
+                customer = frappe.db.get_value("Member", seat.member, "customer")
+                frappe.db.set_value("Member", self.member_b.name, "customer", customer)
+                self.assertEqual(self._reaches_si(seat.user, own), (False, False))
+
+    def test_an_invoice_on_the_seats_customer_that_names_another_member_is_not_theirs(self):
+        seat = self._seat_si(self.chapter_a.name, "Admin")
+        other = self._si_for_member(seat.member, member=self.member_b.name, amount=66)
+        self.assertEqual(self._reaches_si(seat.user, other), (False, False))
+
     def test_the_list_costs_no_more_than_a_handful_of_extra_queries(self):
         staff = self._staff_user("SiStaff", role="Verenigingen Staff")
         with count_queries() as staff_counter:
