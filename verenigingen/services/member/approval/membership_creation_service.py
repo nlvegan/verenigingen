@@ -41,8 +41,10 @@ from frappe import _
 from frappe.utils import add_months, date_diff, flt, getdate, today
 
 from verenigingen.services.billing.agreed_dues import (
+    APPROVAL_REASON,
     application_rate,
     billing_period,
+    last_ended_schedule,
     left_over_schedules,
     rejoin_rate,
     template_terms,
@@ -208,6 +210,12 @@ class MembershipCreationService(StatelessService):
                 self._ensure_dues_schedule_exists(
                     member_doc, membership, membership_type, agreed_amount, from_application=not is_csv_import
                 )
+
+            if not is_csv_import and membership_type_has_no_dues_schedule(membership_type.name):
+                approval_fields = {
+                    **(approval_fields or {}),
+                    **self._settle_lifetime_amount(member_doc, membership_type, agreed_amount),
+                }
 
             # Step 4b: A Fixed date door plan starts the member's periods at its anchor (#3450)
             anchor = self._apply_fixed_date_anchor(member_doc, membership, membership_type)
@@ -704,7 +712,7 @@ class MembershipCreationService(StatelessService):
             from_application: False for an import: without an amount only the old agreement can continue
         """
         if membership_type_has_no_dues_schedule(membership_type.name):
-            # A Lifetime membership has no schedule (#4450); the first invoice below is unaffected.
+            # A Lifetime membership has no schedule (#4450); its amount is on the Member (_settle_lifetime_amount)
             self.logger.info(
                 f"MembershipCreationService: {no_dues_schedule_message(membership_type.name)}; "
                 f"none created for {member_doc.name}"
@@ -828,6 +836,72 @@ class MembershipCreationService(StatelessService):
                 ).format(str(e)[:200])
             )
 
+    def _settle_lifetime_amount(self, member_doc, membership_type, agreed_amount):
+        """Put what a Lifetime membership costs once on the Member; returns the changed fields (#4908).
+
+        There is no schedule that has it. The Member can still have the amount per month or year of an earlier
+        membership: nobody agreed on that for a Lifetime one, so it is cleared.
+        """
+        from verenigingen.services.member.approval.application_helpers import _OVERRIDE_FIELDS
+        from verenigingen.services.member.approval.approval_amount import agreed_amount_fields
+
+        rate = self._rate_for(
+            member_doc,
+            membership_type,
+            self._resolve_dues_template(member_doc, membership_type)
+            or membership_type.dues_schedule_template,
+            agreed_amount,
+            from_application=True,
+            last=last_ended_schedule(member_doc.name),
+        )
+        if agreed_amount is not None:
+            fields = {
+                **agreed_amount_fields(member_doc, membership_type.name, agreed_amount),
+                "dues_rate": agreed_amount,
+            }
+        elif self._has_agreed_amount(member_doc) and flt(member_doc.dues_rate) == flt(rate):
+            return {}
+        else:
+            fields = dict.fromkeys(_OVERRIDE_FIELDS)
+        member_doc.update(fields)
+        return fields
+
+    @staticmethod
+    def _has_agreed_amount(member_doc):
+        """Without a reason of somebody, Member.dues_rate is only the copy of an earlier schedule."""
+        return member_doc.fee_override_reason not in (None, "", APPROVAL_REASON)
+
+    def _lifetime_amount(self, member_doc, membership_type):
+        """What the member pays once: the amount that was agreed (with a reason; also 0), else the standard."""
+        if self._has_agreed_amount(member_doc):
+            return flt(member_doc.dues_rate)
+        template = self._resolve_dues_template(member_doc, membership_type)
+        return template_terms(template or membership_type.dues_schedule_template)[1]
+
+    def _first_invoice_amount(self, member_doc, membership_type):
+        """The amount of the dues schedule, so that the first invoice can never differ from it (#5041).
+
+        member_doc can still have the amount of the earlier membership, and the fee service reads an agreed 0
+        as "no amount" (#4908).
+        """
+        if membership_type_has_no_dues_schedule(membership_type.name):
+            return self._lifetime_amount(member_doc, membership_type)
+        amount = frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_doc.name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            "dues_rate",
+        )
+        if amount is not None:
+            return amount
+        # The service, not member_doc.get_current_membership_fee(): that is a whitelisted
+        # @standard_api endpoint, and calling it here ticks a second rate-limit bucket and
+        # re-runs the MEDIUM gate inside an already-authorised approval (#2927).
+        from verenigingen.services.member.financial.member_fee_calculation_service import (
+            get_member_fee_calculation_service,
+        )
+
+        return get_member_fee_calculation_service().get_current_membership_fee(member_doc)["amount"]
+
     def _create_membership_invoice(self, member_doc, membership, membership_type, period_start=None):
         """
         Create membership invoice.
@@ -843,22 +917,7 @@ class MembershipCreationService(StatelessService):
         from verenigingen.utils.application_payments import create_membership_invoice
 
         try:
-            # The service, not member_doc.get_current_membership_fee(): that is a whitelisted
-            # @standard_api endpoint, and calling it here ticks a second rate-limit bucket and
-            # re-runs the MEDIUM gate inside an already-authorised approval (#2927).
-            from verenigingen.services.member.financial.member_fee_calculation_service import (
-                get_member_fee_calculation_service,
-            )
-
-            # The schedule has the amount that was agreed. member_doc can still have the one of the earlier
-            # membership, and the service reads an agreed 0 as "no amount" (#4908).
-            amount = frappe.db.get_value(
-                "Membership Dues Schedule",
-                {"member": member_doc.name, "is_template": 0, "status": ["!=", "Cancelled"]},
-                "dues_rate",
-            )
-            if amount is None:
-                amount = get_member_fee_calculation_service().get_current_membership_fee(member_doc)["amount"]
+            amount = self._first_invoice_amount(member_doc, membership_type)
             invoice = create_membership_invoice(
                 member_doc, membership, membership_type, amount, period_start=period_start
             )

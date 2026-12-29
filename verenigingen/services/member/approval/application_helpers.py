@@ -801,7 +801,9 @@ def _reset_application_dues_choice(member, data):
     member.application_dues_schedule = data.get("selected_dues_schedule") or None
     from verenigingen.services.billing.agreed_dues import is_left_from_lifetime
 
-    if fee_came_from_application(member) or is_left_from_lifetime(member, member.selected_membership_type):
+    # The check before the approval runs this while the member still has the type of the earlier application
+    applied_for = data.get("selected_membership_type") or member.selected_membership_type
+    if fee_came_from_application(member) or is_left_from_lifetime(member, applied_for):
         for fieldname in _OVERRIDE_FIELDS:
             member.set(fieldname, None)
     member.application_custom_fee = None
