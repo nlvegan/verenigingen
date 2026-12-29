@@ -11,12 +11,7 @@ Two areas:
       bulk_assign_members_to_chapters, get_members_with_chapter_info,
       add_member_to_chapter_roster, _sanitize_member_filters,
       _enrich_members_with_chapters.
-  (B) MT940 PURE helpers only: get_mt940_import_url,
-      extract_iban_from_mt940_content, _parse_mt940_amount,
-      find_bank_account_by_iban_improved. The full import pipeline
-      (import_mt940_improved / _process_mt940_statements /
-      _resolve_mt940_bank_account) is owned by the bank-reconciliation
-      session and is NOT exercised here against live banking.
+  (B) get_mt940_import_url.
 
 These are REAL integration tests: real Member/Chapter/Volunteer/Bank Account
 docs are created, the whitelisted APIs are called, and DB state + the
@@ -402,97 +397,9 @@ class TestMemberManagementChapterAssignment(PortalSelfServiceTestMixin, Enhanced
 
 
 class TestMemberManagementMT940Helpers(EnhancedTestCase):
-    """Area (B): MT940 PURE helpers only (no live import pipeline)."""
+    """Area (B): the address of the MT940 page."""
 
     def test_get_mt940_import_url(self):
         result = member_management.get_mt940_import_url()
         self.assertTrue(_ok(result))
         self.assertEqual(_data(result), "/mt940_import")
-
-    # ------------------------------------------------------------------
-    # extract_iban_from_mt940_content
-    # ------------------------------------------------------------------
-    def test_extract_iban_from_25_tag(self):
-        content = ":20:STARTUMS\n:25:NL39RABO0300065264\n:28C:1/1\n"
-        self.assertEqual(
-            member_management.extract_iban_from_mt940_content(content), "NL39RABO0300065264"
-        )
-
-    def test_extract_iban_fallback_pattern(self):
-        # No :25: tag; long IBAN pattern present elsewhere.
-        content = "garbage DE89370400440532013000 more text"
-        self.assertEqual(
-            member_management.extract_iban_from_mt940_content(content), "DE89370400440532013000"
-        )
-
-    def test_extract_iban_none_when_absent(self):
-        self.assertIsNone(
-            member_management.extract_iban_from_mt940_content("no iban here at all")
-        )
-
-    # ------------------------------------------------------------------
-    # _parse_mt940_amount
-    # ------------------------------------------------------------------
-    def test_parse_amount_with_trailing_currency(self):
-        amount, currency = member_management._parse_mt940_amount({"amount": "-898.54 EUR"})
-        self.assertAlmostEqual(amount, -898.54)
-        self.assertEqual(currency, "EUR")
-
-    def test_parse_amount_plain_number_defaults_eur(self):
-        amount, currency = member_management._parse_mt940_amount({"amount": "1234.56"})
-        self.assertAlmostEqual(amount, 1234.56)
-        self.assertEqual(currency, "EUR")
-
-    def test_parse_amount_explicit_currency_field_wins(self):
-        amount, currency = member_management._parse_mt940_amount(
-            {"amount": "10.00", "currency": "USD"}
-        )
-        self.assertAlmostEqual(amount, 10.0)
-        self.assertEqual(currency, "USD")
-
-    def test_parse_amount_missing_returns_none(self):
-        amount, currency = member_management._parse_mt940_amount({})
-        self.assertIsNone(amount)
-        self.assertEqual(currency, "EUR")
-
-    def test_parse_amount_garbage_with_embedded_number(self):
-        amount, currency = member_management._parse_mt940_amount({"amount": "abc-50.25xyz"})
-        self.assertAlmostEqual(amount, -50.25)
-
-    # ------------------------------------------------------------------
-    # find_bank_account_by_iban_improved
-    # ------------------------------------------------------------------
-    def _make_bank_account(self, iban):
-        company = frappe.get_all("Company", limit=1)[0].name
-        # A Bank master is required for Bank Account.
-        bank_name = f"MM Test Bank {self.uid}"
-        if not frappe.db.exists("Bank", bank_name):
-            frappe.get_doc({"doctype": "Bank", "bank_name": bank_name}).insert()
-        ba = frappe.get_doc(
-            {
-                "doctype": "Bank Account",
-                "account_name": f"MM Acct {self.uid} {frappe.generate_hash(length=4)}",
-                "bank": bank_name,
-                "iban": iban,
-                "bank_account_no": iban,
-                "company": company,
-            }
-        )
-        ba.insert()
-        return ba, company
-
-    def test_find_bank_account_by_iban_with_company(self):
-        iban = "NL39RABO0300065264"
-        ba, company = self._make_bank_account(iban)
-        found = member_management.find_bank_account_by_iban_improved(iban, company)
-        self.assertEqual(found, ba.name)
-
-    def test_find_bank_account_by_iban_without_company_fallback(self):
-        iban = "NL91ABNA0417164300"
-        ba, _company = self._make_bank_account(iban)
-        found = member_management.find_bank_account_by_iban_improved(iban)
-        self.assertEqual(found, ba.name)
-
-    def test_find_bank_account_by_iban_not_found(self):
-        found = member_management.find_bank_account_by_iban_improved("NL00BANK0000000000")
-        self.assertIsNone(found)

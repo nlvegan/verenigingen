@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import frappe
 
-from verenigingen.api import member_management
 from verenigingen.e_boekhouden.utils.bank_transaction_parser import BankTransactionParser
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
@@ -190,13 +189,7 @@ class TestBankImportIbanLookupNormalised(EnhancedTestCase):
             "a second Bank Account was created for an IBAN already held by a grouped one",
         )
 
-    # --- Statement's own account ---------------------------------------------------------
-    def test_own_account_found_by_compact_statement_iban(self):
-        ba = self._iban3919_bank_account(format_iban(self.compact), None, as_company_account=True)
-        self.assertEqual(member_management.find_bank_account_by_iban_improved(self.compact, self.company), ba.name)
-        self.assertEqual(member_management.find_bank_account_by_iban_improved(self.compact), ba.name)
-        self.assertFalse(member_management.find_bank_account_by_iban_improved(self.other))
-
+    # --- Ponto's own account -----------------------------------------------------------
     def test_ponto_account_adopts_grouped_bank_account(self):
         ba = self._iban3919_bank_account(format_iban(self.compact), None, as_company_account=True)
         result = bank_account_creator.resolve_bank_account_for_ponto_account(

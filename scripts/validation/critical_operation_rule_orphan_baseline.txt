@@ -343,10 +343,6 @@ critical_operation_rule.json::debug_member_refresh_issue::1
 critical_operation_rule.json::debug_migration_doctype::1
 critical_operation_rule.json::debug_minimum_contribution_issue::1
 critical_operation_rule.json::debug_minimum_contribution_simple::1
-critical_operation_rule.json::debug_mt940_import::1
-critical_operation_rule.json::debug_mt940_import_detailed::1
-critical_operation_rule.json::debug_mt940_import_improved::1
-critical_operation_rule.json::debug_mt940_transaction_creation::1
 critical_operation_rule.json::debug_number_cards::1
 critical_operation_rule.json::debug_onboarding_creation::1
 critical_operation_rule.json::debug_onboarding_visibility::1
@@ -793,7 +789,6 @@ critical_operation_rule.json::test_missing_team_role_reference::1
 critical_operation_rule.json::test_mixin_integration::1
 critical_operation_rule.json::test_mollie_client::1
 critical_operation_rule.json::test_mollie_settings::1
-critical_operation_rule.json::test_mt940_extraction::1
 critical_operation_rule.json::test_mt940_naming_logic::1
 critical_operation_rule.json::test_multiple_reports::1
 critical_operation_rule.json::test_mutation_1363_date::1

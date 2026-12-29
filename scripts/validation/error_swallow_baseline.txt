@@ -43,7 +43,6 @@ verenigingen/api/email_template_manager.py::send_template_email::1
 verenigingen/api/member/financial_api.py::get_current_dues_schedule_details::1
 verenigingen/api/member_management.py::_sanitize_member_filters::1
 verenigingen/api/member_management.py::can_assign_member_to_chapter::1
-verenigingen/api/member_management.py::extract_transaction_data_improved::1
 verenigingen/api/mollie_payment.py::_check_mandate_validity::1
 verenigingen/api/security_monitoring_dashboard.py::_get_active_security_alerts::1
 verenigingen/api/security_monitoring_dashboard.py::_get_recent_security_events::1

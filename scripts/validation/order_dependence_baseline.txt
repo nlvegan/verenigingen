@@ -514,8 +514,6 @@ REUSE tests/backend/integration/test_erpnext_expense_integration_real.py::3  # o
 REUSE tests/backend/portal/test_donation_portal_behavior.py::3  # order-dependence
 REUSE tests/backend/portal/test_page_chapter_dashboard.py::1  # order-dependence
 REUSE tests/backend/security/test_security_core.py::2  # order-dependence
-REUSE tests/backend/unit/api/test_member_management_api_coverage.py::1  # order-dependence
-REUSE tests/backend/unit/api/test_member_management_mt940_and_emails.py::1  # order-dependence
 REUSE tests/backend/unit/api/test_membership_application_coverage.py::1  # order-dependence
 REUSE tests/backend/unit/api/test_membership_application_review_coverage.py::1  # order-dependence
 REUSE tests/backend/unit/utils/test_application_helpers_coverage.py::1  # order-dependence
