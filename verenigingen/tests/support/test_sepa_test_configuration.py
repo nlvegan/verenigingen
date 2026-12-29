@@ -167,7 +167,7 @@ class TestSEPATestConfiguration(FrappeTestCase):
         neither of the write paths reports it, and the meta check is what has to.
         """
         with self.assertRaises(SEPAConfigurationNotApplied) as caught:
-            _write_single(SETTINGS, {"sepa_creditor_id": "NL12ZZZ123456789"})
+            _write_single(SETTINGS, {"sepa_creditor_id": "NL36ZZZ123456789"})
         self.assertIn("sepa_creditor_id", str(caught.exception))
         # And no tabSingles row was written for it. Asserted with raw SQL because
         # get_single_value on a nonexistent field raises rather than returning

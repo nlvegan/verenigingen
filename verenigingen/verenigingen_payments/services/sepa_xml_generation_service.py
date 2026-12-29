@@ -89,6 +89,7 @@ class SEPAXMLGenerationService:
             batch_doc.update({field: stored[field] for field in sepa_batch_file.NOT_SENT})
 
         frappe.db.savepoint(BEFORE_THE_FILE)
+        reserved = False
         try:
             frappe.logger().info(f"Starting SEPA XML generation for batch {batch_doc.name} (pain.008.001.08)")
 
@@ -140,7 +141,9 @@ class SEPAXMLGenerationService:
             if problems:
                 self._refuse_the_file(batch_doc, problems)
 
-            file_url = self._save_xml_file(batch_doc, xml_pretty)
+            file_hash = self._reserve_the_file(batch_doc, xml_pretty)
+            reserved = True
+            file_url = self._save_xml_file(batch_doc, xml_pretty, file_hash)
 
             frappe.logger().info(f"SEPA XML file generated successfully for batch {batch_doc.name}")
             return file_url
@@ -155,20 +158,26 @@ class SEPAXMLGenerationService:
             raise  # logged already, and it says what staff can do
         except Exception as e:
             reraise_if_job_timeout(e)
+            traceback = frappe.get_traceback()
+            if not reserved:  # a reserved file stays reserved, with its message id: see _save_xml_file
+                self._leave_the_batch_as_it_was(batch_doc)
             error_msg = f"Error generating SEPA file: {str(e)}"
             frappe.log_error(
                 title="SEPA Direct Debit Batch Error",
                 message=f"Error generating SEPA file for batch {batch_doc.name}: {str(e)}\n"
-                f"Traceback: {frappe.get_traceback()}",
+                f"Traceback: {traceback}",
             )
             raise frappe.ValidationError(error_msg)
 
     @staticmethod
-    def _refuse_the_file(batch_doc, problems) -> None:
-        """No file, and the batch as it was: a message id without a file would block its invoices elsewhere."""
+    def _leave_the_batch_as_it_was(batch_doc) -> None:
+        """A message id without a file would block the invoices of the batch elsewhere."""
         rollback_to_savepoint(BEFORE_THE_FILE)
         if isinstance(batch_doc, Document) and not batch_doc.is_new():
             batch_doc.reload()
+
+    def _refuse_the_file(self, batch_doc, problems) -> None:
+        self._leave_the_batch_as_it_was(batch_doc)
         frappe.log_error(
             title="SEPA file refused",
             message=f"Batch {batch_doc.name}:\n" + "\n".join(problem.detail for problem in problems),
@@ -197,13 +206,29 @@ class SEPAXMLGenerationService:
         except Exception:
             return xml_content
 
-    def _save_xml_file(self, batch_doc, xml_pretty: str) -> str:
-        """
-        Save XML string to file and attach to document.
+    @staticmethod
+    def _reserve_the_file(batch_doc, xml_pretty: str) -> str:
+        """Register the hash of the file, or refuse a duplicate or sandbox mode. Returns the hash.
 
         Uses atomic check_and_register() to prevent TOCTOU race conditions.
         The hash is registered BEFORE attachment to prevent two workers from
         both passing the check and uploading duplicates.
+        """
+        result = get_sepa_upload_guard().check_and_register(
+            xml_pretty.encode("utf-8"),
+            batch_doc.name,
+            uploaded_by=frappe.session.user,
+        )
+        if not result.success:
+            frappe.throw(
+                _("SEPA file blocked: {0}").format(result.message),
+                title=_("Upload Blocked"),
+            )
+        return result.file_hash
+
+    def _save_xml_file(self, batch_doc, xml_pretty: str, file_hash: str) -> str:
+        """
+        Save XML string to file and attach to document. Its hash is reserved already.
 
         If attachment fails after registration, a "phantom" log entry remains,
         which is safer than allowing duplicate uploads.
@@ -211,31 +236,11 @@ class SEPAXMLGenerationService:
         Args:
             batch_doc: Direct Debit Batch document
             xml_pretty: the checked XML, saved exactly like this
+            file_hash: what _reserve_the_file returned
 
         Returns:
             File URL of saved XML file
-
-        Raises:
-            frappe.ValidationError: If duplicate file detected or sandbox mode active
         """
-        xml_bytes = xml_pretty.encode("utf-8")
-
-        # ATOMIC check-and-register to prevent TOCTOU race condition
-        # This reserves the hash BEFORE attachment to prevent two workers
-        # from both passing a check and uploading duplicates
-        guard = get_sepa_upload_guard()
-        atomic_result = guard.check_and_register(
-            xml_bytes,
-            batch_doc.name,
-            uploaded_by=frappe.session.user,
-        )
-        if not atomic_result.success:
-            frappe.throw(
-                _("SEPA file blocked: {0}").format(atomic_result.message),
-                title=_("Upload Blocked"),
-            )
-
-        # Hash is now reserved - proceed with file attachment
         # Create temporary file
         temp_file_path = os.path.join(tempfile.gettempdir(), f"sepa-{batch_doc.name}.xml")
         with open(temp_file_path, "w", encoding="utf-8") as f:
@@ -277,7 +282,7 @@ class SEPAXMLGenerationService:
                 # Find log by file_hash and set file_name
                 frappe.db.set_value(
                     "SEPA Batch Upload Log",
-                    {"file_hash": atomic_result.file_hash},
+                    {"file_hash": file_hash},
                     {"file_name": f"sepa-{batch_doc.name}.xml"},
                 )
             except NON_RESUMABLE_DB_ERRORS:
@@ -297,7 +302,7 @@ class SEPAXMLGenerationService:
             # Hash stays reserved to prevent retries with same content - operator must investigate
             frappe.db.set_value(
                 "SEPA Batch Upload Log",
-                {"file_hash": atomic_result.file_hash},
+                {"file_hash": file_hash},
                 {
                     "bank_status": "Rejected",
                     "bank_error_message": f"Attachment failed: {str(e)}",

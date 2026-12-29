@@ -7,7 +7,7 @@ from frappe.model.document import Document
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
+from verenigingen.utils.validation.iban_validator import is_dutch_creditor_id, normalize_iban, validate_iban
 
 
 class VerenigingenPaymentsSettings(Document):
@@ -70,16 +70,14 @@ class VerenigingenPaymentsSettings(Document):
                 frappe.throw(_("SEPA Creditor ID is required when SEPA Direct Debit is enabled"))
 
         # Validate creditor ID format if provided
-        if self.creditor_id:
-            creditor_id = self.creditor_id.replace(" ", "").upper()
-            if len(creditor_id) < 8 or len(creditor_id) > 35:
-                frappe.msgprint(
-                    _(
-                        "SEPA Creditor ID should be between 8 and 35 characters. "
-                        "Dutch format: NL + 2 check digits + ZZZ + up to 11 alphanumeric chars."
-                    ),
-                    indicator="yellow",
-                )
+        if self.creditor_id and not is_dutch_creditor_id(self.creditor_id):
+            frappe.msgprint(
+                _(
+                    "The SEPA Creditor ID is not right, so no direct debit file can be made. Compare it with "
+                    "the letter of the bank: NL, 2 check digits, ZZZ and the number."
+                ),
+                indicator="yellow",
+            )
 
         # Validate IBAN format if provided (uses comprehensive mod-97 checksum validation)
         if self.company_iban:

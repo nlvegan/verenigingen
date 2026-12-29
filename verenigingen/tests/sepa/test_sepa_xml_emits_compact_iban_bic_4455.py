@@ -101,7 +101,7 @@ class TestSepaXmlCompactIbanBic4455(_SEPASeqBase):
                 name="Test Creditor",
                 iban=_spaced_lower(CDTR_IBAN),
                 bic=_spaced_lower(CDTR_BIC) if spaced_bic else CDTR_BIC.lower(),
-                creditor_id="NL12ZZZ123456789",
+                creditor_id="NL36ZZZ123456789",
             ),
             local_instrument=SEPALocalInstrument.CORE,
             sequence_type=SEPASequenceType.RCUR,

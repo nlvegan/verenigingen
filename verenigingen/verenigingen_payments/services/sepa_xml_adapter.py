@@ -32,6 +32,7 @@ from verenigingen.verenigingen_payments.services.sepa_configuration_service impo
 from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
+    MANDATE_REFERENCE_PATTERN,
     MAX_CREDITOR_NAME_LENGTH,
     MAX_DEBTOR_NAME_LENGTH,
     MAX_PAYMENT_INFO_ID_LENGTH,
@@ -932,6 +933,16 @@ class SEPAXMLAdapter:
         if not debtor_name:
             raise ValueError(f"Debtor name {invoice_item.member_name!r} has no SEPA-allowed characters")
 
+        # One wrong reference makes a bank refuse the whole file, so it leaves out its row, like the IBAN above.
+        mandate_reference = invoice_item.mandate_reference or "UNKNOWN"
+        if not MANDATE_REFERENCE_PATTERN.fullmatch(mandate_reference):
+            raise ValueError(
+                _(
+                    "The bank does not accept the reference of mandate '{0}' of {1}. Allowed are at most 35 "
+                    "characters: letters without accents, digits, spaces and / - ? : ( ) . , ' +"
+                ).format(mandate_reference, invoice_item.member_name or invoice_item.member)
+            )
+
         # Build debtor
         debtor = SEPADebtor(
             name=debtor_name,
@@ -942,7 +953,7 @@ class SEPAXMLAdapter:
 
         # Build mandate
         mandate = SEPAMandate(
-            mandate_id=invoice_item.mandate_reference or "UNKNOWN",
+            mandate_id=mandate_reference,
             date_of_signature=mandate_sign_date,
         )
 

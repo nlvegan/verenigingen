@@ -52,7 +52,7 @@ def direct_debit_file(debits=None, creditor_name="Vereniging Test", message_id="
         _sanitize_sepa_name(creditor_name, "creditorName"),
         CREDITOR_IBAN,
         "ABNANL2A",
-        "NL98ZZZ999999990000",
+        "NL79ZZZ999999990000",
         **(address or {}),
     )
     blocks = SEPAXMLAdapter()._build_payment_infos_by_sequence_type(

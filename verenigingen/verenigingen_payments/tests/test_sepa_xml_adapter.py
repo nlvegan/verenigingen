@@ -463,7 +463,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
             "organization_name": "Test Vereniging",
             "iban": "NL91ABNA0417164300",
             "bic": "ABNANL2A",
-            "creditor_id": "NL12ZZZ123456789",
+            "creditor_id": "NL36ZZZ123456789",
         }
 
         # Patch only the settings source. The adapter then builds a real
@@ -554,7 +554,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
             "organization_name": "Test Vereniging",
             "iban": "NL91ABNA0417164300",
             "bic": "ABNANL2A",
-            "creditor_id": "NL12ZZZ123456789",
+            "creditor_id": "NL36ZZZ123456789",
         }
         from verenigingen.verenigingen_payments.services.sepa_configuration_service import (
             sepa_config_service,
@@ -601,7 +601,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
             "organization_name": "Test Vereniging",
             "iban": "NL91ABNA0417164300",
             "bic": "ABNANL2A",
-            "creditor_id": "NL12ZZZ123456789",
+            "creditor_id": "NL36ZZZ123456789",
         }
         from verenigingen.verenigingen_payments.services.sepa_configuration_service import (
             sepa_config_service,
@@ -634,7 +634,7 @@ class TestSEPAXMLAdapterXMLGeneration(FrappeTestCase):
             "organization_name": "Test Vereniging",
             "iban": "NL91ABNA0417164300",
             "bic": "ABNANL2A",
-            "creditor_id": "NL12ZZZ123456789",
+            "creditor_id": "NL36ZZZ123456789",
         }
         from verenigingen.verenigingen_payments.services.sepa_configuration_service import (
             sepa_config_service,
@@ -708,7 +708,7 @@ class TestStrictModeRefusesUnresolvableMandateSignDates(FrappeTestCase):
             "organization_name": "Test Vereniging",
             "iban": "NL91ABNA0417164300",
             "bic": "ABNANL2A",
-            "creditor_id": "NL12ZZZ123456789",
+            "creditor_id": "NL36ZZZ123456789",
         }
 
     def test_resolvable_mandate_still_generates_under_strict_mode(self):
@@ -813,7 +813,7 @@ class TestAdapterNeverGuessesASequenceType(FrappeTestCase):
             "organization_name": "Test Vereniging",
             "iban": self.GOOD_IBAN,
             "bic": "ABNANL2A",
-            "creditor_id": "NL12ZZZ123456789",
+            "creditor_id": "NL36ZZZ123456789",
         }
         with patch.object(sepa_config_service, "get_sepa_settings", return_value=settings):
             return self.adapter.generate_xml_for_batch(batch, "MSG-S2839", "PMT-S2839")

@@ -52,7 +52,7 @@ def _ensure_sepa_settings_for_xml_generation():
     payments = frappe.get_single("Verenigingen Payments Settings")
     payments.company_iban = "NL91ABNA0417164300"
     payments.company_bic = "ABNANL2A"
-    payments.creditor_id = "NL13ZZZ123456780000"
+    payments.creditor_id = "NL69ZZZ123456780000"
     payments.flags.ignore_validate = True
     payments.save(ignore_permissions=True)
     frappe.db.commit()

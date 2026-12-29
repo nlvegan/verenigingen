@@ -30,7 +30,7 @@ class TestGeneratedOnlyFromDraft796(_SubmittedBatchBase):
             "get_sepa_settings",
             return_value={
                 "organization_name": "Test Vereniging",
-                "creditor_id": "NL98ZZZ999999990000",
+                "creditor_id": "NL79ZZZ999999990000",
                 "bic": "ABNANL2A",
                 "iban": "NL91ABNA0417164300",
             },

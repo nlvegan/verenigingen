@@ -532,7 +532,6 @@ verenigingen/verenigingen_payments/doctype/direct_debit_batch/direct_debit_batch
 verenigingen/verenigingen_payments/doctype/direct_debit_batch/direct_debit_batch.py::get_dues_collection_preview::1
 verenigingen/verenigingen_payments/doctype/direct_debit_batch/direct_debit_batch.py::mark_invoices_as_paid::1
 verenigingen/verenigingen_payments/doctype/direct_debit_batch/direct_debit_batch.py::process_batch::1
-verenigingen/verenigingen_payments/doctype/direct_debit_batch/sepa_processor.py::_create_monthly_dues_collection_batch_impl::1
 verenigingen/verenigingen_payments/doctype/mollie_audit_log/mollie_audit_log.py::MollieAuditLog.create_audit_log::2
 verenigingen/verenigingen_payments/doctype/mollie_settings/mollie_settings.py::MollieSettings._ensure_https_url::2
 verenigingen/verenigingen_payments/doctype/mollie_settings/mollie_settings.py::MollieSettings._get_webhook_url_for_env::1
@@ -627,7 +626,6 @@ verenigingen/verenigingen_payments/utils/sepa_return_parser.py::SEPAReturnParser
 verenigingen/verenigingen_payments/utils/sepa_return_parser.py::SEPAReturnParser.parse::1
 verenigingen/verenigingen_payments/utils/sepa_utilities.py::BatchLoggingUtilities.add_to_batch_log::1
 verenigingen/verenigingen_payments/utils/sepa_utilities.py::FileManagementUtilities.attach_file_to_document::1
-verenigingen/verenigingen_payments/utils/sepa_utilities.py::SEPAXMLValidator.validate_sepa_xml_schema::2
 verenigingen/verenigingen_payments/workflows/reconciliation_engine.py::ReconciliationEngine._save_reconciliation_record::2
 verenigingen/verenigingen_payments/workflows/reconciliation_engine.py::ReconciliationEngine._validate_bulk_imports::1
 verenigingen/www/dues_coverage_manager.py::get_coverage_data::1

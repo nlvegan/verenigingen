@@ -129,6 +129,6 @@ class TestMonthlyAutoSubmitReraises958(_Base958):
 
     def test_ordinary_error_is_still_logged_and_the_run_returns_the_batch(self):
         """Control: a 1064 keeps today's behaviour (Error Log row, batch name returned)."""
-        before = frappe.db.count("Error Log", {"error": "SEPA Auto-Submit Error"})
+        before = frappe.db.count("Error Log", {"method": "SEPA Auto-Submit Error"})
         self.assertEqual(self._run_monthly(ORDINARY), self.batch.name)
-        self.assertGreater(frappe.db.count("Error Log", {"error": "SEPA Auto-Submit Error"}), before)
+        self.assertGreater(frappe.db.count("Error Log", {"method": "SEPA Auto-Submit Error"}), before)

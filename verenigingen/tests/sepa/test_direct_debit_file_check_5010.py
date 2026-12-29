@@ -5,8 +5,10 @@ No bank was asked: the schema and the sums are what can be checked here.
 
 import os
 import unittest
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
@@ -16,6 +18,7 @@ from lxml import etree
 from verenigingen.tests.sepa.test_partly_paid_direct_debit_4741 import XML_GENERATION_4741
 from verenigingen.tests.sepa.test_sepa_sequence_type_compliance import _SEPASeqBase
 from verenigingen.tests.support.direct_debit_file import ADDRESS, PAYER_IBAN, debit, direct_debit_file
+from verenigingen.verenigingen_payments.doctype.direct_debit_batch import sepa_processor
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
 from verenigingen.verenigingen_payments.utils.direct_debit_file_check import problems_in_direct_debit_file
@@ -26,6 +29,13 @@ NS = {"p": "urn:iso:std:iso:20022:tech:xsd:pain.008.001.08"}
 FOREIGN_IBAN = "DE89370400440532013000"
 FIRST = SEPASequenceType.FRST
 ERROR_TITLE = "SEPA file refused"
+OTHER_ERROR_TITLE = "SEPA Direct Debit Batch Error"
+ROW_ERROR_TITLE = "SEPA XML Adapter - Transaction Build Error"
+AUTO_SUBMIT_TITLE = "SEPA Auto-Submit Error"
+PAYMENTS = "Verenigingen Payments Settings"
+NOTIFY = (
+    "verenigingen.verenigingen_payments.api.sepa_batch_notifications.send_system_error_notification"
+)
 
 
 def _parsed_5010(xml):
@@ -64,7 +74,7 @@ class TestFilesFollowTheOfficialSchema5010(unittest.TestCase):
                 debit(
                     purpose_code="OTHR",
                     mandate=SEPAMandate(
-                        "MND-2", date(2024, 1, 1), True, "MND-1", "NL98ZZZ999999990000", "RABONL2U"
+                        "MND-2", date(2024, 1, 1), True, "MND-1", "NL79ZZZ999999990000", "RABONL2U"
                     ),
                 )
             ]
@@ -145,7 +155,7 @@ class TestWhatTheCheckFinds5010(unittest.TestCase):
         self.assertTrue(problems_in_direct_debit_file("not xml"))
 
 
-class TestARefusedFile5010(_SEPASeqBase):
+class _SubmittedBatch5010(_SEPASeqBase):
     def setUp(self):
         super().setUp()
         batch = self._sepa.create_test_direct_debit_batch(invoice_count=2)
@@ -165,6 +175,8 @@ class TestARefusedFile5010(_SEPASeqBase):
             "SEPA Batch Upload Log", {"batch_name": self.name}
         )
 
+
+class TestARefusedFile5010(_SubmittedBatch5010):
     def _spoil(self, change):
         """The real file of the batch, changed just before the check."""
         build = SEPAXMLAdapter.generate_xml_for_batch
@@ -230,3 +242,156 @@ class TestARefusedFile5010(_SEPASeqBase):
         self.assertEqual(
             flt(frappe.db.get_value("Direct Debit Batch", self.name, "total_amount"), 9), 20.0
         )
+
+
+class TestEveryRefusal5010(_SubmittedBatch5010):
+    """Whatever refuses the file: the batch is as it was, and staff read which invoice it is."""
+
+    def _rows(self):
+        return frappe.get_all(
+            "Direct Debit Batch Invoice",
+            {"parent": self.name},
+            ["name", "invoice", "mandate_reference", "status", "result_message"],
+            order_by="idx",
+        )
+
+    def _refer(self, row, reference):
+        """Raw: stands for a reference that came with an import, or was typed on the mandate."""
+        mandate = frappe.db.get_value("SEPA Mandate", {"mandate_id": row.mandate_reference})
+        frappe.db.set_value("SEPA Mandate", mandate, "mandate_id", reference)
+        frappe.db.set_value("Direct Debit Batch Invoice", row.name, "mandate_reference", reference)
+
+    def _make(self):
+        url = frappe.get_doc("Direct Debit Batch", self.name).generate_sepa_xml()
+        content = frappe.get_doc("File", {"file_url": url}).get_content()
+        return content.decode() if isinstance(content, bytes) else content
+
+    def _refused_as_it_was(self):
+        self.expectErrorLog(OTHER_ERROR_TITLE)
+        before = self._stored()
+        batch = frappe.get_doc("Direct Debit Batch", self.name)
+        with self.assertRaises(frappe.ValidationError) as refusal:
+            batch.generate_sepa_xml()
+        self.assertEqual(self._stored(), before)
+        self.assertEqual(self._files(), 0)
+        self.assertFalse([field for field in NOT_SENT if batch.get(field)], "the document in memory")
+        return str(refusal.exception)
+
+    @contextmanager
+    def _creditor_id(self, value):
+        """Put back before tearDown, which commits."""
+        old = frappe.db.get_single_value(PAYMENTS, "creditor_id")
+        frappe.db.set_single_value(PAYMENTS, "creditor_id", value)
+        try:
+            yield
+        finally:
+            frappe.db.set_single_value(PAYMENTS, "creditor_id", old)
+
+    def test_a_mandate_reference_that_a_bank_refuses(self):
+        for reference in ("M" * 36, "MND é&_#1", "MND-1\n"):
+            with self.subTest(reference):
+                frappe.db.savepoint("mandate_reference_5010")
+                self.expectErrorLog(ROW_ERROR_TITLE)
+                wrong, right = self._rows()
+                self._refer(wrong, reference)
+                xml = self._make()
+                self.assertNotIn(wrong.invoice, xml)
+                self.assertIn(right.invoice, xml)
+                self.assertEqual(problems_in_direct_debit_file(xml), [])
+                row = self._rows()[0]
+                self.assertEqual(row.status, "Failed")
+                self.assertIn(reference.strip(), row.result_message)
+                frappe.db.rollback(save_point="mandate_reference_5010")
+
+    def test_a_file_with_only_such_mandates(self):
+        self.expectErrorLog(ROW_ERROR_TITLE)
+        rows = self._rows()
+        for number, row in enumerate(rows):
+            self._refer(row, f"MND_{number}")
+        message = self._refused_as_it_was()
+        for number, row in enumerate(rows):
+            self.assertIn(row.invoice, message)
+            self.assertIn(f"MND_{number}", message)
+
+    def test_every_allowed_character(self):
+        reference = "aZ09/-?:().,'+ x"
+        self._refer(self._rows()[0], reference)
+        self.assertIn(reference, _parsed_5010(self._make()).xpath("//p:MndtId/text()", namespaces=NS))
+
+    def test_a_refusal_by_the_generator_names_the_invoice(self):
+        row = self._rows()[1]
+        frappe.db.set_value("Direct Debit Batch Invoice", row.name, "currency", "USD")
+        self.assertIn(row.invoice, self._refused_as_it_was())
+
+    def test_a_refusal_by_the_upload_check(self):
+        with patch.dict(frappe.conf, {"sepa_sandbox_mode": True}):
+            self._refused_as_it_was()
+
+    def test_our_creditor_id_with_wrong_check_digits(self):
+        for wrong in ("NL00ZZZ123456780000", "nl00zzz123456780000", "NL96ZZZ123456780000"):
+            with self.subTest(wrong), self._creditor_id(wrong):
+                self.assertIn("Creditor ID", self._refused_as_it_was())
+
+    def test_our_creditor_id_is_written_in_capitals(self):
+        with self._creditor_id("nl69 zzz 123456780000"):
+            root = _parsed_5010(self._make())
+        ids = root.xpath("//p:CdtrSchmeId//p:Othr/p:Id/text()", namespaces=NS)
+        self.assertEqual(set(ids), {"NL69ZZZ123456780000"})
+
+
+class TestTheMonthlyRunSubmitsItsBatch5010(_SEPASeqBase):
+    def _run_monthly(self, batch):
+        self._track("Direct Debit Batch", batch.name)
+        self.addCleanup(frappe.db.delete, "SEPA Batch Upload Log", {"batch_name": batch.name})
+        timing = {
+            "auto_creation_enabled": True,
+            "is_creation_day": True,
+            "creation_days": [frappe.utils.getdate().day],
+            "next_processing_date": frappe.utils.add_days(frappe.utils.today(), 7),
+            "auto_submit_enabled": True,
+        }
+        # Mock justified: the settings that choose this branch, and the batch it made; the batch is real.
+        config = SimpleNamespace(get_batch_timing_config=lambda: timing)
+        maker = SimpleNamespace(create_dues_collection_batch=lambda **kwargs: batch)
+        # Mock justified: the e-mail.
+        with patch.object(sepa_processor, "get_sepa_config_manager", return_value=config), patch.object(
+            sepa_processor, "get_sepa_batch_processor", return_value=maker
+        ), patch(NOTIFY) as notify:
+            self.assertEqual(sepa_processor._create_monthly_dues_collection_batch_impl(), batch.name)
+        return notify
+
+    def _new_logs(self, before):
+        return frappe.get_all(
+            "Error Log", {"name": ["not in", before], "method": AUTO_SUBMIT_TITLE}, pluck="error"
+        )
+
+    def test_a_refused_file_is_told_and_the_batch_stays_a_draft(self):
+        for title in (OTHER_ERROR_TITLE, AUTO_SUBMIT_TITLE):
+            self.expectErrorLog(title)
+        batch = self._sepa.create_test_direct_debit_batch(invoice_count=2)
+        invoice = batch.invoices[0].invoice
+        frappe.db.set_value("Direct Debit Batch Invoice", batch.invoices[0].name, "currency", "USD")
+        batch.reload()
+        logs = frappe.get_all("Error Log", pluck="name") or [""]
+
+        notify = self._run_monthly(batch)
+
+        notify.assert_called_once()
+        told = notify.call_args.args[0]
+        for text in (batch.name, invoice):
+            self.assertIn(text, told[:200], "the e-mail shows the first 200 characters")
+        self.assertEqual(len(self._new_logs(logs)), 1)
+        stored = frappe.db.get_value(
+            "Direct Debit Batch", batch.name, ["docstatus", "sepa_message_id", "sepa_file"], as_dict=True
+        )
+        self.assertEqual((stored.docstatus, stored.sepa_message_id, stored.sepa_file), (0, None, None))
+
+    def test_a_good_batch_is_submitted_with_its_file_and_nobody_is_warned(self):
+        batch = self._sepa.create_test_direct_debit_batch(invoice_count=2)
+        logs = frappe.get_all("Error Log", pluck="name") or [""]
+        notify = self._run_monthly(batch)
+        notify.assert_not_called()
+        self.assertEqual(self._new_logs(logs), [])
+        stored = frappe.db.get_value("Direct Debit Batch", batch.name, ["docstatus", "sepa_file"], as_dict=True)
+        self.assertEqual(stored.docstatus, 1)
+        self.assertTrue(stored.sepa_file)

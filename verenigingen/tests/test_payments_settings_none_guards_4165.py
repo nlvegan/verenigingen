@@ -159,7 +159,7 @@ class TestPaymentsSettingsNoneGuards4165(EnhancedTestCase):
         settings = _real_payments_settings_4165(
             company_account_holder="Control Creditor 4165",
             company_iban="NL91ABNA0417164300",
-            creditor_id="NL00ZZZ123456780000",
+            creditor_id="NL69ZZZ123456780000",
         )
         with patch.object(mod, "get_payments_settings", return_value=settings):
             creditor = mod.create_sepa_creditor_from_settings()

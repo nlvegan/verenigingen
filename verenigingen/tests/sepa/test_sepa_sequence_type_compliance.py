@@ -91,7 +91,7 @@ class _SEPASeqBase(EnhancedTestCase):
             ps.company_bic = "ABNANL2A"
             changed = True
         if not ps.get("creditor_id"):
-            ps.creditor_id = "NL12ZZZ123456789"
+            ps.creditor_id = "NL36ZZZ123456789"
             changed = True
         if changed:
             ps.save(ignore_permissions=True)

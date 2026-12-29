@@ -43,6 +43,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     MAX_TOWN_NAME_LENGTH,
     SEPA_CHAR_PATTERN,
 )
+from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
 from verenigingen.verenigingen_payments.utils.shared.xml_helpers import build_postal_address
 
 
@@ -325,7 +326,10 @@ class EnhancedSEPAXMLGenerator:
 
         # Validate transactions
         for j, transaction in enumerate(payment_info.transactions):
-            self._validate_transaction(transaction, f"{prefix}, Transaction {j + 1}")
+            invoice = invoice_name_from_end_to_end_id(transaction.end_to_end_id)
+            self._validate_transaction(
+                transaction, f"Invoice {invoice}" if invoice else f"{prefix}, Transaction {j + 1}"
+            )
 
         # Validate sequence type consistency
         self._validate_sequence_type_consistency(payment_info, prefix)
