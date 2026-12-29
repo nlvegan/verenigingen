@@ -127,6 +127,7 @@ class SEPAReturnItem:
             "debtor_iban": self.debtor_iban,
             "mandate_id": self.mandate_id,
             "is_rejected": self.is_rejected(),
+            "is_accepted": self.is_accepted(),
         }
 
 
