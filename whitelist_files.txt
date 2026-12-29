@@ -393,7 +393,6 @@
 ./verenigingen/utils/portal_customization.py
 ./verenigingen/utils/project_permissions.py
 ./verenigingen/utils/run_clean_import_test.py
-./verenigingen/utils/safe_member_optimizer.py
 ./verenigingen/utils/schema_validation.py
 ./verenigingen/utils/security/api_classifier.py
 ./verenigingen/utils/security/api_security_framework.py

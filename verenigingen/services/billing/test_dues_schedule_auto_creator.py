@@ -736,8 +736,12 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Quarterly")
 
     def test_a_type_that_names_no_period_still_gives_monthly(self):
-        """Control: Lifetime has no running period, so the Monthly default applies."""
-        mt = self._type_without_template("Lifetime")
+        """Control: a type with an empty period has no running period, so the Monthly default applies.
+
+        Was a Lifetime type; a Lifetime membership gets no schedule at all now (#4450), so the creators
+        skip it and there is nothing to be Monthly. Evidence: with Lifetime, _create_for returns no
+        schedule (the selective route reports the member as skipped)."""
+        mt = self._type_without_template("")
         self.assertEqual(self._create_for(mt, "selective").billing_frequency, "Monthly")
 
     def test_the_preview_follows_the_type_like_creation_does(self):

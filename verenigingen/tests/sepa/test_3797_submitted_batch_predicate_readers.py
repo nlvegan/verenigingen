@@ -121,7 +121,8 @@ class TestReadersUseThePredicate(_SubmittedBatchBase):
         def action():
             return detector._detect_cross_batch_conflicts(invoices)[0].suggested_action
 
-        self.assertIn("Remove invoice from batch", action(), "control: never sent, still removable")
+        # It has a file, so the bank may have it although nobody marked it as sent (#4741).
+        self.assertIn("Do not cancel", action(), "control: not marked as sent")
         self._mark_sent(batch)
         self.assertEqual(action(), "Cannot include invoice - already being processed")
 
