@@ -164,7 +164,7 @@ COMMIT tests/member/test_member_status_transitions_enhanced.py::1  # order-depen
 COMMIT tests/member/test_user_member_image_sync.py::6  # order-dependence
 COMMIT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dependence
 COMMIT tests/payment/test_bank_transaction_reconciliation.py::1  # order-dependence
-COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::4  # order-dependence
+COMMIT tests/payment/test_bulk_transaction_importer_sweep.py::3  # order-dependence
 COMMIT tests/payment/test_chapter_dues_domain_model.py::3  # order-dependence
 COMMIT tests/payment/test_donation_subscription_activation.py::1  # order-dependence
 COMMIT tests/payment/test_event_driven_payment_history.py::2  # order-dependence
@@ -352,6 +352,7 @@ COMMIT_EXEMPT tests/backend/unit/services/test_chapter_management_service.py::1 
 COMMIT_EXEMPT tests/backend/unit/utils/test_import_helpers.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/backend/workflows/test_periodic_donation_agreement.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/chapter/test_chapter_board_document.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/chapter/test_team_member_reactivation_4812.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_flow.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/doctype/test_procurios_membership_import_row_atomicity.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/donor/test_donor_auto_creation_comprehensive.py::1  # order-dep-exempt
