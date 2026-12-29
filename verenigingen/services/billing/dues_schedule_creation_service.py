@@ -19,6 +19,10 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe.utils import now
 
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
@@ -127,6 +131,10 @@ class DuesScheduleCreationService(StatelessService):
                 f"clamping to [0, {self.MAX_RETRIES}]"
             )
             retry_count = max(0, min(retry_count, self.MAX_RETRIES))
+
+        if membership_type_has_no_dues_schedule(membership_type):
+            # A Lifetime membership has no schedule (#4450); an earlier-queued retry ends here.
+            return OperationResult.ok(None, skipped=True, reason=no_dues_schedule_message(membership_type))
 
         try:
             # Check circuit breaker before attempting creation
