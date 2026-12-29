@@ -8,7 +8,6 @@ Orchestrates all operations that need to execute before a Member document is sav
 Extracted from Member DocType's before_save() method.
 
 This service handles:
-- Performance optimization (metadata caching, link batching)
 - Member/Application ID generation
 - Chapter display updates
 - Address field normalization
@@ -59,29 +58,25 @@ class MemberBeforeSaveService(StatelessService):
         operations = {}
         errors = []
 
-        # 1. Apply safe performance optimizations
-        operations["optimization"] = self._apply_performance_optimization(member_doc)
-
-        # 2. Handle ID generation (member ID or application ID)
+        # 1. Handle ID generation (member ID or application ID)
         operations["id_generation"] = self._handle_id_generation(member_doc)
 
-        # 3. Update chapter display when necessary
+        # 2. Update chapter display when necessary
         operations["chapter_display"] = self._update_chapter_display_if_needed(member_doc)
 
-        # 4. Update computed address fields
+        # 3. Update computed address fields
         operations["address_fields"] = self._update_address_fields(member_doc)
 
-        # 5. Clear counter reset flag
+        # 4. Clear counter reset flag
         operations["counter_reset"] = self._clear_counter_reset_flag(member_doc)
 
-        # 6. Set application status defaults
+        # 5. Set application status defaults
         operations["status_defaults"] = self._set_application_status_defaults(member_doc)
 
-        # Collect any errors (excluding non-blocking ones)
+        # Collect any errors
         for op_name, op_result in operations.items():
             if isinstance(op_result, dict) and op_result.get("error"):
-                if not op_result.get("non_blocking"):
-                    errors.append(f"{op_name}: {op_result['error']}")
+                errors.append(f"{op_name}: {op_result['error']}")
 
         if errors:
             return OperationResult.fail(
@@ -92,31 +87,6 @@ class MemberBeforeSaveService(StatelessService):
             )
 
         return OperationResult.ok(operations, member=member_doc.name)
-
-    def _apply_performance_optimization(self, member_doc: "Document") -> dict:
-        """Apply safe performance optimizations for member creation.
-
-        Args:
-            member_doc: The Member document
-
-        Returns:
-            dict: Operation result
-        """
-        try:
-            from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
-
-            safe_member_optimizer.optimize_member_creation(member_doc)
-            return {"success": True}
-        except Exception as e:
-            # Log but don't fail member creation if optimization fails
-            self._log_operation_error(
-                error_code="BEFORE_SAVE_OPT",
-                operation="performance_optimization",
-                message="Safe member optimization failed",
-                member_name=member_doc.name,
-                exception=e,
-            )
-            return {"success": False, "error": str(e), "non_blocking": True}
 
     def _handle_id_generation(self, member_doc: "Document") -> dict:
         """Handle member ID or application ID generation.

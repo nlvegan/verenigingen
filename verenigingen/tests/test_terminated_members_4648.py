@@ -302,10 +302,10 @@ class TestReminderSkipsTerminatedMembers4648(TerminatedMembersBase4648):
 class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
     """Part 2: every direct-debit loader leaves out a member who has quit, died or been banned."""
 
-    def terminated_people_4648(self):
-        people = {"Active": self.member_with_dues_invoice_4648("Ctl")}
+    def terminated_people_4648(self, overdue=True):
+        people = {"Active": self.member_with_dues_invoice_4648("Ctl", overdue=overdue)}
         for reaches in TERMINATIONS_4648:
-            people[reaches] = self.member_with_dues_invoice_4648(reaches)
+            people[reaches] = self.member_with_dues_invoice_4648(reaches, overdue=overdue)
             self.terminate_4648(
                 people[reaches], reaches, cancel_outstanding_invoices=0, cancel_sepa_mandates=0
             )
@@ -396,6 +396,21 @@ class TestBatchesSkipTerminatedMembers4648(TerminatedMembersBase4648):
         people = self.terminated_people_4648()
         rows = load_unpaid_invoices(date_range="all", limit=None)
         self.assert_only_active_offered_4648(people, {r["invoice"] for r in rows}, "load_unpaid_invoices")
+
+    def test_both_invoice_pickers_with_a_partly_paid_invoice(self):
+        """Since #4741 the rest of a partly paid invoice is collectable, so the exclusion must know it too."""
+        from verenigingen.verenigingen_payments.api import sepa_batch_ui, sepa_batch_ui_secure
+
+        people = self.terminated_people_4648(overdue=False)  # an overdue one stays "Overdue" when partly paid
+        for who in people.values():
+            self.pay_4648(who.invoice, 10)
+            self.assertEqual(frappe.db.get_value("Sales Invoice", who.invoice, "status"), "Partly Paid")
+        for picker in (sepa_batch_ui.load_unpaid_invoices, sepa_batch_ui_secure.load_unpaid_invoices_secure):
+            with self.subTest(picker.__name__):
+                answer = picker(date_range="all", limit=None)
+                rows = answer if isinstance(answer, list) else answer.get("data") or answer["invoices"]
+                rows = rows if isinstance(rows, list) else rows["invoices"]
+                self.assert_only_active_offered_4648(people, {r["invoice"] for r in rows}, picker.__name__)
 
     def test_failed_collection_retry_does_not_collect_from_a_terminated_member(self):
         from verenigingen.verenigingen_payments.utils.payment_retry import execute_payment_retry
