@@ -253,7 +253,9 @@ class TestTeamsThatAlreadyHadTheProblem(RemovedMember4833Base):
 
     def test_suspension_removes_the_team_lead(self):
         role = self.ensure_team_role("Lead 4833", {"is_team_leader": 1})
-        user = self.create_test_user(f"lead4833-{frappe.generate_hash(length=8)}0@example.com").name
+        user = self.create_test_user(
+            f"lead4833-{frappe.generate_hash(length=8)}0@example.com", ["Verenigingen Member"]
+        ).name
         frappe.db.set_value("Member", self.member.name, "user", user)
         frappe.db.set_value("Team Member", self.stayer_row, "team_role", role.name)
         frappe.db.set_value("Team", self.team.name, "team_lead", user)
