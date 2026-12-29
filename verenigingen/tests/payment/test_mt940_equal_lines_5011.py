@@ -280,20 +280,24 @@ class TestMT940EqualLines(MT940BankAccountFixtureMixin, EnhancedTestCase):
         self._import(statement(line()), created=1, skipped=0)
         # Held until the rows are visible to the next import.
         self.assertEqual(other.sql("SELECT GET_LOCK(%s, 0)", name)[0][0], 0)
-        frappe.db.commit()
+        frappe.db.after_commit.run()
         self.assertEqual(other.sql("SELECT GET_LOCK(%s, 0)", name)[0][0], 1)
 
     def test_rows_of_an_import_that_finished_after_this_one_began_are_seen(self):
-        self._import(statement(line()), created=1, skipped=0)
-        (row,) = self._stored()
-        key = frappe.db.get_value("Bank Transaction", row, "transaction_id")
-        # Shortcut: the row gets its key from another connection, as if that import had just committed.
-        frappe.db.set_value("Bank Transaction", row, "transaction_id", "other")
-        frappe.db.commit()
-        self.assertEqual(frappe.db.count("Bank Transaction", {"transaction_id": key}), 0)
+        parsed = S.parse_first(statement(line()))
+        key = M.get_enhanced_duplicate_hash(parsed, M.extract_sepa_data_enhanced(parsed))[:32]
+        self.assertEqual(self._stored(), [], "premise: this transaction has begun")
         other = self._other_connection()
-        other.sql("UPDATE `tabBank Transaction` SET transaction_id = %s WHERE name = %s", (key, row))
+        # Shortcut: a bare row stands for what the other import stored.
+        other.sql(
+            """INSERT INTO `tabBank Transaction` (name, bank_account, transaction_id, deposit, docstatus)
+            VALUES (%s, %s, %s, 25, 1)""",
+            (frappe.generate_hash(length=10), self.bank_account, key),
+        )
         other.commit()
+        self.addCleanup(other.commit)
+        self.addCleanup(other.sql, "DELETE FROM `tabBank Transaction` WHERE bank_account = %s", self.bank_account)
+        self.assertEqual(self._stored(), [], "premise: an ordinary read does not see it")
 
         result = M.process_mt940_document(statement(line()), self.bank_account, self.company)
 
