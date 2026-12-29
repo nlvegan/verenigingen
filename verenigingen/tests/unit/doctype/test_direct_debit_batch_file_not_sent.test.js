@@ -171,6 +171,20 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 		expect(offered('Rolled Back', 'RJCT')).toBe(false);
 	});
 
+	it('says how to book by hand when a booking failed and another debit was returned (#4836)', () => {
+		const advice = (...codes) => {
+			const frm = refreshed({
+				docstatus: 1,
+				status: 'Failed',
+				invoices: codes.map((result_code) => ({ amount: 25, status: 'Failed', result_code }))
+			});
+			return frm.set_intro.mock.calls.map((call) => call[0]).join();
+		};
+		expect(advice('RJCT', 'RETURNED')).toContain("'SEPA Batch'");
+		expect(advice('RJCT')).toBe('');
+		expect(advice('RETURNED')).toBe('');
+	});
+
 	it('asks for a confirmation first, and then reloads the batch', () => {
 		const frm = refreshed({});
 		const [, click] = frm.add_custom_button.mock.calls.find((call) => call[0] === NOT_SENT);

@@ -15,6 +15,7 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     NON_LOCKING_BATCH_STATUSES,
     ROW_NOT_BOOKED_CODE,
     ROW_NOT_IN_FILE_CODE,
+    ROW_RETURNED_CODE,
     batch_is_submitted,
 )
 from verenigingen.verenigingen_payments.utils.sepa_utilities import BatchLoggingUtilities
@@ -257,6 +258,7 @@ def refuse_cancel_while_the_bank_may_collect(batch_name) -> None:
                 "used its SEPA file. Did the bank return a debit? Then process the return on this batch. After "
                 "that, the invoice can go in a new batch."
             ).format(batch_name)
+            + _what_to_do_with_a_failed_booking(batch_name)
         )
     if not flow_is_running(_not_collected_flow(batch_name)):
         frappe.throw(
@@ -270,19 +272,69 @@ def refuse_cancel_while_the_bank_may_collect(batch_name) -> None:
         )
 
 
-def _other_ways_than_cancelling(stored) -> str:
-    failed = {"parent": stored.name, "status": "Failed", "result_code": ROW_NOT_BOOKED_CODE}
-    if frappe.db.exists("Direct Debit Batch Invoice", failed):
-        return " " + _(
-            "Payments of this batch could not be booked; see the invoice rows. Did the bank collect them? Then "
-            "solve the reason, and a treasurer can choose 'Mark as Processed' again."
-        )
-    if stored.submitted_on:
+def _what_to_do_with_a_failed_booking(batch_name) -> str:
+    """The form says the same: `advise_after_failed_booking` and the button "Mark as Processed"."""
+
+    def has_row(code):
+        failed = {"parent": batch_name, "status": "Failed", "result_code": code}
+        return frappe.db.exists("Direct Debit Batch Invoice", failed)
+
+    if not has_row(ROW_NOT_BOOKED_CODE):
         return ""
+    if has_row(ROW_RETURNED_CODE):  # marking as paid would book the returned row again (#4717)
+        return " " + _(
+            "Payments of this batch could not be booked, and the bank returned another debit. Did the bank "
+            "collect the payments that could not be booked? Then book each of them by hand, with this batch in "
+            "the field 'SEPA Batch' of the Payment Entry."
+        )
+    return " " + _(
+        "Payments of this batch could not be booked; see the invoice rows. Did the bank collect them? Then "
+        "solve the reason, and a treasurer can choose 'Mark as Processed' again."
+    )
+
+
+def _other_ways_than_cancelling(stored) -> str:
+    advice = _what_to_do_with_a_failed_booking(stored.name)
+    if advice or stored.submitted_on:
+        return advice
     return " " + _(
         "Was the file not sent at all? Then a treasurer can choose 'The file was not sent to the bank' first. "
         "After that, the batch can be cancelled."
     )
+
+
+def refuse_unknown_statuses(before, batch) -> None:
+    """The status of the batch and its rows is exactly one of the options, whatever the way in (#4836).
+
+    MariaDB reads "cancelled" and "Cancelled " as "Cancelled", and Python does not. So such a status passes
+    the checks here and still frees the invoices. Frappe checks the options after the hooks, removes the
+    spaces first, and checks nothing during an import.
+    """
+    old_rows = {row.name: row for row in before.invoices} if before else {}
+    _refuse_unknown_status(batch, batch.name)
+    for row in batch.invoices or []:
+        refuse_unknown_row_status(old_rows.get(row.name), row)
+
+
+def refuse_unknown_row_status(before, row) -> None:
+    """The code says what the file or the bank did, and a row can let its invoice go by it."""
+    _refuse_unknown_status(row, row.parent)
+    if row.result_code and row.result_code != (before and before.result_code):
+        frappe.throw(
+            _(
+                "Batch {0}, row {1}: the result code cannot be set by hand. The app sets it, together with the "
+                "status."
+            ).format(row.parent, row.idx)
+        )
+
+
+def _refuse_unknown_status(doc, batch_name) -> None:
+    if doc.status and doc.status not in doc.meta.get_field("status").options.split("\n"):
+        frappe.throw(
+            _("Batch {0}: '{1}' is not a status that a batch or its rows can have.").format(
+                batch_name, doc.status
+            )
+        )
 
 
 def refuse_a_status_that_frees_the_invoices(before, after) -> None:

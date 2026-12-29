@@ -4,6 +4,7 @@ A cancelled batch lets its invoices go, so they can go in a second file. With a 
 until a treasurer confirms that the bank will not collect it. The files are made by the real generator.
 """
 
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import frappe
@@ -141,6 +142,80 @@ class TestCancelIsRefused4836(CancelBase4836):
                     frappe.client.insert({**payload, "status": status})
         with self.as_role("Verenigingen Staff"):
             self.assertEqual(frappe.client.insert({**payload, "status": "Draft"}).status, "Draft")
+
+    # MariaDB reads all of these as the real status, and Python reads none of them so.
+    ALMOST = ("Cancelled ", "cancelled", " Cancelled", "ROLLED BACK", "Rolled Back  ", "C\u00e1ncelled")
+
+    @contextmanager
+    def _import_4836(self, importing):
+        """Frappe skips its own check of the options during an import."""
+        with patch.dict(frappe.flags, {"in_import": importing}):
+            yield
+
+    def test_a_status_that_is_almost_an_option(self):
+        _chain, submitted, _asked = self._with_a_file_4836("AlmostSubmitted", to_the_bank=True)
+        _chains, draft, _asked = self._draft_and_file_4918("AlmostDraft")
+        for importing in (False, True):
+            for batch in (submitted, draft):
+                for status in self.ALMOST:
+                    with self.subTest(status=status, docstatus=batch.docstatus, importing=importing):
+                        with self._import_4836(importing):
+                            self._refused_4918(
+                                batch, lambda: frappe.client.set_value(BATCH, batch.name, "status", status)
+                            )
+
+    def _new_batch_4836(self, name):
+        """(chain, what a client sends for a new batch with one row)."""
+        chain = self._chain_4741(name)
+        draft = self._another_batch_4741(chain, 25, submit=False)
+        payload = frappe.copy_doc(draft).as_dict()
+        frappe.delete_doc(BATCH, draft.name)
+        return chain, payload
+
+    def test_a_new_batch_with_a_status_that_is_almost_an_option(self):
+        _chain, payload = self._new_batch_4836("AlmostNew")
+        for importing in (False, True):
+            for status in (*self.ALMOST, "Unknown"):
+                with self.subTest(status=status, importing=importing), self._import_4836(importing):
+                    self._refused_any_4918(
+                        lambda: frappe.client.insert({**payload, "status": status}), "status"
+                    )
+
+    def test_a_row_does_not_start_with_an_answer_of_the_bank(self):
+        """Such a row does not hold its invoice, and the file would still ask for it."""
+        _chain, payload = self._new_batch_4836("RowAnswer")
+        for status, code in (
+            ("Failed", "RETURNED"),
+            ("Failed", "returned"),
+            ("failed", "RETURNED "),
+            ("Failed", "NOT_IN_FILE"),
+            ("Failed ", "not_in_file"),
+            ("Unknown", None),
+        ):
+            for importing in (False, True):
+                with self.subTest(status=status, code=code, importing=importing), self._import_4836(importing):
+                    row = {**payload["invoices"][0], "status": status, "result_code": code}
+                    self._refused_any_4918(
+                        lambda: frappe.client.insert({**payload, "invoices": [row]}), "status"
+                    )
+
+    def test_a_row_of_a_draft_does_not_get_an_answer_by_a_save(self):
+        _chains, draft = self._draft_4918("RowSaved")
+        for values in ({"status": "Failed", "result_code": "RETURNED"}, {"status": "failed"}):
+            with self.subTest(values=values):
+
+                def save():
+                    doc = frappe.get_doc(BATCH, draft.name)
+                    doc.invoices[0].update(values)
+                    doc.save()
+
+                def save_the_row():
+                    row = frappe.get_doc("Direct Debit Batch Invoice", draft.invoices[0].name)
+                    row.update(values)
+                    row.save()
+
+                for route in (save, save_the_row):
+                    self._refused_any_4918(route, "status")
 
     def test_a_batch_without_a_file_cancels_as_before(self):
         chains, draft = self._draft_4918("NoFile")
@@ -284,6 +359,21 @@ class TestTheBookingFailed4836(CancelBase4836):
         self.assertEqual(self._booking_fails_4836(batch, chains[0]["invoice"].name), 1)
         for action in (self._stored_doc_4918(batch).cancel, lambda: confirm_4836(batch.name)):
             self._refused_4918(batch, action, PROCESS_THE_RETURN)
+
+    def test_another_row_was_returned(self):
+        """ "Mark as Processed" would book the returned row again (#4717), so the way is by hand."""
+        chains, batch, _asked = self._draft_and_file_4918("FailedToo", "ReturnedToo")
+        self._submit_4918(batch)
+        process_batch(batch.name)
+        self.assertEqual(self._booking_fails_4836(batch, chains[0]["invoice"].name), 1)
+        self.assertEqual(self._return_4741(chains[1], 25.0)["status"], "processed")
+        message = self._refused_4918(batch, self._stored_doc_4918(batch).cancel, "by hand", "'SEPA Batch'")
+        self.assertNotIn("Mark as Processed", message)
+
+        # The advice works, and only the returned invoice can go in a new batch.
+        self._booked_by_hand_4918(chains[0], batch)
+        self.assertEqual(self._invoice_state_4741(chains[0]), ("Paid", 0.0))
+        self.assertEqual(self._second_file_4836(chains[1])[0], "25.00")
 
 
 class TestNoFileForACancelledBatch4836(CancelBase4836):

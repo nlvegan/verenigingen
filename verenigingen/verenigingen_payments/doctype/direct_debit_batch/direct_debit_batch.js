@@ -202,6 +202,8 @@ frappe.ui.form.on('Direct Debit Batch', {
 			).addClass('btn-primary');
 		}
 
+		advise_after_failed_booking(frm);
+
 		// Add quick filters for invoice table
 		if (frm.doc.invoices && frm.doc.invoices.length > 0) {
 			add_invoice_filters(frm);
@@ -943,13 +945,27 @@ function process_returns_dialog(frm) {
 	dialog.show();
 }
 
-// A payment could not be booked, so the batch is Failed or Partially Processed (#4836). Not after a return:
-// that would book the returned row again.
+function has_failed_row(frm, code) {
+	return (frm.doc.invoices || []).some((inv) => inv.status === 'Failed' && inv.result_code === code);
+}
+
+// A payment could not be booked, so the batch is Failed or Partially Processed (#4836).
+function has_failed_booking(frm) {
+	return frm.doc.docstatus === 1 && frm.doc.status !== 'Rolled Back' && has_failed_row(frm, 'RJCT');
+}
+
+// Not after a return: that would book the returned row again (#4717).
 function can_book_again(frm) {
-	const failed = (code) =>
-		(frm.doc.invoices || []).some((inv) => inv.status === 'Failed' && inv.result_code === code);
-	return (
-		frm.doc.docstatus === 1 && frm.doc.status !== 'Rolled Back' && failed('RJCT') && !failed('RETURNED')
+	return has_failed_booking(frm) && !has_failed_row(frm, 'RETURNED');
+}
+
+function advise_after_failed_booking(frm) {
+	if (!has_failed_booking(frm) || can_book_again(frm)) return;
+	frm.set_intro(
+		__(
+			"Payments of this batch could not be booked, and the bank returned another debit. Did the bank collect the payments that could not be booked? Then book each of them by hand, with this batch in the field 'SEPA Batch' of the Payment Entry."
+		),
+		'orange'
 	);
 }
 

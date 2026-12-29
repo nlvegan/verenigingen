@@ -84,7 +84,7 @@ class DirectDebitBatch(Document):
     def validate(self):
         """Validation logic - runs on save"""
         self.refuse_a_changed_file_record()
-        sepa_batch_file.refuse_a_status_that_frees_the_invoices(self.get_doc_before_save(), self)
+        self.refuse_a_changed_status()
         sepa_batch_file.refuse_changes_to_the_file(self.get_doc_before_save(), self)
         # All document-modifying logic runs here during save
         with sepa_batch_file.advice_for_a_draft_with_a_file(self):
@@ -114,6 +114,11 @@ class DirectDebitBatch(Document):
         if before_save and before_save.docstatus == 1:
             frappe.throw(_("This batch has no SEPA file yet. A treasurer makes the file."))
         frappe.throw(_("This batch has no SEPA file yet. Submit the batch; a treasurer then makes the file."))
+
+    def refuse_a_changed_status(self):
+        before_save = self.get_doc_before_save()
+        sepa_batch_file.refuse_unknown_statuses(before_save, self)
+        sepa_batch_file.refuse_a_status_that_frees_the_invoices(before_save, self)
 
     @staticmethod
     def _file_record(batch):
@@ -760,7 +765,7 @@ class DirectDebitBatch(Document):
         """#3074: a Rolled Back batch stays Rolled Back. `status` is allow_on_submit, so a plain
         save (e.g. frappe.client.set_value) would otherwise reopen it for processing."""
         self.refuse_a_changed_file_record()
-        sepa_batch_file.refuse_a_status_that_frees_the_invoices(self.get_doc_before_save(), self)
+        self.refuse_a_changed_status()
         if self.status != "Rolled Back":
             batch_processing_service.refuse_if_rolled_back(self.name, _("reopened"))
 
