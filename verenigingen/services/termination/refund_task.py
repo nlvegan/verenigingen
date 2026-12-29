@@ -202,6 +202,7 @@ def _create_task(member_name, row) -> bool:
                 "reference_name": row.invoice,
             }
         )
+        # Security: a task that the system makes for staff; who ends the membership may not be allowed to make ToDos
         task.insert(ignore_permissions=True)
         # An owner can read their own ToDo, but a national board member may not read invoices.
         task.db_set("owner", "Administrator", update_modified=False)
