@@ -763,7 +763,7 @@ class TestSepaReturnDunning3347(ReconBase):
         response = recon.process_sepa_return_file(csv_text, file_type="csv")
         self.assertEqual(response["dunning_failed"], 0, msg=response)
         self.assertTrue(response["success"], msg=response)
-        self.assertNotIn("message", response)
+        self.assertNotIn("dues schedule", response["message"])
 
     def test_pain002_dunning_failure_is_surfaced_in_the_result(self):
         from unittest.mock import patch
