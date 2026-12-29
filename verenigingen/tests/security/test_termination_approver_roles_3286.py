@@ -69,7 +69,16 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
         return email
 
     def _pending_request_3286(self, member=None):
-        """A disciplinary request, created and submitted by the admin (the real submit path)."""
+        """A disciplinary request, created and submitted by the admin (the real submit path).
+
+        A member may have only one open one (#4775), and several tests ask for a fresh one per user.
+        PROBE SHORTCUT: the previous one is closed by a direct write."""
+        frappe.db.set_value(
+            DT,
+            {"member": (member or self.member).name, "status": ["in", ["Draft", "Pending", "Approved"]]},
+            "status",
+            "Rejected",
+        )
         with self.set_user(self.admin):
             doc = self._insert_request_3286(member)
         self.factory.track_document(DT, doc.name, priority=3)
