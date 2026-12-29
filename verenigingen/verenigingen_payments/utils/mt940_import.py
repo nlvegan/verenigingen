@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import traceback
+from collections import Counter
 
 import frappe
 from frappe.utils import getdate, today
@@ -32,6 +33,9 @@ DEFAULT_TRANSACTION_DESCRIPTION = "MT940 Transaction"
 
 # ING internal account reference pattern (e.g., 'L96981341' for linked savings accounts)
 ING_INTERNAL_ACCOUNT_PATTERN = r"^L\d{6,10}$"
+
+# How many lines to check the import result writes out; the rest is counted (#5011)
+MAX_LINES_SHOWN = 20
 
 # Transaction ID hash length (128 bits for collision resistance)
 TRANSACTION_HASH_LENGTH = 32
@@ -873,6 +877,48 @@ def clean_description_redundancy(description: str, counterparty_name: str, count
     return description
 
 
+def _drop_repeated_statements(mt940_content):
+    """(content, references): a statement that is in the file twice, equal down to its opening and closing
+    balance, is one statement (two downloads joined in one file). Its lines are not new payments (#5011)."""
+    seen, repeated = set(), []
+
+    def keep_first(match):
+        # Up to and including the closing balance; what follows can be the header of the next file.
+        closed = re.match(r"(?ms).*^:62[FM]:[^\r\n]*", match.group())
+        statement = (closed or match).group()
+        if statement not in seen:
+            seen.add(statement)
+            return match.group()
+        repeated.append(match.group().splitlines()[0][4:].strip())
+        return ""
+
+    return re.sub(r"(?ms)^:20:.*?(?=^:20:|\Z)", keep_first, mt940_content), repeated
+
+
+def _has_bank_reference(transaction):
+    return transaction.data.get("bank_reference") not in (None, "", "NONREF")
+
+
+def _describe_line_to_check(transaction, sepa_data, reason):
+    """One skipped line in words for staff. No IBAN: the text is stored and shown."""
+    data = transaction.data
+    amount = getattr(data.get("amount"), "amount", data.get("amount"))
+    return f"{data.get('date')}, {amount}, {sepa_data['counterparty'] or 'no name'}: {reason}"
+
+
+def _why_check_skipped_line(transaction, transaction_id, bank_account):
+    """Why staff should look at a line that was skipped because it is stored already, or None when it is
+    certainly a repeat: the bank gave the line its own reference, and nobody cancelled it."""
+    if frappe.db.exists(
+        "Bank Transaction",
+        {"transaction_id": transaction_id, "bank_account": bank_account, "docstatus": 2},
+    ):
+        return "stored before and cancelled, so not created again."
+    if not _has_bank_reference(transaction):
+        return "an equal line was stored before; the file cannot tell a repeat from a second equal payment."
+    return None
+
+
 def process_mt940_document(mt940_content, bank_account, company):
     """
     Process MT940 document content using the WoLpH/mt940 library.
@@ -888,6 +934,8 @@ def process_mt940_document(mt940_content, bank_account, company):
                 "success": False,
                 "message": "MT940 library not available. Please install with: pip install mt-940",
             }
+
+        mt940_content, repeated_statements = _drop_repeated_statements(mt940_content)
 
         # Write content to temporary file (mt940 library expects file path)
         with tempfile.NamedTemporaryFile(mode="w", suffix=".sta", delete=False) as temp_file:
@@ -935,8 +983,11 @@ def process_mt940_document(mt940_content, bank_account, company):
             transactions_skipped = 0
             errors = []
 
-            # Process transactions - avoid double counting by processing all transactions directly
-            processed_transaction_ids = set()  # Track processed transactions to avoid duplicates
+            equal_lines = Counter()  # How often each line was seen in this file (#5011)
+            lines_to_check = [
+                f"Statement {reference} is in the file twice and was read once."
+                for reference in repeated_statements
+            ]
 
             # Batch preload party lookups to eliminate N+1 query pattern
             # Extract all counterparty IBANs first
@@ -971,19 +1022,25 @@ def process_mt940_document(mt940_content, bank_account, company):
                         sepa_data = extract_sepa_data_enhanced(statement)
                         transaction_id = get_enhanced_duplicate_hash(statement, sepa_data)[:32]
 
-                        # Skip if we've already processed this exact transaction in this import
-                        if transaction_id in processed_transaction_ids:
-                            continue
-
-                        processed_transaction_ids.add(transaction_id)
-
-                        # Create bank transaction using enhanced method
-                        if create_enhanced_bank_transaction_from_mt940(
-                            statement, bank_account, company, preloaded_lookups=preloaded_lookups
+                        # Equal lines are separate payments, unless the bank gave both one reference.
+                        equal_lines[transaction_id] += 1
+                        if _has_bank_reference(statement) and equal_lines[transaction_id] > 1:
+                            why_check = "in the file more than once with the same bank reference; counted as one payment."
+                        elif create_enhanced_bank_transaction_from_mt940(
+                            statement,
+                            bank_account,
+                            company,
+                            preloaded_lookups=preloaded_lookups,
+                            occurrence=equal_lines[transaction_id],
                         ):
                             transactions_created += 1
+                            continue
                         else:
-                            transactions_skipped += 1
+                            why_check = _why_check_skipped_line(statement, transaction_id, bank_account)
+
+                        transactions_skipped += 1
+                        if why_check:
+                            lines_to_check.append(_describe_line_to_check(statement, sepa_data, why_check))
 
                     except Exception as e:
                         errors.append(f"Transaction error: {str(e)}")
@@ -1045,9 +1102,16 @@ def process_mt940_document(mt940_content, bank_account, company):
             from_date = min(transaction_dates) if transaction_dates else getdate(today())
             to_date = max(transaction_dates) if transaction_dates else getdate(today())
 
+            message = f"Import completed: {transactions_created} transactions created, {transactions_skipped} skipped"
+            if lines_to_check:
+                message += "\nPlease check these lines:\n" + "\n".join(lines_to_check[:MAX_LINES_SHOWN])
+                if len(lines_to_check) > MAX_LINES_SHOWN:
+                    message += f"\nand {len(lines_to_check) - MAX_LINES_SHOWN} more"
+
             return {
                 "success": True,
-                "message": f"Import completed: {transactions_created} transactions created, {transactions_skipped} skipped",
+                "message": message,
+                "lines_to_check": lines_to_check,
                 "transactions_created": transactions_created,
                 "transactions_skipped": transactions_skipped,
                 "errors": errors[:10],  # Limit errors shown
@@ -1068,7 +1132,7 @@ def process_mt940_document(mt940_content, bank_account, company):
 
 
 def create_enhanced_bank_transaction_from_mt940(
-    mt940_transaction, bank_account, company, preloaded_lookups=None
+    mt940_transaction, bank_account, company, preloaded_lookups=None, occurrence=1
 ):
     """
     Enhanced Bank Transaction creation inspired by Banking app approach.
@@ -1085,6 +1149,8 @@ def create_enhanced_bank_transaction_from_mt940(
         bank_account: ERPNext Bank Account name
         company: Company name
         preloaded_lookups: Optional dict from batch_preload_party_lookups() for N+1 optimization
+        occurrence: 1 for the first of the equal lines in the file, 2 for the second, and so on (#5011).
+            The line counts as stored when at least that many equal rows are; a cancelled row counts too.
     """
     try:
         # Extract enhanced SEPA data
@@ -1095,9 +1161,8 @@ def create_enhanced_bank_transaction_from_mt940(
         transaction_id = get_enhanced_duplicate_hash(mt940_transaction, sepa_data)[:32]
 
         # Check if transaction already exists
-        if transaction_id and frappe.db.exists(
-            "Bank Transaction", {"transaction_id": transaction_id, "bank_account": bank_account}
-        ):
+        stored = {"transaction_id": transaction_id, "bank_account": bank_account}
+        if frappe.db.count("Bank Transaction", stored) >= occurrence:
             return False  # Already exists
 
         # Create new Bank Transaction with enhanced data
