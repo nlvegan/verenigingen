@@ -20,7 +20,6 @@ from frappe.utils import add_days, add_months, getdate, now_datetime, today
 
 from verenigingen.services.communication.email_service import EmailService
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
-from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 
 NOTIFICATION_KEY = "member_application_approved"
@@ -30,7 +29,6 @@ APPROVAL_ERRORS = ["Approval Email Exception", "Approval Email Failed", "Approva
 class TestApprovalWithoutInvoice(ApprovalCase):
     def setUp(self):
         super().setUp()
-        hold_account_creation_jobs(self)  # every approval path of the module (#3809)
         # CI's fresh site has no outgoing Email Account, so every approval mail was refused and
         # 12 tests went red in the PR census job (#1879 class).
         ensure_outgoing_email_account(self)
