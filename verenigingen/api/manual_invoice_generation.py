@@ -164,7 +164,7 @@ def generate_manual_invoice(member_name: str) -> OperationResult[Dict[str, Any]]
                 invoice_name = invoice.name
                 data = {
                     "invoice_name": invoice_name,
-                    "amount": flt(dues_schedule.dues_rate, 2),
+                    "amount": flt(invoice.grand_total, 2),
                     "customer": member.customer,
                     "dues_schedule": dues_schedule.name,
                 }

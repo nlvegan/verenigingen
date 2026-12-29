@@ -13,6 +13,7 @@ import frappe
 from frappe.utils import add_days, add_months, flt, getdate, today
 from freezegun import freeze_time
 
+from verenigingen.api import payment_dashboard
 from verenigingen.api.manual_invoice_generation import generate_manual_invoice
 from verenigingen.services.billing import last_period
 from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
@@ -22,6 +23,10 @@ from verenigingen.services.billing.bulk_invoice_generation_service import (
 )
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
+from verenigingen.templates.pages import member_portal
+from verenigingen.templates.pages import payment_dashboard as payment_page
+from verenigingen.verenigingen.doctype.membership import membership as membership_module
+from verenigingen.verenigingen.doctype.membership.scheduler import process_expired_memberships
 from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
     membership_dues_coverage_analysis as coverage_report,
 )
@@ -211,3 +216,160 @@ class TestTheAmountOfAPart4996(LastPeriodCase4996):
             self.assertEqual(
                 last_period.amount_for_period(schedule, date(2027, 1, 1), date(2027, 6, 30)), 500.00
             )
+
+
+class TestTheMembershipEndsOnTheEnteredDay4996(LastPeriodCase4996):
+    def cancel_4996(self, who, last_day, cancellation_type):
+        membership_module.cancel_membership(who.membership, str(last_day), "4996", cancellation_type)
+        return frappe.get_doc("Membership", who.membership)
+
+    def test_both_types_stay_active_until_the_entered_day_and_bill_up_to_it(self):
+        for kind in ("End of Period", "Immediate"):
+            with self.subTest(kind=kind):
+                who = self.member_4996(start=add_days(add_months(today(), -13), -10), create_invoice=False)
+                self.set_paid_until_4996(who)
+                start = self.next_start_4996(who)
+                last_day = getdate(add_days(start, 14))
+                membership = self.cancel_4996(who, last_day, kind)
+                self.assertEqual(membership.status, "Active")
+                self.assertEqual(getdate(membership.renewal_date), add_days(last_day, 1))
+                self.assertEqual(last_period.last_day_of_membership(who.member), last_day)
+
+                invoice = self.schedule_4996(who).generate_invoice()
+                whole = last_period.days_in(start, calculate_coverage_end("Monthly", start))
+                self.assertEqual(getdate(invoice.custom_coverage_end_date), last_day)
+                self.assertEqual(flt(invoice.grand_total, 2), flt(10 * 15 / whole + 1e-9, 2))
+                self.assertIsNone(self.schedule_4996(who).generate_invoice(), "nothing after the last day")
+                self.assertEqual(
+                    getdate(frappe.db.get_value("Membership", who.membership, "renewal_date")),
+                    add_days(last_day, 1),
+                    "the invoice does not move the end",
+                )
+
+                with freeze_time(add_days(last_day, 2)):
+                    process_expired_memberships()
+                self.assertNotEqual(frappe.db.get_value("Membership", who.membership, "status"), "Active")
+                self.assertEqual(
+                    frappe.db.get_value("Membership Dues Schedule", who.schedule, "status"), "Cancelled"
+                )
+
+    def set_paid_until_4996(self, who):
+        """The paid period ends in 5 days. Stated shortcut: the anchor of the schedule and the renewal date."""
+        anchor = add_days(today(), 5)
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "coverage_anchor_date", anchor)
+        frappe.db.set_value("Membership", who.membership, "renewal_date", anchor)
+
+    def test_end_of_period_with_a_day_in_the_paid_period_ends_with_that_period(self):
+        who = self.member_4996(start=add_days(add_months(today(), -13), -10), create_invoice=False)
+        self.set_paid_until_4996(who)
+        membership = self.cancel_4996(who, today(), "End of Period")
+        self.assertEqual(getdate(membership.renewal_date), add_days(getdate(today()), 5))
+        self.assertEqual(last_period.last_day_of_membership(who.member), add_days(getdate(today()), 4))
+
+    def test_immediate_today_is_cancelled_at_once(self):
+        who = self.member_4996()
+        membership = self.cancel_4996(who, today(), "Immediate")
+        self.assertEqual(membership.status, "Cancelled")
+        self.assertEqual(last_period.last_day_of_membership(who.member), getdate(today()))
+
+    def test_the_cancellation_replaces_the_open_invoice(self):
+        for kind in ("End of Period", "Immediate"):
+            with self.subTest(kind=kind):
+                who = self.member_4996()
+                invoice = self.schedule_4996(who).generate_invoice()
+                start, end = getdate(invoice.custom_coverage_start_date), getdate(invoice.custom_coverage_end_date)
+                last_day = getdate(add_days(end, -5))
+                frappe.db.set_value("Membership", who.membership, "renewal_date", start)  # stated shortcut
+                self.cancel_4996(who, last_day, kind)
+                self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 2)
+                new = self.invoices_4996(who)[-1]
+                whole = last_period.days_in(start, end)
+                self.assertEqual(getdate(new.custom_coverage_end_date), last_day)
+                self.assertEqual(flt(new.grand_total, 2), flt(10 * (whole - 5) / whole + 1e-9, 2))
+
+    def test_the_old_first_invoice_without_a_schedule_is_replaced_too(self):
+        who = self.member_4996(start=add_days(today(), -10))
+        (first,) = self.invoices_4996(who)
+        self.assertFalse(frappe.db.get_value("Sales Invoice", first.name, "membership_dues_schedule_display"))
+        self.cancel_4996(who, add_days(today(), 4), "Immediate")
+        self.assertEqual(frappe.db.get_value("Sales Invoice", first.name, "docstatus"), 2)
+        (new,) = self.invoices_4996(who)
+        self.assertEqual(last_period.days_in(new.custom_coverage_start_date, new.custom_coverage_end_date), 15)
+        self.assertLess(new.grand_total, 10)
+
+    def test_a_new_membership_has_its_own_end(self):
+        who = self.member_4996()
+        self.cancel_4996(who, today(), "Immediate")
+        frappe.flags.allow_multiple_memberships = True
+        try:
+            new = self.create_test_membership(member=who.member, membership_type=self.membership_type.name)
+            new.submit()
+        finally:
+            frappe.flags.allow_multiple_memberships = False
+        self.assertIsNone(last_period.last_day_of_membership(who.member))
+
+
+class TestReportAndPages4996(LastPeriodCase4996):
+    def leaving_4996(self):
+        """The period that began a few days ago is not billed yet; the member leaves on its 15th day."""
+        who = self.member_4996()
+        start = self.next_start_4996(who)
+        self.assertLessEqual(start, getdate(today()), "precondition: it has begun")
+        last_day = getdate(add_days(start, 14))
+        self.end_on_4996(who, last_day)
+        whole = last_period.days_in(start, calculate_coverage_end("Monthly", start))
+        return who, start, last_day, flt(10 * 15 / whole + 1e-9, 2)
+
+    def test_the_catch_up_bills_the_part_and_nothing_after(self):
+        who, start, last_day, amount = self.leaving_4996()
+        # The day of the request is before the period that is still owed
+        frappe.db.set_value("Membership", who.membership, "cancellation_date", add_days(start, -5))
+        (period,) = coverage_report.calculate_coverage_timeline(who.member)["catchup"]["periods"]
+        self.assertEqual((getdate(period["end"]), period["amount"]), (last_day, amount))
+        result = coverage_report.generate_catchup_invoices([{"member": who.member}])
+        self.assertEqual(result["errors"], [])
+        new = self.invoices_4996(who)[-1]
+        self.assertEqual((getdate(new.custom_coverage_end_date), flt(new.grand_total, 2)), (last_day, amount))
+
+        with freeze_time(add_days(last_day, 20)):
+            self.assertEqual(coverage_report.calculate_coverage_timeline(who.member)["catchup"]["periods"], [])
+
+    def test_the_catch_up_bills_the_rest_when_the_end_is_withdrawn(self):
+        who, start, last_day, amount = self.leaving_4996()
+        self.schedule_4996(who).generate_invoice()
+        frappe.db.set_value("Membership", who.membership, {"cancellation_date": None, "cancellation_type": None})
+        with freeze_time(add_days(last_day, 2)):
+            (period,) = coverage_report.calculate_coverage_timeline(who.member)["catchup"]["periods"]
+        self.assertEqual(getdate(period["start"]), add_days(last_day, 1))
+        self.assertEqual(getdate(period["end"]), calculate_coverage_end("Monthly", start))
+        self.assertEqual(flt(period["amount"] + amount, 2), 10.00)
+
+    def test_the_pages_show_no_payment_after_the_last_one(self):
+        who, start, last_day, amount = self.leaving_4996()
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", add_days(start, 12))
+        self.assertEqual([], self.dates_4996(who), "12 days gone, so only 3 left")
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", start)
+        self.assertEqual(self.dates_4996(who), [start])
+        last = add_days(calculate_coverage_end("Monthly", start), 10)
+        self.end_on_4996(who, last)
+        self.assertEqual(len(self.dates_4996(who)), 2)
+        (row,) = payment_dashboard._payment_schedule(who.member).data  # it leaves out the date that is past
+        self.assertLess(row["amount"], 4.00)
+        self.end_on_4996(who, calculate_coverage_end("Monthly", start))
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", today())
+        (row,) = payment_dashboard._payment_schedule(who.member).data
+
+    def dates_4996(self, who):
+        schedule = payment_page.get_current_dues_schedule(who.member)
+        dates = [getdate(day) for day in payment_page.get_upcoming_dates(schedule, count=20)]
+        api = payment_dashboard._payment_schedule(who.member)
+        api_dates = [getdate(row["date"]) for row in api.data]
+        portal = member_portal.get_payment_status(
+            frappe.get_doc("Member", who.member), frappe.get_doc("Membership", who.membership)
+        )
+        if portal["next_invoice_date"]:
+            self.assertEqual(getdate(portal["next_invoice_date"]), dates[0])
+        else:
+            self.assertEqual(dates, [])
+        self.assertTrue(set(api_dates) <= set(dates), (api_dates, dates))
+        return dates

@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.last_period import last_day_of_membership, last_start_of_a_period
 from verenigingen.utils.member_utils import (
     get_active_membership_for_member,
     get_current_user_member_name,
@@ -517,6 +518,16 @@ def get_payment_status(member, membership):
         # Last resort: use membership renewal date (but this should rarely be needed)
         if not next_billing and membership and hasattr(membership, "renewal_date"):
             next_billing = membership.renewal_date
+
+        # Nothing is billed after the end of the membership (#4996)
+        schedule_name = getattr(member, "current_dues_schedule", None)
+        last_start = (
+            last_start_of_a_period(frappe.get_doc("Membership Dues Schedule", schedule_name))
+            if schedule_name
+            else last_day_of_membership(member.name)
+        )
+        if next_billing and last_start and getdate(next_billing) > last_start:
+            next_billing = None
 
         # Determine current fee amount based on billing frequency
         current_fee_amount = current_fee_info.get("amount", 0)

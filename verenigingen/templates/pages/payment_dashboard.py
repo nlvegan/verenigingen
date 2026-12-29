@@ -6,6 +6,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     add_billing_periods,
     get_monthly_equivalent_amount,
 )
+from verenigingen.services.billing.last_period import last_start_of_a_period
 from verenigingen.services.payment.sepa_mandate_consent import (
     get_mandate_consent_text,
     hash_consent_text,
@@ -21,6 +22,8 @@ def get_current_dues_schedule(member):
         {"member": member, "status": "Active"},
         [
             "name",
+            "member",
+            "membership_type",
             "contribution_mode",
             "billing_frequency",
             "custom_frequency_number",
@@ -44,8 +47,16 @@ def get_current_dues_schedule(member):
             schedule.custom_frequency_unit,
         )
         schedule["monthly_amount"] = None if monthly_amount is None else flt(monthly_amount, 2)
+        # Nothing is billed after the end of the membership, so no page may announce it (#4996)
+        schedule["last_start"] = last_start_of_a_period(schedule)
+        if _is_after(schedule.next_invoice_date, schedule.last_start):
+            schedule["next_invoice_date"] = None
 
     return schedule
+
+
+def _is_after(payment_date, last_start):
+    return bool(payment_date and last_start and getdate(payment_date) > last_start)
 
 
 def get_upcoming_dates(schedule, count=4):
@@ -69,7 +80,7 @@ def get_upcoming_dates(schedule, count=4):
             schedule.custom_frequency_number,
             schedule.custom_frequency_unit,
         )
-        if payment_date is None:
+        if payment_date is None or _is_after(payment_date, schedule.get("last_start")):
             break
         dates.append(payment_date)
     return dates

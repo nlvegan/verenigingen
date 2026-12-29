@@ -6,6 +6,11 @@ from frappe import _
 from frappe.utils import add_months, flt, getdate, today
 
 from verenigingen.services.billing.billing_period_calculator import add_billing_periods, get_period_length
+from verenigingen.services.billing.last_period import (
+    amount_for_period,
+    end_of_period,
+    last_start_of_a_period,
+)
 from verenigingen.utils.boolean_utils import cbool
 from verenigingen.utils.constants import Limits, Membership, PaymentStatus, Roles
 from verenigingen.utils.csv_safety import neutralise_csv_cell
@@ -596,6 +601,8 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
             filters={"member": member, "status": "Active"},
             fields=[
                 "name",
+                "member",
+                "membership_type",
                 "contribution_mode",
                 "billing_frequency",
                 "custom_frequency_number",
@@ -630,11 +637,12 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
 
         # Generate schedule starting from next_invoice_date
         horizon = add_months(start_date, 12)
+        last_start = last_start_of_a_period(dues_schedule)
         period_index = 0
         while True:
             payment_date = add_billing_periods(start_date, period_index, billing_frequency, *custom_interval)
             period_index += 1
-            if payment_date >= horizon:
+            if payment_date >= horizon or (last_start and getdate(payment_date) > last_start):
                 break
 
             # Skip if payment date is in the past
@@ -656,6 +664,12 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
                     "description": _("{0} Dues").format(frequency_label),
                     "status": "Scheduled",
                 }
+            )
+
+        if schedule and last_start:  # the membership may end in the last period that is shown
+            start = schedule[-1]["date"]
+            schedule[-1]["amount"] = flt(
+                amount_for_period(dues_schedule, start, end_of_period(dues_schedule, start)), 2
             )
 
         return OperationResult.ok(schedule, message=_("Payment schedule retrieved successfully"))
