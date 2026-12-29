@@ -66,6 +66,12 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertEqual(self._ledger(made[0]), [], "fixture: the invoice must have no ledger rows")
         return made[0]
 
+    def _add_advance(self, doc):
+        doc.set_advances()
+        self.assertEqual(len(doc.advances), 1, "fixture: no advance found")
+        doc.advances[0].allocated_amount = PAID
+        doc.save()
+
     def _payment_entry(self, invoice=None):
         payment = frappe.new_doc("Payment Entry")
         payment.update(
@@ -135,20 +141,34 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     def test_an_advance_that_the_failed_submit_did_not_link_is_linked(self):
         payment = self._payment_entry()
-
-        def add_advance(doc):
-            doc.set_advances()
-            self.assertEqual([a.reference_name for a in doc.advances], [payment], "fixture: no advance found")
-            doc.advances[0].allocated_amount = PAID
-            doc.save()
-
-        invoice = self._half_done_invoice(before_submit=add_advance, shown_open=AMOUNT - PAID)
+        invoice = self._half_done_invoice(before_submit=self._add_advance, shown_open=AMOUNT - PAID)
 
         outcome = self._repair(invoice)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
         self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
         self.assertEqual(self._linked(payment), [{"reference_name": invoice, "allocated_amount": PAID}])
+
+    def test_an_advance_that_is_linked_already_is_not_linked_again(self):
+        payment = self._payment_entry()
+
+        def insert_and_submit(doc):
+            doc.insert()
+            self._add_advance(doc)
+            doc.submit()
+
+        with patch.object(dues_payment_processor, "insert_and_submit_atomically", insert_and_submit):
+            invoice = self._invoice()
+        linked = [{"reference_name": invoice, "allocated_amount": PAID}]
+        self.assertEqual(self._linked(payment), linked, "fixture: the submit must have linked the advance")
+        for ledger in ("GL Entry", "Payment Ledger Entry"):
+            frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice})
+
+        outcome = self._repair(invoice)
+
+        self.assertEqual(outcome["repaired"], 1, outcome)
+        self.assertEqual(self._linked(payment), linked)
+        self.assertEqual(self._state(invoice), (1, AMOUNT - PAID))
 
     # -- the invoice itself --------------------------------------------------------------------------
 
@@ -177,6 +197,18 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
         self.assertEqual(self._claims(invoice), [AMOUNT])
         self.assertEqual(self._state(invoice), (1, AMOUNT))
+
+    def test_a_refused_repair_leaves_the_claim_as_it_was(self):
+        invoice = self._invoice()
+        frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
+        self.expectErrorLog("Invoice Repair Error")
+        self._set_income_account_disabled(True)
+
+        outcome = self._repair(invoice)
+
+        self.assertEqual((outcome["repaired"], outcome["errors"]), (0, 1), outcome)
+        self.assertEqual(self._claims(invoice), [AMOUNT])
+        self.assertEqual(self._ledger(invoice), [])
 
     def test_a_repair_that_was_overtaken_changes_nothing(self):
         """Another repair wrote the rows after this one had looked: no second set, and none deleted."""
