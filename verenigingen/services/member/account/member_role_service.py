@@ -153,8 +153,13 @@ class MemberRoleService(StatelessService):
             if not user.enabled:
                 user.enabled = 1
 
-            # Save with proper permissions (no bypass)
-            user.save()
+            # Save with proper permissions (no bypass). The roles are set here, not recalculated.
+            from verenigingen.services.member.account.user_role_profile_calculator import (
+                enabling_handled_by_caller,
+            )
+
+            with enabling_handled_by_caller():
+                user.save()
             self.logger.info(f"Assigned role profile '{role_profile_name}' to user {user_name}")
 
             return user.name
@@ -319,8 +324,13 @@ class MemberRoleService(StatelessService):
             if not user.enabled:
                 user.enabled = 1
 
-            # Save with proper permissions (no bypass)
-            user.save()
+            # Save with proper permissions (no bypass). The roles are set here, not recalculated.
+            from verenigingen.services.member.account.user_role_profile_calculator import (
+                enabling_handled_by_caller,
+            )
+
+            with enabling_handled_by_caller():
+                user.save()
             # #1195: the appends above are silently defeated by User.validate()'s
             # role-profile re-derivation if `user_name` carries a Role Profile that
             # doesn't include one of `member_roles`. Existing users no longer reach

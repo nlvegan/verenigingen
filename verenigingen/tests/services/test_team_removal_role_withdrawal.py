@@ -26,6 +26,7 @@ from verenigingen.services.termination import TerminationExecutionService
 from verenigingen.services.termination.termination_integration import (
     _staff_alert_recipients,
     reactivate_user_account_safe,
+    restore_team_memberships_safe,
     suspend_member_safe,
     suspend_team_memberships_safe,
     unsuspend_member_safe,
@@ -455,8 +456,10 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertEqual(sorted(t.allocated_to for t in todos), sorted(recipients), todos)
         for todo in todos:
             self.assertIn(user, todo.description)
+            self.assertIn(frappe.db.get_value("User", user, "full_name"), todo.description)
             self.assertIn(team.name, todo.description)
             self.assertIn("still active", todo.description)
+            self.assertNotIn("1064", todo.description, "the raw error belongs in the Error Log only")
             self.assertEqual("staff account" in todo.description, both, todo.description)
 
     def _lead_team(self):
@@ -527,6 +530,64 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
         self.assertEqual(self._alert_jobs(queued), [], "the ToDo replaces the System Alert")
         self._assert_one_todo_per_recipient(user, team, both=False)
+
+    def test_a_later_step_that_takes_the_roles_away_leaves_no_todo(self):
+        """The team step failed once; the account could not be disabled; a later step (the volunteer
+        record's recalculation) removed the seat's profile. Staff are not told about what is repaired.
+        (A seat without the lead role: the lead role is only removed by the team step.)"""
+        profile = self._seat_profile()
+        team, [(user, _volunteer)] = self._team_with_seats(profile=profile)
+        self.assertIn(profile, get_user_role_profiles(user))
+        request = self._terminate_seat_user_member(user)
+        with patch("frappe.enqueue"), patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation(user) as fired, self._account_save_fails():
+                TerminationExecutionService().execute(request)
+        self.assertTrue(fired)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertNotIn(profile, get_user_role_profiles(user), "the later step did not take the profile away")
+        self.assertEqual(self._todos_of(user), [])
+        self.assertIn("NOT recalculated", self._audit_details(request))
+
+    def test_the_todo_escapes_the_name_and_leaves_the_raw_error_to_the_error_log(self):
+        team, user, volunteer, _profile = self._lead_team()
+        frappe.db.set_value("User", user, "full_name", "<b>Eve</b>", update_modified=False)
+        request = self._terminate_seat_user_member(user)
+        with patch("frappe.enqueue"), patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with _fault_in_recalculation_of(user), self._account_save_fails():
+                TerminationExecutionService().execute(request)
+        todos = self._todos_of(user)
+        self.assertTrue(todos)
+        for todo in todos:
+            self.assertNotIn("<b>", todo.description)
+            self.assertIn("&lt;b&gt;Eve&lt;/b&gt;", todo.description)
+            self.assertIn(user, todo.description)
+            self.assertIn(team.name, todo.description)
+            self.assertNotIn("1064", todo.description)
+
+    def test_a_later_failing_recalculation_of_the_volunteer_step_is_judged_too(self):
+        """The team step works; the volunteer step's recalculation fails; the account stays enabled and
+        still holds a role that the live state does not give: staff are told."""
+        import inspect
+
+        team, user, volunteer, profile = self._lead_team()
+        request = self._terminate_seat_user_member(user)
+
+        def only_in_volunteer_step(text, args):
+            in_step = any(f.function == "terminate_volunteer_records_safe" for f in inspect.stack())
+            return in_step and user in str(args) and "tabError Log" not in text
+
+        with patch("frappe.enqueue"), patch("frappe.db.begin"), patch("frappe.db.commit"):
+            with driver_fault(
+                ORDINARY_DRIVER_ERROR,
+                frames=SYNC_FRAME,
+                predicate=only_in_volunteer_step,
+                persistent=True,
+                error_class=MySQLdb.ProgrammingError,
+            ) as fired, self._account_save_fails():
+                TerminationExecutionService().execute(request)
+        self.assertTrue(fired, "the volunteer step never ran its recalculation")
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertTrue(self._todos_of(user), "an account that still holds roles nobody took away: no ToDo")
 
     def test_the_direct_termination_endpoint_judges_the_final_account_state_too(self):
         from verenigingen.api.termination_api import execute_safe_termination
@@ -641,6 +702,18 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
             frappe.db.get_value("Team Member", {"parent": team.name, "volunteer": volunteer}, "is_active"), 0
         )
 
+    def test_restoring_the_places_of_a_member_terminated_while_suspended_restores_nothing(self):
+        """Called directly (the status guard of unsuspend is not in the way): the places the termination
+        ended are not the suspension's any more."""
+        team, user, volunteer, profile = self._lead_team()
+        self._suspend_then_terminate(user)
+        restored = restore_team_memberships_safe(self._member_of_seat_user(user), "appeal")
+        self.assertEqual(restored, 0)
+        self.assertEqual(
+            frappe.db.get_value("Team Member", {"parent": team.name, "volunteer": volunteer}, "is_active"), 0
+        )
+        self._assert_holds_nothing_of_the_seat(user, team, profile)
+
     def test_terminated_after_a_suspension_whose_withdrawal_failed_the_termination_takes_the_roles_away(self):
         """The suspension could not recalculate the roles (the result said so). The termination that
         follows has no active place left to end, but it owns the roles now: it must retry the withdrawal."""
@@ -754,16 +827,79 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
 
     # --------------------------------------- an account that is enabled again after a failed withdrawal
 
-    def test_enabling_the_account_by_hand_after_a_failed_withdrawal(self):
-        """MEASURED, nothing built for it: an administrator who ticks "Enabled" on the User form gets
-        back the profile the failed recalculation left (``reactivate_user_account_safe`` recalculates
-        and removes it; the form does not)."""
+    ENABLING_HELPER = (
+        "verenigingen.services.member.account.user_role_profile_calculator._recalculate_roles_for_enabling"
+    )
+
+    def _enable_on_the_form(self, user):
+        """What ticking "Enabled" on the User form does: load, set, save."""
+        account = frappe.get_doc("User", user)
+        account.enabled = 1
+        account.save()
+
+    def test_enabling_the_account_by_hand_after_a_failed_withdrawal_recalculates_the_roles(self):
+        """The failed withdrawal left the seat's profile on a disabled account. Enabling it recalculates
+        from the live teams, so the old profile and roles do not come back."""
         team, user, volunteer, profile = self._lead_team()
         self._terminate_under_fault(user)
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 0)
         self.assertIn(profile, get_user_role_profiles(user), "the failed recalculation left no profile")
-        account = frappe.get_doc("User", user)
-        account.enabled = 1
-        account.save()
+        self._enable_on_the_form(user)
+        self.assertNotIn(profile, get_user_role_profiles(user))
+        self.assertNotIn(self.seat_role, frappe.get_roles(user))
+
+    def test_enabling_an_account_whose_member_still_has_a_live_seat_keeps_the_roles(self):
+        """Control: nobody left the team, so the recalculation finds the seat and the roles stay."""
+        _team, [(user, _volunteer)] = self._team_with_seats(profile=(profile := self._seat_profile()))
+        self.assertIn(profile, get_user_role_profiles(user))
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
         self.assertIn(profile, get_user_role_profiles(user))
         self.assertIn(self.seat_role, frappe.get_roles(user))
+
+    def test_enabling_is_refused_when_the_roles_cannot_be_recalculated(self):
+        team, user, volunteer, profile = self._lead_team()
+        self._terminate_under_fault(user)
+        with _fault_in_recalculation_of(user) as fired:
+            with self.assertRaises(RoleProfileWithdrawalError) as caught:
+                self._enable_on_the_form(user)
+        self.assertTrue(fired, "the driver fault never fired inside the recalculation")
+        self.assertIn("could not be recalculated", str(caught.exception))
+        self.assertNotIn("Traceback", str(caught.exception))
+
+    def test_enabling_leaves_users_without_a_member_and_staff_accounts_as_they_were(self):
+        orphan = self.create_test_user(f"nomember.{frappe.generate_hash(length=6)}@test.invalid")
+        self.track_doc("User", orphan.name)
+        frappe.db.set_value("User", orphan.name, "enabled", 0, update_modified=False)
+        _team, user, _volunteer, profile = self._lead_team()
+        # a profile that carries System Manager, or saving the user would drop the role again
+        suffix = frappe.generate_hash(length=6)
+        frappe.get_doc(
+            {"doctype": "Role Profile", "role_profile": f"Staff Profile {suffix}", "roles": [{"role": "System Manager"}]}
+        ).insert()
+        self.track_doc("Role Profile", f"Staff Profile {suffix}")
+        staff = frappe.get_doc("User", user)
+        staff.append("role_profiles", {"role_profile": f"Staff Profile {suffix}"})
+        staff.save()
+        self.assertIn("System Manager", frappe.get_roles(user))
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        with patch(self.ENABLING_HELPER) as helper, _fault_in_recalculation_of(user):
+            self._enable_on_the_form(orphan.name)
+            self._enable_on_the_form(user)  # a staff account is not recalculated, so no refusal either
+        self.assertEqual(
+            sorted(call.args[0] for call in helper.call_args_list), [], "a user without a task was recalculated"
+        )
+
+    def test_the_callers_that_recalculate_themselves_do_not_recalculate_twice(self):
+        _team, user, _volunteer, _profile = self._lead_team()
+        member = self._member_of_seat_user(user)
+        suspend_member_safe(member, "pause")
+        with patch(self.ENABLING_HELPER) as helper:
+            unsuspend_member_safe(member, "back")
+        self.assertEqual(helper.call_count, 0, "unsuspend recalculated the roles a second time")
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        with patch(self.ENABLING_HELPER) as helper:
+            reactivate_user_account_safe(member, "appeal")
+        self.assertEqual(helper.call_count, 0, "a reactivation recalculated the roles a second time")
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)

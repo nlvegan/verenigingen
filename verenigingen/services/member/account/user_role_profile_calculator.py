@@ -1588,6 +1588,63 @@ def refuse_withdrawal(user: str, error, team: str = None) -> None:
     frappe.throw(message, RoleProfileWithdrawalError)
 
 
+ENABLING_HANDLED_FLAG = "user_enabling_roles_handled_by_caller"
+
+
+@contextmanager
+def enabling_handled_by_caller():
+    """Saves of a User in this block that switch the account on do not recalculate its roles.
+
+    For callers that recalculate (or set the roles) themselves, so that the work is not done twice.
+    """
+    with restored_flags(ENABLING_HANDLED_FLAG):
+        frappe.flags[ENABLING_HANDLED_FLAG] = True
+        yield
+
+
+def recalculate_roles_on_enabling(doc, method=None):
+    """User.on_update: an account that is switched on gets the roles of its LIVE teams and seats.
+
+    A disabled account may still hold what a seat gave it (a withdrawal that failed while it was
+    disabled), and ticking "Enabled" on the form would bring that back. Not for a new user, for a user
+    without a Member, for Administrator, or for an account whose roles are managed by hand
+    (``user_protection``): those keep their behaviour.
+    """
+    if (
+        not doc.enabled
+        or doc.flags.in_insert
+        or frappe.flags.get(ENABLING_HANDLED_FLAG)
+        or not doc.has_value_changed("enabled")
+        or doc.name == "Administrator"
+        or not frappe.db.exists("Member", {"user": doc.name})
+    ):
+        return
+    from verenigingen.services.termination.termination_integration import user_protection
+
+    if user_protection(doc.name)[0]:
+        return
+    _recalculate_roles_for_enabling(doc.name)
+
+
+def _recalculate_roles_for_enabling(user: str) -> None:
+    """The existing recalculation; a failure refuses the enabling (the save rolls back)."""
+    try:
+        result = sync_user_role_profile(user, dry_run=False)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        result = _sync_failed(user, e)
+    if result.get("failed"):
+        person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
+        frappe.throw(
+            _("The account of {0} was not enabled: its roles could not be recalculated.").format(person)
+            + " "
+            + _("An administrator must repair the account first."),
+            RoleProfileWithdrawalError,
+        )
+
+
 def _alert_staff_of_failed_withdrawal(user: str, error) -> None:
     """Queue the staff alert on a worker, which has its own transaction.
 

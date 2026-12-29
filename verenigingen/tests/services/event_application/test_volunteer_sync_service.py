@@ -1914,6 +1914,9 @@ class TestRoleRevocationClosesAccess(EnhancedTestCase):
         """
         import MySQLdb
 
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            RoleProfileWithdrawalError,
+        )
         from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
 
         team_name = self._create_staff_team("RevokeFails1")
@@ -1928,10 +1931,12 @@ class TestRoleRevocationClosesAccess(EnhancedTestCase):
                 persistent=True,
                 error_class=MySQLdb.ProgrammingError,
             ) as fired:
-                with self.assertRaises(frappe.ValidationError):
+                with self.assertRaises(RoleProfileWithdrawalError) as refused:
                     get_volunteer_sync_service()._end_team_membership(member_name, team_name)
 
         self.assertTrue(fired, "the driver fault never fired inside the recalculation")
+        self.assertIn(team_name, str(refused.exception))
+        self.assertIn("could not be taken off", str(refused.exception))
         self.assertIn(self.TEAM_PROFILE, self._role_profiles(user_name))
 
     def test_revocation_withdraws_the_profile_of_a_disabled_user_too(self):

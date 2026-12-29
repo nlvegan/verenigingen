@@ -359,6 +359,7 @@ class TerminateVolunteerRecordsOperation(TerminationOperation):
             self.termination_request.termination_type,
             self.termination_request.termination_date or today(),
             termination_reason,
+            unwithdrawn=results.unwithdrawn_access,
         )
 
         results.merge(volunteer_results)

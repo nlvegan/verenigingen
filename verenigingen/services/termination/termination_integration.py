@@ -1466,13 +1466,33 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
         return 0
 
 
-def _unwithdrawn_detail(user, error, team):
-    """The sentence a staff ToDo carries for a person whose roles could not be taken away."""
+def _unwithdrawn_detail(user, teams):
+    """The sentences a staff ToDo carries for a person whose roles could not be taken away.
+
+    No error text: the exception is in the Error Log. Every value is escaped, the ToDo renders as HTML.
+    """
+    from frappe.utils import escape_html
+
+    person = f"{escape_html(frappe.db.get_value('User', user, 'full_name') or user)} ({escape_html(user)})"
+    where = f" and taken off the team {escape_html(teams)}" if teams else ""
     return (
-        f"{user} was terminated and taken off the team {team or '(see the Error Log)'}, but their roles "
-        f"could not be recalculated ({error}) and the account is still active. Repair the account, "
-        "or remove its roles by hand."
+        f"{person} was terminated{where}, but the roles of their account could not be taken away "
+        "and the account is still active. Repair the account, or remove its roles by hand. "
+        "The details are in the Error Log."
     )
+
+
+def _roles_are_still_there(user):
+    """Whether the roles of `user` still differ from what their live teams and seats give.
+
+    Judged on the final state: a later step may have taken them away. A recalculation that cannot
+    run counts as "still there" (nothing is known to be repaired).
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
+    from verenigingen.utils.team_role_profile_hooks import team_lead_role_is_right
+
+    result = sync_user_role_profile(user, dry_run=True, allow_disabled=True, strict_reads=True)
+    return not result.get("success") or bool(result.get("changed")) or not team_lead_role_is_right(user)
 
 
 def _take_unwithdrawn_detail(unwithdrawn, user):
@@ -1480,23 +1500,24 @@ def _take_unwithdrawn_detail(unwithdrawn, user):
     mine = [entry for entry in unwithdrawn or [] if entry[0] == user]
     for entry in mine:
         unwithdrawn.remove(entry)
-    return " ".join(_unwithdrawn_detail(*entry) for entry in mine)
+    return " ".join(_unwithdrawn_detail(entry[0], entry[2]) for entry in mine)
 
 
 def report_unwithdrawn_access(unwithdrawn, member_name):
-    """Tell staff about each `(user, error, team)` a termination collected, on the FINAL state of the account.
+    """Tell staff about each person a termination could not take the roles away from, on the FINAL state.
 
-    Called once, after every termination step: the teams are handled before the account is
-    disabled, so only now is it known whether the person can still log in. An account that is still
-    enabled keeps rights nobody could take away: staff get a ToDo (the one a refused staff account
-    already got is not repeated, see `_take_unwithdrawn_detail`). A disabled account has nothing to
-    protect: the error line of the termination is enough. The ToDo is written in the termination's own
-    transaction, so it exists only if the termination does.
+    Called once, after every termination step: the teams are handled before the account is disabled,
+    so only now is it known whether the person can still log in, and whether a later step took the
+    roles away after all. A ToDo is made only for an account that is still enabled AND still holds
+    them (`_roles_are_still_there`); the one a refused staff account already got is not repeated, see
+    `_take_unwithdrawn_detail`. A disabled account has nothing to protect: the error line of the
+    termination is enough. The ToDo is written in the termination's own transaction, so it exists
+    only if the termination does.
     """
     for user in dict.fromkeys(entry[0] for entry in unwithdrawn):
-        _user, error, team = next(entry for entry in unwithdrawn if entry[0] == user)
-        if frappe.db.get_value("User", user, "enabled"):
-            _create_staff_todos(member_name, user, _unwithdrawn_detail(user, error, team), "Termination")
+        if frappe.db.get_value("User", user, "enabled") and _roles_are_still_there(user):
+            teams = ", ".join(dict.fromkeys(e[2] for e in unwithdrawn if e[0] == user and e[2]))
+            _create_staff_todos(member_name, user, _unwithdrawn_detail(user, teams), "Termination")
 
 
 def restore_team_memberships_safe(member_name, restoration_reason, failures=None):
@@ -1806,6 +1827,10 @@ def reactivate_user_account_safe(member_name, reason):
         if not user_email or not frappe.db.exists("User", user_email):
             return True
 
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            enabling_handled_by_caller,
+        )
+
         user_doc = frappe.get_doc("User", user_email)
         user_doc.enabled = 1
 
@@ -1814,7 +1839,8 @@ def reactivate_user_account_safe(member_name, reason):
         append_to_text_field(user_doc, "bio", reactivation_note)
 
         try:
-            user_doc.save()
+            with enabling_handled_by_caller():  # recalculated just below
+                user_doc.save()
         except frappe.PermissionError as pe:
             frappe.logger().error(f"Permission denied for user reactivation {user_email}: {str(pe)}")
             return False
@@ -2059,6 +2085,10 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
 
             # Only reactivate if it was disabled (not if it was disabled for other reasons)
             if not user_doc.enabled:
+                from verenigingen.services.member.account.user_role_profile_calculator import (
+                    enabling_handled_by_caller,
+                )
+
                 user_doc.enabled = 1
 
                 # Add unsuspension note
@@ -2066,7 +2096,8 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 append_to_text_field(user_doc, "bio", user_unsuspension_note)
 
                 try:
-                    _save_user_keeping_direct_roles(user_doc)
+                    with enabling_handled_by_caller():  # the places are restored, and recalculated, below
+                        _save_user_keeping_direct_roles(user_doc)
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails
@@ -2098,7 +2129,9 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 
 
-def terminate_volunteer_records_safe(member_name, termination_type, termination_date, reason):
+def terminate_volunteer_records_safe(
+    member_name, termination_type, termination_date, reason, unwithdrawn=None
+):
     """
     Terminate or update volunteer records associated with a member
     """
@@ -2320,6 +2353,8 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
                     results["errors"].append(
                         f"Failed to recalculate role profile for {user_email}: {sync_result.get('error')}"
                     )
+                    if unwithdrawn is not None:  # a termination: judged with the others at the end
+                        unwithdrawn.append((user_email, sync_result.get("error"), ""))
 
         return results
 
