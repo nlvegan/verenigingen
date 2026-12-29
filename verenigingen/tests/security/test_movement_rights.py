@@ -24,6 +24,12 @@ class TestMovementRights(SingletonSnapshotMixin, EnhancedTestCase):
     def setUp(self):
         super().setUp()
         frappe.set_user("Administrator")
+        # A bench worker that refills the shared hook cache with another checkout's hooks drops this entry
+        # for a while: say so, instead of letting a refusal test fail for an unrelated-looking reason.
+        self.assertTrue(
+            [m for m in frappe.get_hooks("has_permission").get("Movement", []) if m.endswith("has_movement_permission")],
+            "the Movement permission hook is not in the hook cache: clear-cache with this checkout and run again",
+        )
         self.suffix_mv = frappe.generate_hash(length=6)
         self.national_mv = self.create_test_chapter()
         self.chapter_a_mv = self.create_test_chapter()

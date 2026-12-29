@@ -408,12 +408,14 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
         finally:
             frappe.set_user(original)
 
-    def _panel_computed_for_rs(self, user, movement):
-        """The panel ``user``'s save would compute (a seatless user may no longer save a Movement)."""
+    def _panel_computed_for_rs(self, user, movement, panel_before):
+        """The panel ``user``'s save would compute over ``panel_before`` (a seatless user may no longer save a
+        Movement; the panel is not stored, so the earlier version is put on the loaded document)."""
         original = frappe.session.user
         frappe.set_user(user)
         try:
             doc = frappe.get_doc("Movement", movement.name)
+            doc.tag_discovery_info = panel_before
             doc.update_tag_discovery()
             return doc.get("tag_discovery_info") or ""
         finally:
@@ -436,12 +438,7 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
             f"boardonly-rs-{self.suffix_rs}@example.org", roles=["Verenigingen Chapter Board Member"]
         ).name
         self.assertEqual(self._shown_rs(clerk), set(), "fixture: this user reads no volunteer")
-        self.assertIn(
-            s.mate.volunteer,
-            frappe.db.get_value("Movement", movement.name, "tag_discovery_info"),
-            "fixture: the stored panel is the full version",
-        )
-        stale = self._panel_computed_for_rs(clerk, movement)
+        stale = self._panel_computed_for_rs(clerk, movement, manager_html)
         self.assertIn("No additional volunteers found", stale)
         self.assertNotIn(s.mate.volunteer, stale)
 
