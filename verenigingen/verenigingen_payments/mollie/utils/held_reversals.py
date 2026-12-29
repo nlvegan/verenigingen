@@ -118,6 +118,30 @@ def hold_unbookable_invoice_reversal(
     )
 
 
+def donation_amount_difference_key(payment_id: str) -> str:
+    return f"donation-amount-differs-{payment_id}"
+
+
+def alert_donation_paid_amount_differs(
+    donation_name: str, donation_amount: float, received_amount: float, payment_id: str
+):
+    """ToDo for the Treasurers: a Mollie payment was booked at the amount received, which is not the
+    amount of the Donation, so the Donation was NOT marked paid (see ``_update_donation_status``).
+
+    Idempotent per payment id, closed ToDos included: a redelivered webhook must not raise it again.
+    Same recipients and no-Treasurer fallback as the other alerts in this module.
+    """
+    key = donation_amount_difference_key(payment_id)
+    if _existing_alert(key):
+        return _existing_alert(key)
+    description = _(
+        "Mollie payment {0} of EUR {1} was booked as received, but donation {2} is for EUR {3}. "
+        "The donation has not been marked as paid. Contact the donor, then correct the donation "
+        "or arrange the difference, and mark it paid by hand when it is settled."
+    ).format(payment_id, f"{float(received_amount):.2f}", donation_name, f"{float(donation_amount):.2f}")
+    return _alert_treasurers(description, key, "Donation", donation_name)
+
+
 def _alert_treasurers(description: str, key: str, reference_type, reference_name):
     description = f"{description}\n{_LABEL}{key}"
 

@@ -11,6 +11,8 @@ load-order cycle: the Donation DocType controller imports services.donation.*.
 
 import hashlib
 import hmac
+import math
+from decimal import Decimal, InvalidOperation
 
 import frappe
 from frappe import _
@@ -62,6 +64,57 @@ def verify_donation_return_token(donation_name: str, token: str) -> bool:
         return hmac.compare_digest(expected, token)
     except TypeError:
         return False
+
+
+# Shipped defaults of the two Verenigingen Settings fields, used while a site has never stored a value
+# for them (a Single keeps no row for a field nobody has saved, and its JSON default is not read back).
+ONLINE_DONATION_DEFAULT_MINIMUM = 1.0
+ONLINE_DONATION_DEFAULT_MAXIMUM = 10000.0
+
+
+def _stored_single_amount(fieldname: str, default: float) -> float:
+    """The stored amount, ``default`` when no value was ever stored, 0 when it was cleared."""
+    stored = frappe.db.sql(
+        "select value from `tabSingles` where doctype = %s and field = %s",
+        ("Verenigingen Settings", fieldname),
+    )
+    return flt(stored[0][0]) if stored else default
+
+
+def get_online_donation_limits() -> tuple[float, float]:
+    """(minimum, maximum) for one online donation payment, from Verenigingen Settings.
+
+    A maximum of 0 means no maximum; a minimum of 0 means "more than 0".
+    """
+    return (
+        _stored_single_amount("online_donation_minimum_amount", ONLINE_DONATION_DEFAULT_MINIMUM),
+        _stored_single_amount("online_donation_maximum_amount", ONLINE_DONATION_DEFAULT_MAXIMUM),
+    )
+
+
+def online_donation_amount_problem(raw_amount) -> str | None:
+    """The sentence to show a donor whose amount cannot be accepted, or None when it is fine.
+
+    Applies to the public donation form only (one-off and, per payment, recurring). Donations
+    staff enter, imports and the retry of an existing donation do not pass through here.
+    """
+    amount = flt(raw_amount)
+    if not math.isfinite(amount) or amount <= 0:
+        return _("Donation amount must be greater than zero")
+    try:
+        decimals = -Decimal(str(raw_amount).strip()).normalize().as_tuple().exponent
+    except InvalidOperation:
+        return _("Please enter a valid donation amount")
+    if decimals > 2:
+        return _("Please enter the donation amount with at most two decimals, for example 25.00")
+    minimum, maximum = get_online_donation_limits()
+    if amount < minimum:
+        return _("The minimum donation amount is EUR {0}").format(f"{minimum:.2f}")
+    if maximum > 0 and amount > maximum:
+        return _(
+            "The maximum amount for an online donation is EUR {0}. For a larger gift, please contact us."
+        ).format(f"{maximum:.2f}")
+    return None
 
 
 class PublicDonationService(StatelessService):
@@ -358,10 +411,10 @@ class PublicDonationService(StatelessService):
             if not re.match(email_pattern, form_data.donor_email):
                 return {"success": False, "message": _("Invalid email address")}
 
-            # Validate amount
-            amount = flt(form_data.amount)
-            if amount <= 0:
-                return {"success": False, "message": _("Donation amount must be greater than zero")}
+            # Validate amount, before any Donor, Donation or payment exists
+            amount_problem = online_donation_amount_problem(form_data.amount)
+            if amount_problem:
+                return {"success": False, "message": amount_problem}
 
             # Create or get donor
             from verenigingen.services.donation.donor_service import get_donation_donor_service
@@ -666,6 +719,12 @@ class PublicDonationService(StatelessService):
             # Only allow retry for unpaid donations with payment method Mollie
             if donation.paid:
                 frappe.throw(_("This donation has already been paid"))
+
+            # An unpaid donation that already holds a received payment is one whose payment differed
+            # from its amount: paying the full amount again would charge the donor twice. Staff settle
+            # it by hand (they hold a ToDo for it).
+            if any(row.payment_status == "Paid" for row in donation.payments or []):
+                frappe.throw(_("A payment was already received for this donation"))
 
             if donation.mode_of_payment != "Mollie":
                 frappe.throw(_("Payment retry is only available for Mollie payments"))
