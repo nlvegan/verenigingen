@@ -909,7 +909,8 @@ def get_held_back_span(member_name):
     Invoices on a shared Customer that name no member are neither proven theirs nor somebody else's:
     only periods after the last day they cover are counted and the row says to check them
     (`unattributed`); a member with nothing left to count stays on the list for that check.
-    `listed` is False for a fixed-date plan, which is held back the same way but silently.
+    `listed` is False for a fixed-date plan and for a member whose only active membership is Lifetime
+    (paid once, #4450); both are held back the same way but silently.
     """
     schedule = frappe.db.get_value(
         "Membership Dues Schedule",
@@ -928,12 +929,8 @@ def get_held_back_span(member_name):
         return None
     anchor = getdate(schedule.coverage_anchor_date)
     ahead = anchor > getdate(today())
-    start = frappe.db.get_value(
-        "Membership",
-        {"member": member_name, "status": "Active", "docstatus": 1, "start_date": ["<", anchor]},
-        "start_date",
-        order_by="start_date desc",
-    )
+    billable_start = _active_membership_start(member_name, anchor, billable=True)
+    start = billable_start or _active_membership_start(member_name, anchor)
     member = frappe.db.get_value("Member", member_name, "customer")
     if not start:
         return None
@@ -957,8 +954,26 @@ def get_held_back_span(member_name):
         "periods": periods,
         "amount": flt(schedule.dues_rate) * periods,
         "unattributed": check,
-        "listed": not fixed,
+        "listed": bool(billable_start) and not fixed,
     }
+
+
+def _active_membership_start(member_name, before, billable=False):
+    """Start of the latest active membership that began before the day `before`, or None. With
+    `billable`, Lifetime memberships are left out: they are paid once and have no periods (#4450)."""
+    extra = f"AND mb.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}" if billable else ""
+    rows = frappe.db.sql(
+        f"""
+        SELECT mb.start_date
+        FROM `tabMembership` mb
+        WHERE mb.member = %s AND mb.status = 'Active' AND mb.docstatus = 1 AND mb.start_date < %s
+            {extra}
+        ORDER BY mb.start_date DESC
+        LIMIT 1
+    """,
+        (member_name, before),
+    )
+    return rows[0][0] if rows else None
 
 
 def _clamp_only(start, anchor):
