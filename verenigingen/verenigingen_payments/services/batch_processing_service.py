@@ -17,6 +17,7 @@ from verenigingen.verenigingen_payments.services.sepa_configuration_service impo
 from verenigingen.verenigingen_payments.utils.sepa_batch_file import lock_batch
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
+    ROW_NOT_BOOKED_CODE,
     ROW_RETURNED_CODE,
     batch_is_submitted,
     row_left_out_of_file,
@@ -155,7 +156,7 @@ class BatchProcessingService:
                 self._set_invoice_status_after_submit(
                     invoice_item,
                     "Failed",
-                    "RJCT",
+                    ROW_NOT_BOOKED_CODE,
                     f"Error: {str(e)}" + (f" {difference}" if difference else ""),
                 )
                 if difference:

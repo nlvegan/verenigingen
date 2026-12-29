@@ -13,6 +13,7 @@ from frappe.utils import cstr, flt, formatdate, getdate, today
 from verenigingen.utils.status_transition_guard import flow_is_running, status_flow
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     NON_LOCKING_BATCH_STATUSES,
+    ROW_NOT_BOOKED_CODE,
     ROW_NOT_IN_FILE_CODE,
     batch_is_submitted,
 )
@@ -211,17 +212,18 @@ def _when_it_was_sent(stored) -> str:
     return ""
 
 
-def _bank_used_the_file(batch_name) -> bool:
+def _bank_used_the_file(batch_name, also_when_booking_failed=True) -> bool:
     """Also a cancelled payment: that is how a returned debit looks."""
+    no_answer = [ROW_NOT_IN_FILE_CODE] + ([] if also_when_booking_failed else [ROW_NOT_BOOKED_CODE])
     # A locking read, so that a row that another session has just booked counts too.
     answered = frappe.db.sql(
         """
         SELECT name FROM `tabDirect Debit Batch Invoice`
         WHERE parent = %s AND IFNULL(status, '') NOT IN ('', 'Pending')
-          AND NOT (status = 'Failed' AND IFNULL(result_code, '') = %s)
+          AND NOT (status = 'Failed' AND IFNULL(result_code, '') IN %s)
         LIMIT 1 LOCK IN SHARE MODE
         """,
-        (batch_name, ROW_NOT_IN_FILE_CODE),
+        (batch_name, no_answer),
     )
     return bool(
         answered
@@ -248,7 +250,7 @@ def refuse_cancel_while_the_bank_may_collect(batch_name) -> None:
         or stored.status in NON_LOCKING_BATCH_STATUSES
     ):
         return
-    if _bank_used_the_file(batch_name):
+    if _bank_used_the_file(batch_name, also_when_booking_failed=False):
         frappe.throw(
             _(
                 "Batch {0} cannot be cancelled: a payment, a return or a deposit is recorded for it, so the bank "
@@ -264,21 +266,32 @@ def refuse_cancel_while_the_bank_may_collect(batch_name) -> None:
                 "refused at the bank? Then a treasurer can open the batch, choose Cancel and confirm that the "
                 "bank will not collect it."
             ).format(batch_name)
-            + (
-                ""
-                if stored.submitted_on
-                else " "
-                + _(
-                    "Was the file not sent at all? Then a treasurer can choose 'The file was not sent to the "
-                    "bank' first. After that, the batch can be cancelled."
-                )
-            )
+            + _other_ways_than_cancelling(stored)
         )
+
+
+def _other_ways_than_cancelling(stored) -> str:
+    failed = {"parent": stored.name, "status": "Failed", "result_code": ROW_NOT_BOOKED_CODE}
+    if frappe.db.exists("Direct Debit Batch Invoice", failed):
+        return " " + _(
+            "Payments of this batch could not be booked; see the invoice rows. Did the bank collect them? Then "
+            "solve the reason, and a treasurer can choose 'Mark as Processed' again."
+        )
+    if stored.submitted_on:
+        return ""
+    return " " + _(
+        "Was the file not sent at all? Then a treasurer can choose 'The file was not sent to the bank' first. "
+        "After that, the batch can be cancelled."
+    )
 
 
 def refuse_a_status_that_frees_the_invoices(before, after) -> None:
     """`status` can change after a submit. Only cancelling and rolling back set these two, with ``db_set``."""
-    if after.status in NON_LOCKING_BATCH_STATUSES and before and before.status != after.status:
+    if after.status not in NON_LOCKING_BATCH_STATUSES:
+        return
+    if not before:
+        frappe.throw(_("A new batch cannot start with the status {0}.").format(_(after.status)))
+    if before.status != after.status:
         frappe.throw(
             _("The status of batch {0} cannot be changed to {1} by hand.").format(after.name, _(after.status))
         )

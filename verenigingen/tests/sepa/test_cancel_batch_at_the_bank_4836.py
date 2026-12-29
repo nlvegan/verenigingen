@@ -4,6 +4,8 @@ A cancelled batch lets its invoices go, so they can go in a second file. With a 
 until a treasurer confirms that the bank will not collect it. The files are made by the real generator.
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.desk.doctype.bulk_update.bulk_update import submit_cancel_or_update_docs
 from frappe.desk.form.linked_with import cancel_all_linked_docs
@@ -18,6 +20,7 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
     process_batch,
     sepa_file_was_not_sent,
 )
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 
 REFUSED = "the bank may collect it"
@@ -126,6 +129,19 @@ class TestCancelIsRefused4836(CancelBase4836):
                         batch, lambda: frappe.client.set_value(BATCH, batch.name, "status", status), status
                     )
 
+    def test_a_new_batch_cannot_start_with_such_a_status(self):
+        """Such a batch gets a file and holds no invoices, so a second file could ask for them."""
+        chain = self._chain_4741("NewStatus")
+        draft = self._another_batch_4741(chain, 25, submit=False)
+        payload = frappe.copy_doc(draft).as_dict()
+        frappe.delete_doc(BATCH, draft.name)
+        for status in ("Cancelled", "Rolled Back"):
+            with self.subTest(status=status), self.as_role("Verenigingen Staff"):
+                with self.assertRaisesRegex(frappe.ValidationError, f"cannot start with the status {status}"):
+                    frappe.client.insert({**payload, "status": status})
+        with self.as_role("Verenigingen Staff"):
+            self.assertEqual(frappe.client.insert({**payload, "status": "Draft"}).status, "Draft")
+
     def test_a_batch_without_a_file_cancels_as_before(self):
         chains, draft = self._draft_4918("NoFile")
         batch = self._submitted_without_a_file_4836(draft)
@@ -216,6 +232,58 @@ class TestTheBankUsedTheFile4836(CancelBase4836):
         self.assertEqual(self._return_4741(chain, 25.0)["status"], "processed")
         self.assertEqual(self._second_file_4836(chain)[0], "25.00")
         self.assertEqual(self._state_4836(batch)[0], 1)
+
+
+class TestTheBookingFailed4836(CancelBase4836):
+    """ "Mark as Processed" could not book the payment, so nothing says that the bank collected."""
+
+    def _booking_fails_4836(self, batch, *failing):
+        self.expectErrorLog("SEPA Direct Debit Payment Error")
+        book = batch_processing_service._create_payment_entry_for_invoice
+
+        def booking(invoice, **kwargs):
+            if invoice.name in failing:
+                frappe.throw("The period is closed")
+            return book(invoice=invoice, **kwargs)
+
+        with patch.object(batch_processing_service, "_create_payment_entry_for_invoice", booking):
+            return mark_invoices_as_paid(batch.name)
+
+    def _one_4836(self, name, to_the_bank=True):
+        chain, batch, _asked = self._with_a_file_4836(name, to_the_bank)
+        self.assertEqual(self._booking_fails_4836(batch, chain["invoice"].name), 0)
+        self.assertEqual(self._state_4836(batch), (1, "Failed"))
+        return chain, batch
+
+    def test_the_message_says_what_happened(self):
+        for to_the_bank in (True, False):
+            with self.subTest(to_the_bank=to_the_bank):
+                _chain, batch = self._one_4836(f"Message{to_the_bank}", to_the_bank)
+                message = self._refused_4918(batch, self._stored_doc_4918(batch).cancel, REFUSED)
+                self.assertIn("could not be booked", message)
+                self.assertIn("Mark as Processed", message)
+                self.assertNotIn(PROCESS_THE_RETURN, message)
+                self.assertNotIn(BUTTON, message)  # refused after a booking, also one that failed
+
+    def test_the_bank_did_collect_so_book_it_again(self):
+        chain, batch = self._one_4836("BookAgain")
+        self.assertEqual(mark_invoices_as_paid(batch.name), 1)
+        self.assertEqual(self._state_4836(batch), (1, "Processed"))
+        self.assertEqual(self._invoice_state_4741(chain), ("Paid", 0.0))
+
+    def test_the_bank_did_not_collect_so_confirm(self):
+        chain, batch = self._one_4836("NotCollected")
+        confirm_4836(batch.name)
+        self.assertEqual(self._state_4836(batch), (2, "Cancelled"))
+        self.assertEqual(self._second_file_4836(chain)[0], "25.00")
+
+    def test_another_row_was_booked(self):
+        chains, batch, _asked = self._draft_and_file_4918("FailedOne", "BookedOne")
+        self._submit_4918(batch)
+        process_batch(batch.name)
+        self.assertEqual(self._booking_fails_4836(batch, chains[0]["invoice"].name), 1)
+        for action in (self._stored_doc_4918(batch).cancel, lambda: confirm_4836(batch.name)):
+            self._refused_4918(batch, action, PROCESS_THE_RETURN)
 
 
 class TestNoFileForACancelledBatch4836(CancelBase4836):

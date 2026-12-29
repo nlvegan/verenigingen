@@ -181,7 +181,8 @@ frappe.ui.form.on('Direct Debit Batch', {
 		}
 
 		const sent_shortfall = frm.doc.status === 'Partially Collected' && frm.doc.submitted_on;
-		if (frm.doc.docstatus === 1 && (frm.doc.status === 'Submitted' || sent_shortfall)) {
+		const to_process = frm.doc.docstatus === 1 && (frm.doc.status === 'Submitted' || sent_shortfall);
+		if (to_process) {
 			frm.add_custom_button(
 				__('Process Returns'),
 				() => {
@@ -189,7 +190,9 @@ frappe.ui.form.on('Direct Debit Batch', {
 				},
 				__('Actions')
 			);
+		}
 
+		if (to_process || can_book_again(frm)) {
 			frm.add_custom_button(
 				__('Mark as Processed'),
 				() => {
@@ -913,6 +916,16 @@ function process_returns_dialog(frm) {
 	});
 
 	dialog.show();
+}
+
+// A payment could not be booked, so the batch is Failed or Partially Processed (#4836). Not after a return:
+// that would book the returned row again.
+function can_book_again(frm) {
+	const failed = (code) =>
+		(frm.doc.invoices || []).some((inv) => inv.status === 'Failed' && inv.result_code === code);
+	return (
+		frm.doc.docstatus === 1 && frm.doc.status !== 'Rolled Back' && failed('RJCT') && !failed('RETURNED')
+	);
 }
 
 function mark_as_processed_dialog(frm) {

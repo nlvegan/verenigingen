@@ -125,6 +125,9 @@ def row_left_out_of_file(status, result_code) -> bool:
 # result_code "RJCT"), so a lock predicate can tell the three apart.
 ROW_RETURNED_CODE = "RETURNED"
 
+# A Failed row whose payment could not be BOOKED here. It says nothing about what the bank did.
+ROW_NOT_BOOKED_CODE = "RJCT"
+
 
 def row_returned_by_bank(status, result_code) -> bool:
     """True for a batch row whose booked collection the bank later returned."""

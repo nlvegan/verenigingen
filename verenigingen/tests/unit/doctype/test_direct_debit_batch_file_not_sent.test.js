@@ -150,6 +150,27 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 		});
 	});
 
+	it('offers "Mark as Processed" again when a booking failed, but not after a return (#4836)', () => {
+		const offered = (status, ...codes) =>
+			labels(
+				refreshed({
+					docstatus: 1,
+					status,
+					submitted_on: '2026-12-26 10:00:00',
+					invoices: codes.map((result_code) => ({
+						amount: 25,
+						status: result_code === 'PDNG' ? 'Successful' : 'Failed',
+						result_code
+					}))
+				})
+			).includes('Mark as Processed');
+		expect(offered('Failed', 'RJCT')).toBe(true);
+		expect(offered('Partially Processed', 'PDNG', 'RJCT')).toBe(true);
+		expect(offered('Failed', 'RJCT', 'RETURNED')).toBe(false); // it would book the returned row again
+		expect(offered('Failed', 'RETURNED')).toBe(false);
+		expect(offered('Rolled Back', 'RJCT')).toBe(false);
+	});
+
 	it('asks for a confirmation first, and then reloads the batch', () => {
 		const frm = refreshed({});
 		const [, click] = frm.add_custom_button.mock.calls.find((call) => call[0] === NOT_SENT);
