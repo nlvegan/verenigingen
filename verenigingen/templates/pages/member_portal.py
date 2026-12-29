@@ -421,7 +421,7 @@ def get_member_billing_frequency(member, membership):
             {
                 "name": membership.get("name"),
                 "start_date": membership.get("start_date"),
-                "cancellation_date": membership.get("cancellation_date"),
+                "last_day": last_day_of_membership(member.name),
             },
         ) or (frappe.db.get_value("Membership Type", membership.get("membership_type"), "billing_period"))
     except Exception as e:

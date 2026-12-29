@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_days, flt, formatdate, getdate, today
+from freezegun import freeze_time
 
 from verenigingen.services.billing import last_invoice
 from verenigingen.services.billing.last_period import days_in, last_day_of_membership, whole_period
@@ -22,6 +23,7 @@ from verenigingen.tests.support.sepa_test_configuration import (
     sepa_test_field_values,
 )
 from verenigingen.utils.constants import Roles
+from verenigingen.verenigingen_payments.api.dd_batch_optimizer import get_eligible_invoices_for_batching
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 
 XML_GENERATION = (
@@ -204,6 +206,20 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
         self.approve_4996(who, add_days(who.start, 14))
         self.assert_replaced_4996(who, add_days(who.start, 14))
 
+    def test_the_termination_keeps_an_invoice_for_one_day(self):
+        """The end is the first day of the period. Its invoices for later periods go, this one does not."""
+        who = self.member_4996("OneDay")
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "billing_frequency", "Weekly")
+        frappe.db.set_value("Sales Invoice", who.invoice, "custom_coverage_end_date", add_days(who.start, 6))
+        request = self.approve_4996(who, who.start)
+        (new,) = self.open_4996(who)
+        self.assertEqual(getdate(new.custom_coverage_end_date), who.start)
+        self.assertEqual(flt(new.grand_total, 2), flt(DUES / 7, 2))
+        request.cancel_outstanding_invoices = 0
+        with patch("frappe.db.begin"), patch("frappe.db.commit"):
+            request.execute_termination()
+        self.assertEqual(self.open_4996(who), [new])
+
     def test_a_draft_invoice_is_replaced(self):
         who = self.member_4996("Dra", submit=False)
         last_day = add_days(who.start, 14)
@@ -306,6 +322,18 @@ class TestDirectDebitBatches4996(LastInvoiceCase4996):
         self.assertEqual([row.invoice for row in batch.invoices], [other.invoice])
         self.assertEqual((flt(batch.total_amount), batch.entry_count), (DUES, 1))
         self.assertEqual(self.open_4996(who), [])
+
+    def test_a_batch_of_after_the_last_day_takes_it_until_the_termination_is_executed(self):
+        who = self.member_4996("LateB")
+        request = self.approve_4996(who, add_days(who.start, 14))
+        (new,) = self.open_4996(who)
+        with freeze_time(add_days(who.start, 16)):
+            self.assertIn(new.name, [row.invoice for row in get_eligible_invoices_for_batching()])
+            request.cancel_outstanding_invoices = 0
+            with patch("frappe.db.begin"), patch("frappe.db.commit"):
+                request.execute_termination()
+            self.assertEqual(self.invoice_4996(new.name).docstatus, 1)
+            self.assertNotIn(new.name, [row.invoice for row in get_eligible_invoices_for_batching()])
 
     def test_the_only_row_of_a_batch_cannot_go_so_the_invoice_stays(self):
         who = self.member_4996("OnlyB")

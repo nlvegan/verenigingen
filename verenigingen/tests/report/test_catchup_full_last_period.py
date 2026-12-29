@@ -446,14 +446,15 @@ class TestCatchupAgainstRealInvoices(ScheduleFrequencyFixtureMixin, Vereninginge
         )
         self.assertEqual(set(totals), {dues_rate})
 
-    def test_a_cancelled_membership_is_billed_to_the_end_of_the_paid_period_and_no_further(self):
+    def test_a_cancelled_membership_is_billed_to_its_last_day_and_no_further(self):
         member, chain, cancelled_on = self._leaving_member(1)
         membership = frappe.db.get_value("Membership", {"member": member.name, "docstatus": 1}, "name")
         frappe.db.set_value("Membership", membership, "cancellation_date", cancelled_on)
 
         result = report.generate_catchup_invoices([{"member": member.name}])
 
-        self.assertEqual(self._coverage_chain(member), chain[:2], result)
+        # #4996: up to and including the last day, no longer the whole last period
+        self.assertEqual(self._coverage_chain(member), [chain[0], (chain[1][0], cancelled_on)], result)
         self.assertGreater(chain[1][1], cancelled_on, "the period runs past the cancellation date")
 
     def test_rejoining_inside_the_paid_period_does_not_bill_those_days_twice(self):
@@ -462,17 +463,19 @@ class TestCatchupAgainstRealInvoices(ScheduleFrequencyFixtureMixin, Vereninginge
         frappe.db.set_value("Membership", membership, "cancellation_date", cancelled_on)
         frappe.db.set_value("Membership", membership, "status", "Cancelled")
         report.generate_catchup_invoices([{"member": member.name}])
-        self.assertEqual(self._coverage_chain(member), chain[:2])
+        billed = [chain[0], (chain[1][0], cancelled_on)]  # #4996: up to and including the last day
+        self.assertEqual(self._coverage_chain(member), billed)
+        rejoined_on = add_days(chain[1][0], 10)
         self._submit_membership_via_template(
-            member, "Monthly", "Monthly", start_date=add_days(chain[1][0], 10), skip_schedule=True
+            member, "Monthly", "Monthly", start_date=rejoined_on, skip_schedule=True
         )
 
         result = report.generate_catchup_invoices([{"member": member.name}])
 
         after = self._coverage_chain(member)
-        self._assert_chain_is_contiguous_and_never_overlaps(after)
-        self.assertEqual(after[:2], chain[:2], result)
-        self.assertEqual(after[2][0], add_days(chain[1][1], 1), "the next period starts after the paid one")
+        self.assertEqual(after[:2], billed, result)
+        self.assertEqual(after[2][0], rejoined_on, "the days without a membership are not billed")
+        self._assert_chain_is_contiguous_and_never_overlaps(after[2:])
 
     # ------------------------------------------------------------ where the end date stops billing
 

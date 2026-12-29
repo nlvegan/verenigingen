@@ -358,7 +358,13 @@ class TestGeneratorBuilderPinsPriceList(_DecoyDefaultCase):
         # Stand-in for the generator instance: only the attributes the builder reads.
         gen = SimpleNamespace(
             schedule_name=f"ZZ2810-{self.tag}",
-            schedule=SimpleNamespace(contribution_mode="Regular"),
+            schedule=SimpleNamespace(
+                contribution_mode="Regular",
+                name=f"ZZ2810-{self.tag}",
+                member=None,
+                billing_frequency="Monthly",
+                dues_rate=10.0,
+            ),
             member_name=None,
             member_display_name="ZZ 2810",
             membership_type="ZZ",
