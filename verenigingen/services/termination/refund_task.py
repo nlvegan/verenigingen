@@ -15,13 +15,13 @@ from frappe.utils import date_diff, escape_html, flt, fmt_money, formatdate, tod
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
+    COLLECTED_ROW_STATUSES,
     batch_status_locks_invoices,
     row_left_out_of_file,
     row_returned_by_bank,
 )
-
-COLLECTED_ROW_STATUSES = ("Successful", "Processed")
 
 # "Mark as Processed" can be used before the bank has collected, and a collection date on a weekend or a holiday
 # (Christmas or Easter with a weekend) is collected on the next business day. Only after this many days does a
@@ -112,7 +112,7 @@ def _batch_rows(invoices) -> list:
         return []
     return frappe.db.sql(
         """
-        SELECT row.invoice, row.amount, row.currency, row.status, row.result_code,
+        SELECT row.name, row.parent, row.invoice, row.amount, row.currency, row.status, row.result_code,
             ddb.name AS batch, ddb.batch_date, ddb.docstatus AS batch_docstatus, ddb.status AS batch_status,
             ddb.sepa_file_generated, ddb.sepa_file, ddb.sepa_message_id, ddb.submitted_on,
             si.member, si.membership_dues_schedule_display, si.custom_coverage_start_date
@@ -154,23 +154,10 @@ def _bank_may_collect(row) -> bool:
 
 
 def _booked_for_this_batch(row) -> bool:
-    """The row says so, or a payment of the invoice names this batch. A payment that names no batch, or another
-    one, says nothing about this file."""
-    if row.status in COLLECTED_ROW_STATUSES:
-        return True
-    return bool(
-        frappe.db.sql(
-            """
-            SELECT pe.name
-            FROM `tabPayment Entry` pe
-            JOIN `tabPayment Entry Reference` ref ON ref.parent = pe.name
-            WHERE ref.reference_doctype = 'Sales Invoice' AND ref.reference_name = %(invoice)s
-              AND pe.docstatus = 1 AND pe.payment_type = 'Receive'
-              AND (pe.reference_no = %(batch)s OR pe.custom_sepa_batch = %(batch)s)
-            LIMIT 1
-            """,
-            {"invoice": row.invoice, "batch": row.batch},
-        )
+    """The row says so, or a payment names this batch. A payment that names no batch, or another one, says
+    nothing about this file."""
+    return row.status in COLLECTED_ROW_STATUSES or bool(
+        batch_processing_service.payment_entries_that_collected(row)[0]
     )
 
 
