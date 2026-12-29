@@ -97,8 +97,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 							} else {
 								frappe.msgprint({
 									title: 'Preview Failed',
-									message:
-										(r.message && r.message.error) || 'Failed to preview account re-classification',
+									message: frappe.utils.escape_html(
+										(r.message && r.message.error) || 'Failed to preview account re-classification'
+									),
 									indicator: 'red'
 								});
 							}
@@ -125,7 +126,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 									} else {
 										frappe.msgprint({
 											title: 'Re-classification Failed',
-											message: (r.message && r.message.error) || 'Failed to re-classify accounts',
+											message: frappe.utils.escape_html(
+												(r.message && r.message.error) || 'Failed to re-classify accounts'
+											),
 											indicator: 'red'
 										});
 									}
@@ -150,8 +153,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 							} else {
 								frappe.msgprint({
 									title: 'Preview Failed',
-									message:
-										(r.message && r.message.error) || 'Failed to preview hierarchy reorganization',
+									message: frappe.utils.escape_html(
+										(r.message && r.message.error) || 'Failed to preview hierarchy reorganization'
+									),
 									indicator: 'red'
 								});
 							}
@@ -178,9 +182,10 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 									} else {
 										frappe.msgprint({
 											title: 'Reorganization Failed',
-											message:
+											message: frappe.utils.escape_html(
 												(r.message && r.message.error) ||
-												'Failed to reorganize account hierarchy',
+													'Failed to reorganize account hierarchy'
+											),
 											indicator: 'red'
 										});
 									}
@@ -205,7 +210,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 						} else {
 							frappe.msgprint({
 								title: 'Preview Failed',
-								message: (r.message && r.message.error) || 'Failed to preview cost center creation',
+								message: frappe.utils.escape_html(
+									(r.message && r.message.error) || 'Failed to preview cost center creation'
+								),
 								indicator: 'red'
 							});
 						}
@@ -228,7 +235,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 								} else {
 									frappe.msgprint({
 										title: 'Creation Failed',
-										message: (r.message && r.message.error) || 'Failed to create cost centers',
+										message: frappe.utils.escape_html(
+											(r.message && r.message.error) || 'Failed to create cost centers'
+										),
 										indicator: 'red'
 									});
 								}
@@ -249,10 +258,10 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 					title: `${type} Migration Test Results`,
 					message: `
 						<div>
-							<p><strong>Result:</strong> ${r.message.result}</p>
-							<p><strong>Total Records:</strong> ${r.message.total_records}</p>
-							<p><strong>Would Import:</strong> ${r.message.imported_records}</p>
-							<p><strong>Failures:</strong> ${r.message.failed_records}</p>
+							<p><strong>Result:</strong> ${frappe.utils.escape_html(r.message.result)}</p>
+							<p><strong>Total Records:</strong> ${frappe.utils.escape_html(r.message.total_records)}</p>
+							<p><strong>Would Import:</strong> ${frappe.utils.escape_html(r.message.imported_records)}</p>
+							<p><strong>Failures:</strong> ${frappe.utils.escape_html(r.message.failed_records)}</p>
 						</div>
 					`,
 					indicator: 'blue'
@@ -260,7 +269,7 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 			} else {
 				frappe.msgprint({
 					title: `${type} Migration Test Failed`,
-					message: (r.message && r.message.error) || 'Unknown error occurred',
+					message: frappe.utils.escape_html((r.message && r.message.error) || 'Unknown error occurred'),
 					indicator: 'red'
 				});
 			}
@@ -1063,7 +1072,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 						} else {
 							frappe.msgprint({
 								title: __('Rebuild Failed'),
-								message: (r.message && r.message.error) || __('Failed to rebuild account tree'),
+								message: frappe.utils.escape_html(
+									(r.message && r.message.error) || __('Failed to rebuild account tree')
+								),
 								indicator: 'red'
 							});
 						}
@@ -1129,7 +1140,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 				} else {
 					frappe.msgprint({
 						title: 'Parse Failed',
-						message: (r.message && r.message.error) || 'Failed to parse account groups',
+						message: frappe.utils.escape_html(
+							(r.message && r.message.error) || 'Failed to parse account groups'
+						),
 						indicator: 'red'
 					});
 				}
@@ -1205,8 +1218,9 @@ frappe.ui.form.on('E-Boekhouden Settings', {
 					} else {
 						frappe.msgprint({
 							title: 'Parse Failed',
-							message:
-								(r.message && r.message.error) || 'Failed to parse account groups for type mappings',
+							message: frappe.utils.escape_html(
+								(r.message && r.message.error) || 'Failed to parse account groups for type mappings'
+							),
 							indicator: 'red'
 						});
 					}
