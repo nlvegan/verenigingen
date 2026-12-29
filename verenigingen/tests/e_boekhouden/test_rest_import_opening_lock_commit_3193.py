@@ -27,6 +27,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     start_full_rest_import,
 )
 from verenigingen.tests.e_boekhouden.test_opening_balance_import import _OpeningBalanceBase
+from verenigingen.tests.support.eboekhouden_settings import own_eboekhouden_settings
 
 def _lock_error_with_server_rollback_3193(fragment, startswith, code):
     """Driver-level injector: the first matching statement raises OperationalError(code).
@@ -69,41 +70,7 @@ class TestRestImportOpeningLockCommit3193(_OpeningBalanceBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls._create_settings_3193()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._cleanup_settings_3193()
-        super().tearDownClass()
-
-    @classmethod
-    def _create_settings_3193(cls):
-        from frappe.utils.password import set_encrypted_password
-
-        settings = frappe.get_single("E-Boekhouden Settings")
-        cls._orig_company_3193 = settings.default_company
-        cls._orig_token_3193 = settings.get_password("api_token", raise_exception=False)
-        settings.default_company = cls.company
-        settings.api_token = "test-token-dummy"
-        settings.save(ignore_permissions=True)
-        set_encrypted_password("E-Boekhouden Settings", "E-Boekhouden Settings", "test-token-dummy", "api_token")
-        frappe.db.commit()
-
-    @classmethod
-    def _cleanup_settings_3193(cls):
-        from frappe.utils.password import set_encrypted_password
-
-        settings = frappe.get_single("E-Boekhouden Settings")
-        original = cls._orig_company_3193
-        if original and not frappe.db.exists("Company", original):
-            original = None
-        settings.default_company = original or cls.company
-        settings.api_token = cls._orig_token_3193 or "test-token-dummy"
-        settings.save(ignore_permissions=True)
-        set_encrypted_password(
-            "E-Boekhouden Settings", "E-Boekhouden Settings", cls._orig_token_3193 or "", "api_token"
-        )
-        frappe.db.commit()
+        own_eboekhouden_settings(cls, cls.company, "test-token-dummy")
 
     def _cleanup_opening_je_3193(self):
         # start_full_rest_import commits, so what it left is not rolled back by the harness
