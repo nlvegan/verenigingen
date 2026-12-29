@@ -1918,7 +1918,6 @@ class TestRoleRevocationClosesAccess(EnhancedTestCase):
 
         team_name = self._create_staff_team("RevokeFails1")
         member_name, user_name, _volunteer_name = self._create_admin_on_team("Broken", team_name)
-        frappe.db.commit()
         self.expectErrorLog("MijnRood Sync - Team Removal Failed")
 
         with self.production_validation():
