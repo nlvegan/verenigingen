@@ -44,6 +44,11 @@ def _run_guest_webhook_floods() -> dict:
         BASE = {_BASE!r}
         client = Client(frappe.app.application, use_cookies=False)
 
+        # Each ING request looks up Pay.nl's address list. The harness's network guard does not reach
+        # this process, so answer it here; no caller below is on the list (#4753).
+        from verenigingen.verenigingen_payments.ing_checkout.utils import webhook_security
+        webhook_security.fetch_paynl_ip_addresses = lambda: ["192.0.2.200"]
+
         def connect():
             frappe.init(site=SITE); frappe.connect()
 

@@ -20,6 +20,19 @@ from verenigingen.utils.csv.data_transformers import map_payment_period_to_billi
 
 REQUIRED_COLUMNS = ["Debiteur Id", "Type", "Ingangsdatum", "Id"]
 
+# Every column that map_row reads, by exact name.
+READ_COLUMNS = frozenset(
+    [
+        *REQUIRED_COLUMNS,
+        "Debiteur Naam",
+        "Looptijd",
+        "Opgezegd",
+        "Einddatum",
+        "Normale prijs (type)",
+        "Normale prijs (abonnement)",
+    ]
+)
+
 
 @dataclass
 class ProcuriosMembershipRow:

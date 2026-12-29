@@ -282,3 +282,48 @@ describe('helper controls (#1485)', () => {
 		expect(ctx.msgprints[0].message).toBe('Flat legacy failure text');
 	});
 });
+
+describe('periodic_donation_agreement.js show_anbi_validation_status (status not available)', () => {
+	const FILE = 'verenigingen/doctype/periodic_donation_agreement/periodic_donation_agreement.js';
+
+	function runStatus(message) {
+		const ctx = loadReal1485Functions(FILE, ['show_anbi_validation_status']);
+		const comments = [];
+		const removed = [];
+		const frm = {
+			doc: { name: 'PDA-1' },
+			dashboard: {
+				wrapper: { find: (selector) => ({ remove: () => removed.push(selector) }) },
+				add_comment: (html, indicator) => comments.push({ html, indicator })
+			}
+		};
+		answerWith(ctx, message);
+		ctx.fns.show_anbi_validation_status(frm);
+		return { ctx, comments, removed };
+	}
+
+	it('a status the caller may not see is shown quietly: grey, no failure alert', () => {
+		const { ctx, comments } = runStatus({
+			valid: false,
+			unavailable: true,
+			errors: [],
+			warnings: [],
+			message: 'Status not available'
+		});
+		expect(comments).toHaveLength(1);
+		expect(comments[0].indicator).toBe('grey');
+		expect(comments[0].html).toContain('Status not available');
+		expect(ctx.alerts).toEqual([]);
+	});
+
+	it('a real failing status still shows red with the alert (control)', () => {
+		const { ctx, comments } = runStatus({
+			valid: false,
+			errors: ['Donor must provide ANBI consent'],
+			warnings: [],
+			message: '1 validation errors found'
+		});
+		expect(comments[0].indicator).toBe('red');
+		expect(ctx.alerts.length).toBeGreaterThan(0);
+	});
+});
