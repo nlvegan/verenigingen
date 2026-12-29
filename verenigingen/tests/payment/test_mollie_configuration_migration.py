@@ -10,11 +10,20 @@ import unittest
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from verenigingen.tests.support.mollie_settings import clear_mollie_config_cache, pin_mollie_settings
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
 
 class TestMollieConfigurationMigration(FrappeTestCase):
     """Test that migrated modules correctly use configuration service"""
+
+    def setUp(self):
+        super().setUp()
+        # Every module below asks the service whether the backend API is on, and stops when it is not. On a
+        # site where it was on, these tests read the real account instead (#4753).
+        self.addCleanup(clear_mollie_config_cache)
+        pin_mollie_settings(self, enable_backend_api=0)
+        clear_mollie_config_cache()
 
     def test_balance_monitor_uses_config_service(self):
         """Test that balance_monitor uses configuration service"""
@@ -26,9 +35,7 @@ class TestMollieConfigurationMigration(FrappeTestCase):
         self.assertIsInstance(result, dict)
         self.assertIn("status", result)
 
-        # If backend API not enabled, should return skipped
-        if not get_mollie_config().is_backend_api_enabled():
-            self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["status"], "skipped")
 
     def test_financial_dashboard_uses_config_service(self):
         """Test that financial_dashboard uses configuration service"""
@@ -39,9 +46,7 @@ class TestMollieConfigurationMigration(FrappeTestCase):
 
         self.assertIsInstance(result, dict)
 
-        # If backend API not enabled, should return error
-        if not get_mollie_config().is_backend_api_enabled():
-            self.assertEqual(result["success"], False)
+        self.assertEqual(result["success"], False)
 
     def test_reconciliation_engine_uses_config_service(self):
         """Test that reconciliation_engine uses configuration service"""
@@ -55,9 +60,7 @@ class TestMollieConfigurationMigration(FrappeTestCase):
         self.assertIsInstance(result, dict)
         self.assertIn("status", result)
 
-        # If backend API not enabled, should return skipped
-        if not get_mollie_config().is_backend_api_enabled():
-            self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["status"], "skipped")
 
     def test_balance_report_uses_config_service(self):
         """Test that mollie_balance_report uses configuration service.
@@ -77,10 +80,8 @@ class TestMollieConfigurationMigration(FrappeTestCase):
         self.assertIsInstance(columns, list)
         self.assertIsInstance(data, list)
 
-        # When the backend API is not enabled the live report msgprints a notice
-        # and returns no rows (the dict-based report yields an empty data list).
-        if not get_mollie_config().is_backend_api_enabled():
-            self.assertEqual(data, [])
+        # The live report msgprints a notice and returns no rows.
+        self.assertEqual(data, [])
 
     def test_bank_transaction_reconciliation_uses_config_service(self):
         """Test that bank_transaction_reconciliation uses configuration service"""
