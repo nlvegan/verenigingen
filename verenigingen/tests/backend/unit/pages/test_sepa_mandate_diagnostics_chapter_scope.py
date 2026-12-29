@@ -39,8 +39,10 @@ from verenigingen.verenigingen_payments.page.sepa_mandate_diagnostics.sepa_manda
 def _make_sepa_issue_member(test, first_name):
     """A member that qualifies for the 'sepa_selected_no_mandate' category: SEPA
     Direct Debit selected, no IBAN/account holder, no mandate. Same shape as
-    test_sepa_mandate_retry_report_coverage.py's test_execute_sepa_selected_no_mandate."""
+    test_sepa_mandate_retry_report_coverage.py's test_execute_sepa_selected_no_mandate.
+    The membership gives the member dues to pay; without those nobody is listed (#4858)."""
     member = test.create_test_member(first_name=first_name)
+    test.create_test_membership(member.name)
     frappe.db.set_value(
         "Member",
         member.name,

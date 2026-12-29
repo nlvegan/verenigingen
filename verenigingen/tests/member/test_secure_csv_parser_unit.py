@@ -5,6 +5,7 @@ Tests security-hardened CSV parser extracted from MijnroodCSVImport.
 Focuses on security validation, encoding detection, and file handling.
 """
 
+import csv
 import io
 import os
 import tempfile
@@ -183,6 +184,19 @@ John Doe|john@example.com|0612345678
 		with self.assertRaises(frappe.ValidationError) as cm:
 			self.parser.parse_csv_content(csvfile)
 		self.assertIn("Could not determine CSV delimiter", str(cm.exception))
+
+	def test_an_undetected_delimiter_does_not_repeat_the_first_row_4772(self):
+		"""A row shorter than the header makes the sniffer give up; the fallback read row 1 twice."""
+		for delimiter in (",", ";", "\t"):
+			for rows in (["1,Jan"], ["1,Jan", "2,Piet"], ["1,Jan", "1,Jan"]):
+				with self.subTest(delimiter=delimiter, rows=rows):
+					content = "\n".join(["id,naam,opm", *rows, ""]).replace(",", delimiter)
+					with self.assertRaises(csv.Error, msg="the sniffer must fail, else the fallback is not tested"):
+						csv.Sniffer().sniff(content, delimiters=",;\t")
+					expected = [
+						dict(zip(("id", "naam", "opm"), [*row.split(","), None], strict=True)) for row in rows
+					]
+					self.assertEqual(self.parser.parse_csv_content(io.StringIO(content)), expected)
 
 	def test_parse_csv_content_strips_whitespace(self):
 		"""Test CSV parser strips leading/trailing whitespace from values"""
