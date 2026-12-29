@@ -9,6 +9,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 try:
@@ -584,6 +585,21 @@ class PragmaTest(unittest.TestCase):
         )
         self.assertEqual(findings, [])
         self.assertEqual(len(bad), 1)
+
+
+class BaselineFileTest(unittest.TestCase):
+    def test_two_lists_differ_only_in_the_lines_of_the_functions_that_differ(self):
+        """A total in the header made every two branches that change this list conflict."""
+
+        def written(counts):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "baseline.txt"
+                fwv.write_baseline(path, Counter(counts))
+                return set(path.read_text(encoding="utf-8").splitlines())
+
+        before = written({"a.py::one": 2, "b.py::two": 1})
+        after = written({"a.py::one": 1, "b.py::two": 1})
+        self.assertEqual(before ^ after, {"a.py::one::2", "a.py::one::1"})
 
 
 class BaselineTest(unittest.TestCase):
