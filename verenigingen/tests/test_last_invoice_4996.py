@@ -197,6 +197,13 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
                 self.assertEqual([row.name for row in self.open_4996(who)], [who.invoice])
                 self.assertEqual(self.tasks_4996(who), [])
 
+    def test_the_part_is_of_what_the_invoice_asked(self):
+        """New dues count from the next period on."""
+        who = self.member_4996("Rate")
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "dues_rate", 2 * DUES)
+        self.approve_4996(who, add_days(who.start, 14))
+        self.assert_replaced_4996(who, add_days(who.start, 14))
+
     def test_a_draft_invoice_is_replaced(self):
         who = self.member_4996("Dra", submit=False)
         last_day = add_days(who.start, 14)
@@ -247,6 +254,7 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
         self.approve_4996(who, add_days(who.start, 14))
         self.assertEqual(self.invoice_4996(other.invoice).docstatus, 1)
         self.assertEqual(self.tasks_4996(other), [])
+        self.assertEqual(self.invoice_4996(who.invoice).docstatus, 2, "control")
 
     def test_a_pending_request_changes_nothing(self):
         who = self.member_4996("Pend")
@@ -322,7 +330,7 @@ class TestDirectDebitBatches4996(LastInvoiceCase4996):
                     self.without_file_4996(batch)
                 last_day = add_days(who.start, 14)
                 request = self.approve_4996(who, last_day)
-                self.assert_left_4996(who, last_day, batch.name, "Wait for the collection")
+                self.assert_left_4996(who, last_day, batch.name, "may still collect it", "Wait for the collection")
                 self.assertEqual(frappe.get_doc("Direct Debit Batch", batch.name).invoices[0].invoice, who.invoice)
                 # The termination itself makes a task for such a batch too: not a second one
                 with patch("frappe.db.begin"), patch("frappe.db.commit"):
@@ -404,9 +412,9 @@ class TestAnInvoiceInUseStays4996(LastInvoiceCase4996):
 
     def test_a_lock_error_goes_up_as_itself(self):
         for code, error in ((1205, frappe.QueryTimeoutError), (1213, frappe.QueryDeadlockError)):
-            for function in ("_replace", "_build_invoice_document"):
+            for function in ("_replace", "_build_invoice_document", "on_submit"):
                 with self.subTest(code=code, function=function):
-                    who = self.member_4996(f"Lock{code}{function[1]}")
+                    who = self.member_4996(f"Lock{code}{function[:3]}")
                     request = frappe.get_doc(
                         {
                             "doctype": "Membership Termination Request",

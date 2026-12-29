@@ -22,6 +22,7 @@ from verenigingen.services.billing.bulk_invoice_generation_service import (
     BulkInvoiceGenerationService,
 )
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
+from verenigingen.services.billing.sales_invoice_hooks import extend_membership_renewal_on_submit
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
 from verenigingen.templates.pages import member_portal
 from verenigingen.templates.pages import payment_dashboard as payment_page
@@ -158,6 +159,17 @@ class TestOnlyTheLastPeriodIsAPart4996(LastPeriodCase4996):
         last_day = add_days(start, 50)
         self.end_on_4996(who, last_day)
         self.assertEqual(last_period.amount_for_period(self.schedule_4996(who), start, last_day), 10.00)
+        self.assertIsNone(last_period.part_of_period(self.schedule_4996(who), start, last_day))
+
+    def test_the_direct_debit_route_bills_the_part_too(self):
+        who = self.member_4996()
+        start = self.next_start_4996(who)
+        self.end_on_4996(who, add_days(start, 14))
+        self.routes_4996()["direct debit"](who)
+        (new,) = [i for i in self.invoices_4996(who) + self.invoices_4996(who, 0) if i.custom_full_period_end]
+        whole = last_period.days_in(start, calculate_coverage_end("Monthly", start))
+        self.assertEqual(flt(new.grand_total, 2), flt(10 * 15 / whole + 1e-9, 2))
+        self.assertEqual(getdate(new.custom_coverage_end_date), add_days(start, 14))
 
 
 class TestTheAmountOfAPart4996(LastPeriodCase4996):
@@ -195,6 +207,10 @@ class TestTheAmountOfAPart4996(LastPeriodCase4996):
             "2 months": ((date(2027, 1, 1), date(2027, 1, 31), 59.00, "Custom", 2, "Months"), 31.00),
             "2 years": ((date(2027, 1, 1), date(2027, 12, 31), 73.10, "Custom", 2, "Years"), 36.50),
             "nothing to pay": ((date(2027, 1, 10), date(2027, 1, 24), 0), 0),
+            "half a cent of a rate without an exact decimal": (
+                (date(2027, 1, 4), date(2027, 1, 8), 12.25, "Custom", 2, "Weeks"),
+                4.38,
+            ),
             "half a cent goes up": ((date(2027, 4, 1), date(2027, 4, 7), 10.05), 2.35),
         }
         for name, (arguments, expected) in cases.items():
@@ -238,6 +254,11 @@ class TestTheMembershipEndsOnTheEnteredDay4996(LastPeriodCase4996):
                 invoice = self.schedule_4996(who).generate_invoice()
                 whole = last_period.days_in(start, calculate_coverage_end("Monthly", start))
                 self.assertEqual(getdate(invoice.custom_coverage_end_date), last_day)
+                self.assertEqual(
+                    frappe.get_all("Comment", {"reference_name": invoice.name, "comment_type": "Comment"}),
+                    [],
+                    "a part is no violation of the full period (#882)",
+                )
                 self.assertEqual(flt(invoice.grand_total, 2), flt(10 * 15 / whole + 1e-9, 2))
                 self.assertIsNone(self.schedule_4996(who).generate_invoice(), "nothing after the last day")
                 self.assertEqual(
@@ -308,6 +329,38 @@ class TestTheMembershipEndsOnTheEnteredDay4996(LastPeriodCase4996):
             frappe.flags.allow_multiple_memberships = False
         self.assertIsNone(last_period.last_day_of_membership(who.member))
 
+    def test_an_old_request_says_nothing_about_a_new_membership(self):
+        who = self.member_4996(start=add_days(today(), -10))
+        frappe.db.set_value("Membership", who.membership, "commitment_end_date", None)  # stated shortcut
+        request = frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": who.member,
+                "termination_type": "Voluntary",
+                "termination_reason": "4996",
+                "termination_date": today(),
+            }
+        ).insert()
+        for days, expected in ((-11, None), (-10, add_days(getdate(today()), -10))):
+            request.db_set({"status": "Approved", "termination_date": add_days(today(), days)})
+            self.assertEqual(last_period.last_day_of_membership(who.member), expected)
+
+    def test_a_full_invoice_does_not_move_the_end(self):
+        """A draft for the full period can still be submitted by hand after the cancellation."""
+        for kind in ("End of Period", "Immediate"):
+            with self.subTest(kind=kind):
+                who = self.member_4996()
+                invoice = self.schedule_4996(who).generate_invoice()
+                last_day = getdate(add_days(invoice.custom_coverage_start_date, 14))
+                self.end_on_4996(who, last_day)
+                frappe.db.set_value(
+                    "Membership", who.membership, {"cancellation_type": kind, "cancellation_date": last_day}
+                )
+                extend_membership_renewal_on_submit(invoice)
+                self.assertEqual(
+                    getdate(frappe.db.get_value("Membership", who.membership, "renewal_date")), add_days(last_day, 1)
+                )
+
 
 class TestReportAndPages4996(LastPeriodCase4996):
     def leaving_4996(self):
@@ -343,6 +396,17 @@ class TestReportAndPages4996(LastPeriodCase4996):
         self.assertEqual(getdate(period["start"]), add_days(last_day, 1))
         self.assertEqual(getdate(period["end"]), calculate_coverage_end("Monthly", start))
         self.assertEqual(flt(period["amount"] + amount, 2), 10.00)
+
+    def test_a_rest_of_one_day_is_billed(self):
+        who = self.member_4996()
+        start = self.next_start_4996(who)
+        end = calculate_coverage_end("Monthly", start)
+        self.end_on_4996(who, add_days(end, -1))
+        part = self.schedule_4996(who).generate_invoice()
+        frappe.db.set_value("Membership", who.membership, {"cancellation_date": None, "cancellation_type": None})
+        rest = self.schedule_4996(who).generate_invoice()
+        self.assertEqual((getdate(rest.custom_coverage_start_date), getdate(rest.custom_coverage_end_date)), (end, end))
+        self.assertEqual(flt(part.grand_total + rest.grand_total, 2), 10.00)
 
     def test_the_pages_show_no_payment_after_the_last_one(self):
         who, start, last_day, amount = self.leaving_4996()

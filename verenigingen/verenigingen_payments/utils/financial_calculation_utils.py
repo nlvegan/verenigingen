@@ -121,7 +121,7 @@ def prorate_amount_by_days(
         return Decimal("0")
 
     amount_decimal = Decimal(str(amount)) if not isinstance(amount, Decimal) else amount
-    # Multiply first: 7 / 30 has no exact decimal, and 10.05 would give 2.34499... instead of 2.345 (#4996)
+    # Multiply first: 5 / 14 has no exact decimal, and 12.25 would give 4.37499... instead of 4.375 (#4996)
     return amount_decimal * actual_days / total_days
 
 

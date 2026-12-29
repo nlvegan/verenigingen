@@ -160,8 +160,6 @@ def part_of_period(schedule, start, end) -> Optional[Period]:
     That is only so when the part ends with the membership, or when it is the rest of a period of which a part
     was billed before. Any other short period is not a part: it costs the full dues, as it always did.
     """
-    if membership_type_has_no_dues_schedule(getattr(schedule, "membership_type", None)):
-        return None  # Lifetime is paid once
     start, end = getdate(start), getdate(end)
     whole = whole_period(schedule, start)
     if end > whole.end or (start, end) == whole:
@@ -202,5 +200,5 @@ def days_in(start, end) -> int:
 
 def _last_day_for(schedule) -> Optional[date]:
     if membership_type_has_no_dues_schedule(getattr(schedule, "membership_type", None)):
-        return None
+        return None  # Lifetime is paid once
     return last_day_of_membership(schedule.member)
