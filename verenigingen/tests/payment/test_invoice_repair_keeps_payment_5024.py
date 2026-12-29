@@ -11,6 +11,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, getdate
 
+from verenigingen.tests.payment.test_mollie_half_documents_5022 import set_account_disabled
 from verenigingen.verenigingen_payments.mollie.services import dues_payment_processor
 from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor_creation_unit import (
     DuesCreationTestBase,
@@ -31,11 +32,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     # -- fixtures ------------------------------------------------------------------------------------
 
-    def _set_income_account_disabled(self, disabled):
-        frappe.db.set_value("Account", self.income_account, "disabled", int(disabled))
-        frappe.clear_document_cache("Account", self.income_account)
-
-    def _invoice(self):
+    def _booked_invoice(self):
         name = self.processor._create_simple_invoice(
             self.member, "Probe Type", *COVERAGE, AMOUNT, date(2025, 1, 5)
         )
@@ -54,14 +51,14 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
                 before_submit(doc)
             doc.submit()
 
-        self._set_income_account_disabled(True)
+        set_account_disabled(self.income_account, True)
         with patch.object(dues_payment_processor, "insert_and_submit_atomically", insert_and_submit):
             self.assertIsNone(
                 self.processor._create_simple_invoice(
                     self.member, "Probe Type", *COVERAGE, AMOUNT, date(2025, 1, 5)
                 )
             )
-        self._set_income_account_disabled(False)
+        set_account_disabled(self.income_account, False)
         self.assertEqual(self._state(made[0]), (1, shown_open))
         self.assertEqual(self._ledger(made[0]), [], "fixture: the invoice must have no ledger rows")
         return made[0]
@@ -127,7 +124,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     def test_a_linked_payment_stays_linked_and_counts(self):
         """The rows are deleted here: ERPNext refuses to link a payment to an invoice that never had them."""
-        invoice = self._invoice()
+        invoice = self._booked_invoice()
         payment = self._payment_entry(invoice)
         for ledger in ("GL Entry", "Payment Ledger Entry"):
             frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": invoice})
@@ -158,7 +155,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
             doc.submit()
 
         with patch.object(dues_payment_processor, "insert_and_submit_atomically", insert_and_submit):
-            invoice = self._invoice()
+            invoice = self._booked_invoice()
         linked = [{"reference_name": invoice, "allocated_amount": PAID}]
         self.assertEqual(self._linked(payment), linked, "fixture: the submit must have linked the advance")
         for ledger in ("GL Entry", "Payment Ledger Entry"):
@@ -189,7 +186,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     def test_a_claim_left_by_the_failed_submit_is_not_counted_twice(self):
         """ERPNext writes the Payment Ledger row before the first GL Entry, so it can be there alone."""
-        invoice = self._invoice()
+        invoice = self._booked_invoice()
         frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
         self.assertEqual(self._claims(invoice), [AMOUNT])
 
@@ -199,10 +196,10 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
         self.assertEqual(self._state(invoice), (1, AMOUNT))
 
     def test_a_refused_repair_leaves_the_claim_as_it_was(self):
-        invoice = self._invoice()
+        invoice = self._booked_invoice()
         frappe.db.delete("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice})
         self.expectErrorLog("Invoice Repair Error")
-        self._set_income_account_disabled(True)
+        set_account_disabled(self.income_account, True)
 
         outcome = self._repair(invoice)
 
@@ -212,7 +209,7 @@ class TestInvoiceRepairKeepsPayment5024(DuesCreationTestBase):
 
     def test_a_repair_that_was_overtaken_changes_nothing(self):
         """Another repair wrote the rows after this one had looked: no second set, and none deleted."""
-        invoice = self._invoice()
+        invoice = self._booked_invoice()
         before = self._ledger(invoice)
 
         with self.assertRaisesRegex(frappe.ValidationError, "in the meantime"):
