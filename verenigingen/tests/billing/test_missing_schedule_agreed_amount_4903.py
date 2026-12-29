@@ -665,6 +665,178 @@ class TestOtherRoutesAgreedAmount4903(_AgreedAmount4903):
         self.assertTrue(service._should_circuit_break())
 
 
+class TestLifetimeMembership4903(_AgreedAmount4903):
+    """A Lifetime membership has no dues schedule (#4450): nothing is missing, so there is nothing to ask.
+    What was agreed for it is paid once: no other membership may bill it every month or year."""
+
+    ONCE = 500
+
+    def setUp(self):
+        super().setUp()
+        self.lifetime = self._lifetime_type_4903()
+
+    def _lifetime_type_4903(self):
+        """As the app makes it: billing period Lifetime, and a template that says Annual."""
+        membership_type = self._type_4903("Annual", standard=300, name="Lifetime 4903")
+        frappe.db.set_value("Membership Type", membership_type.name, "billing_period", "Lifetime")
+        return membership_type
+
+    def _applicant_4903(self, membership_type, amount, template=True):
+        member = self.create_test_member(
+            first_name="Agreed", last_name=f"L{frappe.generate_hash(length=6)}", birth_date="1980-02-02"
+        ).name
+        self._apply_4903(member, membership_type, amount, template)
+        return member
+
+    def _apply_4903(self, member, membership_type, amount, template=True):
+        values = {
+            "selected_membership_type": membership_type.name,
+            "application_dues_schedule": self._template_4903(membership_type.name) if template else None,
+            "application_custom_fee": amount,
+            "application_date": frappe.utils.now(),
+            "dues_rate": amount,
+        }
+        frappe.db.set_value("Member", member, values)
+
+    def _lifetime_member_4903(self, amount=ONCE, template=True):
+        member = self._applicant_4903(self.lifetime, amount, template)
+        self.create_test_membership(member_name=member, membership_type_name=self.lifetime.name)
+        self.assertFalse(self._live_4903(member), "fixture: a Lifetime membership gets no schedule")
+        return member
+
+    @staticmethod
+    def _end_membership_4903(member):
+        frappe.db.set_value("Membership", {"member": member, "status": "Active"}, "status", "Expired")
+
+    def _now_has_4903(self, member, membership_type):
+        """Without the submit hook: the state that the daily job looks for."""
+        self._end_membership_4903(member)
+        membership = frappe.get_doc(
+            {
+                "doctype": "Membership",
+                "member": member,
+                "membership_type": membership_type.name,
+                "start_date": today(),
+            }
+        ).insert()
+        membership.flags.skip_dues_schedule_creation = True
+        membership.submit()
+        return membership.name
+
+    def _retry_current_4903(self, member, membership_type):
+        membership = frappe.db.get_value("Membership", {"member": member, "status": "Active", "docstatus": 1})
+        with patch("verenigingen.utils.notification_helpers.notify_administrators") as alert:
+            result = DuesScheduleCreationService().create_schedule_with_retry(
+                member, membership, membership_type.name
+            )
+        return result, alert
+
+    def test_no_route_makes_a_schedule_or_asks_staff(self):
+        member = self._lifetime_member_4903()
+
+        with patch.object(creator, "_send_summary_email", return_value=True) as mail:
+            job = self._job_4903(send_emails=True)
+        for rows in (job["created_schedules"], job["not_created"]):
+            self.assertNotIn(member, [row["member"] for row in rows])
+        self.assertFalse([e for e in job["errors"] if member in e])
+        for call in mail.call_args_list:
+            self.assertNotIn(member, str(call))
+
+        self.assertNotIn(member, [row.member_name for row in creator.preview_missing_dues_schedules()])
+
+        selected = self._run_4903(creator.create_dues_schedules_for_members, json.dumps([member]))
+        self.assertEqual((selected["not_created"], selected["errors"], len(selected["skipped"])), ([], [], 1))
+
+        manager = DuesScheduleHealthManager()
+        self.assertIsNone(manager.reconstruct_dues_schedule(member))
+        self.assertEqual(manager.results["errors"], [])
+
+        result, alert = self._retry_current_4903(member, self.lifetime)
+        self.assertTrue(result.success, result.error_message)
+        alert.assert_not_called()
+        self.assertFalse(self._live_4903(member))
+
+    def test_staff_are_no_longer_asked_once_the_member_has_a_lifetime_membership(self):
+        member, _now = self._other_type_4903(amount=31)
+        self.assertIn(member, [row["member"] for row in self._job_4903()["not_created"]])
+        self._now_has_4903(member, self.lifetime)
+        self.assertNotIn(member, [row["member"] for row in self._job_4903()["not_created"]])
+
+    def test_an_amount_that_is_paid_once_is_not_billed_every_period(self):
+        yearly = self._type_4903("Annual", standard=20, name="Yearly 4903")
+        for membership_type in (yearly, self.type):
+            for template in (True, False):
+                with self.subTest(membership_type=membership_type.name, chose_a_template=template):
+                    member = self._lifetime_member_4903(template=template)
+                    self._now_has_4903(member, membership_type)
+                    refused = [r for r in self._job_4903()["not_created"] if r["member"] == member]
+                    self.assertEqual(len(refused), 1, "the daily job asks staff")
+                    self.assertIn("500.00", refused[0]["reason"])
+                    result, alert = self._retry_current_4903(member, membership_type)
+                    self.assertFalse(result.success, "a new membership asks staff too")
+                    self.assertIn("Lifetime", alert.call_args.args[1])
+                    self.assertFalse(self._live_4903(member))
+
+    def test_an_amount_that_did_not_come_with_the_application(self):
+        """Staff filled it in for the Lifetime membership; nothing says so but that membership."""
+        member = self._lifetime_member_4903()
+        frappe.db.set_value("Member", member, "application_custom_fee", 0)
+        self._now_has_4903(member, self.type)
+        self.assertIn(member, [row["member"] for row in self._job_4903()["not_created"]])
+        self.assertFalse(self._retry_current_4903(member, self.type)[0].success)
+        self.assertFalse(self._live_4903(member))
+
+    def test_a_lifetime_template_without_a_frequency(self):
+        """It is not read as Monthly."""
+        template = self._template_4903(self.lifetime.name)
+        frappe.db.set_value(SCHEDULE, template, "billing_frequency", None)
+        member = self._lifetime_member_4903()
+        self._now_has_4903(member, self.type)
+        self.assertIn(member, [row["member"] for row in self._job_4903()["not_created"]])
+        self.assertFalse(self._retry_current_4903(member, self.type)[0].success)
+
+    def test_a_new_choice_or_the_standard_amount_after_a_lifetime_membership(self):
+        yearly = self._type_4903("Annual", standard=20, name="Yearly 4903")
+        chosen, standard = self._lifetime_member_4903(), self._lifetime_member_4903()
+        self._apply_4903(chosen, yearly, self.ONCE)
+        frappe.db.set_value("Member", standard, "dues_rate", 20)
+        for member, amount in ((chosen, self.ONCE), (standard, 20)):
+            self._now_has_4903(member, yearly)
+            result, _alert = self._retry_current_4903(member, yearly)
+            self.assertTrue(result.success, result.error_message)
+            self.assert_schedule_4903(member, amount, "Annual")
+
+    def test_to_lifetime_and_back(self):
+        """The schedule that the Lifetime membership ended still has the amount and the frequency."""
+        for back_to_the_same_type in (True, False):
+            with self.subTest(back_to_the_same_type=back_to_the_same_type):
+                member = self._member_4903()
+                self._agree_4903(member, 31)
+                self._end_membership_4903(member)
+                self.create_test_membership(member_name=member, membership_type_name=self.lifetime.name)
+                self.assertFalse(self._live_4903(member), "fixture: the Lifetime membership ends it")
+                now = self.type if back_to_the_same_type else self._type_4903("Monthly", name="Back 4903")
+                self._now_has_4903(member, now)
+                result = self._job_4903()
+                if back_to_the_same_type:
+                    self.assert_schedule_4903(member, 31)
+                else:
+                    self.assertIn(member, [row["member"] for row in result["not_created"]])
+                    self.assertFalse(self._live_4903(member))
+
+    def test_the_approval(self):
+        """A Lifetime applicant with an amount of their own: a membership, and no schedule."""
+        from verenigingen.services.member.approval.membership_creation_service import (
+            get_membership_creation_service,
+        )
+
+        approve = get_membership_creation_service().create_membership_on_approval
+        member = self._applicant_4903(self.lifetime, self.ONCE)
+        membership = approve(frappe.get_doc("Member", member), create_invoice=False)
+        self.assertEqual((membership.status, membership.membership_type), ("Active", self.lifetime.name))
+        self.assertFalse(self._live_4903(member))
+
+
 class TestStaffAreToldOnce4903(_AgreedAmount4903):
     def setUp(self):
         super().setUp()
