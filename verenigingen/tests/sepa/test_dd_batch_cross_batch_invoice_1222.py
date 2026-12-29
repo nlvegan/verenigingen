@@ -27,6 +27,7 @@ from verenigingen.tests.sepa.test_dd_batch_duplicate_invoice_guard import _Dupli
 from verenigingen.tests.services.payment.test_sepa_upload_integration import (
     _ensure_sepa_settings_for_xml_generation,
 )
+from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
     ROW_RETURNED_CODE,
@@ -233,12 +234,10 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
         )
         self._assert_second_batch_accepted_1222(row)
 
-    def test_returned_row_still_holds_the_invoice_until_the_4005_unlock_slice(self):
-        """A row the bank RETURNED (Failed + RETURNED, as record_returned_collection writes
-        it) keeps holding its invoice here: the optimizer, monthly flow and retry still refuse
-        it, so releasing it in `validate` alone would be the #4005 unlock arriving half done.
-        The slice that flips every reader must flip this test with it. Shortcut: row written
-        with set_value, the real return flow needs a booked Payment Entry."""
+    def test_returned_row_releases_the_invoice_for_a_batch_by_hand(self):
+        """The money came back, so staff may collect it again (#4741). The optimizer, the monthly
+        flow, retry and the pickers still leave it alone until #4005. Shortcut: row written with
+        set_value; test_one_file_per_invoice_4741 has the real return."""
         row = self._member_mandate_row()
         first = self._insert_batch_1222([row])
         frappe.db.set_value(
@@ -246,7 +245,9 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
             self._first_batch_row_name_1222(first, row["invoice"]),
             {"status": "Failed", "result_code": ROW_RETURNED_CODE},
         )
-        self.assertIn(first.name, self._refused_message_1222([row]))
+        # Asked before the second batch, which holds the invoice itself.
+        self.assertEqual(get_open_batch_invoice_names(invoice=row["invoice"]), {row["invoice"]})
+        self._assert_second_batch_accepted_1222(row)
 
     def test_invoice_left_out_of_the_file_is_batchable_again(self):
         row = self._member_mandate_row()

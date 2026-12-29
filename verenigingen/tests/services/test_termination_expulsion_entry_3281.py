@@ -123,6 +123,8 @@ class TestTerminationExpulsionEntry3281(EnhancedTestCase):
     def test_a_different_request_for_the_same_member_gets_its_own_entry(self):
         first = self._pending_request_3281()
         self._approve_as_3281(APPROVER, first)
+        # PROBE SHORTCUT: closed by a direct write; a second one next to an open one is refused (#4775).
+        first.db_set("status", "Cancelled")
         second = self._pending_request_3281("Policy Violation")
         self._approve_as_3281(APPROVER, second)
 
@@ -160,8 +162,9 @@ class TestTerminationExpulsionEntry3281(EnhancedTestCase):
         ).insert()
 
         # "Voluntary" is not a valid Expulsion type, so a wrongly attempted entry would fail
-        # validation and log rather than persist: assert on the log as well as the rows.
-        with self.assertNoErrorLog():
+        # validation and log rather than persist: assert on the log as well as the rows. A site without
+        # an Email Account also logs that the approval mail was not sent, which is not about the entry.
+        with self.assertNoErrorLog(ignore=["Termination Approved Email Error"]):
             self._approve_as_3281(APPROVER, request)
 
         request.reload()
