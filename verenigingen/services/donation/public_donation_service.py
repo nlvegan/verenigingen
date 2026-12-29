@@ -72,12 +72,20 @@ ONLINE_DONATION_DEFAULT_MINIMUM = 1.0
 ONLINE_DONATION_DEFAULT_MAXIMUM = 10000.0
 
 
-def _stored_single_amount(fieldname: str, default: float) -> float:
-    """The stored amount, ``default`` when no value was ever stored, 0 when it was cleared."""
-    stored = frappe.db.sql(
+def _stored_single_row(fieldname: str):
+    return frappe.db.sql(
         "select value from `tabSingles` where doctype = %s and field = %s",
         ("Verenigingen Settings", fieldname),
     )
+
+
+def has_stored_single_value(fieldname: str) -> bool:
+    return bool(_stored_single_row(fieldname))
+
+
+def _stored_single_amount(fieldname: str, default: float) -> float:
+    """The stored amount, ``default`` when no value was ever stored, 0 when it was cleared."""
+    stored = _stored_single_row(fieldname)
     return flt(stored[0][0]) if stored else default
 
 
@@ -115,6 +123,10 @@ def online_donation_amount_problem(raw_amount) -> str | None:
             "The maximum amount for an online donation is EUR {0}. For a larger gift, please contact us."
         ).format(f"{maximum:.2f}")
     return None
+
+
+class PaymentAlreadyReceived(frappe.ValidationError):
+    """An unpaid donation that already holds a received payment (see retry_payment_impl)."""
 
 
 class PublicDonationService(StatelessService):
@@ -724,7 +736,7 @@ class PublicDonationService(StatelessService):
             # from its amount: paying the full amount again would charge the donor twice. Staff settle
             # it by hand (they hold a ToDo for it).
             if any(row.payment_status == "Paid" for row in donation.payments or []):
-                frappe.throw(_("A payment was already received for this donation"))
+                raise PaymentAlreadyReceived
 
             if donation.mode_of_payment != "Mollie":
                 frappe.throw(_("Payment retry is only available for Mollie payments"))
@@ -752,6 +764,10 @@ class PublicDonationService(StatelessService):
             # If redirect failed, raise so the except below wraps it consistently
             frappe.throw(_("Failed to create retry payment. Please try again or contact support."))
 
+        except PaymentAlreadyReceived:
+            # Raised only after the caller proved ownership of this donation (load_owned_reference),
+            # so telling them why does not reveal anything about other donations.
+            frappe.throw(_("A payment was already received for this donation. Please contact us."))
         except Exception as e:
             frappe.log_error(
                 f"Payment retry error for donation {donation_id}: {str(e)}", "Payment Retry Error"

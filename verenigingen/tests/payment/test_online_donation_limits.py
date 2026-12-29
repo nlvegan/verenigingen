@@ -149,6 +149,64 @@ class TestOnlineDonationLimits(EnhancedTestCase):
         self._assert_refused_g32("0.50", "1.00")
         self._assert_refused_g32("10000.01", "10000.00")
 
+    # ---- how the amount is written -------------------------------------
+
+    def test_a_comma_decimal_is_refused_rather_than_read_as_thousands(self):
+        self._assert_refused_g32("25,50", "valid donation amount")
+        self._assert_refused_g32("1,00", "valid donation amount")
+
+    def test_surrounding_spaces_and_exponent_notation_are_read_as_the_number_they_are(self):
+        self.assertEqual(self._assert_accepted_g32(" 25 ").amount, 25)
+        self.assertEqual(self._assert_accepted_g32("1e2").amount, 100)
+
+    # ---- settings: never-saved defaults, validation --------------------------
+
+    def _settings_row_g32(self, fieldname):
+        rows = frappe.db.sql(
+            "select value from `tabSingles` where doctype = 'Verenigingen Settings' and field = %s",
+            (fieldname,),
+        )
+        return rows[0][0] if rows else "<no row>"
+
+    def _save_settings_unrelated_g32(self):
+        settings = frappe.get_doc("Verenigingen Settings")
+        settings.save()
+
+    def test_an_unrelated_save_gives_never_stored_limits_their_defaults(self):
+        frappe.db.sql(
+            "delete from `tabSingles` where doctype = 'Verenigingen Settings' and field in (%s, %s)",
+            (MIN_FIELD, MAX_FIELD),
+        )
+        self._save_settings_unrelated_g32()
+        self.assertEqual(
+            (float(self._settings_row_g32(MIN_FIELD)), float(self._settings_row_g32(MAX_FIELD))),
+            (1.0, 10000.0),
+        )
+        self._assert_refused_g32("10000.01", "10000.00")
+
+    def test_an_explicit_zero_maximum_survives_later_saves(self):
+        frappe.db.set_single_value("Verenigingen Settings", MAX_FIELD, 0)
+        self._save_settings_unrelated_g32()
+        self._save_settings_unrelated_g32()
+        self.assertEqual(float(self._settings_row_g32(MAX_FIELD)), 0.0)
+        self._assert_accepted_g32("20000.00")
+
+    def test_a_freshly_created_settings_document_starts_with_the_defaults(self):
+        fresh = frappe.new_doc("Verenigingen Settings")
+        self.assertEqual((fresh.get(MIN_FIELD), fresh.get(MAX_FIELD)), (1, 10000))
+
+    def test_the_limits_cannot_be_negative_or_inverted(self):
+        for minimum, maximum in ((-1, 100), (1, -5), (50, 10)):
+            settings = frappe.get_doc("Verenigingen Settings")
+            settings.set(MIN_FIELD, minimum)
+            settings.set(MAX_FIELD, maximum)
+            with self.assertRaises(frappe.ValidationError, msg=f"{minimum}/{maximum} was accepted"):
+                settings.save()
+        settings = frappe.get_doc("Verenigingen Settings")
+        settings.set(MIN_FIELD, 5)
+        settings.set(MAX_FIELD, 0)
+        settings.save()  # control: no maximum is allowed
+
     # ---- the form shows the same limits -------------------------------
 
     def test_the_form_context_carries_the_limits_the_server_enforces(self):
