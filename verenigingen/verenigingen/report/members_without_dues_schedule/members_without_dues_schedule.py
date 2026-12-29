@@ -5,6 +5,7 @@ import frappe
 from frappe import _
 from frappe.utils import date_diff, getdate, today
 
+from verenigingen.services.billing.agreed_dues import agreed_dues_rate, billing_period
 from verenigingen.services.billing.billing_period_calculator import (
     BILLING_PERIOD_TO_FREQUENCY,
     estimate_overdue_dues,
@@ -595,6 +596,13 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
                 "success": False,
                 "message": f"Schedule already exists: {existing_schedule}. Another process may have created it.",
             }
+
+        # The amount agreed with the member goes before the standard one (#4903)
+        agreed = agreed_dues_rate(
+            member_id, schedule.membership_type, billing_period(schedule), schedule.dues_rate
+        )
+        if agreed is not None:
+            schedule.dues_rate = agreed
 
         # Save with retry logic for document modification conflicts
         max_retries = 3

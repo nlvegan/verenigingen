@@ -7,11 +7,12 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, now_datetime, today
+from frappe.utils import formatdate, getdate, now_datetime, today
 
 from verenigingen.services.member.account.member_user_account_service import (
     create_secure_user_account_for_member,
 )
+from verenigingen.services.member.approval.approval_amount import agreed_amount_fields, amount_for_approval
 from verenigingen.services.member.approval.member_approval_service import (
     create_member_iban_history,
     resolve_membership_type,
@@ -643,6 +644,16 @@ def _request_mandate_signature_safe(member):
         return False
 
 
+def _earlier_invoice_note(earlier):
+    """``earlier``: what MembershipCreationService noted on the membership, if that one is not used (#4966)."""
+    if not earlier:
+        return ""
+    return _(
+        " Note: invoice {0} from before the member left also covers the period until {1}. It has other terms, "
+        "or was credited or written off, or its terms cannot be compared. Check whether both invoices are right."
+    ).format(earlier.name, formatdate(earlier.custom_coverage_end_date))
+
+
 def _build_approval_response(
     member,
     invoice,
@@ -650,6 +661,7 @@ def _build_approval_response(
     user_creation_result,
     invoice_requested=False,
     volunteer_activation_failed=False,
+    earlier_invoice=None,
 ):
     """Build approval response dict with 5-way user account status branching.
 
@@ -669,8 +681,15 @@ def _build_approval_response(
         message = _(
             "Application approved. No invoice was created, so the approval email has no payment link."
         )
+    elif earlier_invoice and earlier_invoice.name == invoice.name:
+        message = _(
+            "Application approved. No new invoice was made: {0} from before the member left already covers "
+            "the period until {1}."
+        ).format(invoice.name, formatdate(invoice.custom_coverage_end_date))
     else:
-        message = _("Application approved. Invoice sent to applicant.")
+        message = _("Application approved. Invoice sent to applicant.") + _earlier_invoice_note(
+            earlier_invoice
+        )
     user_account_status = "pending"
     user_account_error_code = None
     account_meta = _account_meta(user_creation_result)
@@ -758,6 +777,7 @@ def _approve_membership_application_locked(
     activate_as_volunteer,
     application_name=None,
     applied_chapter=None,
+    agreed_amount=None,
 ):
     """Core approval logic, run by approve_application while it holds the per-application advisory lock.
 
@@ -824,6 +844,8 @@ def _approve_membership_application_locked(
     activated_chapters = _activate_pending_rows_before_invoice(member, applied_chapter, chapter)
 
     approval_fields = _prepare_approval_fields(member, membership_type, notes)
+    if agreed_amount is not None:
+        approval_fields.update(agreed_amount_fields(member, membership_type, agreed_amount))
     # Honor the caller's create_invoice flag. Historically this was hardcoded to
     # True, silently ignoring create_invoice=False (e.g. historic CSV imports or
     # approvals where billing is handled separately). The bug was masked while
@@ -834,7 +856,10 @@ def _approve_membership_application_locked(
     # own DocPerms refuse them (#1930).
     create_invoice = _invoice_due_at_approval(member, create_invoice)
     membership = member.create_membership_on_approval(
-        create_invoice=create_invoice, approval_fields=approval_fields, system_follow_on=True
+        create_invoice=create_invoice,
+        approval_fields=approval_fields,
+        system_follow_on=True,
+        agreed_amount=agreed_amount,
     )
 
     # Assign the reviewer's chapter only now that the Member is saved as Active (#1797).
@@ -900,6 +925,7 @@ def _approve_membership_application_locked(
         user_creation_result,
         invoice_requested=create_invoice,
         volunteer_activation_failed=bool(member.flags.get("volunteer_activation_failed")),
+        earlier_invoice=membership.flags.earlier_invoice,
     )
 
 
@@ -912,6 +938,7 @@ def approve_application(
     notes: str = None,
     create_invoice: bool = True,
     activate_as_volunteer: bool = False,
+    agreed_amount: str | float | int | None = None,
 ):
     """Approve a Membership Application Submission: create (or update) the Member, then run the approval core.
 
@@ -926,14 +953,29 @@ def approve_application(
     racing winner committed; a locking "current read" sees the latest committed status, so the loser is
     refused instead of approving the same application twice. (One Pending Review application per email can
     exist: a newer one supersedes the older, so the per-application lock also serialises the email.)
+
+    agreed_amount: what was agreed for the approved type, per billing period. Needed only if the applicant
+    chose an amount for another type or frequency (#4908). 0 counts; empty is "not filled in".
     """
     return _approve_application(
-        application_name, membership_type, chapter, notes, create_invoice, activate_as_volunteer
+        application_name,
+        membership_type,
+        chapter,
+        notes,
+        create_invoice,
+        activate_as_volunteer,
+        agreed_amount,
     )
 
 
 def _approve_application(
-    application_name, membership_type, chapter, notes, create_invoice, activate_as_volunteer
+    application_name,
+    membership_type,
+    chapter,
+    notes,
+    create_invoice,
+    activate_as_volunteer,
+    agreed_amount=None,
 ):
     """The body of approve_application, undecorated: chapter_dashboard_api.quick_approve_application
     calls this so one dashboard approval ticks one rate-limit bucket and writes one audit row (#2280).
@@ -953,18 +995,31 @@ def _approve_application(
             sanitized["notes"],
             create_invoice,
             activate_as_volunteer,
+            agreed_amount,
         )
 
 
 def _approve_application_locked(
-    application_name, membership_type, chapter, notes, create_invoice, activate_as_volunteer
+    application_name,
+    membership_type,
+    chapter,
+    notes,
+    create_invoice,
+    activate_as_volunteer,
+    agreed_amount=None,
 ):
-    from verenigingen.services.member.application.application_materialiser import materialise_member
+    from verenigingen.services.member.application.application_materialiser import (
+        application_data,
+        materialise_member,
+    )
 
     application = _lock_pending_review_application(
         application_name, _("This application cannot be approved in its current state")
     )
     _refuse_unless_approvable(application, chapter)
+    agreed_amount = amount_for_approval(
+        application, application_data(application), membership_type, agreed_amount
+    )
 
     savepoint = f"approve_{frappe.generate_hash(length=10)}"
     frappe.db.savepoint(savepoint)
@@ -993,6 +1048,7 @@ def _approve_application_locked(
             activate_as_volunteer,
             application_name=application.name,
             applied_chapter=application.chapter,
+            agreed_amount=agreed_amount,
         )
     except NON_RESUMABLE_DB_ERRORS:
         raise  # the server already discarded the transaction, and the savepoint with it
@@ -1513,7 +1569,9 @@ def _retry_application_invoice_locked(application_name):
             "the retry sends the email and creates no new invoice."
         )
     elif created:
-        message = _("Invoice created and the approval email sent to the applicant.")
+        message = _("Invoice created and the approval email sent to the applicant.") + _earlier_invoice_note(
+            membership.flags.earlier_invoice
+        )
     else:
         message = _("The invoice already existed; the held approval email was sent to the applicant.")
     return _retry_response(application_name, member, invoice, mail_sent, message)
@@ -1615,7 +1673,8 @@ def _existing_or_new_membership_invoice(member, membership, membership_type):
     )
     if not invoice and not rollback_to_savepoint(savepoint):
         frappe.db.rollback()  # savepoint already gone (a nested commit): nothing of ours to keep
-    return invoice, True
+    earlier = membership.flags.earlier_invoice
+    return invoice, not (invoice and earlier and earlier.name == invoice.name)
 
 
 def _retry_period_start(member, membership):

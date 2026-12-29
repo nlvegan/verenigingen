@@ -33,9 +33,14 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
 
     # ---------------------------------------------------------------- helpers
 
-    def _submit(self, frequency="Monthly", start_offset_days=-120):
+    def _submit(self, frequency="Monthly", start_offset_days=-120, same_type_as=None):
+        """``same_type_as``: a rejoin without an application only continues on the same type (#4908)."""
         return self._submit_membership_via_template(
-            self.member, frequency, frequency, start_date=add_days(today(), start_offset_days)
+            self.member,
+            frequency,
+            frequency,
+            start_date=add_days(today(), start_offset_days),
+            membership_type=same_type_as and same_type_as.membership_type,
         )
 
     def _schedules(self):
@@ -82,13 +87,13 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         old_coverage_end = getdate(old_invoice.custom_coverage_end_date)
         self._staff_cancel(first)
 
-        second = self._submit_membership_via_template(self.member, "Monthly", "Monthly", start_date=today())
+        second = self._submit("Quarterly", 0, same_type_as=first)
 
         reused = self._only_schedule()
         self.assertEqual(reused.name, schedule.name, "the schedule is reused, not duplicated")
         self.assertEqual(reused.status, "Active")
         self.assertEqual(reused.membership, second.name)
-        self.assertEqual(reused.billing_frequency, "Monthly", "the new template is applied")
+        self.assertEqual(reused.billing_frequency, "Quarterly")
         self.assertEqual(
             frappe.db.get_value("Membership Dues Schedule", reused.name, "membership_type"),
             second.membership_type,
@@ -104,7 +109,7 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         )
         reused_doc = frappe.get_doc("Membership Dues Schedule", reused.name)
         self.assertEqual(getdate(reused_doc.coverage_anchor_date), getdate(second.start_date))
-        self.assertEqual(getdate(reused_doc.next_invoice_date), getdate(add_months(second.start_date, 1)))
+        self.assertEqual(getdate(reused_doc.next_invoice_date), getdate(add_months(second.start_date, 3)))
         self.assertIsNone(reused_doc.last_invoice_coverage_end)
         self.assertEqual(
             frappe.db.get_value("Member", self.member.name, "current_dues_schedule"), reused.name
@@ -368,7 +373,7 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         schedule = self._only_schedule()
         self.assertEqual(schedule.status, "Cancelled", "precondition")
 
-        second = self._submit("Monthly", 0)
+        second = self._submit("Monthly", 0, same_type_as=first)
 
         reused = self._only_schedule()
         self.assertEqual((reused.name, reused.status, reused.membership), (schedule.name, "Active", second.name))
@@ -388,7 +393,7 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
         schedule = self._only_schedule()
         self.assertEqual(schedule.status, "Cancelled", "precondition")
 
-        second = self._submit("Monthly", 0)
+        second = self._submit("Monthly", 0, same_type_as=first)
 
         reused = self._only_schedule()
         self.assertEqual((reused.name, reused.status, reused.membership), (schedule.name, "Active", second.name))
