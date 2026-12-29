@@ -6,13 +6,14 @@ import frappe
 from frappe import _
 from frappe.exceptions import QueryDeadlockError, QueryTimeoutError
 from frappe.model.document import Document
-from frappe.utils import add_months, add_to_date, getdate, nowdate, today
+from frappe.utils import add_days, add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.billing_period_calculator import (
     membership_type_has_no_dues_schedule,
     no_dues_schedule_message,
 )
+from verenigingen.services.billing.last_invoice import bill_only_up_to_the_last_day
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
@@ -943,9 +944,11 @@ def cancel_membership(
 ):
     """
     Cancel a membership with the given details
-    - cancellation_date: Date when the cancellation was requested
+    - cancellation_date: The last day of the membership that was asked for (#4996)
     - cancellation_reason: Reason for cancellation
-    - cancellation_type: "Immediate" or "End of Period"
+    - cancellation_type: "Immediate" (it ends on that day) or "End of Period" (it ends with the period that is
+      paid for, or on that day when that is later). With a day in the future the membership stays Active until
+      then, and the daily job finishes the cancellation the day after.
     """
     if not cancellation_date:
         cancellation_date = nowdate()
@@ -987,14 +990,20 @@ def cancel_membership(
     membership.cancellation_reason = cancellation_reason
     membership.cancellation_type = cancellation_type
 
-    # Immediate cancellation updates status right away
-    if cancellation_type == "Immediate":
+    # Immediate cancellation updates status right away, unless the day still has to come
+    if cancellation_type == "Immediate" and getdate(cancellation_date) <= getdate(today()):
         membership.status = "Cancelled"
         _cancel_linked_dues_schedule(membership.name)
+    elif not membership.renewal_date or cancellation_type == "Immediate":
+        membership.renewal_date = add_days(cancellation_date, 1)
+    else:
+        membership.renewal_date = max(
+            getdate(membership.renewal_date), getdate(add_days(cancellation_date, 1))
+        )
 
-    # For end of period, status remains active until renewal date
     membership.flags.ignore_validate_update_after_submit = True
     membership.save()
+    bill_only_up_to_the_last_day(membership.member, membership)
 
     frappe.msgprint(_("Membership {0} has been cancelled").format(membership.name))
     return membership.name
@@ -1029,13 +1038,13 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
 
 
 def cancel_dues_schedule_if_end_of_period_cancelled(membership):
-    """Stop the schedule of a membership whose End-of-Period cancellation has run its course (#2134).
+    """Stop the schedule of a membership whose pending cancellation, of either type, has run its course (#2134).
 
     Called wherever a period ends: the branch that finishes the cancellation, and both expiry writers
     (this module's job and scheduler.process_expired_memberships), because an End-of-Period cancellation
     that is only reached after the renewal date is marked Expired, never Cancelled.
     """
-    if membership.cancellation_date and membership.cancellation_type == "End of Period":
+    if membership.cancellation_date:
         _cancel_linked_dues_schedule(membership.name, member=membership.member)
 
 
@@ -1111,7 +1120,7 @@ def process_membership_statuses():
 
 
 def _process_membership_status(membership_name, today_date):
-    """Expire one membership past its renewal date, or finish its End-of-Period cancellation."""
+    """Expire one membership past its renewal date, or finish its pending cancellation."""
     membership = frappe.get_doc("Membership", membership_name)
 
     # Check expiry - if past renewal date
@@ -1125,8 +1134,8 @@ def _process_membership_status(membership_name, today_date):
 
         frappe.logger().info(f"Marked membership {membership.name} as Expired")
 
-    # Check cancellations with end-of-period dates that have now been reached
-    elif membership.cancellation_date and membership.cancellation_type == "End of Period":
+    # Finish a pending cancellation, of either type, the day after the last day of the membership
+    elif membership.cancellation_date:
         if DateRangeValidator.is_date_today_or_before(membership.renewal_date, today_date):
             cancel_dues_schedule_if_end_of_period_cancelled(membership)
             membership.status = "Cancelled"

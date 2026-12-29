@@ -93,6 +93,18 @@ class MembershipTerminationRequest(Document):
 
         TerminationAuditService().log_request_created(self)
 
+    def on_update(self):
+        """From its approval on, the date on the request is the end of the membership (#4996)."""
+        before = self.get_doc_before_save()
+        if (
+            before  # an import or the MijnRood sync inserts an approved request, and executes it itself
+            and self.status == "Approved"
+            and (self.has_value_changed("status") or self.has_value_changed("termination_date"))
+        ):
+            from verenigingen.services.billing.last_invoice import bill_only_up_to_the_last_day
+
+            bill_only_up_to_the_last_day(self.member, self)
+
     def on_update_after_submit(self):
         """Handle status changes after document is submitted (workflow changes)"""
         if self.has_value_changed("status"):

@@ -148,7 +148,7 @@ def extend_membership_renewal_on_submit(doc, method=None):
     max(renewal_date, custom_coverage_end_date + 1). Cancelling the invoice does not roll it back; no
     rollback rule has been decided.
 
-    A Membership with a pending End-of-Period cancellation keeps its date: that date is where the
+    A Membership with a pending cancellation keeps its date: that date is where the
     cancellation ends, and extending it would let the schedule keep invoicing past it indefinitely.
 
     Written with db_set, like MembershipCreationService._move_renewal_date_to_anchor: renewal_date is a
@@ -166,10 +166,10 @@ def extend_membership_renewal_on_submit(doc, method=None):
     if not membership_name:
         _log_renewal_not_extended(doc, paid_until_next_day)
         return
-    renewal, cancellation_type, cancellation_date = frappe.db.get_value(
-        "Membership", membership_name, ["renewal_date", "cancellation_type", "cancellation_date"]
+    renewal, cancellation_date = frappe.db.get_value(
+        "Membership", membership_name, ["renewal_date", "cancellation_date"]
     )
-    if cancellation_date and cancellation_type == "End of Period":
+    if cancellation_date:
         return
     if renewal and getdate(renewal) >= paid_until_next_day:
         return

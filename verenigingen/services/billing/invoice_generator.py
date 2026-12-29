@@ -250,6 +250,8 @@ class InvoiceGenerator(MemberCostCenterResolver):
         self.member_name: str = schedule_doc.member
         self.billing_frequency: str = schedule_doc.billing_frequency
         self.dues_rate: float = schedule_doc.dues_rate
+        # What made generate_invoice fail, for a caller that must pass a lock error on as itself (#4996)
+        self.error: Optional[Exception] = None
         self.schedule_name: str = schedule_doc.name
         self.membership_type: str = getattr(schedule_doc, "membership_type", "Unknown")
         self.member_display_name: str = getattr(schedule_doc, "member_name", "Unknown Member")
@@ -336,6 +338,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
             return self.execute_operation(_generate)
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
+            self.error = e
             error_msg = f"Invoice generation failed: {str(e)}"
             self.handle_error(
                 e,
@@ -985,6 +988,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
                     break  # Success - exit retry loop
 
                 except frappe.QueryDeadlockError as deadlock_error:
+                    self.error = deadlock_error
                     if not self._undo_failed_submit(invoice, savepoint_name):
                         # A real 1213 rolled the whole transaction back, the draft included:
                         # a retry would submit a row that no longer exists.
@@ -1014,6 +1018,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
                 except Exception as submit_error:
                     reraise_if_job_timeout(submit_error)  # #2235: never turn an RQ job timeout into a result
+                    self.error = submit_error
                     self._undo_failed_submit(invoice, savepoint_name)
                     # Non-deadlock submission failure is a critical error - don't retry
                     error_msg = f"Invoice created but submission failed: {str(submit_error)}"

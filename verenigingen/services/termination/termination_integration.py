@@ -444,6 +444,11 @@ def _cancel_and_record(invoice_name, termination_reason, results):
 
 def _reason_to_leave_invoice_alone(invoice_data, member_name):
     """Why a candidate invoice must NOT be cancelled by a termination; None when it may be."""
+    return _reason_in_the_invoice(invoice_data, member_name) or _batch_reason(invoice_data.name)
+
+
+def _reason_in_the_invoice(invoice_data, member_name):
+    """The same, without a look at the direct debit batches."""
     if not (invoice_data.membership_dues_schedule_display or invoice_data.custom_coverage_start_date):
         return "not a membership dues invoice"
     owner = invoice_data.dues_owner
@@ -466,7 +471,7 @@ def _reason_to_leave_invoice_alone(invoice_data, member_name):
         {"reference_doctype": "Sales Invoice", "reference_name": invoice_data.name, "docstatus": ["<", 2]},
     ):
         return "a Payment Entry references it"
-    return _batch_reason(invoice_data.name)
+    return None
 
 
 def _batch_reason(invoice_name):

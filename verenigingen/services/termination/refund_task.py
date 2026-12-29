@@ -107,6 +107,14 @@ def batch_the_bank_may_collect(invoice_name) -> str | None:
     )
 
 
+def rows_in_batches(invoice_name) -> tuple:
+    """(batch the bank may collect it with, or None; names of the draft batches without a file that hold it)."""
+    rows = _batch_rows([invoice_name])
+    at_the_bank = next((row.batch for row in rows if _bank_may_collect(row)), None)
+    drafts = [row.batch for row in rows if row.batch_docstatus == 0 and not _file_may_be_at_the_bank(row)]
+    return at_the_bank, drafts
+
+
 def _batch_rows(invoices) -> list:
     if not invoices:
         return []
@@ -163,11 +171,10 @@ def _booked_for_this_batch(row) -> bool:
 
 def _create_task(member_name, row) -> bool:
     """False when this invoice already has the task for this batch, also when staff closed it."""
-    key = f"Refund check: {row.invoice} / {row.batch}"
-    if _task_exists(row.invoice, key):
+    key = task_key(row.invoice, row.batch)
+    if task_exists("Sales Invoice", row.invoice, key):
         return False
 
-    recipients = _recipients(member_name)
     full_name = frappe.db.get_value("Member", member_name, "full_name") or ""
     text = _(
         "The membership of {0} ({1}) has ended, but invoice {2} of {3} is in Direct Debit Batch {4}, with "
@@ -185,6 +192,17 @@ def _create_task(member_name, row) -> bool:
         text += " " + _(
             "The batch was cancelled or rolled back in the app, but its file may already be at the bank."
         )
+    add_task(member_name, "Sales Invoice", row.invoice, text, key)
+    return True
+
+
+def task_key(invoice, batch) -> str:
+    return f"Refund check: {invoice} / {batch}"
+
+
+def add_task(member_name, reference_type, reference_name, text, key):
+    """One ToDo for each treasurer about this document; `text` is HTML."""
+    recipients = _recipients(member_name)
     if len(recipients) > 1:
         text += " " + _("{0} people have this task: agree who does it, so that nobody refunds twice.").format(
             len(recipients)
@@ -198,22 +216,23 @@ def _create_task(member_name, row) -> bool:
                 "priority": "High",
                 "status": "Open",
                 "allocated_to": user,
-                "reference_type": "Sales Invoice",
-                "reference_name": row.invoice,
+                "reference_type": reference_type,
+                "reference_name": reference_name,
             }
         )
         # Security: a task that the system makes for staff; who ends the membership may not be allowed to make ToDos
         task.insert(ignore_permissions=True)
         # An owner can read their own ToDo, but a national board member may not read invoices.
         task.db_set("owner", "Administrator", update_modified=False)
-    return True
 
 
-def _task_exists(invoice, key) -> bool:
+def task_exists(reference_type, reference_name, key) -> bool:
     # The editor wraps the text in HTML, so the key is searched in it, up to the end of the batch name.
     pattern = re.compile(re.escape(key) + r"(?![\w-])")
     descriptions = frappe.get_all(
-        "ToDo", filters={"reference_type": "Sales Invoice", "reference_name": invoice}, pluck="description"
+        "ToDo",
+        filters={"reference_type": reference_type, "reference_name": reference_name},
+        pluck="description",
     )
     return any(pattern.search(description or "") for description in descriptions)
 

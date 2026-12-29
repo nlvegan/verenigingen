@@ -28,6 +28,14 @@ from verenigingen.verenigingen_payments.utils.financial_calculation_utils import
 FREE_DAYS_BEFORE_END = 3
 
 
+# `cancellation_end` for a query with `tabMembership` as `mb`
+CANCELLATION_END_SQL = (
+    "CASE WHEN mb.cancellation_date IS NULL THEN NULL"
+    " WHEN mb.cancellation_type = 'End of Period' THEN DATE_SUB(mb.renewal_date, INTERVAL 1 DAY)"
+    " ELSE mb.cancellation_date END"
+)
+
+
 class Period(NamedTuple):
     start: date
     end: date
