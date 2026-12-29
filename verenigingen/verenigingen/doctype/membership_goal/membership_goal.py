@@ -61,7 +61,7 @@ class MembershipGoal(Document):
         if self.goal_type == "Churn Reduction":
             self.achievement_percentage = self._lower_is_better_percentage()
         elif self.target_value and self.target_value > 0:
-            self.achievement_percentage = (flt(self.current_value) / flt(self.target_value)) * 100
+            self.achievement_percentage = flt((flt(self.current_value) / flt(self.target_value)) * 100, 6)
         else:
             self.achievement_percentage = 0
 
@@ -70,7 +70,8 @@ class MembershipGoal(Document):
 
     def _lower_is_better_percentage(self) -> float:
         """100% at or below the target; above it, the share target/current (twice the target is 50%)."""
-        current, target = flt(self.current_value), flt(self.target_value)
+        # Rounded: 3 of 125 members is a rate of 2.4000000000000057, which is not above a target of 2.4.
+        current, target = flt(self.current_value, 6), flt(self.target_value, 6)
         if current <= target:
             return 100
         return target / current * 100 if target > 0 else 0
@@ -307,7 +308,7 @@ class MembershipGoal(Document):
 
     def has_final_status(self) -> bool:
         """Whether the status is final: any goal once closed after its end date, a growth goal also once
-        Achieved (recalculating later would keep changing the result: it counts today's members).
+        Achieved (recalculating later could change the result: someone can be registered as left afterwards).
         """
         if self.status == "Achieved" and self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
             return True
