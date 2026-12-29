@@ -7,6 +7,8 @@ const fs = require('fs');
 const path = require('path');
 
 const PAGE = path.join(__dirname, '../../verenigingen/page/membership_analytics/membership_analytics');
+// The desk loads this shared script on every page (app_include_js); the page uses its text helper.
+const HELPERS = path.join(__dirname, '../../public/js/utils/operation-result-helpers.js');
 const ODD_NAME = 'Noord & "Oost" <Jong>';
 
 const escapeHtml = (text) =>
@@ -170,6 +172,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 			dom: { freeze: jest.fn(), unfreeze: jest.fn() },
 			datetime: { str_to_user: (text) => text },
 			defaults: { get_default: () => 'EUR' },
+			provide() {}, // the namespace of the shared script is made below
 			utils: { escape_html: escapeHtml },
 			msgprint: jest.fn(),
 			Chart: class {
@@ -185,6 +188,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		};
 		jest.spyOn(console, 'log').mockImplementation(() => {});
 		const source = fs.readFileSync(`${PAGE}.js`, 'utf8');
+		const helpers = fs.readFileSync(HELPERS, 'utf8');
 		// The page script is plain browser JS that Frappe evaluates, so evaluating it drives the real code.
 		// eslint-disable-next-line no-new-func
 		const PageClass = new Function(
@@ -192,7 +196,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 			'$',
 			'__',
 			'format_currency',
-			`${source}\nreturn MembershipAnalytics;`
+			`const verenigingen = { utils: {} };\n${helpers}\n${source}\nreturn MembershipAnalytics;`
 		)(
 			frappe,
 			$,

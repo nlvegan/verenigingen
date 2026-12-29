@@ -108,9 +108,9 @@ def refuse_rate_of_another_period(member, membership_type, period, standard_rate
         return
     if not of_last_schedule:
         raise AgreedDuesUnclear(
-            _("the amount {0} was agreed for a Lifetime membership, which is paid once").format(
-                fmt_money(member.dues_rate)
-            )
+            _(
+                "the amount {0} was, or may have been, agreed for a Lifetime membership, which is paid once"
+            ).format(fmt_money(member.dues_rate))
         )
     _require_same_type(last, membership_type, standard_rate)
     _require_same_period(member.dues_rate, billing_period(last), period)
@@ -175,8 +175,8 @@ def _applied_for(member, membership_type):
 
 
 def _agreed_for_lifetime(member, membership_type):
-    """Whether ``Member.dues_rate`` belongs to a Lifetime membership: that of the application if it came
-    with one, else the last membership of another type than the new one."""
+    """Whether ``Member.dues_rate`` belongs, or may belong, to a Lifetime membership: that of the application
+    if it came with one, else any earlier membership of another type than the new one."""
     applied_for = _came_with_application(member, member.dues_rate) and _type_of_application(member)
     if applied_for:
         return membership_type_has_no_dues_schedule(applied_for)
@@ -184,10 +184,9 @@ def _agreed_for_lifetime(member, membership_type):
         "Membership",
         filters={"member": member.name, "docstatus": ["!=", 0], "membership_type": ["!=", membership_type]},
         pluck="membership_type",
-        order_by="creation desc",
-        limit=1,
+        distinct=True,
     )
-    return bool(earlier) and membership_type_has_no_dues_schedule(earlier[0])
+    return any(membership_type_has_no_dues_schedule(name) for name in earlier)
 
 
 def _came_with_application(member, amount):
