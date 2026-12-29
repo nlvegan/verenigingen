@@ -399,32 +399,20 @@ class TestMembershipAdjustmentCoverage(EnhancedTestCase):
             self.assertIsInstance(raised, expected)
             self.assertIsNone(stored)
 
-    def test_submit_fee_adjustment_does_not_report_a_request_that_is_gone(self):
-        """A deadlock while the schedule or the member is written: the server drops the request as well."""
-        for table, frame in (
-            ("Membership Dues Schedule", "apply_amendment"),
-            ("Member", "update_member_dues_rate"),  # the hook of the schedule, which only logs it
-            ("Member", "_update_member_fee_fields"),
+    def test_submit_fee_adjustment_lock_error_deeper_down_saves_nothing(self):
+        """While the schedule or the member is written: the member gets an error, not "will be applied" (#4933)."""
+        for code, table, frame in (
+            (1213, "Membership Dues Schedule", "apply_amendment"),
+            (1213, "Member", "update_member_dues_rate"),  # the hook of the schedule
+            (1213, "Member", "_update_member_fee_fields"),
+            (1205, "Membership Dues Schedule", "apply_amendment"),
+            (1205, "Member", "_update_member_fee_fields"),
         ):
-            raised, result, stored = self._submit_with_fault_while_applying(
-                1213, table, frame, rollback_sql="ROLLBACK"
-            )
-            self.assertIsNone(raised)
-            self.assertIsNone(stored)
-            self.assertFalse(result["success"], result)
-            self.assertIn("was not saved", result["message"])
-
-    def test_submit_fee_adjustment_says_when_it_is_not_applied_yet(self):
-        for table, frame in (
-            ("Membership Dues Schedule", "apply_amendment"),
-            ("Member", "_update_member_fee_fields"),
-        ):
-            raised, result, stored = self._submit_with_fault_while_applying(1205, table, frame)
-            self.assertIsNone(raised)
-            self.assertEqual(stored, "Approved")
-            self.assertTrue(result["success"], result)
-            self.assertEqual(result["status"], "Approved")
-            self.assertIn("will be applied automatically", result["message"])
+            with self.subTest(code=code, table=table, frame=frame):
+                rollback = {"rollback_sql": "ROLLBACK"} if code == 1213 else {}
+                raised, _result, stored = self._submit_with_fault_while_applying(code, table, frame, **rollback)
+                self.assertIsInstance(raised, (frappe.QueryDeadlockError, frappe.QueryTimeoutError))
+                self.assertIsNone(stored)
 
     def test_submit_fee_adjustment_keeps_the_request_after_an_ordinary_error(self):
         """Not a lock error, and before anything is written: the request is there, the hourly job applies it."""

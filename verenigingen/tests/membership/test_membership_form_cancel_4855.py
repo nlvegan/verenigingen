@@ -34,10 +34,14 @@ class _FormCancelCase4855(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
         super().setUp()
         self.member = self._create_schedule_test_member("FormCancel")
 
-    def _submitted(self, member=None, start_offset_days=-400):
+    def _submitted(self, member=None, start_offset_days=-400, membership_type=None):
         """More than a year old, so the minimum period plays no part; still Active, as if it was paid on."""
         membership = self._submit_membership_via_template(
-            member or self.member, "Monthly", "Monthly", start_date=add_days(today(), -30)
+            member or self.member,
+            "Monthly",
+            "Monthly",
+            start_date=add_days(today(), -30),
+            membership_type=membership_type,
         )
         # PROBE SHORTCUT: moved back by a direct write; a submit with this date would make it Expired.
         membership.db_set("start_date", add_days(today(), start_offset_days))
@@ -249,7 +253,9 @@ class TestAmendmentOfEndedMembership4855(_AmendmentCase4855):
         process_pending_amendments()
         self.assertNotEqual(self._rates(), [42], "nothing is applied to the member that left")
 
-        new = self._fee_change(self._submitted(), 20, "Approved")
+        # The same type: for another one staff decide about the dues first (#4908)
+        same_type = frappe.db.get_value("Membership", first, "membership_type")
+        new = self._fee_change(self._submitted(membership_type=same_type), 20, "Approved")
         process_pending_amendments()
         self.assertEqual(self._request(new).status, "Applied", "precondition")
         self.assertEqual(self._rates(), [20, 20], "precondition")

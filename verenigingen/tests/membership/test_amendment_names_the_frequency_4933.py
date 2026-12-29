@@ -32,6 +32,10 @@ SCHEDULE = "Membership Dues Schedule"
 class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
     def setUp(self):
         super().setUp()
+        self._new_member_4933()
+
+    def _new_member_4933(self):
+        """Also for the next round of a loop: a second setUp would forget what must be cleaned up."""
         self.member = self._create_schedule_test_member("AmendNames")
         self.membership = self._submit_membership_via_template(
             self.member, "Monthly", "Monthly", start_date=today()
@@ -281,7 +285,7 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
                     )
                     if earlier.status != "Approved":
                         earlier.approve_amendment()
-                    self.setUp()
+                    self._new_member_4933()
                     user = self._with_a_login_4933()
                     doc = self._insert_4933(
                         amendment_type=amendment_type, replacement_billing_frequency="Annual"
@@ -339,7 +343,7 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         for status in ("Grace Period", "Suspended", "Payment Plan Active"):
             for amendment_type in ("Membership Type Change", "Fee Change"):
                 with self.subTest(status=status, amendment_type=amendment_type):
-                    self.setUp()
+                    self._new_member_4933()
                     suspended = int(status == "Suspended")
                     until = add_days(today(), 9)
                     self._set_schedule_4933(
@@ -385,7 +389,7 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         """The schedule may not be below the minimum, and the new minimum was not approved."""
         for minimum in (120, 0):
             with self.subTest(minimum=minimum):
-                self.setUp()
+                self._new_member_4933()
                 doc = self._approved_without_an_amount_4933(minimum, later=150)
                 self.assert_not_applied_4933(doc, "150")
 
