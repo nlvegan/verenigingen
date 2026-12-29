@@ -14,6 +14,13 @@ NO_DISCOVERED_VOLUNTEERS_HTML = "<p style='color: #999;'>No additional volunteer
 class Movement(Document):
     def validate(self):
         """Validation and auto-updates"""
+        from verenigingen.services.movement.movement_rights import (
+            refuse_rows_of_other_movements,
+            validate_movement_scope,
+        )
+
+        validate_movement_scope(self)
+        refuse_rows_of_other_movements(self)
         self.update_member_count()
 
     def on_update(self):
