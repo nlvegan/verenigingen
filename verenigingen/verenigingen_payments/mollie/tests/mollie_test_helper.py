@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import shared_fixture
+from verenigingen.tests.support.outside_network_guard import skip_unless_outside_network_allowed
 from verenigingen.verenigingen_payments.mollie.utils.amount_helpers import extract_amount_float
 
 
@@ -266,7 +267,8 @@ def ensure_mollie_test_credentials() -> bool:
     The credentials live in common_site_config.json under ``mollie_test_secret_key``
     and ``mollie_test_profile_id`` (copied from a configured site; never committed).
     When they are absent — e.g. CI without the key — this returns False and callers
-    should skip the live integration tests.
+    should skip the live integration tests. With a key but without
+    ``VERENIGINGEN_ALLOW_OUTSIDE_NETWORK=1`` it raises SkipTest and stores nothing (#4753).
 
     Returns:
         True if a test key is configured and Mollie Settings is ready; False otherwise.
@@ -275,6 +277,7 @@ def ensure_mollie_test_credentials() -> bool:
     profile_id = frappe.conf.get("mollie_test_profile_id")
     if not secret_key or not secret_key.startswith("test_"):
         return False
+    skip_unless_outside_network_allowed()
 
     settings = frappe.get_single("Mollie Settings")
     settings.test_mode = 1

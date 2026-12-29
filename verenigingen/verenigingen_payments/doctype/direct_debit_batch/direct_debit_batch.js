@@ -209,7 +209,7 @@ frappe.ui.form.on('Direct Debit Batch', {
 		frm.set_query('invoice', 'invoices', () => {
 			return {
 				filters: {
-					status: ['in', ['Unpaid', 'Overdue']],
+					status: ['in', ['Unpaid', 'Overdue', 'Partly Paid']],
 					docstatus: 1
 				}
 			};
