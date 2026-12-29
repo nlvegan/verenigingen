@@ -11,6 +11,7 @@ from frappe.utils import add_days, add_months, add_years, getdate, today
 from freezegun import freeze_time
 
 from verenigingen.patches.v2_2 import lifetime_membership_renewal_date_5033 as patch
+from verenigingen.services.billing.eligibility_checker import EligibilityChecker
 from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
 from verenigingen.services.member.core.member_status_service import update_member_membership_status
 from verenigingen.setup.role_profile_setup import assign_role_profile_to_user
@@ -211,10 +212,72 @@ class TestTypeChange5033(LifetimeCase5033):
         self.assertEqual(result["status"], "success", result)
         return self._row_5033(membership)
 
+    def _staff_edit_5033(self, membership, billing_period, minimum=1):
+        """Staff change the type on the submitted membership and save, as in the form."""
+        doc = frappe.get_doc("Membership", membership.name)
+        doc.membership_type = self._type_5033(billing_period, minimum)
+        doc.save()
+        stored = self._row_5033(membership)
+        self.assertEqual(getdate(doc.renewal_date), getdate(stored.renewal_date), "the form shows it at once")
+        return stored
+
+    def _live_schedules_5033(self, membership):
+        return frappe.get_all(
+            "Membership Dues Schedule",
+            {"member": membership.member, "is_template": 0, "status": ["!=", "Cancelled"]},
+            pluck="name",
+        )
+
+    def test_an_edit_by_staff_to_lifetime_gets_the_far_date(self):
+        membership = self._membership_5033(add_months(today(), -11), "Annual")
+        [schedule] = self._live_schedules_5033(membership)
+        row = self._staff_edit_5033(membership, "Lifetime")
+        self.assert_far_5033(row.renewal_date)
+        self.assertEqual(getdate(row.commitment_end_date), getdate(membership.commitment_end_date))
+        # The old schedule is of another type than the membership now, so it makes no invoice.
+        checker = EligibilityChecker(frappe.get_doc("Membership Dues Schedule", schedule))
+        member = frappe.get_doc("Member", membership.member)
+        self.assertFalse(checker.check_membership_type_consistency(member).can_generate)
+        with freeze_time(add_months(today(), 3)):
+            scheduler.process_expired_memberships()
+        self.assertEqual(self._row_5033(membership).status, "Active")
+
+    def test_an_edit_by_staff_from_lifetime_gets_one_period_from_today(self):
+        for billing_period, minimum, months in (("Annual", 1, 12), ("Monthly", 0, 1)):
+            membership = self._membership_5033(add_months(today(), -26))
+            row = self._staff_edit_5033(membership, billing_period, minimum)
+            self.assertEqual(getdate(row.renewal_date), getdate(add_months(today(), months)))
+            with freeze_time(add_days(add_months(today(), months), 1)):
+                scheduler.process_expired_memberships()
+            self.assertEqual(self._row_5033(membership).status, "Expired", "not Active until 2076")
+
+    def test_an_edit_by_staff_keeps_the_end_of_a_pending_cancellation(self):
+        for old, new in (("Annual", "Lifetime"), ("Lifetime", "Annual")):
+            membership = self._membership_5033(add_months(today(), -2), old)
+            cancel_membership(membership.name, today(), "5033", "End of Period")
+            end = self._row_5033(membership).renewal_date
+            self.assertEqual(self._staff_edit_5033(membership, new).renewal_date, end)
+
+    def test_an_edit_of_a_membership_that_has_ended_changes_no_date(self):
+        """A date ahead would make the member Active again."""
+        membership = self._membership_5033(add_months(today(), -13), "Annual")
+        scheduler.process_expired_memberships()
+        row = self._staff_edit_5033(membership, "Lifetime")
+        self.assertEqual((row.status, row.renewal_date), ("Expired", getdate(membership.renewal_date)))
+
+    def test_other_edits_by_staff_change_no_date(self):
+        membership = self._membership_5033(add_months(today(), -2))
+        date = add_years(today(), 30)
+        frappe.db.set_value("Membership", membership.name, "renewal_date", date)
+        frappe.get_doc("Membership", membership.name).save()
+        self.assertEqual(self._row_5033(membership).renewal_date, getdate(date))
+
     def test_to_lifetime_gets_the_far_date_and_keeps_its_commitment(self):
         membership = self._membership_5033(add_months(today(), -2), "Annual")
+        self.assertEqual(len(self._live_schedules_5033(membership)), 1)
         row = self._amend_5033(membership, "Lifetime")
         self.assert_far_5033(row.renewal_date)
+        self.assertEqual(self._live_schedules_5033(membership), [], "the schedule ended (#5002)")
         self.assertEqual(getdate(row.commitment_end_date), getdate(membership.commitment_end_date))
 
     def test_from_lifetime_gets_one_period_of_the_new_type_from_today(self):
@@ -229,6 +292,7 @@ class TestTypeChange5033(LifetimeCase5033):
                 membership = self._membership_5033(start)
                 row = self._amend_5033(membership, billing_period, minimum)
                 self.assertEqual(getdate(row.renewal_date), getdate(add_months(today(), months)))
+                self.assertEqual(len(self._live_schedules_5033(membership)), 1, "a schedule started")
                 self.assertEqual(getdate(row.commitment_end_date), getdate(membership.commitment_end_date))
                 scheduler.process_expired_memberships()
                 self.assertEqual(self._row_5033(membership).status, "Active")
@@ -275,6 +339,45 @@ class TestPatch5033(LifetimeCase5033):
             self.assertEqual(getdate(row.commitment_end_date), getdate(membership.commitment_end_date))
         self.assertEqual(frappe.db.get_value("Member", overdue.member, "membership_status"), "Active")
         self.assertEqual(frappe.db.get_value("Membership", young.name, "modified"), modified)
+
+    def test_the_membership_status_of_a_member_changes_only_from_expired(self):
+        start = add_months(today(), -2)
+        for status, kept in (("Active", "Active"), ("Suspended", "Suspended")):
+            membership = self._old_row_5033(start)
+            frappe.db.set_value("Member", membership.member, "membership_status", status)
+            self._run_5033()
+            self.assert_far_5033(self._row_5033(membership).renewal_date)
+            self.assertEqual(frappe.db.get_value("Member", membership.member, "membership_status"), kept)
+
+    def test_a_member_who_has_left_gets_no_far_date(self):
+        """Their membership should have been cancelled. With the far date they would be Active for 50 years."""
+        for status in ("Quit", "Banned", "Deceased"):
+            membership = self._old_row_5033(add_months(today(), -13))
+            frappe.db.set_value("Member", membership.member, {"status": status, "membership_status": "Expired"})
+            before = self._row_5033(membership)
+            printed = self._run_5033()
+            self.assertEqual(self._row_5033(membership), before, status)
+            self.assertEqual(frappe.db.get_value("Member", membership.member, "membership_status"), "Expired")
+            self.assertIn(f"{membership.name}: not changed, member {membership.member} is {status}", printed)
+
+    def test_a_row_that_fails_is_reported_and_the_others_go_on(self):
+        before, broken, after = (self._old_row_5033(add_months(today(), -2)) for _ in range(3))
+        # 50 years after this is past the last date that Python knows
+        frappe.db.set_value("Membership", broken.name, "start_date", "9990-01-01")
+        old = self._row_5033(broken)
+        printed = self._run_5033()
+        for membership in (before, after):
+            self.assert_far_5033(self._row_5033(membership).renewal_date)
+        self.assertEqual(self._row_5033(broken), old)
+        self.assertIn(f"{broken.name}: not changed, error", printed)
+        self.assertTrue(frappe.db.exists("Error Log", {"method": ["like", f"%{broken.name}%"]}))
+
+    def test_a_lock_error_stops_the_patch(self):
+        self._old_row_5033(add_months(today(), -2))
+        for error in (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+            with mock.patch.object(patch, "get_lifetime_renewal_date", side_effect=error):
+                with self.assertRaises(error):
+                    self._run_5033()
 
     def test_it_leaves_everything_else_alone(self):
         start = add_months(today(), -2)

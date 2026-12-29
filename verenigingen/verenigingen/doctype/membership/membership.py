@@ -556,11 +556,18 @@ class Membership(Document):
                         _("Cancellation is only allowed after a minimum membership period of 1 year")
                     )
 
-    def set_renewal_date_after_type_change(self, old_type) -> None:
-        """A change to or from a Lifetime type needs another renewal date (#5033).
+    def on_update_after_submit(self) -> None:
+        """Every save of a submitted membership: an edit by staff, an amendment, the API or a data import."""
+        before = self.get_doc_before_save()
+        if before and before.membership_type != self.membership_type and self.status == "Active":
+            self._set_renewal_date_after_type_change(before.membership_type)
 
-        Called for a submitted membership, which does not run validate(). Between two other types the date
-        stays: it says until when the member has paid. From Lifetime, one period of the new type starts today.
+    def _set_renewal_date_after_type_change(self, old_type) -> None:
+        """A change to or from a Lifetime type needs another renewal date (#5033): validate() does not run
+        for a submitted membership.
+
+        Between two other types the date stays: it says until when the member has paid. From Lifetime, one
+        period of the new type starts today.
         """
         if membership_type_has_no_dues_schedule(old_type) == membership_type_has_no_dues_schedule(
             self.membership_type
