@@ -228,6 +228,13 @@ class DonationCampaign(Document):
 
             return project
 
+        except frappe.PermissionError:
+            # A refusal is the caller's rights, not a fault: say so and write no Error Log row.
+            # The text used to blame the Project DocType's configuration (#4866).
+            frappe.throw(
+                _("You are not permitted to create a project for this campaign. No project was created."),
+                frappe.PermissionError,
+            )
         except Exception as e:
             frappe.log_error(f"Failed to create project for campaign {self.name}: {str(e)}")
             frappe.throw(

@@ -1,0 +1,156 @@
+"""Who can turn a Donation Campaign into a Project, and what a refused caller is told (#4866).
+
+Every caller goes through ``frappe.handler.run_doc_method`` as the desk does (``PostedFormMixin._post``),
+so the security tier, the campaign's own write check, the Project role permissions and the Project
+permission hook all run for real. The users get their roles from the shipped Role Profiles.
+
+PROBE SHORTCUT: none for the personas. The campaign needs the site's donation company, as the
+controller's own tests do.
+"""
+
+import frappe
+from frappe.utils import today
+
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
+from verenigingen.tests.fixtures.posted_form_mixin import PostedFormMixin
+from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+from verenigingen.utils.project_permissions import (
+    PROJECT_FULL_ACCESS_ROLES,
+    get_project_permission_query_conditions,
+    has_project_permission_via_team,
+)
+
+CAMPAIGN = "Donation Campaign"
+BLAMES_CONFIGURATION = "properly configured"
+NAMES_PERMISSION = "not permitted to create a project for this campaign"
+
+
+class _CampaignProject4866Base(PostedFormMixin, MemberOwnershipProbeMixin, EnhancedTestCase):
+    POSTED_DT = CAMPAIGN
+
+    def _campaign_4866(self):
+        campaign = frappe.new_doc(CAMPAIGN)
+        campaign.campaign_name = f"C4866 {frappe.generate_hash()[:8]}"
+        campaign.campaign_type = "Project Funding"
+        campaign.status = "Active"
+        campaign.start_date = today()
+        campaign.insert()
+        self.track_doc(CAMPAIGN, campaign.name)
+        return campaign.name
+
+    def _post_create_project_4866(self, user, campaign, project_name=None):
+        frappe.clear_messages()
+        result, exc = self._post(
+            user,
+            "create_project",
+            self._payload(campaign),
+            args={"project_name": project_name or f"P4866 {frappe.generate_hash()[:8]}"},
+        )
+        messages = " | ".join(str(m.get("message")) for m in frappe.get_message_log())
+        frappe.clear_messages()
+        return result, exc, messages
+
+    def _administrator_profile_user_4866(self):
+        """System Manager + Verenigingen Administrator + Projects User, from the shipped profile."""
+        user = self._staff_user("Adm4866")
+        roles = set(frappe.get_roles(user))
+        self.assertTrue(roles & set(PROJECT_FULL_ACCESS_ROLES), roles)
+        self.assertIn("Projects User", roles)
+        return user
+
+    def _staff_profile_user_4866(self):
+        """Verenigingen Staff profile: campaign write (Accounts User) and Projects User, no all-project role."""
+        user = self._staff_user("Stf4866", role="Verenigingen Staff")
+        roles = set(frappe.get_roles(user))
+        self.assertFalse(roles & set(PROJECT_FULL_ACCESS_ROLES), roles)
+        self.assertIn("Projects User", roles)
+        return user
+
+    def _system_administrator_profile_user_4866(self):
+        """Verenigingen System Administrator profile: all-project roles, but no role that may create a Project."""
+        user = self._staff_user("Sys4866")
+        grant_matching_role_profiles(user, "Verenigingen System Administrator")
+        roles = set(frappe.get_roles(user))
+        self.assertTrue(roles & set(PROJECT_FULL_ACCESS_ROLES), roles)
+        self.assertFalse(roles & {"Projects User", "Projects Manager"}, roles)
+        return user
+
+    def _assert_refused_for_permission_4866(self, user):
+        campaign = self._campaign_4866()
+        projects = frappe.db.count("Project")
+        with self.assertNoErrorLog():
+            result, exc, messages = self._post_create_project_4866(user, campaign)
+        self.assertIsNone(result)
+        self.assertIsInstance(exc, frappe.PermissionError, repr(exc))
+        self.assertIn(NAMES_PERMISSION, messages)
+        self.assertNotIn(BLAMES_CONFIGURATION, messages)
+        self.assertEqual(frappe.db.count("Project"), projects)
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+
+class TestCampaignProjectCallers(_CampaignProject4866Base):
+    def test_an_administrator_profile_user_creates_and_links_the_project(self):
+        user = self._administrator_profile_user_4866()
+        campaign = self._campaign_4866()
+        with self.assertNoErrorLog():
+            result, exc, messages = self._post_create_project_4866(user, campaign)
+        self.assertIsNone(exc, f"{exc!r} {messages}")
+        self.track_doc("Project", result.name)
+        self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "project"), result.name)
+        self.assertEqual(frappe.db.get_value("Project", result.name, "owner"), user)
+
+    def test_a_staff_user_outside_the_project_roles_is_told_it_is_a_permission(self):
+        self._assert_refused_for_permission_4866(self._staff_profile_user_4866())
+
+    def test_an_all_project_role_does_not_replace_the_project_create_right(self):
+        self._assert_refused_for_permission_4866(self._system_administrator_profile_user_4866())
+
+    def test_a_failure_that_is_no_permission_keeps_its_error_log_row(self):
+        """Control: only a permission refusal lost its Error Log row. Here the insert fails on a
+        project name longer than the column, which the caller's rights have nothing to do with."""
+        user = self._administrator_profile_user_4866()
+        campaign = self._campaign_4866()
+        logs = frappe.db.count("Error Log")
+        self.expectErrorLog("Failed to create project")
+        _result, exc, messages = self._post_create_project_4866(user, campaign, project_name="P4866 " + "x" * 200)
+        self.assertIsInstance(exc, frappe.ValidationError, repr(exc))
+        self.assertNotIsInstance(exc, frappe.PermissionError)
+        self.assertNotIn(NAMES_PERMISSION, messages)
+        self.assertEqual(frappe.db.count("Error Log"), logs + 1)
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+
+class TestProjectHookFollowsTheListFilter(_CampaignProject4866Base):
+    """The document check lets through exactly the roles the list filter gives every project."""
+
+    def _project_4866(self):
+        project = frappe.get_doc({"doctype": "Project", "project_name": f"H4866 {frappe.generate_hash()[:8]}"})
+        project.insert()
+        self.track_doc("Project", project.name)
+        return project
+
+    def test_a_user_the_list_shows_every_project_may_also_open_one(self):
+        user = self._administrator_profile_user_4866()
+        project = self._project_4866()
+        self.assertEqual(get_project_permission_query_conditions(user), "")
+        self.assertTrue(has_project_permission_via_team(project, "read", user))
+        with self.set_user(user):
+            self.assertTrue(frappe.has_permission("Project", "read", project.name))
+            self.assertTrue(frappe.has_permission("Project", "write", project.name))
+
+    def test_a_user_the_list_shows_no_project_is_still_refused_the_document(self):
+        user = self._staff_profile_user_4866()
+        project = self._project_4866()
+        self.assertEqual(get_project_permission_query_conditions(user), "1=0")
+        self.assertFalse(has_project_permission_via_team(project, "read", user))
+        with self.set_user(user):
+            self.assertFalse(frappe.has_permission("Project", "read", project.name))
+            self.assertFalse(frappe.has_permission("Project", "create", frappe.new_doc("Project")))
+
+    def test_the_hook_lets_an_all_project_role_through_but_grants_nothing(self):
+        user = self._system_administrator_profile_user_4866()
+        project = self._project_4866()
+        self.assertTrue(has_project_permission_via_team(project, "create", user))
+        with self.set_user(user):
+            self.assertFalse(frappe.has_permission("Project", "create", frappe.new_doc("Project")))

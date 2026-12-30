@@ -33,6 +33,9 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
 
+# The roles the list filter below gives every project
+PROJECT_FULL_ACCESS_ROLES = (Roles.SYSTEM_MANAGER, "Projects Manager", Roles.VERENIGINGEN_ADMIN)
+
 
 # Custom Exceptions
 # -----------------
@@ -235,6 +238,11 @@ def has_project_permission_via_team(doc, ptype=None, user=None, debug=False):
     # Default to 'read' if ptype is None (Frappe passes None for general permission checks)
     if ptype is None:
         ptype = "read"
+
+    # A has_permission hook can only refuse. The list filter gives these roles every project, so
+    # the document check leaves them to their role permissions instead of refusing them (#4866).
+    if set(PROJECT_FULL_ACCESS_ROLES) & set(frappe.get_roles(user)):
+        return True
 
     if not doc:
         # For list view, check if user is a volunteer on any team or chapter board
@@ -791,8 +799,7 @@ def get_project_permission_query_conditions(user):
 
     # Admin users get full access
     user_roles = frappe.get_roles(user)
-    admin_roles = [Roles.SYSTEM_MANAGER, "Projects Manager", Roles.VERENIGINGEN_ADMIN]
-    if any(role in user_roles for role in admin_roles):
+    if any(role in user_roles for role in PROJECT_FULL_ACCESS_ROLES):
         return ""  # Full access
 
     # Check if user is a volunteer with team or chapter access
