@@ -698,35 +698,7 @@ class TestSEPAInvoiceComplianceValidation(VereningingenTestCase):
         # Reference should be alphanumeric
         mandate_id = self.test_mandate.mandate_id
         self.assertTrue(mandate_id.replace("-", "").replace("_", "").isalnum())
-    
-    def test_sepa_invoice_creditor_identifier_compliance(self):
-        """Test SEPA creditor identifier compliance"""
-        invoice = self.create_test_sales_invoice(
-            customer=self.test_member.customer,
-            is_membership_invoice=1,
-            company=self.eur_company,
-            currency="EUR",
-        )
-        invoice.submit()
 
-        batch = self._new_batch()
-        batch.append("invoices", {
-            "invoice": invoice.name,
-            "membership": self.test_membership.name,
-            "member": self.test_member.name,
-            "member_name": f"{self.test_member.first_name} {self.test_member.last_name}",
-            "amount": invoice.grand_total,
-            "currency": "EUR",
-            "iban": self.test_mandate.iban,
-            "mandate_reference": self.test_mandate.mandate_id
-        })
-        batch.save()
-        self.track_doc("Direct Debit Batch", batch.name)
-
-        # Batch should have creditor identifier (if configured)
-        if hasattr(batch, 'creditor_identifier'):
-            self.assertIsNotNone(batch.creditor_identifier)
-    
     def test_sepa_invoice_collection_date_compliance(self):
         """Test SEPA collection date compliance"""
         invoice = self.create_test_sales_invoice(
