@@ -88,3 +88,16 @@ class TestPontoPaymentLinkMailResult(VereningingenTestCase):
         with patch(PONTO_LINK_NO_ACCOUNT, return_value=False):
             refusal = self._ponto_link_refusal(link)
         self.assertIn("not sent", refusal)
+
+    def test_link_without_address_goes_to_the_member(self):
+        """No ``email`` argument: the mail goes to the address on the link's member (#4865)."""
+        member = self.create_test_member()
+        self.assertTrue(member.email, "control: the fixture member must carry an address")
+        link = self._ponto_link_doc()
+        link.member = member.name
+        before = queued_mail_count(member.email)
+        mark = len(frappe.local.message_log)
+        link.send_payment_link()
+        self.assertEqual(queued_mail_count(member.email), before + 1)
+        messages = [str(m) for m in frappe.local.message_log[mark:]]
+        self.assertTrue(any(member.email in m for m in messages), messages)

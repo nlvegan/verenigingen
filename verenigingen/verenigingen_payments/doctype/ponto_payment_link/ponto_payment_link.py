@@ -616,7 +616,7 @@ class PontoPaymentLink(PontoSubmitCompensation, Document):
             email: Email address to send to (uses member email if not provided)
         """
         if not email and self.member:
-            email = frappe.db.get_value("Member", self.member, "email_id")
+            email = frappe.db.get_value("Member", self.member, "email")
 
         if not email:
             frappe.throw(
