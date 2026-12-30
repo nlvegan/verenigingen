@@ -63,6 +63,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -277,7 +278,9 @@ class Donation(Document):
 
         if purpose_type == "Specific Goal" and not goal_desc:
             # For public donation forms, gracefully fall back to General purpose if no description provided
-            if frappe.session.user == "Guest" or not frappe.has_permission("Donation", "write"):
+            if not self.flags.marked_by_treasurer and (
+                frappe.session.user == "Guest" or not frappe.has_permission("Donation", "write")
+            ):
                 self.donation_purpose_type = "General"
                 frappe.msgprint(
                     _("Donation purpose changed to General as no specific goal description was provided"),
@@ -341,13 +344,40 @@ class Donation(Document):
 
 
 def queue_payment_receipt(donation_id):
-    """Queue the "payment received" receipt; shared by on_update and manual confirmation (#4403)."""
+    """Queue the "payment received" receipt."""
     frappe.enqueue(
         "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
         donation_id=donation_id,
         queue="short",
         timeout=300,
     )
+
+
+@frappe.whitelist(methods=["POST"])
+@critical_api(operation_type=OperationType.FINANCIAL)
+def mark_donation_paid_as_treasurer(donation_id: str):
+    """Tick "paid" for the Treasurer, who has no right on Donation (#5081). The save sends the receipt.
+
+    Not a DocPerm: "write" opens every field, also outside the form, and "read" opens the ANBI report with
+    the tax numbers of donors. An administrator ticks it on the donation itself.
+    """
+    if Roles.TREASURER not in frappe.get_roles():
+        frappe.throw(_("Only the treasurer can do this."), frappe.PermissionError)
+
+    # Locked: of two clicks at once the second one sees that it is paid
+    donation = frappe.get_doc("Donation", donation_id, for_update=True)
+    if donation.paid:
+        frappe.throw(
+            _("Donation {0} is already marked as paid. No new receipt was sent.").format(donation.name)
+        )
+
+    # payment_id stays as it is: a late Mollie notification finds the donation by it and books the money
+    donation.paid = 1
+    donation.flags.marked_by_treasurer = True
+    # Security: the Treasurer has no right on Donation; the role was checked above and only "paid" is set.
+    # Frappe refuses an old row that is submitted or cancelled.
+    donation.save(ignore_permissions=True)
+    return {"donation": donation.name}
 
 
 @frappe.whitelist()
@@ -689,6 +719,7 @@ def send_payment_confirmation_email(donation_id):
             reference_doctype="Donation",
             reference_name=donation.name,
             notification_key="donation_payment_confirmation",
+            cooldown_scope=donation.name,  # per donation: a donor can give twice within the hour (#5081)
         )
 
         # A skip (cooldown, disabled key, opt-out) is not a send (#2096)

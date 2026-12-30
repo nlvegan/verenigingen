@@ -360,6 +360,28 @@ class TestMollieDonationFinancialChain(EnhancedTestCase):
         self.assertEqual(float(history[0].amount), self.amount)
         self.assertEqual(history[0].payment_status, "Paid")
 
+    def test_a_late_notification_books_a_donation_the_treasurer_marked_as_paid_5081(self):
+        from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+        from verenigingen.verenigingen.doctype.donation.donation import mark_donation_paid_as_treasurer
+
+        treasurer = self.create_test_user(
+            f"5081-{frappe.generate_hash(length=8)}@example.org", roles=["Verenigingen Treasurer"]
+        ).name
+        grant_matching_role_profiles(treasurer, "Verenigingen Treasurer")
+        # Counted, not run
+        with patch("verenigingen.verenigingen.doctype.donation.donation.queue_payment_receipt") as receipt:
+            with self.set_user(treasurer):
+                mark_donation_paid_as_treasurer(self.donation_name)
+            self.assertFalse(frappe.db.exists("Journal Entry", {"cheque_no": self.payment_id}))
+            result = self._run_webhook()
+        self.assertEqual(result["status"], "success", result)
+        entry = frappe.get_doc("Journal Entry", {"cheque_no": self.payment_id, "docstatus": 1})
+        self.assertEqual(entry.total_debit, self.amount)
+        self.assertTrue(result.get("bank_transaction"), result)
+        donation = frappe.get_doc("Donation", self.donation_name)
+        self.assertEqual((donation.paid, donation.journal_entry, len(donation.payments)), (1, entry.name, 1))
+        receipt.assert_called_once_with(self.donation_name)
+
     def test_second_identical_webhook_is_idempotent(self):
         first = self._run_webhook()
         self.assertEqual(first["status"], "success", f"First call failed: {first}")

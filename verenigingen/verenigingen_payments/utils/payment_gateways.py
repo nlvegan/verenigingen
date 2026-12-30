@@ -3048,65 +3048,6 @@ def get_member_subscription_status(member_id: str):
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
-def manual_payment_confirmation(donation_id, payment_reference: str, notes=None):
-    """Manually confirm payment (for bank transfers, cash, etc.)"""
-    if not frappe.has_permission("Donation", "write"):
-        frappe.throw(_("Insufficient permissions"))
-
-    try:
-        donation = frappe.get_doc("Donation", donation_id)
-        was_paid = donation.paid
-        # Donations may be submitted (docstatus=1); paid/payment_id are NOT
-        # allow_on_submit, so attribute-assign + save() throws
-        # "Not allowed to change ... after submission". Use db_set — the
-        # canonical pattern in this controller (cf. Donation.on_payment_authorized
-        # -> self.db_set("paid", 1)) — which persists regardless of docstatus.
-        # payment_id BEFORE paid, deliberately. payment_reference is
-        # operator-supplied and payment_id is unique, so a reference already
-        # recorded on another donation raises 1062 here. In the other order the
-        # duplicate aborts *after* paid=1 is written: MariaDB does not roll the
-        # transaction back on 1062, the except-branch below returns
-        # success: False without undoing anything, and the request's own commit
-        # then lands paid=1 on a donation the caller was told had failed.
-        donation.db_set("payment_id", payment_reference)
-        donation.db_set("paid", 1)
-
-        # db_set never runs Donation.on_update, which is where every other 0 -> 1 queues the
-        # receipt (#4403, ruling 2026-12-17). Only after both writes succeeded, and only on the
-        # first confirmation, so a repeat does not re-send.
-        if not was_paid:
-            from verenigingen.verenigingen.doctype.donation.donation import queue_payment_receipt
-
-            queue_payment_receipt(donation.name)
-
-        if notes:
-            donation.add_comment("Comment", f"Manual payment confirmation: {notes}")
-
-        # Create payment entry if automation is enabled
-        if hasattr(donation, "create_payment_entry"):
-            donation.create_payment_entry()
-
-        return {"success": True, "message": "Payment confirmed successfully"}
-
-    except Exception as e:
-        if frappe.db.is_duplicate_entry(e):
-            # Say which donation already owns the reference; the raw 1062 names
-            # only the index. Nothing has been written at this point.
-            owner = frappe.db.get_value(
-                "Donation", {"payment_id": payment_reference, "name": ("!=", donation_id)}, "name"
-            )
-            message = _("Payment reference {0} is already recorded on donation {1}.").format(
-                payment_reference, owner or _("another donation")
-            )
-            frappe.log_error(f"Manual payment confirmation duplicate: {message}", "Payment Confirmation")
-            return {"success": False, "message": message}
-
-        frappe.log_error(f"Manual payment confirmation error: {str(e)}", "Payment Confirmation")
-        return {"success": False, "message": str(e)}
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
 def cancel_mollie_subscription_by_id(subscription_id):
     """Cancel Mollie subscription by subscription ID"""
     try:

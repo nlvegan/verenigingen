@@ -362,7 +362,7 @@ Member-facing payment dashboard endpoints. All require login.
 |---|---|---|---|
 | `submit_donation(**kwargs)` | Guest | -- | Submits a donation via the public portal |
 | `get_donation_status(donation_id)` | Login | -- | Returns status of a donation |
-| `mark_donation_paid(donation_id, payment_reference)` | Login | -- | Marks a donation as paid |
+| `mark_donation_paid(donation_id, payment_reference)` | Write right on Donation | -- | Marks a donation as paid |
 | `test_donation_system()` | Login | `@development_only_api(UTILITY)` | Tests the donation flow (dev only) |
 | `test_donation_submission()` | Login | `@development_only_api(UTILITY)` | Tests donation submission with sample data (dev only) |
 | `force_doctype_sync()` | Login | -- | Forces DocType schema sync |
