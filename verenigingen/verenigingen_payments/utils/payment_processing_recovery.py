@@ -475,7 +475,8 @@ def complete_partial_payments(
             result["completed"] += 1
         elif processing_result.status in ["already_processed", "skipped"]:
             result["skipped"] += 1
-        elif processing_result.status == "error":
+        else:
+            # "partial" too: the payment is not booked, and no counter showed it (#5016)
             result["errors"] += 1
 
     return result

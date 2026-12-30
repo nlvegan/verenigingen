@@ -11,9 +11,11 @@ import re
 from typing import Any, Dict, List, Tuple
 
 import frappe
+from frappe import _
 from frappe.utils import getdate, today
 
-from verenigingen.utils.csv.data_transformers import clean_value
+from verenigingen.utils.csv.data_transformers import clean_phone_number, clean_value
+from verenigingen.utils.csv.repeated_columns import differing_columns_message
 from verenigingen.utils.validation.iban_validator import validate_iban as iban_validator_validate
 
 
@@ -132,17 +134,44 @@ class CSVDataValidator:
             row_num: Row number for error reporting
 
         Returns:
-            Dictionary with mapped field names and cleaned values
+            Dictionary with mapped field names and cleaned values. When two columns fill one field,
+            the first filled one is used; "column_conflicts" lists the ones that differ (#4798).
         """
         mapped = {"row_number": row_num}
+        meanings: Dict[str, Dict[str, str]] = {}
 
         for csv_field, value in row.items():
             clean_field = csv_field.lower().strip()
             if clean_field in self.FIELD_MAPPING:
                 target_field = self.FIELD_MAPPING[clean_field]
-                mapped[target_field] = clean_value(value, target_field)
+                cleaned = clean_value(value, target_field)
+                if mapped.get(target_field) in (None, ""):
+                    mapped[target_field] = cleaned
+                meaning = self._meaning(target_field, value, cleaned)
+                if meaning:
+                    meanings.setdefault(target_field, {})[csv_field] = meaning
+
+        for columns in meanings.values():
+            if len(set(columns.values())) > 1:
+                mapped.setdefault("column_conflicts", []).append(
+                    differing_columns_message(columns, _("The file was not imported."))
+                )
 
         return mapped
+
+    @staticmethod
+    def _meaning(target_field: str, value: Any, cleaned: Any) -> str:
+        """What two columns for one field are compared on: one conflict refuses the whole file.
+
+        Member numbers are compared as they are, because a member is looked up by the exact text.
+        """
+        if target_field == "contact_number":
+            number = re.sub(r"[^\d+]", "", str(value or "").replace("(0)", ""))
+            number = re.sub(r"^00", "+", number)
+            return clean_phone_number(re.sub(r"^\+31", "0", number))
+        if target_field == "tussenvoegsel":
+            return " ".join(str(cleaned or "").split()).casefold()
+        return str(cleaned or "")
 
     def validate_row(self, row: Dict, row_num: int) -> List[str]:
         """
@@ -155,7 +184,7 @@ class CSVDataValidator:
         Returns:
             List of validation error messages (empty if valid)
         """
-        errors = []
+        errors = [f"Row {row_num}: {conflict}" for conflict in row.get("column_conflicts", [])]
 
         # Required fields - be lenient, only check if they exist and are not empty
         if not row.get("first_name") or not str(row.get("first_name", "")).strip():
