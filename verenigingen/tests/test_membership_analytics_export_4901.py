@@ -108,9 +108,16 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
 
                 summary, revenue = page["summary"], page["current_year_revenue"]
                 self.assertNotIn("error", revenue)
-                self.assertEqual(sheets["Summary"][:2], [["Metric", "Value"], ["Period", summary["period"]]])
+                self.assertEqual(
+                    sheets["Summary"][:3],
+                    [
+                        ["Metric", "Value"],
+                        ["Period", summary["period"]],
+                        ["Filters", f"Chapter: {chapter.name}"],
+                    ],
+                )
                 self._assert_rows_4901(
-                    sheets["Summary"][2:],
+                    sheets["Summary"][3:],
                     [
                         ["Total Members", summary["total_members"]],
                         ["New Members", summary["new_members"]],
@@ -126,7 +133,8 @@ class TestMembershipAnalyticsExport4901(EnhancedTestCase):
                 self.assertEqual(
                     sheets["Growth Trend"][0], ["Period", "New Members", "Lost Members", "Net Growth"]
                 )
-                self.assertEqual(len(sheets["Growth Trend"]), 13 if period == "year" else 1)
+                self.assertEqual(len(sheets["Growth Trend"]), 1 + len(page["growth_trend"]))
+                self.assertGreaterEqual(len(page["growth_trend"]), 12)
                 self._assert_rows_4901(
                     sheets["Growth Trend"][1:],
                     [

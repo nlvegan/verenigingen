@@ -32,7 +32,12 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
         )
         self.membership_type.get_or_create_membership_item()
         application = self._stage_and_confirm(selected_membership_type=self.membership_type.name)
-        with freeze_time(add_months(today(), -months_ago)):
+        start = getdate(add_months(today(), -months_ago))
+        if billing_period == "Monthly":
+            # Periods that begin on the 29th to 31st move to the 28th after February (#4067), and then
+            # a 13th one begins before the end of the year. That is not what these tests are about.
+            start = start.replace(day=min(start.day, 28))
+        with freeze_time(start):
             result = self._approve_as(application, create_invoice=create_invoice)
         member = result["member"]
         membership = frappe.get_all("Membership", {"member": member, "docstatus": 1}, pluck="name")[0]
@@ -93,7 +98,9 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
         self.assertEqual(len(self._invoices_3598(member)), 2)
 
     def test_an_end_of_period_member_is_still_invoiced_for_the_current_period_not_yet_invoiced(self):
-        member, membership, schedule = self._eop_member_3598("Annual", months_ago=11, create_invoice=False)
+        # A first invoice never covers days before the present calendar year, so the period begins in it
+        months_ago = getdate(today()).month - 1
+        member, membership, schedule = self._eop_member_3598("Annual", months_ago, create_invoice=False)
         start = getdate(frappe.db.get_value("Membership", membership, "start_date"))
         renewal_date = getdate(frappe.db.get_value("Membership", membership, "renewal_date"))
         self.assertEqual(self._invoices_3598(member), [], "precondition: nothing invoiced yet")

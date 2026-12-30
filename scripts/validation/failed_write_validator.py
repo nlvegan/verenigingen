@@ -689,7 +689,8 @@ def load_baseline(path: Path) -> dict[str, int]:
     return out
 
 
-def write_baseline(path: Path, counts: Counter, outcomes: Counter) -> None:
+def write_baseline(path: Path, counts: Counter) -> None:
+    # No total in the header: every two branches that change this list would conflict. `--stats` prints it.
     header = [
         "# Known failed-write swallows -- the ratchet baseline for",
         "# scripts/validation/failed_write_validator.py. Format:",
@@ -709,10 +710,6 @@ def write_baseline(path: Path, counts: Counter, outcomes: Counter) -> None:
         "# `# failed-write-ok: <reason>`. The one legitimate reason it may GROW is a",
         "# change to the validator's own detection rules, which must land in the same",
         "# commit as the regeneration.",
-        "#",
-        f"# Totals at generation: {sum(counts.values())} sites across {len(counts)} functions"
-        + " -- "
-        + ", ".join(f"{k} {outcomes[k]}" for k in OUTCOME_ORDER if outcomes[k]),
         "",
     ]
     body = [f"{k}::{v}" for k, v in sorted(counts.items())]
@@ -742,7 +739,7 @@ def main(argv: list[str]) -> int:
             # Writing now would drop the unreadable file's entries from the baseline.
             print("\n".join(skipped), file=sys.stderr)
             return 1
-        write_baseline(args.baseline, counts, outcomes)
+        write_baseline(args.baseline, counts)
         print(f"baseline written: {len(counts)} functions, {sum(counts.values())} sites")
         for k in OUTCOME_ORDER:
             if outcomes[k]:

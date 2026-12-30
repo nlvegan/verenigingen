@@ -220,8 +220,14 @@ class TestReconstructDuesSchedule(EnhancedTestCase):
             selected_membership_type="Monthly Membership",
         )
         self.create_test_membership(member.name, "Monthly Membership")
+        # Agreed the way the app does it: on the schedule, which copies the amount to the Member (#4903)
+        agreed = frappe.get_doc(
+            "Membership Dues Schedule", {"member": member.name, "status": "Active", "is_template": 0}
+        )
+        agreed.dues_rate = 36.0
+        agreed.save()
         self._cancel_auto_schedules(member.name)
-        frappe.db.set_value("Member", member.name, "dues_rate", 36.0)
+        self.assertEqual(frappe.db.get_value("Member", member.name, "dues_rate"), 36.0)
         # Clear the fee_change_history rows so the "Schedule Created" assertion below
         # isolates the row appended by reconstruct.
         member_doc = frappe.get_doc("Member", member.name)

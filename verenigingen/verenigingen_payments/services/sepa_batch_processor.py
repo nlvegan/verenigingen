@@ -390,7 +390,7 @@ class SEPABatchProcessor:
                 ),
                 "member": member_data["name"],
                 "member_name": member_data["full_name"],
-                "amount": invoice_data["grand_total"],
+                "amount": invoice_data["outstanding_amount"],
                 "currency": invoice_data["currency"],
                 "iban": mandate_data["iban"],
                 "mandate_reference": mandate_data["mandate_id"],
@@ -406,7 +406,7 @@ class SEPABatchProcessor:
             self._create_mandate_usage_record(
                 mandate_data["name"],
                 invoice_data["name"],
-                invoice_data["grand_total"],
+                invoice_data["outstanding_amount"],
                 sequence_type,
             )
         except Exception as e:
@@ -456,7 +456,7 @@ class SEPABatchProcessor:
                 "membership": schedule.membership,
                 "member": schedule.member,
                 "member_name": member.full_name,
-                "amount": invoice.grand_total,
+                "amount": invoice.outstanding_amount,
                 "currency": invoice.currency,
                 "bank_account": mandate.name,
                 "iban": mandate.iban,
@@ -471,7 +471,7 @@ class SEPABatchProcessor:
         self._create_mandate_usage_record(
             mandate.name,
             invoice.name,
-            invoice.grand_total,
+            invoice.outstanding_amount,
             correct_sequence_type,
         )
 
@@ -993,6 +993,8 @@ class SEPABatchProcessor:
             coverage_start, coverage_end = schedule.calculate_next_coverage_period()
 
             # Add membership dues item
+            from verenigingen.utils.invoice_price_list import free_invoice_refusal, zero_rate_row_fields
+
             item_code = self.get_or_create_dues_item(schedule)
 
             # Generate description based on contribution mode
@@ -1007,6 +1009,7 @@ class SEPABatchProcessor:
                     "qty": 1,
                     "rate": schedule.dues_rate,
                     "amount": schedule.dues_rate,
+                    **zero_rate_row_fields(schedule.dues_rate),
                 },
             )
 
@@ -1028,6 +1031,9 @@ class SEPABatchProcessor:
             )
 
             invoice.save()
+            refusal = free_invoice_refusal(invoice, schedule.dues_rate, schedule.name)
+            if refusal:
+                frappe.throw(refusal)
             frappe.db.commit()
 
             # Update schedule after creating invoice

@@ -32,13 +32,13 @@ class TestSyncTeamLeadRole(EnhancedTestCase):
         mock_frappe.db.exists.side_effect = lambda dt, filters=None: (
             "TEAM-001" if dt == "Team" else None
         )
-        mock_user_doc = MagicMock()
-        mock_frappe.get_doc.return_value = mock_user_doc
 
-        self._call_sync("leader@example.com")
+        with patch("verenigingen.utils.user_role_grant.ensure_role_survives_profile_resync") as grant:
+            self._call_sync("leader@example.com")
 
-        mock_user_doc.append.assert_called_once_with("roles", {"role": "Team Lead"})
-        mock_user_doc.save.assert_called_once_with(ignore_permissions=True)
+        grant.assert_called_once_with("leader@example.com", "Team Lead")
+        # #4821: saving the User would drop the roles that were given by hand
+        mock_frappe.get_doc.assert_not_called()
 
     @patch("verenigingen.utils.team_role_profile_hooks.frappe")
     def test_removes_role_when_no_longer_leading(self, mock_frappe):

@@ -13,10 +13,6 @@ verenigingen/services/member/utils/member_duration_service.py::MemberDurationSer
 verenigingen/services/member/validation/member_validation_service.py::MemberValidationService._update_duration_if_needed::getattr(_force_duration_update)  # forces a recalculation of a display string; not a skip
 verenigingen/utils/csv/base_csv_import.py::BaseCSVImport._parser::hasattr(_parser_instance)  # private cache of the import helper
 verenigingen/utils/csv/base_csv_import.py::BaseCSVImport.before_submit::getattr(_BACKGROUND_METHOD)  # class constant naming the background method, not per-document data
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._apply_metadata_caching::hasattr(_meta_queries_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_child_tables::hasattr(_child_tables_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_fetch_fields::hasattr(_fetch_fields_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_link_fields::hasattr(_link_fields_optimized)  # marks that a read optimisation already ran on this object; no validation outcome
 verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager._defer_board_access_recalculation::hasattr(_pending_board_profile_syncs)  # per-controller work list written by the board manager itself
 verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager._defer_board_access_recalculation::hasattr(_pending_financial_departures)  # per-controller work list written by the board manager itself
 verenigingen/verenigingen/doctype/chapter/managers/board_manager.py::BoardManager.flush_pending_board_profile_syncs::getattr(_pending_board_profile_syncs)  # per-controller work list written by the board manager itself
