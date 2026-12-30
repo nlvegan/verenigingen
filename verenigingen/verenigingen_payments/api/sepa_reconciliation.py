@@ -77,7 +77,13 @@ from verenigingen.api.sepa_duplicate_prevention import (
     release_processing_lock,
     validate_batch_mandates,
 )
-from verenigingen.utils.csv.repeated_columns import refuse_repeated_columns
+from verenigingen.utils.csv.repeated_columns import (
+    amount_split_reason,
+    canonical_header,
+    column_look,
+    misplaced_cell_reason,
+    refuse_repeated_columns,
+)
 from verenigingen.utils.error_handling import handle_api_error, validate_required_fields
 from verenigingen.utils.migration.migration_performance import BatchProcessor
 from verenigingen.utils.performance_utils import performance_monitor
@@ -1261,11 +1267,10 @@ def _split_amount_reason(header, fields):
     """
     import re
 
+    misplaced = misplaced_cell_reason(header, fields)
+    if misplaced:
+        return misplaced
     length_differs = _("the row has {0} fields, the header has {1}").format(len(fields), len(header))
-    if any(value.strip() for value in fields[len(header) :]):
-        return length_differs
-    if any(value.strip() for name, value in zip(header, fields) if not name.strip()):
-        return _("the row has a value in a column without a name")
 
     position = header.index("Amount")
     amount = "".join(fields[position : position + 1]).strip()
@@ -1281,14 +1286,12 @@ def _split_amount_reason(header, fields):
             return length_differs
 
     decimals = r"\W*(\d{1,3}(\D|$)|\d{4,6}$|\d+[.,]\d)"
-    if re.fullmatch(r"[+-]?\d+", amount) and re.match(decimals, "".join(later[:1])):
-        return _("the amount may be split by a comma: '{0},{1}'").format(amount, later[0])
-    return None
+    return amount_split_reason(amount, "".join(later[:1]), decimals)
 
 
 def _return_column_names(header):
     """The header's names as the user sees them: without case or surrounding spaces, quotes or a BOM."""
-    return [name.strip(" \t\u00a0\ufeff\"'").casefold() for name in header]
+    return [column_look(name) for name in header]
 
 
 def _refuse_repeated_return_columns(header):
@@ -1304,8 +1307,7 @@ def _refuse_repeated_return_columns(header):
     read = ("Member_ID", "Reference", "Amount", "Return_Reason", "Reason")
     read += ("Return_Code", "Transaction_Date", "Mandate_Reference")
     # The helper checks a name only when the header has it exactly; Member_ID is read in any spelling.
-    names = zip(header, _return_column_names(header))
-    header = ["Member_ID" if look == "member_id" else name for name, look in names]
+    header = canonical_header(header, ["Member_ID"])
     refuse_repeated_columns(header, read, _("No return was processed."))
 
 
