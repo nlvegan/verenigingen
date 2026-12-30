@@ -18,14 +18,16 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.settings_utils import populate_mollie_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.mollie.services import bulk_payment_admin_service
-from verenigingen.verenigingen_payments.mollie.utils.common_helpers import user_has_any_role
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
+    has_mollie_debug_access,
+    user_has_any_role,
+)
 
 
 def get_context(context):
     """Get context for Mollie payments debug page"""
     require_login()
 
-    # Check permissions - only administrators
     if not has_mollie_debug_access():
         frappe.throw(_("You don't have permission to access this debug page"), frappe.PermissionError)
 
@@ -44,8 +46,8 @@ def get_context(context):
     return context
 
 
-def has_mollie_debug_access():
-    """Check if current user has access to Mollie debug page"""
+def has_member_form_access():
+    """For the two endpoints that the Member form calls as well: they keep the check of the Mollie admin pages."""
     return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
@@ -106,7 +108,7 @@ def debug_mandate(mandate_id, customer_id=None):
 def admin_cancel_subscription(customer_id, subscription_id, reason="Administrative cancellation"):
     """Admin function to cancel any subscription"""
     try:
-        if not has_mollie_debug_access():
+        if not has_member_form_access():
             frappe.throw(_("Access denied"))
 
         service = MollieDebugService()
@@ -125,7 +127,7 @@ def admin_cancel_subscription(customer_id, subscription_id, reason="Administrati
 def admin_revoke_mandate(customer_id, mandate_id, reason="Administrative revocation"):
     """Admin function to revoke any mandate"""
     try:
-        if not has_mollie_debug_access():
+        if not has_member_form_access():
             frappe.throw(_("Access denied"))
 
         service = MollieDebugService()

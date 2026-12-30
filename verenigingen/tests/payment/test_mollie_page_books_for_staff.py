@@ -272,7 +272,7 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
         self.assertNotIn("submit_error", answer)
         self.assertEqual(self._docstatus_mp(drafts), (1, 1))
 
-    def _queued_by(self, call):
+    def _queued_by(self, call, user=None):
         """What `call` puts on the queue, as (dotted path, arguments); nothing is really queued."""
         queued = []
 
@@ -281,7 +281,7 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
             return SimpleNamespace(id=f"job-{len(queued)}")
 
         # Mock justified: the queue is a boundary; the job itself is run below, as the worker does
-        with patch.object(frappe, "enqueue", enqueue), self.as_user(self.staff):
+        with patch.object(frappe, "enqueue", enqueue), self.as_user(user or self.staff):
             result = call()
         return result, queued
 
@@ -390,7 +390,10 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
 
     def test_the_job_of_the_debug_page_is_not_the_job_of_this_page(self):
         ids = [f"tr_{frappe.generate_hash(length=20)}" for _ in range(100)] + [self.payments[0].id]
-        _result, queued = self._queued_by(lambda: debug_page.bulk_process_member_payments(json.dumps(ids), 1))
+        _result, queued = self._queued_by(
+            lambda: debug_page.bulk_process_member_payments(json.dumps(ids), 1),
+            user=self._profile_user_mp("Verenigingen Administrator"),
+        )
         method, arguments = queued[1]
         with self.as_user(self.staff):
             frappe.get_attr(method)(**arguments)

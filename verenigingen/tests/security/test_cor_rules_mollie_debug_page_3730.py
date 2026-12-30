@@ -20,6 +20,7 @@ from verenigingen.templates.pages import mollie_payments_debug as page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.rate_limit_engine import RateLimitEngine
+from verenigingen.verenigingen_payments.mollie.utils import common_helpers
 
 PAGE_3730 = "verenigingen.templates.pages.mollie_payments_debug."
 FALLBACK_3730 = "_generic_api_fallback"
@@ -118,10 +119,10 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
         # Mock justified: Infrastructure - the patch commits what it installs; keep it inside the test rollback
         with patch("frappe.db.commit"):
             execute()
-        with patch.object(page, "user_has_any_role", return_value=False) as probe:
+        with patch.object(common_helpers, "user_has_any_role", return_value=False) as probe:
             page.has_mollie_debug_access()
         page_roles = set(probe.call_args.args[0]) - {"Administrator"}
-        self.assertIn(Roles.VERENIGINGEN_STAFF, page_roles, "control: the gate's roles were captured")
+        self.assertIn(Roles.TREASURER, page_roles, "control: the gate's roles were captured")
         for name, (level, calls, period) in RULES_3730.items():
             with self.subTest(endpoint=name):
                 resolved = self._resolved(name)
@@ -135,6 +136,9 @@ class TestMollieDebugPageRules3730(EnhancedTestCase):
                 )
                 if name == "create_scheduled_subscription":
                     self.assertEqual(roles, {Roles.VERENIGINGEN_ADMIN}, "endpoint is admin-only")
+                elif name == "bulk_retrieve_all_member_payments":
+                    # the payment processing page has an endpoint of the same name, so one rule for both
+                    self.assertEqual(roles, page_roles | {Roles.VERENIGINGEN_STAFF})
                 else:
                     self.assertEqual(roles, page_roles)
 

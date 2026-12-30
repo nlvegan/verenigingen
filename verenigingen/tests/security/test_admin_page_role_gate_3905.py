@@ -1,4 +1,5 @@
 """The five Mollie/Ponto admin pages gate on ``Roles.PAYMENT_ADMIN_ROLES``, not on private lists (#3905).
+The Mollie debug page has the same list without Staff.
 
 Each page carried its own copy of ``[System Manager, Administrator, Verenigingen Administrator,
 Verenigingen Staff, "Treasurer"]``. "Treasurer" is not a Role on a real site (the role is
@@ -42,7 +43,8 @@ class TestAdminPageRoleGate3905(EnhancedTestCase):
             )
         self.track_doc("Role", STRAY_ROLE)
 
-    def test_every_admin_role_opens_every_page(self):
+    def test_every_admin_role_opens_every_page_but_staff_not_the_debug_page(self):
+        """The Mollie debug page is for administrators and the Treasurer (maintainer, 2026-12-30)."""
         # Literal set, not derived from PAYMENT_ADMIN_ROLES: a test that iterates the constant it
         # checks follows the constant, so dropping Staff from it stayed green (review of cce9b35e3).
         expected_admins = {Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN, Roles.VERENIGINGEN_STAFF}
@@ -51,7 +53,8 @@ class TestAdminPageRoleGate3905(EnhancedTestCase):
             with self.as_role(role):
                 for module, gate in GATES:
                     with self.subTest(role=role, page=module.__name__):
-                        self.assertTrue(getattr(module, gate)())
+                        opens = role != Roles.VERENIGINGEN_STAFF or module is not mollie_payments_debug
+                        self.assertEqual(getattr(module, gate)(), opens)
 
     def test_treasurer_only_user_opens_every_page(self):
         """Maintainer ruling on #3905 (2026-12-06): Verenigingen Treasurer may open these pages.

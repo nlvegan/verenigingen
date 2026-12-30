@@ -219,8 +219,8 @@ class TestPageMolliePaymentsDebug(EnhancedTestCase):
     # access helpers
     # ------------------------------------------------------------------
 
-    def test_has_mollie_debug_access_true_for_staff(self):
-        with self.as_role(Roles.VERENIGINGEN_STAFF):
+    def test_has_mollie_debug_access_true_for_treasurer(self):
+        with self.as_role(Roles.TREASURER):
             self.assertTrue(page.has_mollie_debug_access())
 
     def test_has_mollie_debug_access_false_for_volunteer(self):
@@ -231,9 +231,9 @@ class TestPageMolliePaymentsDebug(EnhancedTestCase):
         with self.as_role(Roles.VERENIGINGEN_ADMIN):
             self.assertTrue(page.has_customer_deletion_access())
 
-    def test_has_customer_deletion_access_false_for_staff(self):
-        """Staff has general debug access but NOT the stricter deletion access."""
-        with self.as_role(Roles.VERENIGINGEN_STAFF):
+    def test_has_customer_deletion_access_false_for_treasurer(self):
+        """The Treasurer has general debug access but NOT the stricter deletion access."""
+        with self.as_role(Roles.TREASURER):
             self.assertTrue(page.has_mollie_debug_access())
             self.assertFalse(page.has_customer_deletion_access())
 
