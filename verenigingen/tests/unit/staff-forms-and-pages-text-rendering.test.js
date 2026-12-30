@@ -75,8 +75,13 @@ function desk(answers = {}) {
 			},
 			call(opts) {
 				const key = Object.keys(answers).find((name) => opts.method.endsWith(name));
-				opts.callback({ message: answers[key] });
+				if (answers[key] && answers[key].failed_request) {
+					opts.error(answers[key].failed_request);
+				} else {
+					opts.callback({ message: answers[key] });
+				}
 			},
+			confirm: (text, yes) => yes(),
 			msgprint: (m) => seen.msgprints.push(m),
 			show_alert: (m) => seen.alerts.push(m)
 		}
@@ -129,6 +134,74 @@ describe('Team form: role profile summary shows names as text', () => {
 		const root = roleProfileSummary(teamDoc());
 		expect(root.querySelectorAll('h5').length).toBe(2);
 		expect(root.querySelectorAll('li i.fa-user').length).toBe(1);
+	});
+});
+
+function applyRoleProfilesFailure(text) {
+	const { ctx, seen } = desk({ bulk_assign_team_role_profiles: { failed_request: { message: text } } });
+	vm.runInContext(TEAM_SRC, ctx);
+	ctx.window.apply_role_profiles_to_team_members({ doc: { name: 'TEAM-1' } });
+	return dom(seen.msgprints[0]);
+}
+
+describe('Team form: a failed role profile run shows the server text as text', () => {
+	test('markup in the server text is text, not elements', () => {
+		const root = applyRoleProfilesFailure(MARKUP + IMG);
+		expectOnlyText(root);
+		expect(root.textContent).toBe(`Error applying role profiles: ${MARKUP}${IMG}`);
+	});
+
+	test('control: apostrophe and ampersand read as sent, once-escaped', () => {
+		expect(applyRoleProfilesFailure(TYPED).textContent).toBe(`Error applying role profiles: ${TYPED}`);
+	});
+});
+
+function chaptersUsingRole(role_name, rows) {
+	const { ctx, seen } = desk({ get_list: rows });
+	vm.runInContext(CHAPTER_ROLE_SRC, ctx);
+	const buttons = {};
+	seen.handlers['Chapter Role'].refresh({
+		doc: { name: role_name, role_name },
+		page: { set_indicator() {} },
+		set_intro() {},
+		add_custom_button: (label, action) => (buttons[label] = action)
+	});
+	buttons['View Chapters Using This Role']();
+	return { title: dom(seen.msgprints[0].title), table: dom(seen.msgprints[0].message) };
+}
+
+describe('Chapter Role form: the chapters dialog shows names as text', () => {
+	const seat = (volunteer_name) => [{ name: 'Utrecht', volunteer: 'VOL-1', volunteer_name, is_active: 1 }];
+
+	test('markup in the role name is text in the dialog title', () => {
+		const { title } = chaptersUsingRole(MARKUP + IMG, seat('Plain Name'));
+		expectOnlyText(title);
+		expect(title.textContent).toBe(`Chapters Using Role: ${MARKUP}${IMG}`);
+	});
+
+	test('control: a role name with apostrophe, ampersand or entity-looking text reads as typed', () => {
+		expect(chaptersUsingRole(TYPED, seat('x')).title.textContent).toBe(`Chapters Using Role: ${TYPED}`);
+		expect(chaptersUsingRole(LOOKS_ENCODED, seat('x')).title.textContent).toBe(
+			`Chapters Using Role: ${LOOKS_ENCODED}`
+		);
+	});
+
+	test('markup in the seat holder name is text, and the link stays', () => {
+		const { table } = chaptersUsingRole('Chair', seat(MARKUP + IMG));
+		expectOnlyText(table);
+		const link = table.querySelectorAll('td a')[1];
+		expect(link.textContent).toBe(MARKUP + IMG);
+		expect(link.getAttribute('href')).toBe('/app/volunteer/VOL-1');
+	});
+
+	test('control: a seat holder name reads as typed, also when stored entity-encoded', () => {
+		expect(chaptersUsingRole('Chair', seat(TYPED)).table.querySelectorAll('td a')[1].textContent).toBe(TYPED);
+		const stored = chaptersUsingRole('Chair', seat('O&#x27;Brien &amp; Sons'));
+		expect(stored.table.querySelectorAll('td a')[1].textContent).toBe("O'Brien & Sons");
+	});
+
+	test('control: a seat holder without a name is listed by id', () => {
+		expect(chaptersUsingRole('Chair', seat('')).table.querySelectorAll('td a')[1].textContent).toBe('VOL-1');
 	});
 });
 

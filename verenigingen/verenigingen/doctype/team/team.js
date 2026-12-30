@@ -413,7 +413,7 @@ function apply_role_profiles_to_team_members(frm) {
 					}
 				},
 				error(r) {
-					frappe.msgprint(__('Error applying role profiles: {0}', [r.message]));
+					frappe.msgprint(__('Error applying role profiles: {0}', [frappe.utils.escape_html(r.message)]));
 				}
 			});
 		}
