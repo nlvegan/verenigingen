@@ -24,6 +24,11 @@ DISCIPLINARY_TYPES = ("Policy Violation", "Disciplinary Action", "Expulsion")
 OPEN_STATUSES = ("Draft", "Pending", "Approved")
 
 
+def can_record_death(member_status, termination_type) -> bool:
+    """The one termination that is possible after somebody has left: they have died since (#5051)."""
+    return termination_type == "Deceased" and member_status in ("Quit", "Banned")
+
+
 class MembershipTerminationRequest(Document):
     def validate(self):
         self.validate_status_flow()
@@ -347,7 +352,9 @@ class MembershipTerminationRequest(Document):
 
         member_status = frappe.db.get_value("Member", self.member, "status")
         # Allow termination of Expired members (formal closure), but not already Terminated/Banned/Deceased
-        if member_status in ["Quit", "Banned", "Deceased"]:
+        if member_status in ["Quit", "Banned", "Deceased"] and not can_record_death(
+            member_status, self.termination_type
+        ):
             frappe.throw(_("Cannot terminate member with status: {0}").format(member_status))
 
         # Validate commitment period for voluntary terminations

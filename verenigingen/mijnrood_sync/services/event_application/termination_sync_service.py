@@ -28,6 +28,7 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
     DISCIPLINARY_TYPES,
     OPEN_STATUSES,
+    can_record_death,
 )
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.termination_sync")
@@ -70,7 +71,9 @@ class MijnRoodTerminationSyncService:
         # Only handle transitions FROM active TO terminated
         if new_status_id not in get_terminated_status_ids():
             return None
-        if old_status_id not in get_active_status_ids():
+        termination_type = get_termination_type_map().get(new_status_id, "Administrative")
+        was_active = old_status_id in get_active_status_ids()
+        if not was_active and termination_type != "Deceased":
             # Already in a non-active state, just update the status field
             return None
 
@@ -82,6 +85,12 @@ class MijnRoodTerminationSyncService:
             old_email = (old_data or {}).get("email")
             if old_email:
                 member_name = frappe.db.get_value("Member", {"email": old_email}, "name")
+
+        if not was_active and (
+            not member_name
+            or not can_record_death(frappe.db.get_value("Member", member_name, "status"), termination_type)
+        ):
+            return None
 
         if not member_name:
             return {
@@ -96,8 +105,10 @@ class MijnRoodTerminationSyncService:
         # waits for the naming counter or the request (initiate_disciplinary_termination, #4630).
         member_doc = frappe.get_doc("Member", member_name, for_update=True)
 
-        # Skip if member is already in a terminal state
-        if member_doc.status in ("Quit", "Banned", "Deceased"):
+        # Skip if member is already in a terminal state. That somebody who left has died since is new (#5051)
+        if member_doc.status in ("Quit", "Banned", "Deceased") and not can_record_death(
+            member_doc.status, termination_type
+        ):
             return {
                 "success": True,
                 "message": _("Member {0} already has status {1}, skipping termination").format(
@@ -106,8 +117,6 @@ class MijnRoodTerminationSyncService:
             }
 
         # Create Membership Termination Request
-        termination_type = get_termination_type_map().get(new_status_id, "Administrative")
-
         termination_doc = frappe.new_doc("Membership Termination Request")
         termination_doc.member = member_name
         termination_doc.termination_type = termination_type

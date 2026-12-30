@@ -2025,9 +2025,13 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 
 
-def terminate_volunteer_records_safe(member_name, termination_type, termination_date, reason):
+def terminate_volunteer_records_safe(
+    member_name, termination_type, termination_date, reason, already_left=False
+):
     """
     Terminate or update volunteer records associated with a member
+
+    ``already_left``: an earlier termination did this; only a record that is still open is updated (#5051).
     """
     try:
         if not termination_date:
@@ -2052,6 +2056,12 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
         for volunteer_data in volunteer_records:
             try:
                 volunteer_doc = frappe.get_doc("Volunteer", volunteer_data.name)
+                is_open = volunteer_doc.status not in ("Inactive", "Retired") or any(
+                    row.status in CURRENT_ASSIGNMENT_STATUSES
+                    for row in volunteer_doc.assignment_history or []
+                )
+                if already_left and not is_open:
+                    continue
 
                 # Update volunteer status based on termination type
                 disciplinary_types = ["Policy Violation", "Disciplinary Action", "Expulsion"]

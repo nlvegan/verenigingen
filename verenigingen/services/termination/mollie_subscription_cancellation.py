@@ -70,6 +70,18 @@ def note_subscription(request):
     subscription_id = (member and member.mollie_subscription_id or "").strip()
     if not subscription_id:
         return
+    # An earlier termination of this member takes care of it, or did (#5051)
+    if frappe.db.exists(
+        REQUEST,
+        {
+            "name": ["!=", request.name],
+            "member": request.member,
+            "status": "Executed",
+            "mollie_subscription_id": subscription_id,
+            "mollie_cancellation_status": ["in", [PENDING, CANCELLED]],
+        },
+    ):
+        return
     # db_set, because these ids have permlevel 1: a save by staff would put the old values back.
     request.db_set(
         {
