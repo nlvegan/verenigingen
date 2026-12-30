@@ -12,6 +12,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     estimate_overdue_dues,
     membership_type_has_no_dues_schedule,
 )
+from verenigingen.services.billing.dues_currency import dues_invoice_currency
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 
 
@@ -595,7 +596,7 @@ def _create_membership_and_schedule(member_id, member_doc, default_membership_ty
             # stores the length in months (#4459).
             schedule.custom_frequency_number = schedule_type_info["billing_period_in_months"]
             schedule.custom_frequency_unit = "Months"
-        schedule.currency = "EUR"  # Required field
+        schedule.currency = dues_invoice_currency() or "EUR"  # Required field; the invoice's (#5009)
 
         # The dues_rate from the template is already in the correct billing period
         schedule.dues_rate = schedule_type_info["dues_rate"]
