@@ -20,6 +20,11 @@ from verenigingen.utils.security.api_security_framework import OperationType, st
 @standard_api(operation_type=OperationType.REPORTING)
 def get_predictive_analytics(months_ahead=12):
     """Get predictive analytics for membership trends"""
+    from verenigingen.verenigingen.page.membership_analytics.membership_analytics import (
+        require_analytics_page_role,
+    )
+
+    require_analytics_page_role()
     predictions = {
         "member_growth_forecast": forecast_member_growth(months_ahead),
         "revenue_forecast": forecast_revenue(months_ahead),

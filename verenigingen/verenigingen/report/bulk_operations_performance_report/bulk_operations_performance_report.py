@@ -216,6 +216,7 @@ def get_chart_data(filters):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_performance_trends():
     """Get performance trends for dashboard widgets."""
+    _require_performance_report_role()
 
     # Get data for last 30 days
     thirty_days_ago = now_datetime() - timedelta(days=30)
@@ -245,9 +246,19 @@ def get_performance_trends():
 @standard_api(operation_type=OperationType.REPORTING)
 def get_performance_alerts():
     """Check for performance issues and return alerts."""
+    _require_performance_report_role()
 
     # Import monitoring functions
     from verenigingen.utils.bulk_performance_monitor import check_performance_thresholds
 
     result = check_performance_thresholds()
     return result.get("alerts", []) if result.get("success") else []
+
+
+def _require_performance_report_role():
+    """The dashboard figures come from the same tracker rows as the report: the report's own roles."""
+    from verenigingen.utils.security.report_role_gate import ensure_report_role_access
+
+    ensure_report_role_access(
+        "Bulk Operations Performance Report", _("You do not have permission to view this report")
+    )
