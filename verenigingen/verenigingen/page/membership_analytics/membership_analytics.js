@@ -301,23 +301,28 @@ class MembershipAnalytics {
 
 		// Regions are hardcoded based on postal codes
 		const regions = [
-			'Noord-Holland',
-			'Zuid-Holland',
-			'Utrecht',
+			'Drenthe',
+			'Flevoland',
+			'Fryslân',
 			'Gelderland',
-			'Noord-Brabant',
+			'Groningen',
 			'Limburg',
-			'Zeeland',
+			'Noord-Brabant',
+			'Noord-Holland',
 			'Overijssel',
-			'Groningen'
+			'Utrecht',
+			'Zeeland',
+			'Zuid-Holland',
+			'Abroad',
+			'Unknown postcode'
 		];
 		const regionSelect = $('#filter-region');
 		regions.forEach((region) => {
-			regionSelect.append(`<option value="${region}">${region}</option>`);
+			regionSelect.append(`<option value="${region}">${__(region)}</option>`);
 		});
 
 		// Age groups are predefined
-		const ageGroups = ['Under 20', '20-25', '25-34', '35-44', '45-54', '55-64', '65+'];
+		const ageGroups = ['Under 20', '20-24', '25-34', '35-44', '45-54', '55-64', '65+'];
 		const ageSelect = $('#filter-age-group');
 		ageGroups.forEach((age) => {
 			ageSelect.append(`<option value="${age}">${age}</option>`);
@@ -453,6 +458,7 @@ class MembershipAnalytics {
 	update_filter_notes() {
 		$('.filter-note[data-note="members"]').toggle(this.has_member_filter());
 		$('.filter-note[data-note="period"]').toggle(this.filters.period !== 'year');
+		$('.filter-note[data-note="past-year"]').toggle(Number(this.filters.year) < new Date().getFullYear());
 	}
 
 	/** A name for a chart, that looks the same on the axis and in the tooltip. */
@@ -526,6 +532,21 @@ class MembershipAnalytics {
 
 		// Net Growth
 		$('#net-growth').html(this.format_growth_number(summary.net_growth));
+		$('#net-growth-parts').text(
+			__('{0} new, {1} left, {2} died', [
+				summary.new_members,
+				summary.lost_members - summary.deceased_members,
+				summary.deceased_members
+			])
+		);
+		$('#left-without-date')
+			.text(
+				__(
+					'{0} people left, but the date is not known. They are missing from past years, from who left, and from the cohorts. For those with the status Quit, an administrator can use the report Member End Date Reconstruction to find the dates.',
+					[summary.left_without_date]
+				)
+			)
+			.toggle(summary.left_without_date > 0);
 
 		// Growth Rate
 		$('#growth-rate').text(`${summary.growth_rate.toFixed(1)}%`);
@@ -596,8 +617,13 @@ class MembershipAnalytics {
 					chartType: 'bar'
 				},
 				{
-					name: __('Lost Members'),
-					values: data.map((d) => -d.lost_members),
+					name: __('Members Who Left'),
+					values: data.map((d) => d.deceased_members - d.lost_members),
+					chartType: 'bar'
+				},
+				{
+					name: __('Deceased'),
+					values: data.map((d) => -d.deceased_members),
 					chartType: 'bar'
 				},
 				{
@@ -610,7 +636,7 @@ class MembershipAnalytics {
 
 		// Calculate dynamic y-axis max (20% above highest value)
 		const maxValue = Math.max(...data.map((d) => d.new_members), ...data.map((d) => d.net_growth));
-		const minValue = Math.min(...data.map((d) => -d.lost_members), 0);
+		const minValue = Math.min(...chart_data.datasets.flatMap((set) => set.values), 0);
 		const yMax = Math.ceil(maxValue * 1.2);
 		const yMin = Math.floor(minValue * 1.2);
 
@@ -618,7 +644,7 @@ class MembershipAnalytics {
 			data: chart_data,
 			type: 'axis-mixed',
 			height: 300,
-			colors: ['#5e64ff', '#ff4757', '#2ecc71'],
+			colors: ['#5e64ff', '#ff4757', '#6c757d', '#2ecc71'],
 			axisOptions: {
 				xAxisMode: 'tick',
 				xIsSeries: true,
@@ -1251,7 +1277,7 @@ class MembershipAnalytics {
 			});
 
 			// Build values array matching sortedDates
-			const values = sortedDates.map((date) => dataMap[date] || null);
+			const values = sortedDates.map((date) => dataMap[date] ?? null);
 
 			datasets.push({
 				name: this.chart_text(chapter),
@@ -1507,38 +1533,28 @@ class MembershipAnalytics {
 				}
 			],
 			primary_action_label: __('Close'),
-			primary_action: () => dialog.hide()
+			primary_action: () => dialog.hide(),
+			// A chart needs its place in the page, which is there only when the window has appeared.
+			on_page_show: () => this.render_predictive_charts(dialog.fields_dict.content.$wrapper, data)
 		});
 
 		const html = this.build_predictive_html(data);
 		dialog.fields_dict.content.$wrapper.html(html);
 		dialog.show();
+	}
 
-		// Render charts after dialog is shown
-		setTimeout(() => {
-			// Only render charts if data exists and DOM elements are available
-			if (
-				data.member_growth_forecast &&
-				!data.member_growth_forecast.error &&
-				document.getElementById('member-forecast-chart')
-			) {
-				this.render_forecast_chart(data.member_growth_forecast);
-			}
-			if (
-				data.revenue_forecast &&
-				!data.revenue_forecast.error &&
-				document.getElementById('revenue-forecast-chart')
-			) {
-				this.render_revenue_forecast_chart(data.revenue_forecast);
-			}
-			if (
-				data.growth_scenarios &&
-				data.growth_scenarios.scenarios &&
-				document.getElementById('scenarios-chart')
-			) {
-				this.render_scenarios_chart(data.growth_scenarios);
-			}
-		}, 100);
+	render_predictive_charts($content, data) {
+		// Look in this window only: Frappe leaves an earlier one in the page, with the same ids.
+		// Without enough data for a chart it has no place in the window.
+		const draw = (selector, render, chart_data) =>
+			$content
+				.find(selector)
+				.toArray()
+				.forEach((element) => render.call(this, element, chart_data));
+
+		draw('#member-forecast-chart', this.render_forecast_chart, data.member_growth_forecast);
+		draw('#revenue-forecast-chart', this.render_revenue_forecast_chart, data.revenue_forecast);
+		draw('#scenarios-chart', this.render_scenarios_chart, data.growth_scenarios);
 	}
 
 	build_predictive_html(data) {
@@ -1550,7 +1566,6 @@ class MembershipAnalytics {
                     <h4>${__('Member Growth Forecast')}</h4>
                     <div class="alert alert-warning">
                         <i class="fa fa-exclamation-triangle"></i> ${frappe.utils.escape_html(data.member_growth_forecast.error)}
-                        <br><small>Please ensure you have at least 12 months of historical member data.</small>
                     </div>
                 </div>`;
 		} else if (data.member_growth_forecast && data.member_growth_forecast.metrics) {
@@ -1573,7 +1588,7 @@ class MembershipAnalytics {
                                 </div>
                                 <div class="metric-card">
                                     <h6>${__('Expected Growth')}</h6>
-                                    <h3 class="text-success">+${this.format_number(data.member_growth_forecast.metrics.expected_growth)}</h3>
+                                    <h3>${this.format_growth_number(data.member_growth_forecast.metrics.expected_growth)}</h3>
                                     <small>${data.member_growth_forecast.metrics.growth_rate}%</small>
                                 </div>
                             </div>
@@ -1641,6 +1656,14 @@ class MembershipAnalytics {
                     <div id="scenarios-chart" style="height: 300px;"></div>
                     <div class="scenarios-grid mt-3">
                         ${this.build_scenarios_html(data.growth_scenarios)}
+                    </div>
+                </div>`;
+		} else if (data.growth_scenarios && data.growth_scenarios.error) {
+			growthScenariosSection = `
+                <div class="section mt-4">
+                    <h4>${__('Growth Scenarios')}</h4>
+                    <div class="alert alert-warning">
+                        <i class="fa fa-exclamation-triangle"></i> ${frappe.utils.escape_html(data.growth_scenarios.error)}
                     </div>
                 </div>`;
 		} else {
@@ -1719,8 +1742,13 @@ class MembershipAnalytics {
 			? `<p class="text-muted">${__('The filters do not apply to these forecasts. They cover all members.')}</p>`
 			: '';
 
+		const methodNote = __(
+			'These figures only carry the past forward: the forecast draws a curve through the last 36 months, and the scenarios let the members grow as fast as the number of new members did. The revenue forecast also uses assumed seasons, not measured ones. Use all of this as an impression, not for a target or a budget.'
+		);
+
 		return `
             <div class="predictive-analytics-content">
+                <p class="text-muted method-note">${methodNote}</p>
                 ${filterNote}
                 ${memberGrowthSection}
                 ${revenueForecastSection}
@@ -1860,7 +1888,7 @@ class MembershipAnalytics {
 		return html;
 	}
 
-	render_forecast_chart(forecast) {
+	render_forecast_chart(element, forecast) {
 		if (!forecast || !forecast.forecast) {
 			return;
 		}
@@ -1879,9 +1907,11 @@ class MembershipAnalytics {
 			]
 		};
 
-		new frappe.Chart('#member-forecast-chart', {
+		new frappe.Chart(element, {
 			data: chartData,
-			type: 'line',
+			// A missing value is drawn as 0: a line would fall to it where the forecast begins.
+			type: 'bar',
+			barOptions: { stacked: 1 },
 			height: 300,
 			colors: ['#5e64ff', '#00d2d3'],
 			axisOptions: {
@@ -1891,7 +1921,7 @@ class MembershipAnalytics {
 		});
 	}
 
-	render_revenue_forecast_chart(forecast) {
+	render_revenue_forecast_chart(element, forecast) {
 		if (!forecast || !forecast.monthly_forecast) {
 			return;
 		}
@@ -1910,7 +1940,7 @@ class MembershipAnalytics {
 			]
 		};
 
-		new frappe.Chart('#revenue-forecast-chart', {
+		new frappe.Chart(element, {
 			data: chartData,
 			type: 'line',
 			height: 300,
@@ -1923,7 +1953,7 @@ class MembershipAnalytics {
 		});
 	}
 
-	render_scenarios_chart(scenarios) {
+	render_scenarios_chart(element, scenarios) {
 		if (!scenarios || !scenarios.scenarios) {
 			return;
 		}
@@ -1952,7 +1982,7 @@ class MembershipAnalytics {
 			]
 		};
 
-		new frappe.Chart('#scenarios-chart', {
+		new frappe.Chart(element, {
 			data: chartData,
 			type: 'bar',
 			height: 300,

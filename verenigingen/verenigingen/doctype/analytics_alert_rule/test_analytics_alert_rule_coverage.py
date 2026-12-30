@@ -31,6 +31,7 @@ from verenigingen.tests.support.termination_request import (
     create_draft_termination_request,
     execute_real_termination,
 )
+from verenigingen.verenigingen.page.membership_analytics.membership_analytics import get_summary_metrics
 
 
 class TestAnalyticsAlertRuleCoverage(EnhancedTestCase):
@@ -159,10 +160,15 @@ class TestAnalyticsAlertRuleCoverage(EnhancedTestCase):
         self.assertFalse(rule.evaluate_condition(103))  # +3%
 
     # -------------------------------------------------------- get_metric_value
-    def test_get_metric_value_total_members_matches_db_count(self):
+    def test_get_metric_value_total_members_is_the_total_of_the_page(self):
+        """An Active member without a date of joining is not in the total (#4956)."""
         rule = self._make_rule(metric="Total Members")
-        expected = frappe.db.count("Member", {"status": "Active"})
-        self.assertEqual(rule.get_metric_value(), expected)
+        before = rule.get_metric_value()
+        self._make_survivor_member()
+        frappe.db.set_value("Member", self._make_survivor_member().name, "member_since", None)
+        self.assertEqual(rule.get_metric_value() - before, 1)
+        page = get_summary_metrics(frappe.utils.getdate().year)
+        self.assertEqual(rule.get_metric_value(), page["total_members"])
 
     def test_get_metric_value_engagement_is_constant(self):
         rule = self._make_rule(metric="Member Engagement")
@@ -381,4 +387,6 @@ class TestAnalyticsAlertRuleCoverage(EnhancedTestCase):
             last_name="Member",
             email=f"aar.churn.{frappe.generate_hash(length=8)}@example.com",
         )
+        # The rate is about who was a member at the start of the period (#4956).
+        frappe.db.set_value("Member", member.name, "member_since", frappe.utils.add_months(today(), -30))
         return member

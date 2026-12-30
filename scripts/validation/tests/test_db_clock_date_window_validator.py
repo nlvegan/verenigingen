@@ -266,8 +266,10 @@ class BaselineIsSelfConsistentTest(unittest.TestCase):
         # 6 -> 3) and the optimizer's future-birth-date guard (_validate_member_data_bulk, 1) now age members
         # via member_age_service.
         # 60 / 41, was 62 / 41 (#4408): get_segment_suggestions (4 -> 2) counts young members via the owner.
-        self.assertEqual(sum(self.counts.values()), 60)
-        self.assertEqual(len(self.counts), 41)
+        # 55 / 36, was 60 / 41 (#4956): the analytics forecast (4) and alert rules (1) now count members with
+        # the dates of the page Membership Analytics.
+        self.assertEqual(sum(self.counts.values()), 55)
+        self.assertEqual(len(self.counts), 36)
 
     def test_the_validators_own_file_is_never_a_finding(self):
         """The self-exclusion this file's docstrings need (they quote the bad

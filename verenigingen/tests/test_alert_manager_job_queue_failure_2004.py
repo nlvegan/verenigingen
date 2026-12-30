@@ -72,8 +72,8 @@ class TestJobQueueCheckFailure2004(EnhancedTestCase):
     def _run(self, call, on_rq_job=None, count_fail_on=None):
         """Run `call`; `self.counted` records "RQ Job" reads and counted doctypes, in order.
 
-        The business-process check (run AFTER the job-queue one) counts "Member" first, so a
-        "Member" entry after "RQ Job" proves the cycle went on. With `on_rq_job=None` the
+        The business-process check (run AFTER the job-queue one) counts "Membership Dues
+        Schedule", so an entry of that after "RQ Job" proves the cycle went on. With `on_rq_job=None` the
         queue read is NOT stubbed.
         """
         get_all = self._get_all_with_rq_job(on_rq_job) if on_rq_job else self.real_get_all
@@ -86,7 +86,7 @@ class TestJobQueueCheckFailure2004(EnhancedTestCase):
                 return call()
 
     def _cycle_continued(self):
-        return "Member" in self.counted[self.counted.index("RQ Job") + 1 :]
+        return "Membership Dues Schedule" in self.counted[self.counted.index("RQ Job") + 1 :]
 
     def _hourly_error_rows(self):
         return frappe.db.count("Error Log", {"method": HOURLY_FAILURE_TITLE})

@@ -114,12 +114,14 @@ function dashboard(overrides = {}) {
 			total_members: 3,
 			new_members: 1,
 			lost_members: 0,
+			deceased_members: 0,
+			left_without_date: 0,
 			net_growth: 1,
 			growth_rate: 5,
 			projected_revenue: 9
 		},
 		current_year_revenue: { actual_revenue: 10, estimated_remaining: 2 },
-		growth_trend: [{ period: '5-11 Oct', new_members: 1, lost_members: 0, net_growth: 1 }],
+		growth_trend: [{ period: '5-11 Oct', new_members: 1, lost_members: 0, deceased_members: 0, net_growth: 1 }],
 		revenue_projection: [{ membership_type: ODD_NAME, revenue: 10 }],
 		goals: [],
 		membership_breakdown: [{ membership_type: ODD_NAME, count: 1, revenue: 10 }],
@@ -352,6 +354,121 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(page.build_predictive_html({})).toContain('do not apply');
 	});
 
+	test('the forecast shows a loss as a loss (#4956)', () => {
+		const growth = (expected_growth) =>
+			$(
+				page.build_predictive_html({
+					member_growth_forecast: {
+						metrics: { current_members: 40, forecast_members: 40 + expected_growth, expected_growth }
+					}
+				})
+			)
+				.find('.metric-card')
+				.last();
+		expect(growth(12).find('h3').text()).toBe('+12');
+		expect(growth(-12).find('h3').text()).toBe('-12');
+		expect(growth(-12).find('.text-success')).toHaveLength(0);
+	});
+
+	test('the charts of the forecast are drawn when its window appears, each time (#4956)', () => {
+		jest.useFakeTimers();
+		const windows = [];
+		const drawn = [];
+		frappe.ui = {
+			Dialog: class {
+				constructor(options) {
+					Object.assign(this, options);
+					this.$wrapper = $('<div class="modal"><div class="content"></div></div>');
+					this.fields_dict = { content: { $wrapper: this.$wrapper.find('.content') } };
+					windows.push(this);
+				}
+
+				show() {}
+			}
+		};
+		frappe.Chart = class {
+			constructor(parent, options) {
+				drawn.push([typeof parent === 'string' ? document.querySelector(parent) : parent, options.type]);
+			}
+		};
+		// Frappe puts a window in the page after its animation, and leaves it there when it is closed.
+		const appear = (dialog) => {
+			$('body').append(dialog.$wrapper);
+			dialog.on_page_show();
+		};
+		const chart_places = (dialog) =>
+			['member-forecast', 'revenue-forecast', 'scenarios'].map(
+				(name) => dialog.$wrapper.find(`#${name}-chart`).toArray()[0]
+			);
+		const projections = { year_1: { members: 3, revenue: 1 }, year_3: { members: 5, revenue: 2 } };
+		const data = {
+			member_growth_forecast: {
+				metrics: { current_members: 3, forecast_members: 4, expected_growth: 1 },
+				historical_trend: { months: ['Dec 2026'], values: [3] },
+				forecast: { months: ['Jan 2027'], values: [4] }
+			},
+			revenue_forecast: {
+				annual_projection: 9,
+				monthly_forecast: [{ month: 'Jan 2027', revenue: 9 }],
+				cumulative_revenue: [9]
+			},
+			growth_scenarios: { scenarios: { moderate: { name: 'Moderate', growth_rate: 5, projections } } }
+		};
+		for (const time of [0, 1]) {
+			drawn.length = 0;
+			page.render_predictive_dialog(data);
+			jest.advanceTimersByTime(5000);
+			expect(drawn).toEqual([]);
+			appear(windows[time]);
+			const [members, revenue, scenarios] = chart_places(windows[time]);
+			expect(drawn.map(([, type]) => type)).toEqual(['bar', 'line', 'bar']);
+			[members, revenue, scenarios].forEach((place, index) => expect(drawn[index][0]).toBe(place));
+		}
+
+		// Without enough data there is no place for a chart, and nothing is drawn.
+		drawn.length = 0;
+		page.render_predictive_dialog({
+			member_growth_forecast: { error: 'Too little data' },
+			revenue_forecast: { error: 'Too little data' }
+		});
+		appear(windows[2]);
+		expect(drawn).toEqual([]);
+		jest.useRealTimers();
+	});
+
+	test('the members do not seem to drop to 0 where the forecast begins (#4956)', () => {
+		// The chart library draws a missing value as 0: a line falls to it, a stacked bar has no height.
+		page.render_forecast_chart('#member-forecast-chart', {
+			historical_trend: { months: ['Nov 2026', 'Dec 2026'], values: [2, 3] },
+			forecast: { months: ['Jan 2027'], values: [4] }
+		});
+		const { type, barOptions, data } = charts['#member-forecast-chart'];
+		expect([type, barOptions]).toEqual(['bar', { stacked: 1 }]);
+		const bar_heights = data.labels.map((_, month) =>
+			data.datasets.reduce((sum, { values }) => sum + values[month], 0)
+		);
+		expect(bar_heights).toEqual([2, 3, 4]);
+	});
+
+	test('a forecast or scenarios that are not possible are a sentence, with what they are worth above (#4960)', () => {
+		const sentence = (part) => `There is no ${part} <b>and</b> no number`;
+		const shown = $(
+			page.build_predictive_html({
+				member_growth_forecast: { error: sentence('forecast') },
+				revenue_forecast: { error: sentence('revenue') },
+				growth_scenarios: { error: sentence('scenario'), current_state: { members: 12, growth_rate: null } }
+			})
+		);
+		const alerts = shown.find('.alert-warning').toArray();
+		expect(alerts.map((element) => element.textContent.trim())).toEqual(
+			['forecast', 'revenue', 'scenario'].map(sentence)
+		);
+		expect(shown.find('#scenarios-chart')).toHaveLength(0);
+		expect(shown.text()).not.toMatch(/null|NaN|undefined/);
+		expect(shown.find('.method-note').text()).toContain('not for a target or a budget');
+		expect(shown.find('.method-note').text()).toContain('assumed seasons, not measured ones');
+	});
+
 	test('goals, cohorts, forecasts and errors are shown as they are written', () => {
 		const goal = {
 			name: ODD_NAME,
@@ -382,7 +499,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		const card = $(page.build_scenarios_html({ scenarios }));
 		expect(card.find('h5').text()).toBe(ODD_NAME);
 		expect(card.find('p').text()).toBe(ODD_NAME);
-		page.render_scenarios_chart({ scenarios });
+		page.render_scenarios_chart('#scenarios-chart', { scenarios });
 		expect(charts['#scenarios-chart'].data.labels).toEqual(['Noord & "Oost" ‹Jong›']);
 
 		const cells = $(
@@ -447,15 +564,66 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(destroyed).toHaveLength(11);
 	});
 
-	test('the growth trend has bars for who came and who left, and a line for the net growth', () => {
+	test('the growth trend has bars for who came, who left and who died, and a line for the net growth', () => {
 		page.render_dashboard(
-			dashboard({ growth_trend: [{ period: 'May', new_members: 5, lost_members: 2, net_growth: 3 }] })
+			dashboard({
+				growth_trend: [
+					{ period: 'May', new_members: 5, lost_members: 7, deceased_members: 3, net_growth: -2 },
+					{ period: 'June', new_members: 1, lost_members: 10, deceased_members: 5, net_growth: -9 }
+				]
+			})
 		);
+		expect(charts['#growth-trend-chart'].axisOptions).toMatchObject({ yAxisMax: 6, yAxisMin: -11 });
+		expect(charts['#growth-trend-chart'].colors).toHaveLength(4);
 		const { datasets } = charts['#growth-trend-chart'].data;
 		expect(datasets.map((set) => [set.name, set.chartType, set.values])).toEqual([
-			['New Members', 'bar', [5]],
-			['Lost Members', 'bar', [-2]],
-			['Net Growth', 'line', [3]]
+			['New Members', 'bar', [5, 1]],
+			['Members Who Left', 'bar', [-4, -5]],
+			['Deceased', 'bar', [-3, -5]],
+			['Net Growth', 'line', [-2, -9]]
+		]);
+	});
+
+	test('the card for net growth shows who came, who left and who died (#4938)', () => {
+		const summary = { ...dashboard().summary, new_members: 5, lost_members: 7, deceased_members: 3 };
+		page.render_dashboard(dashboard({ summary }));
+		expect($('#net-growth-parts').text()).toBe('5 new, 4 left, 3 died');
+	});
+
+	test('the page says how many people left without a known date, and only then (#4938)', () => {
+		const note = () => $('#left-without-date').toArray()[0];
+		page.render_dashboard(dashboard({ summary: { ...dashboard().summary, left_without_date: 2 } }));
+		expect(note().style.display).not.toBe('none');
+		expect(note().textContent).toContain('2 people left');
+		page.render_dashboard(dashboard({ summary: { ...dashboard().summary, left_without_date: 0 } }));
+		expect(note().style.display).toBe('none');
+	});
+
+	test('in a past year the chart of volunteers says that it leaves out who left (#4938)', () => {
+		page.render_dashboard(dashboard());
+		expect(visible('past-year')).toEqual([false]);
+		page.filters.year = String(new Date().getFullYear() - 1);
+		page.render_dashboard(dashboard());
+		expect(visible('past-year')).toEqual([true]);
+		const card = $('.filter-note[data-note="past-year"]').closest('.card');
+		expect(card.find('#volunteer-participation-chart')).toHaveLength(1);
+	});
+
+	test('a chapter that became empty has a line down to 0 (#4938)', () => {
+		const time_series = {
+			A: [
+				{ date: '2026-10-31', member_count: 2 },
+				{ date: '2026-12-25', member_count: 0 }
+			],
+			B: [{ date: '2026-12-25', member_count: 1 }]
+		};
+		const { segmentation } = dashboard();
+		segmentation.chapter_growth_over_time = { chapters: ['A', 'B'], time_series };
+		page.render_dashboard(dashboard({ segmentation }));
+		const { datasets } = charts['#region-segmentation-chart'].data;
+		expect(datasets.map((set) => [set.name, set.values])).toEqual([
+			['B', [null, 1]],
+			['A', [2, 0]]
 		]);
 	});
 });
