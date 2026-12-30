@@ -65,6 +65,8 @@ class Membership(Document):
 
     def validate(self) -> None:
         self._membership_type_doc = None  # Reset per-validate cache
+        self._drop_values_of_amended_membership()
+        self._drop_dates_of_old_start(self.amended_from if self.is_new() else self.name)
         self.validate_dates()
         self.validate_membership_type()
         self.validate_existing_memberships()
@@ -128,9 +130,23 @@ class Membership(Document):
         self.update_member_current_membership_plan()
         self.update_member_duration()
 
+    def before_cancel(self) -> None:
+        """Record what cancel_membership records: much code looks at the status only (#4855).
+
+        A cancellation that was entered before stays as it is, unless it was planned for later: it ends now.
+        """
+        self.status = "Cancelled"
+        if not self.cancellation_date or DateRangeValidator.is_date_in_future(self.cancellation_date):
+            self.cancellation_date = today()
+            self.cancellation_type = "Immediate"
+
     def on_cancel(self) -> None:
         """Cancel the member's dues schedule with the membership (#2134), as cancel_membership does."""
         _cancel_linked_dues_schedule(self.name, member=self.member)
+
+    def on_discard(self) -> None:
+        """Discard gives a draft docstatus 2 without a cancel, so without before_cancel."""
+        self.db_set("status", "Cancelled")
 
     def on_trash(self) -> None:
         """Clean up Membership Dues Schedules linked to this membership"""
@@ -525,6 +541,33 @@ class Membership(Document):
                 ),
                 title=_("Duplicate Membership"),
             )
+
+    def _drop_values_of_amended_membership(self):
+        """Amend copies every field; with the old cancellation the new one is Cancelled on submit (#4855)."""
+        if not (self.is_new() and self.amended_from):
+            return
+        copied = ["cancellation_date", "cancellation_reason", "cancellation_type"]
+        source = frappe.db.get_value("Membership", self.amended_from, copied, as_dict=True)
+        if source and _same_date(self.cancellation_date, source.cancellation_date):
+            self.update(dict.fromkeys(copied))
+
+    def _drop_dates_of_old_start(self, old_name) -> None:
+        """Clear the dates that were calculated from another start date: set_renewal_date fills them (#4854).
+
+        `old_name` is this membership as it is stored, or the one it amends. A date that was entered on purpose
+        stays, so that validate_dates still refuses a wrong one from the API: it differs from the stored date,
+        or, for the commitment, from the 12 months that set_commitment_end_date gives.
+        """
+        old = old_name and frappe.db.get_value(
+            "Membership", old_name, ["start_date", "renewal_date", "commitment_end_date"], as_dict=True
+        )
+        if not (old and old.start_date and self.start_date) or _same_date(self.start_date, old.start_date):
+            return
+        if _same_date(self.renewal_date, old.renewal_date):
+            self.renewal_date = None
+        standard = add_to_date(old.start_date, months=12)
+        if _same_date(old.commitment_end_date, standard) and _same_date(self.commitment_end_date, standard):
+            self.commitment_end_date = None
 
     def validate_dates(self):
         # Validate renewal date is not before start date
@@ -1031,7 +1074,7 @@ def cancel_membership(
     # Immediate cancellation updates status right away
     if cancellation_type == "Immediate":
         membership.status = "Cancelled"
-        _cancel_linked_dues_schedule(membership.name)
+        _cancel_linked_dues_schedule(membership.name, member=membership.member)
 
     # For end of period, status remains active until renewal date
     membership.flags.ignore_validate_update_after_submit = True
@@ -1041,12 +1084,16 @@ def cancel_membership(
     return membership.name
 
 
+def _same_date(first, second) -> bool:
+    return (getdate(first) if first else None) == (getdate(second) if second else None)
+
+
 def _cancel_linked_dues_schedule(membership_name, member=None):
     """Cancel every dues schedule built for this membership (#1938).
 
     Left Active they keep billing on the old cadence, and an Active one makes the
     next Membership for the member only re-type it instead of creating its own.
-    With ``member`` (docstatus-2 cancel, #2134) a live schedule of theirs that no Membership
+    With ``member`` (every cancellation, #2134, #4855) a live schedule of theirs that no Membership
     links to also goes, unless another live Membership of the member still needs it.
     """
     from verenigingen.services.termination.termination_integration import cancel_dues_schedule_safe

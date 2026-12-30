@@ -688,11 +688,10 @@ class TestMemberImportEndToEnd(EnhancedTestCase):
         doc.reload()
         self.assertEqual(doc.import_status, "Completed")
 
-        # 1 new member created. The nameless row is rejected at the validator
-        # stage before reaching the processor (does not count as "skipped");
-        # the duplicate row reaches the processor and IS counted as skipped.
+        # 1 new member created. Both the nameless row, which the validator refuses
+        # before the processor sees it, and the duplicate row count as skipped (#4798).
         self.assertEqual(doc.members_created, 1)
-        self.assertEqual(doc.members_skipped, 1)
+        self.assertEqual((doc.members_skipped, doc.total_rows), (2, 3))
 
         # The duplicate row must produce a Duplicate-related diagnostic
         # in error_log. We assert on the duplicate-key text and the

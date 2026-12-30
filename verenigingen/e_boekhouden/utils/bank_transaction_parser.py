@@ -21,6 +21,7 @@ from verenigingen.services.supplier_group_resolver import resolve_non_group_supp
 from verenigingen.utils.bank_utils import get_or_create_unknown_bank
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation.iban_validator import normalize_iban
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.sepa_parser import extract_salutation
 
 
@@ -562,6 +563,8 @@ class BankTransactionParser:
             # logging it lets the caller carry on against a dead transaction (#3008).
             raise
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a wrong party
+            reraise_if_job_timeout(e)
             error_msg = f"Failed to create {party_type} '{party_name}': {str(e)}"
             frappe.logger().error(error_msg)
             frappe.logger().error(f"Full traceback: {frappe.get_traceback()}")
@@ -598,6 +601,8 @@ class BankTransactionParser:
             # logging it lets the caller carry on against a dead transaction (#3008).
             raise
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a party without a bank account
+            reraise_if_job_timeout(e)
             # Bank account creation is optional - log but don't fail
             # (Party was created successfully, bank account is just a nice-to-have)
             frappe.logger().warning(f"Could not create bank account for {party}: {str(e)}")
@@ -640,6 +645,8 @@ class BankTransactionParser:
             # Not a configuration problem: the importer's batch was rolled back (#3008).
             raise
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a wrong setup
+            reraise_if_job_timeout(e)
             # Fail fast - if we can't even create a generic party, something is very wrong
             frappe.throw(
                 f"Cannot create generic {party_type} '{generic_name}'. "

@@ -69,3 +69,14 @@ def invoice_cannot_absorb(invoice_name: str, amount, doctype: str = "Sales Invoi
         return True
 
     return flt(outstanding) < flt(amount)
+
+
+def submitted_without_ledger_rows(invoice_name: str) -> bool:
+    """Return True for a submitted Sales Invoice that has no GL Entry at all.
+
+    Counts as ``repair_invoices_missing_gl_entries`` does (cancelled rows included), so what
+    this names is what that repair accepts.
+    """
+    if frappe.db.get_value("Sales Invoice", invoice_name, "docstatus") != 1:
+        return False
+    return not frappe.db.exists("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": invoice_name})
