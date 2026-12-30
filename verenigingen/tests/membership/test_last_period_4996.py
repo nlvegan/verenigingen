@@ -53,9 +53,13 @@ class LastPeriodCase4996(ApprovalCase):
         """A member since `start` (default: a month and 10 days ago) as a namespace of names."""
         self.membership_type = self.factory.ensure_membership_type(
             f"Last Period {frappe.generate_hash(length=6)}",
-            # The template of the factory knows no Biannual; without it the app makes its own, "Semi-Annual"
+            # The template takes its frequency from this; "Biannual" is no frequency of a dues schedule
             {"amount": amount, "billing_period": billing_period, "create_template": billing_period != "Biannual"},
         )
+        if billing_period == "Biannual":
+            # What staff do by hand: the template that the app makes for a new type is always Annual
+            template = {"membership_type": self.membership_type.name, "is_template": 1}
+            frappe.db.set_value("Membership Dues Schedule", template, "billing_frequency", "Semi-Annual")
         self.membership_type.get_or_create_membership_item()
         self.email = self._fresh_applicant_email()
         application = self._stage_and_confirm(selected_membership_type=self.membership_type.name)
@@ -141,17 +145,19 @@ class TestOnlyTheLastPeriodIsAPart4996(LastPeriodCase4996):
                 )
 
     def test_a_member_who_stays_pays_the_full_dues_for_every_kind_of_period(self):
-        for kind in ("Monthly", "Quarterly", "Biannual", "Annual"):
+        frequencies = {"Monthly": 1, "Quarterly": 3, "Biannual": 6, "Annual": 12}
+        for kind, months in frequencies.items():
             with self.subTest(billing_period=kind):
                 who = self.member_4996(kind, amount=60.00)
                 frequency = self.schedule_4996(who).billing_frequency
+                self.assertEqual(frequency, "Semi-Annual" if kind == "Biannual" else kind)
                 for _number in range(2):
                     start = self.next_start_4996(who)
                     invoice = self.schedule_4996(who).generate_invoice(force=True)
                     self.assertEqual(getdate(invoice.custom_coverage_start_date), start)
-                    self.assertEqual(
-                        getdate(invoice.custom_coverage_end_date), calculate_coverage_end(frequency, start)
-                    )
+                    end = getdate(invoice.custom_coverage_end_date)
+                    self.assertEqual(end, calculate_coverage_end(frequency, start))
+                    self.assertAlmostEqual(last_period.days_in(start, end), months * 30.4, delta=3)
                     self.assertEqual(flt(invoice.grand_total, 2), 60.00)
                     self.assertIsNone(invoice.custom_full_period_end)
 
