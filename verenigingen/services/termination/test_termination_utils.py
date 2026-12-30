@@ -299,7 +299,9 @@ class TestTerminationUtils(EnhancedTestCase):
 
     def test_the_daily_message_is_in_the_language_of_the_site(self):
         req = self._make_termination_request(self._make_member(), status="Pending")
-        frappe.db.set_value("Membership Termination Request", req.name, "request_date", add_days(today(), -10))
+        frappe.db.set_value(
+            "Membership Termination Request", req.name, "request_date", add_days(today(), -10)
+        )
         late = self._make_termination_request(self._make_member(), status="Pending")
         frappe.db.set_value(
             "Membership Termination Request",
