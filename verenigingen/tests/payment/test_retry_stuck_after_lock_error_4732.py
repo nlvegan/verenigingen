@@ -102,7 +102,7 @@ class _Interrupted4732(RetryNowBase4659):
             if threading.current_thread() is not me:
                 return False
             if not fenced:
-                if text.strip().lower() == "commit":
+                if text.strip().lower().startswith("commit"):  # a trace comment may follow
                     fenced.append(True)
                 return False
             if len(fenced) == 1 and on_fence and "START TRANSACTION" not in text:
