@@ -14,7 +14,9 @@ and period (rejoin_rate).
 
 import frappe
 from frappe import _
-from frappe.utils import flt, fmt_money, get_datetime
+from frappe.utils import flt, fmt_money, get_datetime, getdate
+
+from verenigingen.services.billing.billing_period_calculator import membership_type_has_no_dues_schedule
 
 # What approval writes as the reason if the member has an amount but no reason: nobody chose that amount
 APPROVAL_REASON = "Application approval"
@@ -195,9 +197,12 @@ def refuse_rate_of_another_period(member, membership_type, period, standard_rate
     It then belongs to the period and the membership type of that schedule. If the member chose the same
     number again in an application, for this type and period, it is a new agreement. The standard amount of
     the new membership is right whatever the member paid before.
+
+    It may also be what the member agreed to pay once, for a Lifetime membership (#4450).
     """
     last = last_ended_schedule(member.name)
-    if not last or not _same_amount(last.dues_rate, member.dues_rate):
+    of_last_schedule = last and _same_amount(last.dues_rate, member.dues_rate)
+    if not of_last_schedule and not _agreed_for_lifetime(member, membership_type):
         return
     if flt(member.dues_rate, 2) == flt(standard_rate, 2):
         return
@@ -205,6 +210,12 @@ def refuse_rate_of_another_period(member, membership_type, period, standard_rate
         _period_of_application(member, membership_type, member.dues_rate) == period
     ):
         return
+    if not of_last_schedule:
+        raise AgreedDuesUnclear(
+            _(
+                "the amount {0} was, or may have been, agreed for a Lifetime membership, which is paid once"
+            ).format(fmt_money(member.dues_rate))
+        )
     _require_same_type(last, membership_type, period, standard_rate)
     require_same_period(member.dues_rate, billing_period(last), period)
 
@@ -241,6 +252,8 @@ def _period_without_schedule(member, membership_type, amount):
             return (row.billing_frequency, None, None)
     if not _came_with_application(member, amount):
         return None
+    if membership_type_has_no_dues_schedule(_type_of_application(member)):
+        return None  # paid once, although the template of a Lifetime type does name a frequency (#4450)
     period = _period_of_application(member, membership_type, amount)
     if not period:
         raise AgreedDuesUnclear(
@@ -252,13 +265,74 @@ def _period_without_schedule(member, membership_type, amount):
     return period
 
 
-def _applied_for(member, membership_type):
-    """Whether the application of the member was for this membership type."""
+def _type_of_application(member):
     if member.application_dues_schedule:
-        return membership_type == frappe.db.get_value(
+        return frappe.db.get_value(
             "Membership Dues Schedule", member.application_dues_schedule, "membership_type"
         )
-    return membership_type == member.selected_membership_type
+    return member.selected_membership_type
+
+
+def _applied_for(member, membership_type):
+    """Whether the application of the member was for this membership type."""
+    return membership_type == _type_of_application(member)
+
+
+def _agreed_for_lifetime(member, membership_type):
+    """Whether ``Member.dues_rate`` belongs, or may belong, to a Lifetime membership: that of the application
+    if it came with one, else any earlier membership of another type than the new one."""
+    applied_for = _came_with_application(member, member.dues_rate) and _type_of_application(member)
+    if applied_for:
+        return membership_type_has_no_dues_schedule(applied_for)
+    earlier = frappe.get_all(
+        "Membership",
+        filters={"member": member.name, "docstatus": ["!=", 0], "membership_type": ["!=", membership_type]},
+        pluck="membership_type",
+        distinct=True,
+    )
+    return any(membership_type_has_no_dues_schedule(name) for name in earlier)
+
+
+def is_left_from_lifetime(member, membership_type):
+    """For a new application for ``membership_type``, billed every period: whether ``Member.dues_rate`` is, or
+    may be, what the member once paid for a Lifetime membership. The application is a new agreement.
+
+    Only the latest membership counts: an amount from after an earlier Lifetime one belongs to what came later.
+    """
+    if not flt(member.dues_rate) or membership_type_has_no_dues_schedule(membership_type):
+        return False
+    last = last_ended_schedule(member.name)
+    if last and _same_amount(last.dues_rate, member.dues_rate):
+        return False
+    latest = frappe.get_all(
+        "Membership",
+        filters={"member": member.name, "docstatus": ["!=", 0]},
+        fields=["membership_type", "status", "cancellation_date", "renewal_date"],
+        order_by="start_date desc, creation desc",
+        limit=1,
+    )
+    if not latest or not membership_type_has_no_dues_schedule(latest[0].membership_type):
+        return False
+    ended = latest[0].cancellation_date or (latest[0].status == "Expired" and latest[0].renewal_date)
+    return not (ended and _amount_was_set_after(member, ended))
+
+
+def _amount_was_set_after(member, day):
+    """Whether something shows that ``Member.dues_rate`` was set after this day. Staff can set it without a row
+    in the fee history; then the change log (Version) has it."""
+    moments = [row.change_date for row in member.fee_change_history if row.change_date]
+    if member.fee_override_date:
+        moments.append(member.fee_override_date)
+    versions = frappe.get_all(
+        "Version",
+        filters={"ref_doctype": "Member", "docname": member.name, "data": ["like", '%"dues_rate"%']},
+        fields=["creation", "data"],
+    )
+    for row in versions:
+        changed = frappe.parse_json(row.data or "{}").get("changed") or []
+        if any(change[0] == "dues_rate" for change in changed):
+            moments.append(row.creation)
+    return any(getdate(moment) > getdate(day) for moment in moments)
 
 
 def _came_with_application(member, amount):

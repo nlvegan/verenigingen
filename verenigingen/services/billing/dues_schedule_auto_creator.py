@@ -14,11 +14,15 @@ from markupsafe import Markup
 
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, agreed_dues_rate, billing_period
 from verenigingen.services.billing.billing_period_calculator import (
+    NO_DUES_SCHEDULE_TYPES_SQL,
     calculate_next_invoice_date,
     frequency_for_new_schedule,
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
 )
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -289,6 +293,7 @@ def preview_missing_dues_schedules():
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -368,6 +373,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -397,6 +403,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -665,21 +672,13 @@ def _send_summary_email(result):
                 hasattr(settings, "stuck_schedule_notification_emails")
                 and settings.stuck_schedule_notification_emails
             ):
-                admins = [
-                    email.strip()
-                    for email in settings.stuck_schedule_notification_emails.split(",")
-                    if email.strip()
-                ]
+                admins = split_email_addresses(settings.stuck_schedule_notification_emails)
             elif (
                 payments_settings
                 and hasattr(payments_settings, "financial_admin_emails")
                 and payments_settings.financial_admin_emails
             ):
-                admins = [
-                    email.strip()
-                    for email in payments_settings.financial_admin_emails.split(",")
-                    if email.strip()
-                ]
+                admins = split_email_addresses(payments_settings.financial_admin_emails)
             elif hasattr(settings, "member_contact_email") and settings.member_contact_email:
                 admins = [settings.member_contact_email]
         except Exception:
@@ -812,6 +811,7 @@ def get_members_without_dues_schedules():
             WHERE
                 mb.status = 'Active'
                 AND mb.membership_type IS NOT NULL
+                AND mb.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND mb.membership_type != ''
                 AND mb.docstatus = 1
                 AND ds.name IS NULL
@@ -897,6 +897,7 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
         "error_count": 0,
         "created_schedules": [],
         "not_created": [],
+        "skipped": [],
         "errors": [],
     }
 
@@ -913,6 +914,13 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             if not membership:
                 result["errors"].append(f"No active membership found for {member_name}")
                 result["error_count"] += 1
+                continue
+
+            if membership_type_has_no_dues_schedule(membership.membership_type):
+                # Not an error: a Lifetime membership has no schedule (#4450). Say so to the person.
+                result["skipped"].append(
+                    f"{member_name}: {no_dues_schedule_message(membership.membership_type)}"
+                )
                 continue
 
             # Get membership type details

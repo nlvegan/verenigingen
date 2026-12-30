@@ -231,6 +231,9 @@ class TestFeeOverrideMigration(VereningingenTestCase):
         # resolves to this member.
         staff_email = f"feecalc.staff.{frappe.generate_hash(length=6)}@example.com"
         staff_user = self.create_test_user(staff_email, roles=["Verenigingen Staff"])
+        # Frappe makes a Contact for every new User and keeps it when the User goes; the commit below
+        # would leave one behind per run (#4753).
+        self.track_doc("Contact", frappe.db.get_value("Contact", {"user": staff_user.name}, "name"))
         frappe.db.set_value("Member", self.test_member.name, "user", staff_user.name)
         frappe.db.commit()
 

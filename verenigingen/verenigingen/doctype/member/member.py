@@ -119,12 +119,11 @@ class Member(
         for service layer separation.
 
         Operations:
-            1. Safe performance optimization (metadata caching, link batching)
-            2. Member/Application ID generation (conditional)
-            3. Chapter display updates (when needed)
-            4. Address normalization (when address changes)
+            1. Member/Application ID generation (conditional)
+            2. Chapter display updates (when needed)
+            3. Address normalization (when address changes)
+            4. Counter reset handling
             5. Application status defaults
-            6. Counter reset handling
         """
         from verenigingen.services.member.lifecycle.member_before_save_service import (
             get_member_before_save_service,
@@ -429,11 +428,13 @@ class Member(
         EXTRACTED: Moved to MemberValidationService.execute_validation()
         for service layer separation.
         """
+        from verenigingen.services.member.validation.member_user_link_guard import validate_user_link_change
         from verenigingen.services.member.validation.member_validation_service import (
             get_member_validation_service,
         )
 
         refuse_unowned_member_status_change(self)
+        validate_user_link_change(self)
         get_member_validation_service().execute_validation(self)
 
     def on_update(self):

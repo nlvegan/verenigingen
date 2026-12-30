@@ -375,15 +375,14 @@ class TestSubscriptionWebhookEntry(EnhancedTestCase):
                 with install_fake_request(body, signature=sign_payload(body, WEBHOOK_SECRET)):
                     with patch.object(pg.PaymentGatewayFactory, "get_gateway", return_value=gw):
                         with patch.object(frappe.defaults, "get_user_default", side_effect=_company_default):
-                            try:
-                                return pg.mollie_subscription_webhook()
-                            finally:
-                                # #3903: the entry now authenticates like the payment webhook and
-                                # runs as the webhook user for the rest of the request. A real
-                                # request ends there; this test goes on, so end it here. The
-                                # control proves the entry did switch (else this restore is vacuous).
-                                self.assertNotEqual(frappe.session.user, caller)
-                                frappe.set_user(caller)
+                            # Mock justified: Infrastructure - spy only, the real switch of user is made
+                            with patch.object(frappe, "set_user", wraps=frappe.set_user) as switch:
+                                result = pg.mollie_subscription_webhook()
+            # #3903: the entry works as the webhook user, like the payment webhook. #4955: and it
+            # gives the caller's session back.
+            self.assertNotEqual(switch.call_args_list[0].args[0], caller)
+            self.assertEqual(frappe.session.user, caller)
+            return result
 
         return member, ref_no, gw, _company_default, deliver
 

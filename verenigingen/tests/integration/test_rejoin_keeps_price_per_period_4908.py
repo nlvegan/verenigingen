@@ -17,9 +17,13 @@ from frappe.utils import add_days, add_months, flt, getdate, today
 from verenigingen.api.membership_application_review import approve_application, get_application_changes
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, left_over_schedules
 from verenigingen.services.member.approval.approval_amount import parse_agreed_amount
+from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
 from verenigingen.templates.pages.membership_application import get_dues_schedules_for_membership_type
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
 from verenigingen.tests.support.termination_request import execute_real_termination
+from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule_hooks import (
+    delete_dues_schedule_with_backlink_cleanup,
+)
 
 SCHEDULE = "Membership Dues Schedule"
 ALERT = (
@@ -181,6 +185,10 @@ class Rejoin4908(ApprovalCase):
             filters={"member": member, "is_template": 0, "status": ["!=", "Cancelled"]},
             fields=["name", "dues_rate", "billing_frequency", "membership_type", "next_invoice_date"],
         )
+
+    def _invoiced_4908(self, member):
+        rows = frappe.get_all("Sales Invoice", {"member": member, "docstatus": 1}, pluck="grand_total")
+        return [flt(total) for total in rows]
 
     def assert_bills_4908(self, member, amount, frequency, membership_type):
         live = self._live_4908(member)
@@ -716,8 +724,6 @@ class TestScheduleLeftOver4908(Rejoin4908):
 
     def test_only_an_application_and_only_an_earlier_schedule(self):
         """UNIT-LEVEL: a retry finds the schedule of its own membership, and an import has no application."""
-        from verenigingen.services.member.approval.membership_creation_service import MembershipCreationService
-
         member = self._approve_as(self._apply_4908(self.monthly, 8))["member"]
         membership = frappe.get_doc("Membership", {"member": member, "docstatus": 1})
         schedule = self._live_4908(member)[0].name
@@ -734,6 +740,103 @@ class TestScheduleLeftOver4908(Rejoin4908):
         self.assertEqual(len(left_over_schedules(member)), 1)
         frappe.db.set_value(SCHEDULE, schedule, "test_mode", 1)
         self.assertEqual(left_over_schedules(member), [])
+
+
+class TestFirstInvoiceIsTheNewAgreement5041(Rejoin4908):
+    def test_the_first_invoice_and_the_schedule_have_the_standard_amount_of_the_new_application(self):
+        """Member.dues_rate still has the amount of the old schedule; nobody chose it for the new one."""
+        cases = (
+            (self.monthly, None, self.yearly, 120),
+            (self.yearly, None, self.monthly, 15),
+            (self.monthly, 31, self.yearly, 120),
+            (self.yearly, 31, self.monthly, 15),
+            (self.monthly, 31, self.monthly, 15),
+        )
+        for deleted in (False, True):
+            for old, on_schedule, new, expected in cases:
+                with self.subTest(old=old.name, on_schedule=on_schedule, new=new.name, deleted=deleted):
+                    self.email = self._fresh_applicant_email()
+                    member = self._approve_as(self._apply_4908(old))["member"]
+                    schedule = frappe.get_doc(SCHEDULE, {"member": member, "is_template": 0})
+                    if on_schedule:
+                        schedule.dues_rate = on_schedule
+                        schedule.save()
+                    self._leave_4908(member)
+                    if deleted:
+                        delete_dues_schedule_with_backlink_cleanup(schedule.name, member)
+                    left = flt(on_schedule or schedule.dues_rate)
+                    self.assertEqual(flt(frappe.db.get_value("Member", member, "dues_rate")), left, "fixture")
+                    self._approve_as(self._apply_4908(new), create_invoice=True)
+                    frequency = "Annual" if new is self.yearly else "Monthly"
+                    self.assert_bills_4908(member, expected, frequency, new)
+                    self.assertEqual(self._invoiced_4908(member), [expected])
+
+
+class TestLifetimeIsPaidOnce4908(Rejoin4908):
+    """A Lifetime membership has no dues schedule (#4450), so the first invoice is its only one."""
+
+    def setUp(self):
+        super().setUp()
+        self.lifetime = self._type_4908("Lifetime 4908", "Annual", 300, minimum=0)
+        frappe.db.set_value("Membership Type", self.lifetime.name, "billing_period", "Lifetime")
+
+    def assert_pays_once_4908(self, result, amount):
+        """The invoice of the approval, and what a retry of a failed invoice would bill."""
+        member = result["member"]
+        self.assertEqual(self._live_4908(member), [])
+        self.assertEqual(self._invoiced_4908(member), [amount])
+        membership = frappe.get_doc(
+            "Membership", {"member": member, "docstatus": 1, "membership_type": self.lifetime.name}
+        )
+        MembershipCreationService()._create_membership_invoice(
+            frappe.get_doc("Member", member), membership, frappe.get_doc("Membership Type", self.lifetime.name)
+        )
+        self.assertEqual(self._invoiced_4908(member), [amount, amount], "a retry")
+
+    def test_the_old_amount_per_month_is_not_the_price_of_a_lifetime(self):
+        for case in ("standard", "chosen", "amendment"):
+            with self.subTest(case=case):
+                self.email = self._fresh_applicant_email()
+                if case == "amendment":
+                    member = self._agreed_earlier_4908(40)
+                else:
+                    member = self._former_member_4908(self.monthly, 31 if case == "chosen" else None)
+                self.assert_pays_once_4908(
+                    self._approve_as(self._apply_4908(self.lifetime), create_invoice=True), 300
+                )
+                self.assertFalse(flt(frappe.db.get_value("Member", member, "dues_rate")))
+
+    def test_an_amount_chosen_for_a_lifetime_is_billed_once(self):
+        self._former_member_4908(self.monthly, 31)
+        result = self._approve_as(self._apply_4908(self.lifetime, 500), create_invoice=True)
+        self.assert_pays_once_4908(result, 500)
+        self.assertEqual(flt(frappe.db.get_value("Member", result["member"], "dues_rate")), 500)
+
+    def test_the_amount_of_the_reviewer_for_a_lifetime_is_billed_once(self):
+        for amount in (0, 450, 300):  # 0 first: later ERPNext has a price for it (#4728)
+            with self.subTest(amount=amount):
+                self.email = self._fresh_applicant_email()
+                name = self._apply_4908(self.monthly, 31)
+                result = self._approve_as(
+                    name, membership_type=self.lifetime.name, agreed_amount=amount, create_invoice=True
+                )
+                self.assert_pays_once_4908(result, amount)
+                self.assertEqual(flt(frappe.db.get_value("Member", result["member"], "dues_rate")), amount)
+
+    def test_the_amount_of_a_lifetime_is_not_that_of_a_running_schedule(self):
+        """The first invoice reads the schedule, but not the one of another membership of the member."""
+        self._former_member_4908(self.monthly, 31)
+        name = self._apply_4908(self.lifetime)
+        member = self._approve_as(name)["member"]
+        schedule = frappe.db.get_value(SCHEDULE, {"member": member, "is_template": 0})
+        # Shortcut: the member also has a membership with a schedule
+        frappe.db.set_value(SCHEDULE, schedule, "status", "Active")
+        MembershipCreationService()._create_membership_invoice(
+            frappe.get_doc("Member", member),
+            frappe.get_doc("Membership", {"member": member, "membership_type": self.lifetime.name}),
+            frappe.get_doc("Membership Type", self.lifetime.name),
+        )
+        self.assertEqual(self._invoiced_4908(member), [300])
 
 
 class TestWhatTheFormsSend4908(Rejoin4908):

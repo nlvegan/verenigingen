@@ -481,20 +481,27 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
         self._staff_change_the_template(**custom, custom_frequency_number=3)
         self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
 
-    def test_a_save_of_the_type_that_leaves_no_trace_on_the_template(self):
-        """It also saves the template. That changes nothing, so the log has no row, as after a direct write."""
+    def test_a_save_that_leaves_no_trace_on_the_template(self):
+        """A save that changes nothing gives the log no row, just as a direct write that did change something."""
         member = self._member_who_applied_for_7_a_month()
-        self._staff_change("Membership Type", self.TYPE_NAME, description="Another text")
+        self._staff_change_the_template()
         self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
 
     def test_other_changes_send_nobody_to_staff(self):
         """Controls: another amount or description, and a change of the period before the application."""
-        for case in ("amount of the template", "type and template", "period before the application"):
+        for case in (
+            "amount of the template",
+            "text of the type",
+            "type and template",
+            "period before the application",
+        ):
             with self.subTest(case=case):
                 member = self._member_who_applied_for_7_a_month()
                 period = "Monthly"
                 if case == "amount of the template":
                     self._staff_change_the_template(suggested_amount=6.0, dues_rate=6.0)
+                elif case == "text of the type":  # does not save the template since #4972
+                    self._staff_change("Membership Type", self.TYPE_NAME, description="Another text")
                 elif case == "type and template":
                     self._staff_change("Membership Type", self.TYPE_NAME, description="Another text")
                     self._staff_change_the_template(suggested_amount=6.0)

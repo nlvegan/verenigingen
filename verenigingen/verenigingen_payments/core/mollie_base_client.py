@@ -13,6 +13,7 @@ Features:
 import hashlib
 import hmac
 import json
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 
@@ -65,6 +66,10 @@ class ResponseValidationError(frappe.ValidationError):
         self.original_response = original_response
 
 
+class IncompleteListError(frappe.ValidationError):
+    """Raised when a paginated list could not be read completely (#4776)"""
+
+
 class MollieBaseClient:
     """
     Base client for Mollie backend API operations
@@ -82,6 +87,10 @@ class MollieBaseClient:
 
     # API versions
     API_VERSION = "v2"
+
+    # Whether a list that is longer than the pagination safety limit raises (True) or is
+    # returned cut off with a warning in the log (False).
+    PAGE_LIMIT_IS_ERROR = False
 
     def __init__(
         self,
@@ -361,7 +370,8 @@ class MollieBaseClient:
         Note:
             - Sets limit=250 (Mollie's maximum)
             - Follows _links.next for cursor-based pagination
-            - Safety limit of 100 pages to prevent runaway requests
+            - Safety limit of 100 pages to prevent runaway requests (see PAGE_LIMIT_IS_ERROR)
+            - Raises IncompleteListError rather than returning a list with a page missing
             - Logs pagination progress for debugging
         """
         all_items = []
@@ -379,6 +389,12 @@ class MollieBaseClient:
 
             # Safety check: prevent runaway pagination
             if page_count > MAX_PAGES:
+                if self.PAGE_LIMIT_IS_ERROR:
+                    raise IncompleteListError(
+                        _("The Mollie list {0} has more than {1} pages and was not read completely.").format(
+                            endpoint, MAX_PAGES
+                        )
+                    )
                 frappe.logger().warning(
                     f"Pagination safety limit reached ({MAX_PAGES} pages) for {endpoint}. "
                     f"Fetched {len(all_items)} items total."
@@ -400,9 +416,15 @@ class MollieBaseClient:
             # Validate response
             self._validate_response(response, status_code)
 
+            # The HTTP client wraps a body that is not JSON; it is not an item of the list (#4776)
+            if not isinstance(response, dict) or "raw_response" in response:
+                raise IncompleteListError(
+                    _("Mollie did not answer with a list for {0} (page {1}).").format(endpoint, page_count)
+                )
+
             # Extract items based on response structure
             items_this_page = 0
-            if "_embedded" in response:
+            if isinstance(response.get("_embedded"), dict):
                 # Mollie uses _embedded for collections
                 for key in response["_embedded"]:
                     items = response["_embedded"][key]
@@ -412,6 +434,10 @@ class MollieBaseClient:
             elif "data" in response and isinstance(response["data"], list):
                 items_this_page = len(response["data"])
                 all_items.extend(response["data"])
+            elif page_count > 1 or "id" not in response:
+                raise IncompleteListError(
+                    _("Mollie did not answer with a list for {0} (page {1}).").format(endpoint, page_count)
+                )
             else:
                 # Single item response
                 items_this_page = 1
@@ -429,23 +455,16 @@ class MollieBaseClient:
             if "_links" in response and "next" in response["_links"] and response["_links"]["next"]:
                 next_url = response["_links"]["next"]["href"]
                 # Extract cursor or from parameter
-                if "from" in next_url:
-                    import re
-
-                    match = re.search(r"from=([^&]+)", next_url)
-                    if match:
-                        params["from"] = match.group(1)
-                        frappe.logger().debug(
-                            f"Pagination {endpoint}: Following next page cursor={params['from']}"
-                        )
-                    else:
-                        frappe.logger().debug(
-                            f"Pagination {endpoint}: Could not extract cursor from next URL"
-                        )
-                        break
-                else:
-                    frappe.logger().debug(f"Pagination {endpoint}: Next URL has no 'from' parameter")
-                    break
+                match = re.search(r"from=([^&]+)", next_url)
+                if not match:
+                    # Stopping here would return a partial list as if it were complete (#4776)
+                    raise IncompleteListError(
+                        _(
+                            "The next page of the Mollie list {0} could not be followed (after page {1})."
+                        ).format(endpoint, page_count)
+                    )
+                params["from"] = match.group(1)
+                frappe.logger().debug(f"Pagination {endpoint}: Following next page cursor={params['from']}")
             else:
                 frappe.logger().debug(f"Pagination {endpoint}: No next page link, stopping")
                 break

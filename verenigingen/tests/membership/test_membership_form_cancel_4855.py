@@ -59,7 +59,7 @@ class _FormCancelCase4855(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
         self.track_doc("Membership", saved["name"])
         return saved
 
-    def _stored(self, name, fields=STATE):
+    def _row_of_membership(self, name, fields=STATE):
         return frappe.db.get_value("Membership", name, fields, as_dict=True)
 
     def _schedules(self, member=None):
@@ -77,7 +77,7 @@ class TestFormCancel4855(_FormCancelCase4855):
         shown = self._press_cancel(name)
 
         self.assertEqual(shown["status"], "Cancelled", "what the form shows")
-        stored = self._stored(name, [*STATE, "docstatus"])
+        stored = self._row_of_membership(name, [*STATE, "docstatus"])
         self.assertEqual((stored.docstatus, stored.status), (2, "Cancelled"))
         self.assertEqual(getdate(stored.cancellation_date), getdate(today()))
         self.assertEqual(stored.cancellation_type, "Immediate")
@@ -126,7 +126,7 @@ class TestFormCancel4855(_FormCancelCase4855):
             self.assertEqual([m.status for m in before["mandates"]], ["Active"], "precondition")
             ended = {"schedules": ["Cancelled"], "has_schedule": False}
             self.assertEqual(after, {**before, **ended}, "only the schedule ends with it")
-            states[route] = {**self._stored(name), **after}
+            states[route] = {**self._row_of_membership(name), **after}
         self.assertEqual(states["button"], states["endpoint"])
 
     def test_a_cancellation_that_was_already_recorded_is_kept(self):
@@ -135,7 +135,7 @@ class TestFormCancel4855(_FormCancelCase4855):
 
         self._press_cancel(name)
 
-        stored = self._stored(name)
+        stored = self._row_of_membership(name)
         self.assertEqual(stored.status, "Cancelled")
         self.assertEqual(getdate(stored.cancellation_date), getdate(add_days(today(), -5)))
         self.assertEqual(
@@ -148,7 +148,7 @@ class TestFormCancel4855(_FormCancelCase4855):
 
         self._press_cancel(name)
 
-        stored = self._stored(name)
+        stored = self._row_of_membership(name)
         self.assertEqual(getdate(stored.cancellation_date), getdate(today()))
         self.assertEqual(
             (stored.cancellation_type, stored.cancellation_reason), ("Immediate", "Moves next month")
@@ -169,11 +169,11 @@ class TestFormCancel4855(_FormCancelCase4855):
     def test_a_termination_afterwards_finds_nothing_to_cancel(self):
         name = self._submitted()
         self._press_cancel(name)
-        before = self._stored(name, [*STATE, "modified"])
+        before = self._row_of_membership(name, [*STATE, "modified"])
 
         self.assertTrue(cancel_membership_safe(name, add_days(today(), 1), "Terminated"))
 
-        self.assertEqual(self._stored(name, [*STATE, "modified"]), before)
+        self.assertEqual(self._row_of_membership(name, [*STATE, "modified"]), before)
 
     def test_a_discarded_draft_is_not_a_draft_any_more(self):
         draft = self.create_test_membership(
@@ -183,7 +183,7 @@ class TestFormCancel4855(_FormCancelCase4855):
 
         discard("Membership", draft.name)
 
-        stored = self._stored(draft.name, ["docstatus", "status"])
+        stored = self._row_of_membership(draft.name, ["docstatus", "status"])
         self.assertEqual((stored.docstatus, stored.status), (2, "Cancelled"))
 
     def test_cancel_membership_also_stops_a_schedule_linked_to_an_older_membership(self):
@@ -658,11 +658,11 @@ class TestAmendAfterFormCancel4855(_FormCancelCase4855):
 
         draft = self._press_save(self._amended_values(source))
 
-        stored = self._stored(draft["name"])
+        stored = self._row_of_membership(draft["name"])
         self.assertEqual(stored.status, "Draft")
         self.assertIsNone(stored.cancellation_date)
         self.assertIsNone(stored.cancellation_reason)
-        self.assertEqual(self._stored(source).cancellation_reason, "By mistake", "the original is kept")
+        self.assertEqual(self._row_of_membership(source).cancellation_reason, "By mistake", "the original is kept")
 
     def test_an_amended_draft_becomes_active_with_a_live_schedule(self):
         draft = self._press_save(self._amended_values(self._cancelled(), start_date=today()))
@@ -675,12 +675,12 @@ class TestAmendAfterFormCancel4855(_FormCancelCase4855):
     def test_an_amended_draft_can_start_after_the_old_renewal_date(self):
         source = self._submit_membership_via_template(self.member, "Monthly", "Monthly", today()).name
         self._press_cancel(source)
-        old = self._stored(source, ["renewal_date", "commitment_end_date"])
+        old = self._row_of_membership(source, ["renewal_date", "commitment_end_date"])
         start = add_days(old.renewal_date, 40)
 
         draft = self._press_save(self._amended_values(source, start_date=start))
 
-        dates = self._stored(draft["name"], ["renewal_date", "commitment_end_date"])
+        dates = self._row_of_membership(draft["name"], ["renewal_date", "commitment_end_date"])
         self.assertGreater(getdate(dates.renewal_date), getdate(start))
         self.assertGreater(getdate(dates.commitment_end_date), getdate(start))
 
@@ -691,7 +691,7 @@ class TestAmendAfterFormCancel4855(_FormCancelCase4855):
             )
         )
 
-        stored = self._stored(draft["name"])
+        stored = self._row_of_membership(draft["name"])
         self.assertEqual(getdate(stored.cancellation_date), getdate(add_days(today(), 90)))
         self.assertEqual(stored.cancellation_reason, "Agreed")
 
@@ -722,19 +722,19 @@ class TestExistingRowsPatch4855(_FormCancelCase4855):
         frappe.db.sql("UPDATE `tabMembership` SET status = NULL WHERE name = %s", self._old_row("Active"))
         live = self._submitted()
         fields = ["*"]
-        before = {name: self._stored(name, fields) for name in (*old, live)}
+        before = {name: self._row_of_membership(name, fields) for name in (*old, live)}
 
         patch.execute()
 
         for name in old:
-            self.assertEqual(self._stored(name, fields), {**before[name], "status": "Cancelled"})
-        self.assertEqual(self._stored(live, fields), before[live])
+            self.assertEqual(self._row_of_membership(name, fields), {**before[name], "status": "Cancelled"})
+        self.assertEqual(self._row_of_membership(live, fields), before[live])
         self.assertFalse(
             frappe.db.sql("SELECT name FROM `tabMembership` WHERE docstatus = 2 AND NOT status <=> 'Cancelled'")
         )
 
         patch.execute()  # a second run changes nothing
-        self.assertEqual(self._stored(live, fields), before[live])
+        self.assertEqual(self._row_of_membership(live, fields), before[live])
 
     def test_the_patch_is_registered(self):
         from frappe.modules import patch_handler

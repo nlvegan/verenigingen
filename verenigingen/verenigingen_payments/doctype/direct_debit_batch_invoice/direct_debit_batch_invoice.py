@@ -5,6 +5,8 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from verenigingen.verenigingen_payments.utils import mandate_candidates
+
 
 class DirectDebitBatchInvoice(Document):
     def validate(self):  # child-validate-ok: runs only for a row written directly (REST on this doctype)
@@ -21,14 +23,18 @@ class DirectDebitBatchInvoice(Document):
         writer appends to the batch and saves it), so there is no caller to keep working; and
         a second copy of the locking check on the child would be a second place to get the lock
         order wrong. A direct save that leaves `invoice` alone stays allowed: dd_batch_api's
-        update_mandate path loads a row and saves it standalone.
+        update_mandate path loads a row and saves it standalone. Moving a row to another batch
+        is refused for the same reason. The mandate of a row that is saved on its own is checked
+        here, because a row of an existing file is not checked again later (#4847).
         """
         if self.parent_doc is not None:
             return
-        if self.is_new() or self.has_value_changed("invoice"):
+        if self.is_new() or self.has_value_changed("invoice") or self.has_value_changed("parent"):
             frappe.throw(
                 _(
                     "A batch row cannot be created or re-pointed on its own. Add the invoice "
                     "through the Direct Debit Batch {0}, so every batch check runs."
                 ).format(self.parent or "")
             )
+        if mandate_candidates.row_needs_purpose_check(self.get_doc_before_save(), self):
+            mandate_candidates.refuse_row_for_another_purpose(self.idx, self)
