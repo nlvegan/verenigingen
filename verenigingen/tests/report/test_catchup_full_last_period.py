@@ -461,32 +461,43 @@ class TestCatchupAgainstRealInvoices(ScheduleFrequencyFixtureMixin, Vereninginge
         self.assertEqual(self._coverage_chain(member), [chain[0], (chain[1][0], cancelled_on)], result)
         self.assertGreater(chain[1][1], cancelled_on, "the period runs past the cancellation date")
 
-    def test_rejoining_before_the_old_last_period_was_billed(self):
-        """#4996: that period ends with the old membership, also when the member is back by then."""
-        member, chain, cancelled_on = self._leaving_member(1)
+    def _back_after(self, days_into_the_last_period, back_on, covered_first=False):
+        """A member who left in the second period, which was not billed, and came back in it."""
+        member, chain, _cancelled_on = self._leaving_member(1)
+        last_day = add_days(chain[1][0], days_into_the_last_period - 1)
         membership = frappe.db.get_value("Membership", {"member": member.name, "docstatus": 1}, "name")
         frappe.db.set_value(
             "Membership",
             membership,
-            {"cancellation_date": cancelled_on, "cancellation_type": "Immediate", "status": "Cancelled"},
+            {"cancellation_date": last_day, "cancellation_type": "Immediate", "status": "Cancelled"},
         )
-        rejoined_on = add_days(cancelled_on, 3)
+        rejoined_on = add_days(last_day, back_on)
         self.assertLess(rejoined_on, chain[1][1], "precondition: inside the old period")
         self._submit_membership_via_template(
             member, "Monthly", "Monthly", start_date=rejoined_on, skip_schedule=True
         )
-
+        if covered_first:
+            self._cover(member, rejoined_on, calculate_coverage_end("Monthly", rejoined_on))
         result = report.generate_catchup_invoices([{"member": member.name}])
-
-        after = self._coverage_chain(member)
-        self.assertEqual(after[:3], [chain[0], (chain[1][0], cancelled_on), (rejoined_on, after[2][1])], result)
-        self._assert_chain_is_contiguous_and_never_overlaps(after[2:])
-        amounts = {row["period"][:10]: row["amount"] for row in result["generated_invoices"]}
-        full = amounts[str(chain[0][0])]
-        self.assertLess(amounts[str(chain[1][0])], full)
-        self.assertEqual(amounts[str(rejoined_on)], full)
         self.assertEqual(result["errors"], [])
-        self.assertEqual(report.generate_catchup_invoices([{"member": member.name}])["generated_invoices"], [])
+        again = report.generate_catchup_invoices([{"member": member.name}])
+        self.assertEqual(again["generated_invoices"], [])
+        amounts = {row["period"][:10]: row["amount"] for row in result["generated_invoices"]}
+        return chain, last_day, rejoined_on, self._coverage_chain(member), amounts
+
+    def test_rejoining_before_the_old_last_period_was_billed(self):
+        """#4996: that period ends with the old membership, also when the member is back by then."""
+        for covered_first in (False, True):
+            with self.subTest(covered_first=covered_first):
+                chain, last_day, back, after, amounts = self._back_after(10, 3, covered_first)
+                self.assertEqual(after[:3], [chain[0], (chain[1][0], last_day), (back, after[2][1])])
+                self._assert_chain_is_contiguous_and_never_overlaps(after[2:])
+                self.assertLess(amounts[str(chain[1][0])], amounts[str(chain[0][0])])
+                self.assertEqual(amounts.get(str(back), amounts[str(chain[0][0])]), amounts[str(chain[0][0])])
+
+    def test_the_free_last_days_of_the_old_membership_stay_free_after_a_return(self):
+        chain, _last_day, back, after, _amounts = self._back_after(2, 3)
+        self.assertEqual([start for start, _end in after[:2]], [chain[0][0], back])
 
     def test_rejoining_inside_the_paid_period_does_not_bill_those_days_twice(self):
         member, chain, cancelled_on = self._leaving_member(1)

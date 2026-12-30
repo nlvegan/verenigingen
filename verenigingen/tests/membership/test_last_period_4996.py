@@ -21,6 +21,7 @@ from verenigingen.services.billing.bulk_invoice_generation_service import (
     BulkGenerationResult,
     BulkInvoiceGenerationService,
 )
+from verenigingen.services.billing.dues_schedule_lifecycle_service import DuesScheduleLifecycleService
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 from verenigingen.services.billing.sales_invoice_hooks import extend_membership_renewal_on_submit
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
@@ -405,8 +406,11 @@ class TestReportAndPages4996(LastPeriodCase4996):
         self.end_on_4996(who, add_days(end, -1))
         part = self.schedule_4996(who).generate_invoice()
         frappe.db.set_value("Membership", who.membership, {"cancellation_date": None, "cancellation_type": None})
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", today())
+        shown = payment_dashboard._payment_schedule(who.member).data
         rest = self.schedule_4996(who).generate_invoice()
         self.assertEqual((getdate(rest.custom_coverage_start_date), getdate(rest.custom_coverage_end_date)), (end, end))
+        self.assertEqual([row["amount"] for row in shown[:2]], [flt(rest.grand_total, 2), 10.00])
         self.assertEqual(flt(part.grand_total + rest.grand_total, 2), 10.00)
 
     def test_the_pages_show_no_payment_after_the_last_one(self):
@@ -462,6 +466,12 @@ class TestReportAndPages4996(LastPeriodCase4996):
         )
         membership_module._process_membership_status(who.membership, today())
         self.assertEqual(frappe.db.get_value("Membership", who.membership, "status"), "Active")
+        # Paid too late: the membership expires, but that is no cancellation, so the dues schedule goes on
+        frappe.db.set_value("Membership", who.membership, "renewal_date", add_days(today(), -1))
+        membership_module._process_membership_status(who.membership, today())
+        self.assertEqual(self.schedule_4996(who).status, "Active")
+        frappe.db.set_value("Membership", who.membership, "status", "Expired")
+        self.assertFalse(DuesScheduleLifecycleService._membership_was_cancelled(who.membership))
 
     def request_4996(self, who, last_day):
         """Stated shortcut: an approved request, without what the approval does with open invoices."""
