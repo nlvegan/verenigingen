@@ -57,7 +57,7 @@ class LastPeriodCase4996(ApprovalCase):
             {"amount": amount, "billing_period": billing_period, "create_template": billing_period != "Biannual"},
         )
         if billing_period == "Biannual":
-            # What staff do by hand: the template that the app makes for a new type is always Annual
+            # The template that the app makes for a new type is always Annual (#5054)
             template = {"membership_type": self.membership_type.name, "is_template": 1}
             frappe.db.set_value("Membership Dues Schedule", template, "billing_frequency", "Semi-Annual")
         self.membership_type.get_or_create_membership_item()
