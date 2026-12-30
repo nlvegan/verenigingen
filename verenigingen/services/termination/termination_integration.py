@@ -17,6 +17,7 @@ whether an exemption's stated reason is true, so the four exemptions in
 ``termination_execution_service`` remain a human claim. #470.
 """
 
+import re
 from contextlib import contextmanager
 
 import frappe
@@ -26,6 +27,7 @@ from verenigingen.services.member.account.staff_admin_role_rule import system_ro
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
+from verenigingen.utils.board_seat import count_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import (
@@ -35,12 +37,23 @@ from verenigingen.utils.status_transition_guard import (
     server_context,
 )
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Machine-readable marker written into a Team Member row's `notes` when a
 # membership is soft-disabled by suspension. Restoration (unsuspension) only
 # re-enables rows carrying this marker, so team rows that were already inactive
 # *before* suspension are never wrongly reactivated.
 SUSPENSION_TEAM_MARKER = "[SUSPENDED-TEAM-MEMBERSHIP]"
+TEAM_RESTORED_NOTE = "Team membership restored on"
+TEAM_ENDED_NOTE = "Team membership had already ended on"
+# How every termination route starts its reason. The marker of a termination is not one to restore.
+MEMBER_TERMINATED_REASON = "Member terminated -"
+_TEAM_SUSPENSION_IS_OVER = re.compile(
+    # The date can carry a time: "2026-12-24 00:00:00"
+    rf"\A Suspended on \S+(?: [\d:.]+)? - {re.escape(MEMBER_TERMINATED_REASON)}"
+    rf"|^(?:{re.escape(TEAM_RESTORED_NOTE)}|{re.escape(TEAM_ENDED_NOTE)}) ",
+    re.MULTILINE,
+)
 
 
 def cancel_membership_safe(
@@ -1108,9 +1121,187 @@ def _mark_team_changed(team_name, marked):
     marked.add(team_name)
 
 
-def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None):
+def _save_team_or_undo(team_doc):
+    """Savepoint (#2517): a save that fails AFTER team_lead was written (e.g. in on_update) must
+    not leave the lead changed while the failure says it was not. The error is raised again."""
+    savepoint_name = "team_lead_change"
+    frappe.db.savepoint(savepoint_name)
+    try:
+        team_doc.save()
+        frappe.db.release_savepoint(savepoint_name)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        rollback_to_savepoint(savepoint_name)
+        raise
+
+
+def _restore_team_lead(member_name, team_name, failures):
+    """Save a team without a lead, so that Team.validate takes the restored leader as its lead (#4821).
+
+    The suspension cleared team_lead. While it is empty, the restored leader misses the "Team Lead"
+    role, and also the leader profile if the team has no profile of its own.
+    """
+    from verenigingen.utils.team_role_profile_hooks import lead_access_handled_by_caller
+
+    if frappe.db.get_value("Team", team_name, "team_lead"):
+        return
+    try:
+        with lead_access_handled_by_caller(frappe.db.get_value("Member", member_name, "user")):
+            _save_team_or_undo(frappe.get_doc("Team", team_name))
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        _record_termination_failure(
+            failures,
+            "Termination: team lead not restored",
+            f"Team {team_name} for member {member_name}: {e}\n{frappe.get_traceback()}",
+            f"Team lead was NOT restored in {team_name} (see Error Log)",
+        )
+
+
+def _suspended_by_a_suspension(notes):
+    """Whether the last suspension marker in a row's notes still holds (#4821).
+
+    The notes keep every marker. A row that was restored since then and is inactive again was ended
+    by staff, and one whose last marker came from a termination was ended for good.
+    """
+    _before, marker, after = (notes or "").rpartition(SUSPENSION_TEAM_MARKER)
+    return bool(marker) and not _TEAM_SUSPENSION_IS_OVER.search(after)
+
+
+def note_active_team_place(member_row):
+    """Close the suspension marker of a Team Member row that is active: that suspension is over."""
+    if member_row.is_active and _suspended_by_a_suspension(member_row.notes):
+        append_to_text_field(member_row, "notes", f"{TEAM_RESTORED_NOTE} {today()}")
+
+
+def _note_ended_team_place(row_name, team_name, marked_teams):
+    """Close the marker of a row that is inactive when a new suspension starts: it stays ended."""
+    notes = frappe.db.get_value("Team Member", row_name, "notes")
+    if not _suspended_by_a_suspension(notes):
+        return
+    _mark_team_changed(team_name, marked_teams)
+    frappe.db.set_value(
+        "Team Member", row_name, "notes", f"{notes}\n{TEAM_ENDED_NOTE} {today()}", update_modified=False
+    )
+
+
+def _all_board_seats_ended(user):
+    """Whether the member of ``user`` is a volunteer without a live board seat."""
+    member = frappe.db.get_value("Member", {"user": user}, "name")
+    volunteers = frappe.get_all("Volunteer", filters={"member": member}, pluck="name") if member else []
+    return bool(volunteers) and not any(count_live_seats(volunteer) for volunteer in volunteers)
+
+
+def _save_user_keeping_direct_roles(user_doc):
+    """Save a User; saving drops every role that is in none of the user's role profiles (#4821).
+
+    Disabling a user also ends their board seats (#2471). The board role goes with the last seat, so
+    it is not put back then. It must be left out here: withdrawing it afterwards saves the user
+    again, which drops the other roles. The same for "Team Lead" when no team has the person as lead.
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        _direct_roles,
+        _restore_direct_roles,
+        get_user_role_profiles,
+    )
+
+    direct_roles = _direct_roles(user_doc.name, get_user_role_profiles(user_doc.name))
+    if "Team Lead" in direct_roles and not frappe.db.exists("Team", {"team_lead": user_doc.name}):
+        direct_roles.remove("Team Lead")  # a stale one: no team has this person as lead
+    user_doc.save()
+    if Roles.CHAPTER_BOARD_MEMBER in direct_roles and _all_board_seats_ended(user_doc.name):
+        direct_roles.remove(Roles.CHAPTER_BOARD_MEMBER)
+    _restore_direct_roles(user_doc.name, direct_roles)
+
+
+def _recalculate_team_access(member_name, failures, withdrawing, lead_changed, unwithdrawn=None, teams=()):
+    """Recalculate a member's role profile and "Team Lead" role after their team rows changed (#4821).
+
+    The rows are written directly, so Team.on_update does not do it. The same functions are used
+    here, so profiles and roles from elsewhere stay.
+
+    ``withdrawing`` (suspension, termination): a disabled account is included, because the
+    suspension disables it first, and a staff account is left alone and reported (#3219).
+    What was not done goes to ``failures``; it does not undo the change of the team rows.
+
+    ``unwithdrawn`` (a TERMINATION passes a list): a failure to take the roles away is also appended there as
+    ``(user, error, teams)``, for ``report_unwithdrawn_access`` to judge once the account is final (a
+    disabled account has nothing to protect, so only an account that stays enabled gets a ToDo).
+    """
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        read_sync_granted_profiles,
+        sync_user_role_profile,
+        tolerate_failed_withdrawal,
+    )
+    from verenigingen.utils.team_role_profile_hooks import _sync_team_lead_role, team_lead_role_is_right
+
+    user_email = frappe.db.get_value("Member", member_name, "user")
+    if not user_email or not frappe.db.exists("User", user_email):
+        return
+
+    protected, cause = user_protection(user_email) if withdrawing else (False, None)
+    origin_unknown = read_sync_granted_profiles(user_email) is None
+    # Strict: a team or seat that cannot be read must not count as "none"
+    result = sync_user_role_profile(
+        user_email, dry_run=protected, allow_disabled=withdrawing, strict_reads=True
+    )
+    problem = None
+    staff_note = False  # a staff account left alone is reported by the termination's own ToDo
+    if not result.get("success"):
+        problem = f"{result.get('error')} (see Error Log)"
+    elif protected:
+        if result.get("changed") or (lead_changed and not team_lead_role_is_right(user_email)):
+            problem = "staff account, left untouched" if cause is None else f"staff check failed: {cause}"
+            staff_note = True
+    elif lead_changed:
+        # Not refused (the person is leaving whatever happens): the failure is judged below
+        with tolerate_failed_withdrawal(user_email):
+            _sync_team_lead_role(user_email)
+        if not team_lead_role_is_right(user_email):
+            problem = "the Team Lead role could not be changed (see Error Log)"
+
+    if problem:
+        _record_termination_failure(
+            failures,
+            "Termination: role profile not recalculated after a team change",
+            f"User {user_email} (member {member_name}): {problem}",
+            f"Roles of {user_email} were NOT recalculated after the change in their teams: {problem}. "
+            "Check the roles on the user account by hand.",
+        )
+        if unwithdrawn is not None and not staff_note:
+            unwithdrawn.append((user_email, problem, ", ".join(teams)))
+    elif withdrawing and origin_unknown and not protected and failures is not None:
+        failures.extend(_profiles_of_unknown_origin(user_email))
+
+
+def _profiles_of_unknown_origin(user_email):
+    """One line per profile that a user without a sync record keeps although nothing gives it now."""
+    from verenigingen.services.member.account.user_role_profile_calculator import (
+        BUILTIN_PROFILES,
+        calculate_user_role_profile_set,
+        get_user_role_profiles,
+    )
+
+    known = BUILTIN_PROFILES.union(calculate_user_role_profile_set(user_email))
+    return [
+        f"User {user_email} keeps role profile {profile}. It is not known whether a team gave it: check by hand."
+        for profile in get_user_role_profiles(user_email)
+        if profile not in known
+    ]
+
+
+def suspend_team_memberships_safe(member_name, termination_date, reason, failures=None, unwithdrawn=None):
     """
     Soft-disable all active team memberships for a suspended/terminated member.
+
+    `unwithdrawn`: only a TERMINATION passes a list. The person is taken off every team and the lead
+    field is cleared whatever happens to their rights; when their roles cannot be recalculated, each
+    `(user, error, teams)` is appended to it, for `report_unwithdrawn_access` to judge once the account is
+    final. Without it (a suspension) the failure goes to `failures`.
 
     Rows are marked inactive (and stamped with a suspension marker in `notes`)
     rather than deleted, so `restore_team_memberships_safe` can re-enable them on
@@ -1151,8 +1342,9 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                 # always docstatus=0. We SOFT-disable (not delete) the row so that an
                 # unsuspension can restore it — mirroring how user-account suspension
                 # toggles `enabled` rather than deleting the User. Already-inactive rows
-                # are skipped so we never count or re-stamp them.
+                # are skipped so we never count or re-stamp them; an old marker is closed.
                 if not frappe.db.get_value("Team Member", team_membership.name, "is_active"):
+                    _note_ended_team_place(team_membership.name, team_membership.parent, marked_teams)
                     continue
 
                 try:
@@ -1191,6 +1383,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to suspend team membership {team_membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
@@ -1201,6 +1394,9 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                 )
 
         # Also check if member has any team leadership roles and remove those
+        teams_led = []
+        from verenigingen.utils.team_role_profile_hooks import lead_access_handled_by_caller
+
         user_email = frappe.db.get_value("Member", member_name, "user")
         if user_email:
             teams_led = frappe.get_all(
@@ -1220,18 +1416,8 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         else:
                             team_doc.description = termination_note
 
-                    # Savepoint (#2517): a save that fails AFTER team_lead was written (e.g. in
-                    # on_update) must not leave the lead removed while the failure says it was not.
-                    savepoint_name = "suspend_team_lead_removal"
-                    frappe.db.savepoint(savepoint_name)
-                    try:
-                        team_doc.save()
-                        frappe.db.release_savepoint(savepoint_name)
-                    except NON_RESUMABLE_DB_ERRORS:
-                        raise
-                    except Exception:
-                        rollback_to_savepoint(savepoint_name)
-                        raise
+                    with lead_access_handled_by_caller(user_email):
+                        _save_team_or_undo(team_doc)
 
                     frappe.logger().info(f"Removed team leadership from team {team.name}")
 
@@ -1248,6 +1434,7 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         f"Team lead was NOT removed from {team.name}: permission denied",
                     )
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.logger().error(f"Failed to remove team leadership from {team.name}: {str(e)}")
                     _record_termination_failure(
                         failures,
@@ -1256,11 +1443,22 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
                         f"Team lead was NOT removed from {team.name} (see Error Log)",
                     )
 
+        if teams_affected or teams_led:
+            _recalculate_team_access(
+                member_name,
+                failures,
+                withdrawing=True,
+                lead_changed=bool(teams_led),
+                unwithdrawn=unwithdrawn,
+                teams=sorted({m.parent for m in team_memberships} | {t.name for t in teams_led}),
+            )
+
         return teams_affected
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to suspend team memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1271,13 +1469,80 @@ def suspend_team_memberships_safe(member_name, termination_date, reason, failure
         return 0
 
 
+def _unwithdrawn_detail(user, teams):
+    """The sentences a staff ToDo carries for a person whose roles could not be taken away.
+
+    No error text: the exception is in the Error Log. Every value is escaped, the ToDo renders as HTML.
+    """
+    from frappe.utils import escape_html
+
+    person = f"{escape_html(frappe.db.get_value('User', user, 'full_name') or user)} ({escape_html(user)})"
+    where = f" and taken off the team {escape_html(teams)}" if teams else ""
+    return (
+        f"{person} was terminated{where}, but the roles of their account could not be taken away "
+        "and the account is still active. Repair the account, or remove its roles by hand. "
+        "The details are in the Error Log."
+    )
+
+
+def _roles_are_still_there(user):
+    """Whether the roles of `user` still differ from what their live teams and seats give.
+
+    Judged on the final state: a later step may have taken them away. A recalculation or a check that
+    cannot run counts as "still there" (nothing is known to be repaired), and so does a failure to write the
+    Error Log for it: staff must get the ToDo. A deadlock, lock wait or job timeout passes through.
+    """
+    try:
+        return _judge_roles_still_there(user)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        return True
+
+
+def _judge_roles_still_there(user):
+    from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
+    from verenigingen.utils.team_role_profile_hooks import team_lead_role_is_right
+
+    result = sync_user_role_profile(user, dry_run=True, allow_disabled=True, strict_reads=True)
+    return not result.get("success") or bool(result.get("changed")) or not team_lead_role_is_right(user)
+
+
+def _take_unwithdrawn_detail(unwithdrawn, user):
+    """Remove `user`'s entries from `unwithdrawn` and return their text, for a ToDo that is made anyway."""
+    mine = [entry for entry in unwithdrawn or [] if entry[0] == user]
+    for entry in mine:
+        unwithdrawn.remove(entry)
+    return " ".join(_unwithdrawn_detail(entry[0], entry[2]) for entry in mine)
+
+
+def report_unwithdrawn_access(unwithdrawn, member_name):
+    """Tell staff about each person a termination could not take the roles away from, on the FINAL state.
+
+    Called once, after every termination step: the teams are handled before the account is disabled,
+    so only now is it known whether the person can still log in, and whether a later step took the
+    roles away after all. A ToDo is made only for an account that is still enabled AND still holds
+    them (`_roles_are_still_there`); the one a refused staff account already got is not repeated, see
+    `_take_unwithdrawn_detail`. A disabled account has nothing to protect: the error line of the
+    termination is enough. The ToDo is written in the termination's own transaction, so it exists
+    only if the termination does.
+    """
+    for user in dict.fromkeys(entry[0] for entry in unwithdrawn):
+        if frappe.db.get_value("User", user, "enabled") and _roles_are_still_there(user):
+            teams = ", ".join(dict.fromkeys(e[2] for e in unwithdrawn if e[0] == user and e[2]))
+            _create_staff_todos(member_name, user, _unwithdrawn_detail(user, teams), "Termination")
+
+
 def restore_team_memberships_safe(member_name, restoration_reason, failures=None):
     """
     Restore team memberships that were soft-disabled by a prior suspension.
 
     Counterpart to `suspend_team_memberships_safe`. Only re-enables rows that
-    carry the suspension marker in their `notes` (written when suspended), so
-    team rows that were already inactive before suspension are left untouched.
+    carry a suspension marker in their `notes` that still holds (see
+    `_suspended_by_a_suspension`), so team rows that were already inactive before
+    suspension are left untouched. A row that staff gave another status since then
+    (Completed, On Leave) stays as it is, and `failures` says so.
     Returns the number of memberships restored.
 
     `failures` (#2517): as for `suspend_team_memberships_safe`; a membership that stays
@@ -1298,14 +1563,24 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                 "notes": ["like", f"%{SUSPENSION_TEAM_MARKER}%"],
                 "docstatus": ["!=", 2],
             },
-            fields=["name", "parent", "notes"],
+            fields=["name", "parent", "notes", "team_role", "status"],
             order_by="parent asc",  # as in suspend_team_memberships_safe
         )
 
         marked_teams = set()
+        teams_with_restored_leader = []
         for membership in suspended_memberships:
             try:
-                restoration_note = f"Team membership restored on {today()} - {restoration_reason}"
+                if not _suspended_by_a_suspension(membership.notes):
+                    continue
+                if membership.status != "Inactive":  # the suspension wrote Inactive; staff changed it
+                    if failures is not None:
+                        failures.append(
+                            f"The place in team {membership.parent} was NOT restored: its status is "
+                            f"{membership.status}. Change it in the team if it should be active."
+                        )
+                    continue
+                restoration_note = f"{TEAM_RESTORED_NOTE} {today()} - {restoration_reason}"
                 new_notes = (
                     f"{membership.notes}\n{restoration_note}" if membership.notes else restoration_note
                 )
@@ -1322,6 +1597,10 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                     update_modified=False,
                 )
                 teams_restored += 1
+                if membership.team_role and frappe.db.get_value(
+                    "Team Role", membership.team_role, "is_team_leader"
+                ):
+                    teams_with_restored_leader.append(membership.parent)
                 frappe.logger().info(
                     f"Restored team membership for volunteer {volunteer_name} in team {membership.parent}"
                 )
@@ -1340,6 +1619,7 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to restore team membership {membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
@@ -1349,11 +1629,20 @@ def restore_team_memberships_safe(member_name, restoration_reason, failures=None
                     f"Team membership in {membership.parent} was NOT restored (see Error Log)",
                 )
 
+        for team_name in teams_with_restored_leader:
+            _restore_team_lead(member_name, team_name, failures)
+
+        if teams_restored:
+            _recalculate_team_access(
+                member_name, failures, withdrawing=False, lead_changed=bool(teams_with_restored_leader)
+            )
+
         return teams_restored
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to restore team memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1381,37 +1670,9 @@ def _staff_alert_recipients(excluded_user):
     )
 
 
-def _refuse_staff_deactivation(
-    member_name, user_email, failures, cause=None, step="Termination", verb="deactivated"
-):
-    """#3219: record a refused (or unclassifiable) user deactivation where a human sees it.
-
-    #3436: a suspension records its refusal the same way, with `step`/`verb` worded for it.
-
-    An Error Log row plus one ToDo per staff recipient; `failures` carries the operator line
-    into the termination's own audit trail. The ToDo is best effort: the refusal itself is
-    already in force, so a failure to raise it is logged, never allowed to undo the refusal.
-    """
-    if cause is None:
-        title = f"{step}: staff user account NOT {verb}"
-        detail = (
-            f"User {user_email} (linked to member {member_name}) is a staff account "
-            "(Administrator or System Manager). Its roles, role profiles and enabled flag were "
-            "left untouched; decide by hand whether the account should be changed."
-        )
-    else:
-        title = f"{step}: user account NOT {verb}, staff check failed"
-        detail = (
-            f"Could not tell whether {user_email} (linked to member {member_name}) is a staff "
-            f"account: {cause}. Failing closed: roles, role profiles and enabled flag were left "
-            "untouched; decide by hand whether the account should be changed."
-        )
-    _record_termination_failure(
-        failures,
-        title,
-        detail,
-        f"User account {user_email} was NOT {verb}: staff account, left untouched (see ToDo)",
-    )
+def _create_staff_todos(member_name, user_email, detail, step):
+    """One ToDo per staff recipient, in the caller's transaction. Best effort: a failure to raise it is
+    logged, never allowed to undo what the caller decided."""
     try:
         for recipient in _staff_alert_recipients(user_email) or ["Administrator"]:
             todo = frappe.get_doc(
@@ -1437,7 +1698,45 @@ def _refuse_staff_deactivation(
         )
 
 
-def deactivate_user_account_safe(member_name, termination_type, reason, suspend_only=False, failures=None):
+def _refuse_staff_deactivation(
+    member_name, user_email, failures, cause=None, step="Termination", verb="deactivated", extra_detail=""
+):
+    """#3219: record a refused (or unclassifiable) user deactivation where a human sees it.
+
+    #3436: a suspension records its refusal the same way, with `step`/`verb` worded for it.
+
+    An Error Log row plus one ToDo per staff recipient; `failures` carries the operator line
+    into the termination's own audit trail. The ToDo is best effort: the refusal itself is
+    already in force, so a failure to raise it is logged, never allowed to undo the refusal.
+    """
+    if cause is None:
+        title = f"{step}: staff user account NOT {verb}"
+        detail = (
+            f"User {user_email} (linked to member {member_name}) is a staff account "
+            "(Administrator or System Manager). Its roles, role profiles and enabled flag were "
+            "left untouched; decide by hand whether the account should be changed."
+        )
+    else:
+        title = f"{step}: user account NOT {verb}, staff check failed"
+        detail = (
+            f"Could not tell whether {user_email} (linked to member {member_name}) is a staff "
+            f"account: {cause}. Failing closed: roles, role profiles and enabled flag were left "
+            "untouched; decide by hand whether the account should be changed."
+        )
+    if extra_detail:
+        detail = f"{detail} {extra_detail}"
+    _record_termination_failure(
+        failures,
+        title,
+        detail,
+        f"User account {user_email} was NOT {verb}: staff account, left untouched (see ToDo)",
+    )
+    _create_staff_todos(member_name, user_email, detail, step)
+
+
+def deactivate_user_account_safe(
+    member_name, termination_type, reason, suspend_only=False, failures=None, unwithdrawn=None
+):
     """
     Deactivate or suspend backend user account for terminated member
 
@@ -1460,7 +1759,14 @@ def deactivate_user_account_safe(member_name, termination_type, reason, suspend_
 
         is_staff, check_error = user_protection(user_email)
         if is_staff:
-            _refuse_staff_deactivation(member_name, user_email, failures, cause=check_error)
+            # `unwithdrawn` (a termination): the roles that could not be taken away go in THIS ToDo
+            _refuse_staff_deactivation(
+                member_name,
+                user_email,
+                failures,
+                cause=check_error,
+                extra_detail=_take_unwithdrawn_detail(unwithdrawn, user_email),
+            )
             return False
 
         user_doc = frappe.get_doc("User", user_email)
@@ -1670,7 +1976,7 @@ def suspend_member_safe(
                 append_to_text_field(user_doc, "bio", user_suspension_note)
 
                 try:
-                    user_doc.save()
+                    _save_user_keeping_direct_roles(user_doc)
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user suspension: {str(pe)}")
                     # Continue with other operations even if user suspension fails
@@ -1697,6 +2003,7 @@ def suspend_member_safe(
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to suspend member {member_name}: {str(e)}")
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 
@@ -1795,7 +2102,7 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
                 append_to_text_field(user_doc, "bio", user_unsuspension_note)
 
                 try:
-                    user_doc.save()
+                    _save_user_keeping_direct_roles(user_doc)
                 except frappe.PermissionError as pe:
                     results["errors"].append(f"Permission denied for user reactivation: {str(pe)}")
                     # Continue with other operations even if user reactivation fails
@@ -1822,11 +2129,14 @@ def unsuspend_member_safe(member_name, unsuspension_reason, restore_teams=True):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to unsuspend member {member_name}: {str(e)}")
         return {"success": False, "error": str(e), "actions_taken": [], "errors": [str(e)]}
 
 
-def terminate_volunteer_records_safe(member_name, termination_type, termination_date, reason):
+def terminate_volunteer_records_safe(
+    member_name, termination_type, termination_date, reason, unwithdrawn=None
+):
     """
     Terminate or update volunteer records associated with a member
     """
@@ -2048,6 +2358,8 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
                     results["errors"].append(
                         f"Failed to recalculate role profile for {user_email}: {sync_result.get('error')}"
                     )
+                    if unwithdrawn is not None:  # a termination: judged with the others at the end
+                        unwithdrawn.append((user_email, sync_result.get("error"), ""))
 
         return results
 

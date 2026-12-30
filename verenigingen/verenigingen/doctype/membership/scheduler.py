@@ -3,6 +3,7 @@ from frappe import _
 from frappe.utils import add_days, today
 from frappe.utils.background_jobs import enqueue
 
+from verenigingen.services.billing.billing_period_calculator import NO_DUES_SCHEDULE_TYPES_SQL
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
@@ -346,8 +347,9 @@ def _get_orphaned_records_data():
 
     try:
         # Find memberships without dues schedules
+        # A Lifetime membership has no dues schedule by design (#4450): not an orphan.
         orphaned_memberships = frappe.db.sql(
-            """
+            f"""
             SELECT
                 m.name,
                 m.member,
@@ -357,6 +359,7 @@ def _get_orphaned_records_data():
             LEFT JOIN `tabMembership Dues Schedule` mds ON mds.membership = m.name
             WHERE m.docstatus = 1
             AND m.status = 'Active'
+            AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
             AND mds.name IS NULL
         """,
             as_dict=True,

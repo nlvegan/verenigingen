@@ -55,7 +55,7 @@ class TestBaseRoleProfileManager(VereningingenTestCase):
 
     # ------------------------------------------------------------------ helpers
 
-    def _make_role_profile(self, roles=("System Manager",)):
+    def _make_role_profile(self, roles=("Support Team",)):
         """Create a real Role Profile with the given roles and track it."""
         name = f"TBRP Profile {frappe.generate_hash(length=6)}"
         rp = frappe.get_doc(

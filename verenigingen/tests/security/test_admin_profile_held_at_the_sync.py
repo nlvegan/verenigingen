@@ -787,6 +787,97 @@ class TestTheUserFormButton(HeldProfileBase):
         self.assertIn("item.sources", script)
 
 
+class TestEnablingTakesALeftoverAwayForAnyActor(HeldProfileBase):
+    """An account that is enabled again loses a leftover profile whoever enables it; nothing else is let through."""
+
+    def _leftover_staff_account(self):
+        team = self._team(STAFF_PROFILE)
+        person = self._person("leftover")
+        doc = frappe.get_doc("Team", team.name)
+        doc.append("team_members", self._member_row(person.volunteer))
+        self._save_as_app_code(doc)
+        self.assertIn("Verenigingen Staff", self._held(person.user), "fixture: the sync gave Staff and recorded it")
+        # the membership ends and the account is switched off without the withdrawal running
+        frappe.db.set_value("Team Member", {"parent": team.name, "volunteer": person.volunteer}, "status", "Completed")
+        frappe.db.set_value("User", person.user, "enabled", 0)
+        return person
+
+    def _enable(self, person, extra=None):
+        def route():
+            account = frappe.get_doc("User", person.user)
+            self._enabled = account
+            account.enabled = 1
+            if extra:
+                extra(account)
+            self._save_as_app_code(account)
+
+        return route
+
+    def test_an_actor_below_staff_enables_the_account_and_the_leftover_is_taken_away(self):
+        person = self._leftover_staff_account()
+        self._call_as_user(self.personas["member"], self._enable(person))
+        self.assertTrue(frappe.db.get_value("User", person.user, "enabled"))
+        self.assertNotIn("Verenigingen Staff", self._held(person.user))
+
+    def test_control_the_same_actor_adding_another_guarded_role_in_that_save_is_still_refused(self):
+        person = self._leftover_staff_account()
+        route = self._enable(person, lambda account: account.append("roles", {"role": ADMIN}))
+        with self.assertRaises(frappe.PermissionError):
+            self._call_as_user(self.personas["member"], route)
+        self.assertFalse(frappe.db.get_value("User", person.user, "enabled"))
+        self.assertNotIn(ADMIN, self._held(person.user))
+
+    def test_the_mark_is_not_left_behind_for_a_later_save(self):
+        person = self._leftover_staff_account()
+        self._call_as_user(self.personas["member"], self._enable(person))
+        self.assertFalse(self._enabled.flags.get("leftover_role_withdrawals"), "used up by the judgment")
+        self.assertFalse(frappe.flags.get("leftover_role_withdrawals"))
+
+    def _marked_but_never_saved(self, person):
+        """The enabling hook ran on a document (it took the leftover off and marked it); a later check refused the save."""
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            withdraw_leftovers_on_enabling,
+        )
+
+        doc = frappe.get_doc("User", person.user)
+        doc.enabled = 1
+        doc.load_doc_before_save()
+        withdraw_leftovers_on_enabling(doc)
+        self.assertNotIn(
+            "Verenigingen Staff", [row.role_profile for row in doc.role_profiles], "fixture: the hook took it off"
+        )
+        return doc
+
+    def _take_staff_profile_off(self, person):
+        def route():
+            account = frappe.get_doc("User", person.user)
+            account.role_profiles = []
+            account.roles = [row for row in account.roles if row.role != "Verenigingen Staff"]
+            self._save_as_app_code(account)
+
+        return route
+
+    def test_after_a_refused_enabling_a_second_save_by_an_actor_below_staff_is_judged(self):
+        person = self._leftover_staff_account()
+        self._marked_but_never_saved(person)
+        with self.assertRaises(frappe.PermissionError):
+            self._call_as_user(self.personas["member"], self._take_staff_profile_off(person))
+        self.assertIn("Verenigingen Staff", self._held(person.user))
+
+    def test_the_mark_for_one_account_does_nothing_for_another(self):
+        first, second = self._leftover_staff_account(), self._leftover_staff_account()
+        self._marked_but_never_saved(first)
+        with self.assertRaises(frappe.PermissionError):
+            self._call_as_user(self.personas["member"], self._take_staff_profile_off(second))
+        self.assertIn("Verenigingen Staff", self._held(second.user))
+
+    def test_a_flags_key_in_a_document_dict_does_not_set_the_mark(self):
+        doc = frappe.get_doc(
+            {"doctype": "User", "email": "mark@example.com", "flags": {"leftover_role_withdrawals": ["Verenigingen Staff"]}}
+        )
+        self.assertFalse(doc.flags.get("leftover_role_withdrawals"))
+
+
 class TestTheGrantShowsWhatItGives(HeldProfileBase):
     """The dry run says what the grant would do and why; the grant gives that and nothing else."""
 

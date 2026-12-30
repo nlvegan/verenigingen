@@ -94,8 +94,23 @@ def _stored_roles(parent, parenttype):
     return set(frappe.get_all("Has Role", filters={"parent": parent, "parenttype": parenttype}, pluck="role"))
 
 
+_LEFTOVER_FLAG = "leftover_role_withdrawals"
+
+
+def allow_withdrawal(doc, roles) -> None:
+    """Mark roles that the enabling step itself takes off the User document being saved.
+
+    The mark sits on the document (``doc.flags``, like the direct roles the same step keeps), so it cannot
+    reach another document or a later save, and nothing a request sends can set it. It is for removals only
+    and is used up by the judgment of that save, so an enabler who may not change administrator or staff roles
+    still enables an account from which a leftover profile is taken, and nothing else.
+    """
+    doc.flags[_LEFTOVER_FLAG] = frozenset(roles) & GUARDED_ROLES
+
+
 def judge_user_roles(doc, method=None) -> None:
     """User validate hook: refuse a save whose roles change either guarded role beyond the caller's authority."""
+    exempt = doc.flags.pop(_LEFTOVER_FLAG, frozenset())
     stored = set() if doc.is_new() else _stored_roles(doc.name, "User")
     added, removed = _guarded_changes(stored, {row.role for row in doc.get("roles") or []})
     if not (added or removed):
@@ -104,7 +119,7 @@ def judge_user_roles(doc, method=None) -> None:
         (role, "removed") for role in sorted(removed)
     ]
     if not frappe.flags.get("in_system_role_flow"):
-        _refuse_unless_allowed(added | removed)
+        _refuse_unless_allowed(added | (removed - exempt))
 
 
 def judge_role_profile(doc, method=None) -> None:

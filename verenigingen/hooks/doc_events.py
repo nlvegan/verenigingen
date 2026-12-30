@@ -524,8 +524,16 @@ doc_events = {
     # them under both ran every one of them twice per newly created User/Role Profile/
     # Has Role. on_trash is a separate operation and is kept.
     "User": {
-        # Who may give or take Verenigingen Staff / Verenigingen Administrator, judged on every User save.
-        "validate": "verenigingen.services.member.account.staff_admin_role_rule.judge_user_roles",
+        # before anything is written, on the document being saved; the validate hooks run in this order:
+        # the first after the controller's own validate (which rebuilds the roles from the profiles that are
+        # left), the second judges who may give or take Verenigingen Staff / Verenigingen Administrator
+        "before_validate": [
+            "verenigingen.services.member.account.user_role_profile_calculator.withdraw_leftovers_on_enabling",
+        ],
+        "validate": [
+            "verenigingen.services.member.account.user_role_profile_calculator.keep_direct_roles_after_enabling",
+            "verenigingen.services.member.account.staff_admin_role_rule.judge_user_roles",
+        ],
         "on_update": [
             "verenigingen.utils.security.cache_invalidation.invalidate_user_role_cache_on_user_update",
             "verenigingen.services.member.account.staff_admin_role_rule.record_role_changes",

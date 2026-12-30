@@ -880,8 +880,11 @@ class MijnRoodVolunteerSyncService:
 
         Raises:
             Anything the Team save raises (after orphan rows are pruned — see
-            below), and ValidationError when the recalculation did not actually
-            withdraw the team's role profile (see _assert_team_profile_withdrawn).
+            below). That includes RoleProfileWithdrawalError: a recalculation
+            that fails with an error refuses the save (``withdraw_access_sync``),
+            so the seat does not end. Also ValidationError when a recalculation
+            that did not fail still left the team's role profile on the user
+            (see _assert_team_profile_withdrawn).
             This is a privilege *revocation*: a failure here leaves the member's
             role profile intact, so it must never be downgraded to a status
             string. Every caller between here and
@@ -928,8 +931,9 @@ class MijnRoodVolunteerSyncService:
             # Security: System-initiated team removal from authoritative MijnRood role revocation
             team_doc.save(ignore_permissions=True)
 
-            # The save fires on_team_members_change → auto_sync_on_role_change(),
-            # but neither can report failure. Verify the post-condition instead.
+            # The save fires on_team_members_change → withdraw_access_sync(), which refuses the
+            # save when the recalculation fails with an error. It cannot see a recalculation
+            # that returns without withdrawing, so verify the post-condition as well.
             self._assert_team_profile_withdrawn(member_name, team_name)
 
             self.logger.info(
@@ -957,23 +961,14 @@ class MijnRoodVolunteerSyncService:
         """Raise unless the team's ``default_role_profile`` is really off the user.
 
         Ending the Team Member row is bookkeeping; the recalculation triggered by
-        ``on_team_members_change`` is what withdraws the access. That recalculation
-        cannot fail loudly for ordinary errors:
-
-        - ``team_role_profile_hooks.on_team_members_change`` catches every
-          exception per volunteer and ``continue``s.
-        - ``user_role_profile_calculator.auto_sync_on_role_change`` is fire-and-forget:
-          it logs and returns, and turns a non-exception failure (``success: False``)
-          into a logged warning.
-
-        Only a deadlock/lock-wait (1213/1205) gets through both: it is re-raised (#1888).
-
-        So a disabled User (``sync_user_role_profile`` refuses to touch one — it
-        would re-enable the account via the Employee/User status lockstep), a
-        ``calculate_user_role_profile`` that returns None, or a
-        ``TimestampMismatchError`` on ``User.save()`` all leave the profile
-        attached while the caller returns "Removed from team 'X'" and apply_event
-        marks the event Applied. Trust the post-condition, not the hook.
+        ``on_team_members_change`` is what withdraws the access. A recalculation that fails
+        with an error refuses the Team save (``withdraw_access_sync``), and a deadlock or
+        lock-wait (1213/1205) is re-raised (#1888). What the hook cannot see is a
+        recalculation that returns without withdrawing the profile, for example
+        a ``calculate_user_role_profile`` that returns None, or a recalculation that
+        reports ``skipped``. Then the profile stays attached while the caller would return
+        "Removed from team 'X'" and apply_event would mark the event Applied.
+        Trust the post-condition, not the hook.
 
         Re-running ``sync_user_role_profile`` here — where its result is
         observable — is deliberate and cheap: if the hook already did the work it

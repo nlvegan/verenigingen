@@ -26,7 +26,7 @@ STAFF_PROFILE = "Verenigingen Staff"
 
 
 @frappe.whitelist(methods=["POST"])
-@high_security_api(operation_type=OperationType.ADMIN)
+@high_security_api(operation_type=OperationType.MEMBER_DATA)
 def give_staff_role(user: str) -> dict:
     """Give another user the Staff profile (and with it the Staff role). Staff, administrators and System Managers only."""
     _refuse_unless_allowed({STAFF})
@@ -53,7 +53,7 @@ def give_staff_role(user: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-@high_security_api(operation_type=OperationType.ADMIN)
+@high_security_api(operation_type=OperationType.MEMBER_DATA)
 def take_staff_role(user: str) -> dict:
     """Take the Staff profile away from a user; refused while the user still holds Staff another way."""
     _refuse_unless_allowed({STAFF})
