@@ -472,7 +472,8 @@ class TestPeriodicDonationOperations(VereningingenTestCase):
         self.expectErrorLog("Donation Linking Error")  # the refusal is logged by the endpoint
         # National Board Member: its profile clears the endpoint's CRITICAL security gate (and the
         # callee's HIGH one), so the refusal under test is the doctype permission, not the decorator.
-        # Its roles carry no write on Donation or on Periodic Donation Agreement.
+        # Its roles carry no write on Donation. They do on Periodic Donation Agreement (the Staff role), so the
+        # Donation side alone must refuse.
         attacker = self.create_test_user(f"nolink-{frappe.generate_hash(length=6)}@example.com")
         attacker.append("role_profiles", {"role_profile": "Verenigingen National Board Member"})
         attacker.save(ignore_permissions=True)
@@ -480,7 +481,7 @@ class TestPeriodicDonationOperations(VereningingenTestCase):
         self.addCleanup(frappe.set_user, "Administrator")
         # Precondition: the attacker really lacks the permission the API relies on
         self.assertFalse(frappe.has_permission("Donation", "write", doc=donation.name))
-        self.assertFalse(frappe.has_permission("Periodic Donation Agreement", "write", doc=agreement.name))
+        self.assertTrue(frappe.has_permission("Periodic Donation Agreement", "write", doc=agreement.name))
 
         result = link_donation_to_agreement(donation=donation.name, agreement=agreement.name)
 

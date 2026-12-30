@@ -171,11 +171,13 @@ if (typeof frappe !== 'undefined' && frappe.ready) {
                 <i class="fa fa-square mr-2"></i>
                 {{ _("Deselect All") }}
             </button>
+            {% if can_generate_invoices %}
             <button onclick="generateSelectedInvoices()" class="inline-flex items-center px-4 py-2 bg-secondary-600 text-secondary-contrast font-medium rounded-lg hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-secondary-500 focus:ring-offset-2">
                 <i class="fa fa-file-invoice mr-2"></i>
                 {{ _("Generate Invoices for Selected") }}
                 <span id="selected-count" class="ml-2 bg-secondary-700 px-2 py-0.5 rounded-full text-xs font-bold">0</span>
             </button>
+            {% endif %}
         </div>
 
         <!-- Members Table -->
@@ -423,7 +425,9 @@ function deselectAll() {
 }
 
 function updateSelectedCount() {
-    document.getElementById('selected-count').textContent = selectedMembers.size;
+    // The counter is on the button that only who may create invoices gets
+    const counter = document.getElementById('selected-count');
+    if (counter) { counter.textContent = selectedMembers.size; }
 }
 
 function generateSelectedInvoices() {

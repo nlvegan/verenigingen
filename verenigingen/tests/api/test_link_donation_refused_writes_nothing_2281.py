@@ -2,7 +2,7 @@
 #2281: a refused ``link_donation_to_agreement`` must write NOTHING.
 
 A National Board Member clears the endpoint's CRITICAL gate but holds no write on Donation
-or Periodic Donation Agreement. The endpoint saved the Donation through
+(on Periodic Donation Agreement it does, since the Staff role has that right). The endpoint saved the Donation through
 ``secure_document_operation`` (whose escalation lets such a caller write it as the system
 user) BEFORE the agreement save, which is refused. The endpoint then returned
 ``OperationResult.fail`` with HTTP 200, so ``frappe/app.py`` COMMITTED the half-link.
@@ -210,7 +210,7 @@ class TestRefusedDonationLinkWritesNothing2281(EnhancedTestCase):
 
     def test_the_refused_caller_really_has_no_write_but_clears_the_gate(self):
         """Without these the refusal below could be a gate refusal rather than the write refusal."""
-        self.assertEqual(self.out["refused_can_write"], {"Donation": False, "Periodic Donation Agreement": False})
+        self.assertEqual(self.out["refused_can_write"], {"Donation": False, "Periodic Donation Agreement": True})
         self.assertEqual(self.out["control_can_write"], {"Donation": True, "Periodic Donation Agreement": True})
         # Cleared the CRITICAL gate: the endpoint ran and answered (200 with success false), not a 403.
         self.assertEqual(self.out["refused"]["status"], 200, self.out["refused"])

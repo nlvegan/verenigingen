@@ -11,6 +11,7 @@ from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.api.dd_batch_api import can_create_dd_batches
+from verenigingen.www import dues_coverage_manager
 
 STAFF = "Verenigingen Staff"
 BOARD = "Verenigingen Chapter Board Member"
@@ -109,6 +110,25 @@ class TestStaffReadsTheAccounts(EnhancedTestCase):
         volunteer = self._holder_sra("Verenigingen Volunteer")
         with self.as_user(volunteer), self.assertRaises(frappe.PermissionError):
             run("ANBI Expense Report", filters=filters)
+
+    def test_the_coverage_page_offers_staff_no_invoices_to_make(self):
+        for profile, offered in ((STAFF, False), ("Verenigingen Treasurer", True)):
+            with self.subTest(profile=profile), self.as_user(self._holder_sra(profile)):
+                context = frappe._dict()
+                dues_coverage_manager.get_context(context)
+                page = frappe.render_template(
+                    frappe.read_file(frappe.get_app_path("verenigingen", "www", "dues-coverage-manager.html")), context
+                )
+                self.assertEqual('onclick="generateSelectedInvoices()"' in page, offered)
+                self.assertIn("function loadCoverageData", page, "control: the page itself is there")
+
+    def test_staff_are_not_offered_the_bank_reconciliation_tool(self):
+        """A donation by bank or in cash is booked there, or with a journal entry, by the treasurer."""
+        self.assertEqual(self._rights_sra(self.staff, ("Bank Reconciliation Tool",), ("read", "write")), set())
+        self.assertIn(
+            ("Bank Reconciliation Tool", "read"),
+            self._rights_sra(self._holder_sra("Verenigingen Treasurer"), ("Bank Reconciliation Tool",), ("read",)),
+        )
 
     def test_staff_list_the_invoices_for_a_direct_debit(self):
         with self.as_user(self.staff):
