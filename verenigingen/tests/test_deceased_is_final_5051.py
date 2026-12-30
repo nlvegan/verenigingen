@@ -131,10 +131,12 @@ class TestRecordingADeath5051(LeavingBase5051):
                     result = MijnRoodMemberSyncService().apply_changed_member(event)
                 self.assertTrue(result["success"], result)
                 self.assert_deceased_5051(who, who.left_on)
-                box = frappe.db.get_value(
-                    REQUEST, {"member": who.member, "termination_type": "Deceased"}, "cancel_outstanding_invoices"
+                request = frappe.db.get_value(
+                    REQUEST, {"member": who.member, "termination_type": "Deceased"},
+                    ["status", "cancel_outstanding_invoices as box"], as_dict=True,
                 )
-                self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2 if box else 1)
+                self.assertEqual(request.status, "Executed", "a request ends what is still open")
+                self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 2 if request.box else 1)
 
     def test_the_csv_import_records_it(self):
         who = self.left_last_month_5051("Csv")
@@ -152,6 +154,7 @@ class TestRecordingADeath5051(LeavingBase5051):
         frappe.db.set_value("Member", who.member, {"status": "Active", "member_since": add_days(today(), -10)})
         frappe.get_doc("Member", who.member).save()
         self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Active")
+        frappe.db.set_value("Member", who.member, "member_end_date", who.left_on)  # the old day is still there
         self.die_5051(who)
         self.assert_deceased_5051(who, today())
 
@@ -164,6 +167,17 @@ class TestDeceasedIsFinal5051(LeavingBase5051):
         self.die_5051(who, termination_date=today())
         older.reload()
         self.execute_5051(older)
+        self.assert_deceased_5051(who, today())
+
+    def test_a_member_who_was_set_back_to_quit_before_this_change_is_put_right(self):
+        who = self.member_with_dues_invoice_4648("Before")
+        self.a_year_later_5051(who)
+        older = self.approved_request_5051(who, "Voluntary")
+        self.die_5051(who)
+        older.reload()
+        self.execute_5051(older)
+        frappe.db.set_value("Member", who.member, "status", "Quit")
+        frappe.get_doc("Member", who.member).save()
         self.assert_deceased_5051(who, today())
 
     def test_a_second_death_request_does_not_move_the_day_they_left(self):
