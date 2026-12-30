@@ -491,7 +491,7 @@ class TestRollbackCorrectionsByHand4885(SecondDebitBase4741):
         ):
             with self.subTest(profile=profile):
                 with self.as_user(self._user_with_profile_4885(profile)):
-                    self.assertEqual(frappe.has_permission("Sales Invoice", "read"), reads)
+                    self.assertEqual(frappe.has_permission("Sales Invoice", "read", doc=invoice), reads)
                     status = self._status_4885(result)
                 (work,) = status["work_by_hand"]
                 self.assertIn(work["text"], status["message"])
