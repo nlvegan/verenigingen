@@ -23,6 +23,7 @@ from frappe import _
 from frappe.utils import convert_utc_to_system_timezone, getdate, now_datetime
 
 from verenigingen.utils.error_handling import handle_api_error
+from verenigingen.utils.secure_xml import XMLSecurityError, parse_xml_safely
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.sepa_constants import SEPA_CHAR_PATTERN
@@ -288,7 +289,12 @@ class SEPARulebookValidator:
         """
         try:
             # Parse XML
-            root = ET.fromstring(xml_content)
+            # May come from a caller, so it is read with the guarded reader; a refusal is answered
+            # like any other document that cannot be parsed.
+            try:
+                root = parse_xml_safely(xml_content, source_description="SEPA XML to validate")
+            except (XMLSecurityError, ValueError) as e:
+                raise ET.ParseError(str(e)) from e
 
             # Bind the 'sepa' prefix used by rule XPaths to THIS document's
             # namespace (pain.008.001.02 vs .08) so element lookups resolve.

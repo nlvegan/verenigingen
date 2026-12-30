@@ -21,6 +21,7 @@ from frappe.utils import format_datetime, getdate
 
 from verenigingen.utils.error_handling import SEPAError, ValidationError, handle_api_error
 from verenigingen.utils.performance_utils import performance_monitor
+from verenigingen.utils.secure_xml import XMLSecurityError, parse_xml_safely
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation.iban_validator import (
@@ -760,7 +761,12 @@ def validate_sepa_xml_compliance(xml_content: str) -> Dict[str, Any]:
     """
     try:
         # Parse XML
-        root = ET.fromstring(xml_content)
+        # May come from a caller, so it is read with the guarded reader; a refusal is answered
+        # like any other document that cannot be parsed.
+        try:
+            root = parse_xml_safely(xml_content, source_description="SEPA XML to validate")
+        except (XMLSecurityError, ValueError) as e:
+            raise ET.ParseError(str(e)) from e
 
         # Basic structure validation
         validation_results = {"is_valid": True, "errors": [], "warnings": [], "compliance_score": 100}
