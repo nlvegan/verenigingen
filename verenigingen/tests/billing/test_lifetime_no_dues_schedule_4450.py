@@ -492,7 +492,16 @@ class TestLifetimeNoDuesSchedule4450(VereningingenTestCase):
             in frappe.get_all("Membership Type", {"billing_period": "Lifetime"}, pluck="name"),
             "precondition: the older membership is the Lifetime one",
         )
-        frappe.db.set_value("Member", member.name, "dues_rate", 12.0)  # rate source for the rebuild
+        # Rate source for the rebuild. The standard amount: of any other one nobody knows how often it is
+        # due, and then staff decide (#4903).
+        annual = frappe.db.get_value(
+            "Membership",
+            {"member": member.name, "docstatus": 1, "name": ["!=", lifetime_membership]},
+            "membership_type",
+        )
+        template = frappe.db.get_value("Membership Type", annual, "dues_schedule_template")
+        standard = frappe.db.get_value("Membership Dues Schedule", template, "suggested_amount")
+        frappe.db.set_value("Member", member.name, "dues_rate", standard)
 
         schedule = DuesScheduleHealthManager().reconstruct_dues_schedule(member.name)
 

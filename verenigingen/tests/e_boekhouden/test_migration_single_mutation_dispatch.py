@@ -43,6 +43,7 @@ from verenigingen.e_boekhouden.doctype.e_boekhouden_migration.e_boekhouden_migra
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.eboekhouden_fiscal_year import ensure_company_scoped_fiscal_year
+from verenigingen.tests.support.eboekhouden_settings import own_eboekhouden_settings
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
 
 COMPANY = "TEST-EB-Dispatch-Company"
@@ -81,41 +82,12 @@ class _DispatchBase(EnhancedTestCase):
         cls._ensure_cost_center()
         cls._ensure_ledger_mappings()
         ensure_company_scoped_fiscal_year(COMPANY)
-        cls._ensure_api_token()
+        # `import_single_mutation` builds a real client before its (stubbed) `make_request`, and the client
+        # raises without a token.
+        own_eboekhouden_settings(cls, COMPANY, "EBDS-PLACEHOLDER-TOKEN")
         frappe.db.commit()
 
     # ---- bootstrap ----
-
-    @classmethod
-    def _ensure_api_token(cls):
-        """Give E-Boekhouden Settings a placeholder token.
-
-        ``import_single_mutation`` constructs a real ``EBoekhoudenAPI`` before it
-        calls ``make_request``; that constructor reads the api_token password and
-        raises when it is unset (a sibling module deliberately blanks it). The
-        token value is never used -- ``make_request`` is stubbed in every test --
-        but it must exist for the client to be constructible.
-
-        NOT restored afterwards: api_token is a MANDATORY field, so it cannot be
-        saved back to "". Nothing depends on it being empty either -- the sibling
-        module that needs a blank token
-        (test_migration_controller_guards_coverage) blanks it itself in setUp.
-        """
-        settings = frappe.get_single("E-Boekhouden Settings")
-        try:
-            if settings.get_password("api_token", raise_exception=False):
-                return
-        except Exception:
-            pass
-        settings.api_token = "EBDS-PLACEHOLDER-TOKEN"
-        # default_company is reqd on this Single, so save() throws
-        # "[E-Boekhouden Settings]: default_company" whenever it is still empty.
-        # It only ever looked optional because some other module in the same shard
-        # happened to seed it first; rebalancing the shards removed that accident.
-        if not settings.default_company:
-            settings.default_company = COMPANY
-        settings.save(ignore_permissions=True)
-        frappe.db.commit()
 
     @classmethod
     def _ensure_company(cls):

@@ -33,6 +33,9 @@ class SettlementsClient(MollieBaseClient):
     - Financial reporting
     """
 
+    # A settlement list cut off at the page limit would be booked as if it were complete (#4776).
+    PAGE_LIMIT_IS_ERROR = True
+
     def get_settlement(self, settlement_id: str, use_cache: bool = True, cache_ttl: int = 180) -> Settlement:
         """
         Get a specific settlement
@@ -159,6 +162,9 @@ class SettlementsClient(MollieBaseClient):
 
         Returns:
             List of settlement dictionaries
+
+        Raises:
+            The fetch error; [] only ever means there are no settlements in the range (#4776)
         """
 
         def _fetch_and_filter():
@@ -184,15 +190,13 @@ class SettlementsClient(MollieBaseClient):
 
             return filtered_settlements
 
-        # Use centralized error handler with graceful failure
+        # Logged and re-raised: [] would read as "Mollie has none" (#4776)
         return self.error_handler.wrap_operation(
             operation_name="get_settlements_by_date_range",
             operation_callable=_fetch_and_filter,
             error_type="settlement_processing",
             context={"from_date": from_date, "to_date": to_date},
             audit_trail=self.audit_trail,
-            fallback_value=[],
-            suppress_errors=True,
         )
 
     def get_payments_for_settlement(self, settlement_id: str) -> List[Dict]:
@@ -204,6 +208,9 @@ class SettlementsClient(MollieBaseClient):
 
         Returns:
             List of payment dictionaries
+
+        Raises:
+            The fetch error; [] only ever means the settlement has no payments (#4776)
         """
 
         def _fetch_settlement_payments():
@@ -213,39 +220,15 @@ class SettlementsClient(MollieBaseClient):
             if not settlement:
                 return []
 
-            # Get payments that were settled in this settlement
-            # Try direct API endpoint first, fallback to filtering if not supported
-            try:
-                payments = self.get(f"settlements/{settlement_id}/payments", paginated=True)
-                return payments if payments else []
-            except Exception:
-                # Fallback: get recent payments and filter by settlement ID
-                from frappe.utils import add_days, getdate
+            return self.get(f"settlements/{settlement_id}/payments", paginated=True) or []
 
-                recent_date = add_days(getdate(), -30)
-
-                # Use the base client to get payments (settlements client inherits from base)
-                all_payments = self.get(
-                    "payments", paginated=True, params={"from": recent_date.strftime("%Y-%m-%d")}
-                )
-
-                # Filter payments that belong to this settlement
-                settlement_payments = []
-                for payment in all_payments:
-                    if payment.get("settlementId") == settlement_id:
-                        settlement_payments.append(payment)
-
-                return settlement_payments
-
-        # Use centralized error handler with graceful failure
+        # Logged and re-raised: [] would read as "Mollie has none" (#4776)
         return self.error_handler.wrap_operation(
             operation_name="get_payments_for_settlement",
             operation_callable=_fetch_settlement_payments,
             error_type="settlement_processing",
             context={"settlement_id": settlement_id},
             audit_trail=self.audit_trail,
-            fallback_value=[],
-            suppress_errors=True,
         )
 
     def get_open_settlement(self) -> Optional[Settlement]:
