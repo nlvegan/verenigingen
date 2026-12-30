@@ -81,6 +81,7 @@ class TestSEPAMandateIssuesReport(EnhancedTestCase):
         """Member with SEPA payment method but no active mandate and no banking
         data surfaces in the critical 'sepa_selected_no_mandate' category."""
         member = self.create_test_member()
+        self.create_test_membership(member.name)  # only members with dues to pay are listed (#4858)
         # SEPA Direct Debit selected, but IBAN/account holder blank and no mandate.
         frappe.db.set_value(
             "Member",
@@ -110,6 +111,7 @@ class TestSEPAMandateIssuesReport(EnhancedTestCase):
     def test_execute_sepa_selected_missing_account_name_banking_status(self):
         """IBAN present but account holder blank -> 'Missing Account Name'."""
         member = self.create_test_member()
+        self.create_test_membership(member.name)  # only members with dues to pay are listed (#4858)
         frappe.db.set_value(
             "Member",
             member.name,
@@ -130,6 +132,7 @@ class TestSEPAMandateIssuesReport(EnhancedTestCase):
         """A member with an ACTIVE mandate must NOT appear in the
         sepa_selected_no_mandate category (HAVING active_mandates = 0)."""
         member = self.create_test_member()
+        self.create_test_membership(member.name)  # only members with dues to pay are listed (#4858)
         frappe.db.set_value(
             "Member",
             member.name,
@@ -211,6 +214,7 @@ class TestSEPAMandateIssuesReport(EnhancedTestCase):
         """Filtering by a severity that none of MY rows carry returns no rows for
         my member (severity_filter branch in get_data)."""
         member = self.create_test_member()
+        self.create_test_membership(member.name)  # only members with dues to pay are listed (#4858)
         frappe.db.set_value(
             "Member",
             member.name,
@@ -781,6 +785,6 @@ class TestSEPARollbackManagerNetNew(EnhancedTestCase):
 
     def test_rollback_payment_entries_no_linked_payments(self):
         dd_batch = self.create_test_direct_debit_batch(invoice_count=1)
-        res = self.mgr._rollback_payment_entries([dd_batch.invoices[0].invoice])
+        res = self.mgr._rollback_payment_entries([dd_batch.invoices[0].invoice], dd_batch.name)
         self.assertTrue(res["success"])
         self.assertEqual(res["cancelled_payments"], [])

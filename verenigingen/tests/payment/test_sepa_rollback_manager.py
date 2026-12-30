@@ -445,7 +445,7 @@ class TestSEPARollbackManagerIntegration(EnhancedTestCase):
         # No payment entries linked -> empty cancel list, success.
         batch = self._make_batch(invoice_count=2)
         invoice_names = [row.invoice for row in batch.invoices]
-        res = self.mgr._rollback_payment_entries(invoice_names)
+        res = self.mgr._rollback_payment_entries(invoice_names, batch.name)
         self.assertTrue(res["success"])
         self.assertEqual(res["cancelled_payments"], [])
 

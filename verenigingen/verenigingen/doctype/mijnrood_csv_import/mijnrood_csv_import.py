@@ -36,7 +36,6 @@ from verenigingen.utils.csv_import_processor import (
 )
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.flag_restore import restored_flags
-from verenigingen.utils.safe_member_optimizer import safe_member_optimizer
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -118,7 +117,9 @@ class MijnroodCSVImport(Document):
     def _parser(self):
         """Lazy-initialized SecureCSVParser instance with document encoding."""
         if not hasattr(self, "_MijnroodCSVImport__parser"):
-            self.__parser = SecureCSVParser(encoding=getattr(self, "encoding", None))
+            self.__parser = SecureCSVParser(
+                encoding=getattr(self, "encoding", None), reads_column=CSVDataValidator.reads_column
+            )
         return self.__parser
 
     def validate(self):

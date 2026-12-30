@@ -232,6 +232,39 @@ class DuesScheduleRepository:
         )
         return ScheduleInfo.from_dict(data) if data else None
 
+    def end_live_schedule_for_lifetime_membership(
+        self, member_name: str, membership_name: str, reason: str
+    ) -> Optional[CancellationResult]:
+        """End the schedule a member's earlier, billable type left running (#4450). Used on submit and by amendments.
+
+        The ONE lookup for both: the schedule in ANY live status (Active, Paused, Grace Period, Suspended,
+        Payment Plan Active), as the termination of a membership also cancels any status but Cancelled.
+        Left alone, and None returned: no live schedule; a schedule that itself sits on a Lifetime type (a
+        legacy row: existing Lifetime schedules stay); a member who holds another Active membership of a
+        billable type. Only the schedule is cancelled: its invoices, and a Payment Plan with its instalments,
+        are not touched (a cancelled schedule is not revived when the plan ends).
+        """
+        from verenigingen.services.billing.billing_period_calculator import (
+            membership_type_has_no_dues_schedule,
+        )
+
+        live = self.get_live_schedule(member_name, fields=["name", "membership_type"])
+        if not live or membership_type_has_no_dues_schedule(live.membership_type):
+            return None
+        other_types = frappe.get_all(
+            "Membership",
+            filters={
+                "member": member_name,
+                "status": "Active",
+                "docstatus": 1,
+                "name": ["!=", membership_name],
+            },
+            pluck="membership_type",
+        )
+        if any(not membership_type_has_no_dues_schedule(t) for t in other_types):
+            return None
+        return self.cancel_schedule(live.name, reason)
+
     def get_active_or_paused_schedule(
         self, member_name: str, fields: Optional[List[str]] = None
     ) -> Optional[ScheduleInfo]:

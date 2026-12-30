@@ -15,7 +15,6 @@
         "message": null,
         "next_action_email_template": null,
         "state": "Draft",
-        "style": "",
         "update_field": "status",
         "update_value": "Draft"
       },
@@ -26,7 +25,6 @@
         "message": "Agreement submitted and pending verification",
         "next_action_email_template": null,
         "state": "Pending Verification",
-        "style": "Warning",
         "update_field": null,
         "update_value": null
       },
@@ -37,7 +35,6 @@
         "message": "Agreement is active",
         "next_action_email_template": null,
         "state": "Active",
-        "style": "Success",
         "update_field": "status",
         "update_value": "Active"
       },
@@ -48,7 +45,6 @@
         "message": "Agreement period has been completed",
         "next_action_email_template": null,
         "state": "Completed",
-        "style": "Success",
         "update_field": "status",
         "update_value": "Completed"
       },
@@ -59,7 +55,6 @@
         "message": "Agreement has been cancelled",
         "next_action_email_template": null,
         "state": "Cancelled",
-        "style": "Danger",
         "update_field": "status",
         "update_value": "Cancelled"
       }

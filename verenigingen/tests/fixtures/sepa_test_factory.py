@@ -332,16 +332,19 @@ class SEPATestDataFactory(EnhancedTestDataFactory):
             # Create membership
             membership = self.create_test_membership(member=member.name)
             
+            # Varying amounts. The row asks what the invoice owes: a batch refuses more (#4741).
+            amount = 25.0 + (i * 5)
+
             # Create invoice
             invoice = self.create_test_sales_invoice(
                 customer=customer.name,
                 member=member.name,
                 membership=membership.name,
+                grand_total=amount,
                 submit=True
             )
             
             # Add to batch
-            amount = 25.0 + (i * 5)  # Varying amounts
             batch.append("invoices", {
                 "invoice": invoice.name,
                 "membership": membership.name,
