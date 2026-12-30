@@ -13,6 +13,14 @@ from verenigingen.utils.service_user import require_service_user
 WEBHOOK_USER = ("Verenigingen Payments Settings", "webhook_user", "Mollie payments page")
 
 
+def customer_of_payer(member_name: str) -> str:
+    """The customer the payment is booked on; refuses a member without one."""
+    customer = frappe.db.get_value("Member", member_name, "customer")
+    if not customer:
+        frappe.throw(_("Member {0} has no linked Customer record").format(member_name))
+    return customer
+
+
 def refuse_unless_payer_invoice(invoice_name, customer: str) -> None:
     """The invoice must be submitted and be billed to `customer`, the customer of the member who paid.
 
@@ -23,7 +31,7 @@ def refuse_unless_payer_invoice(invoice_name, customer: str) -> None:
     invoice = isinstance(invoice_name, str) and frappe.db.get_value(
         "Sales Invoice", invoice_name, ["customer", "docstatus"], as_dict=True
     )
-    if not (invoice and invoice.docstatus == 1 and customer and invoice.customer == customer):
+    if not (invoice and invoice.docstatus == 1 and invoice.customer == customer):
         frappe.throw(
             _("Invoice {0} cannot be used for this payment: it must be a submitted invoice of the payer").format(
                 invoice_name

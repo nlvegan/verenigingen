@@ -29,7 +29,8 @@ db-integration test module which exercises get_processing_status against real Do
 import unittest
 from types import SimpleNamespace
 
-from verenigingen.tests.support.attr_patching import patch_db_attr
+from verenigingen.tests.support.attr_patching import patch_db_attr, patch_module_attr
+from verenigingen.verenigingen_payments.services import mollie_payment_orchestrator
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
     MolliePaymentOrchestrator,
     PaymentProcessingResult,
@@ -142,6 +143,18 @@ def _make_orchestrator(
     if status is not None:
         orch.get_processing_status = lambda payment_id: status
     return orch
+
+
+def _pass_the_booking_checks(case):
+    """The members and invoices here do not exist, so the checks before the first write are taken as passed.
+    They are tested on real documents in test_mollie_page_books_for_staff."""
+    for name in (
+        "customer_of_payer",
+        "refuse_unless_payer_invoice",
+        "refuse_unless_user_may_book",
+        "refuse_unless_user_may_read_new_invoice",
+    ):
+        case.enterContext(patch_module_attr(mollie_payment_orchestrator, name, lambda *args: "CUST-1"))
 
 
 class TestValidatePreconditions(unittest.TestCase):
@@ -278,6 +291,9 @@ class TestResolveInvoice(unittest.TestCase):
 
 class TestProcessPaymentFlow(unittest.TestCase):
     """End-to-end orchestration with collaborator boundary faked."""
+
+    def setUp(self):
+        _pass_the_booking_checks(self)
 
     def _orch_for_flow(self, status, *, pe_to_return="PE-1", bt_name="BT-1"):
         dues = _FakeDuesProcessor(payment_type="dues", member="Mem-1")
@@ -426,6 +442,9 @@ class TestFindOrCreateCustomerFromMollie(unittest.TestCase):
 
 
 class TestProcessPaymentsBatch(unittest.TestCase):
+    def setUp(self):
+        _pass_the_booking_checks(self)
+
     def test_dry_run_only_checks_status(self):
         status = ProcessingStatus(payment_id="tr_1", status="unprocessed")
         orch = _make_orchestrator(status=status)

@@ -18,7 +18,6 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
-from frappe import _
 from frappe.utils import getdate
 
 from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, find_matching_invoice
@@ -27,6 +26,7 @@ from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
 from verenigingen.verenigingen_payments.services.payment.booking_preflight import (
+    customer_of_payer,
     refuse_unless_payer_invoice,
     refuse_unless_user_may_book,
     refuse_unless_user_may_read_new_invoice,
@@ -490,13 +490,11 @@ class MolliePaymentOrchestrator:
                 return result
 
             result.member = member_name
-            customer = frappe.db.get_value("Member", member_name, "customer")
 
             # Everything that can refuse the Payment Entry is asked before the first write: a refusal
             # after the Bank Transaction would leave the payment half booked.
             if not status.has_payment_entry:
-                if not customer:
-                    frappe.throw(_("Member {0} has no linked Customer record").format(member_name))
+                customer = customer_of_payer(member_name)
                 if invoice_name:
                     refuse_unless_payer_invoice(invoice_name, customer)
                 refuse_unless_user_may_book(invoice_name)
