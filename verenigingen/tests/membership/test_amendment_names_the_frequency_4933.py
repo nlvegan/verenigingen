@@ -588,10 +588,8 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
 
     def test_if_nothing_says_how_often_it_must_be_filled_in(self):
         self._set_schedule_4933(status="Cancelled")
-        for period in (None, "Lifetime"):
-            with self.subTest(period):
-                self._type_without_template_4933(billing_period=period)
-                self.assert_refused_4933(self._new_4933().insert, self.yearly, "Replacement Billing Frequency")
+        self._type_without_template_4933(billing_period=None)
+        self.assert_refused_4933(self._new_4933().insert, self.yearly, "Replacement Billing Frequency")
         doc = self._insert_4933(replacement_billing_frequency="Annual")
         self.assertEqual(self._invoice_4933(doc), (120.0, 12))
 
@@ -656,12 +654,102 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
             )
             self.assertEqual((billing["unusual"], billing["ask"]), (unusual, False))
 
-    def test_a_lifetime_type_is_not_normally_billed_per_year(self):
-        lifetime = self._type_4933("Annual", billing_period="Lifetime")
-        self.assert_refused_4933(self._new_4933(lifetime).insert, "normally billed once", "per month")
-        # Without a schedule the amendment makes one from the template: that is what is shown
+    # ------------------------------------------------------------------ to and from Lifetime (#4450)
+
+    NOTHING_4933 = "nothing; a Lifetime membership has no dues schedule"
+
+    def _lifetime_4933(self):
+        return self._type_4933("Annual", billing_period="Lifetime")
+
+    def _apply_4933(self, doc):
+        doc.approve_amendment()
+        result = doc.apply_amendment()
+        self.assertEqual(result["status"], "success", result)
+        doc.reload()
+
+    def test_to_lifetime_asks_nothing_and_says_that_nothing_is_billed(self):
+        lifetime = self._lifetime_4933()
+        for amount in (120, 0):  # with 0 there is no amount to show, but the schedule still ends
+            billing = get_amendment_billing(self._new_4933(lifetime, requested_amount=amount).as_json())
+            self.assertEqual((billing["billed"], billing["ask"]), (self.NOTHING_4933, False))
+        doc = self._insert_4933(lifetime)
+        self.assertEqual(self._mail_4933(doc.approve_amendment)["new_amount"], self.NOTHING_4933)
+
+        self.assertEqual(doc.apply_amendment()["status"], "success")
+
+        doc.reload()
+        self.assertFalse(doc.new_dues_schedule)
+        self.assertFalse(doc.replacement_billing_frequency)
+        self.assertEqual(self._live_4933(), [])
+
+    def test_to_lifetime_without_an_amount_does_not_fill_one_in(self):
+        """The minimum of the type is not billed, so it must not become the amount of the member either."""
+        before = frappe.db.get_value("Member", self.member.name, "dues_rate")
+        doc = self._insert_4933(self._lifetime_4933(), requested_amount=0)
+        self._apply_4933(doc)
+        self.assertFalse(doc.requested_amount)
+        self.assertEqual(frappe.db.get_value("Member", self.member.name, "dues_rate"), before)
+
+    def test_to_lifetime_without_a_schedule_and_without_a_template(self):
         self._set_schedule_4933(status="Cancelled")
-        self.assertEqual(get_amendment_billing(self._new_4933(lifetime).as_json())["billed"], "€ 120.00 per year")
+        self._type_without_template_4933(billing_period="Lifetime")
+        self._apply_4933(self._insert_4933())
+        self.assertEqual(self._live_4933(), [])
+
+    def test_a_frequency_for_lifetime_is_refused(self):
+        new = self._new_4933(self._lifetime_4933(), replacement_billing_frequency="Annual")
+        with self.assertRaisesRegex(frappe.ValidationError, "has no dues schedule"):
+            new.insert()
+
+    def test_an_older_request_to_lifetime_with_a_frequency_can_be_approved(self):
+        doc = self._insert_4933(self._lifetime_4933())
+        frappe.db.set_value(CAR, doc.name, "replacement_billing_frequency", "Monthly")
+        doc.reload()
+        self._apply_4933(doc)
+        self.assertFalse(doc.replacement_billing_frequency)
+        self.assertEqual(self._live_4933(), [])
+
+    def test_the_page_for_members_asks_nothing_for_lifetime(self):
+        lifetime = self._lifetime_4933()
+        # Mock justified: who is logged in; the types and frequencies are real
+        with patch.object(membership_adjustment, "get_current_user_member_name", return_value=self.member.name):
+            types = membership_adjustment.get_available_membership_types()["membership_types"]
+        by_name = {row["name"]: row for row in types}
+        self.assertEqual(by_name[lifetime]["frequencies"], [])
+        self.assertEqual(len(by_name[self.yearly]["frequencies"]), 2, "control")
+
+    def test_a_type_that_became_lifetime_after_the_approval_is_not_applied(self):
+        doc = self._insert_4933(replacement_billing_frequency="Annual")
+        doc.approve_amendment()
+        frappe.db.set_value("Membership Type", self.yearly, "billing_period", "Lifetime")
+        self.assert_not_applied_4933(doc, "per year", "once")
+        self.assertEqual(len(self._live_4933()), 1)
+
+    def test_a_type_that_was_lifetime_at_the_approval_is_not_billed(self):
+        lifetime = self._lifetime_4933()
+        doc = self._insert_4933(lifetime)
+        doc.approve_amendment()
+        frappe.db.set_value("Membership Type", lifetime, "billing_period", "Annual")
+        self.assert_not_applied_4933(doc, "once", "per month")
+
+    def test_from_lifetime_bills_the_new_type_at_its_own_frequency(self):
+        """The amount of the Lifetime membership is not taken over, and there is no present frequency to keep."""
+        self._apply_4933(self._insert_4933(self._lifetime_4933(), requested_amount=500))
+        doc = self._insert_4933(requested_amount=120)
+        self.assertEqual(get_amendment_billing(doc.as_json())["billed"], "€ 120.00 per year")
+        self.assertEqual(self._invoice_4933(doc), (120.0, 12))
+
+    def test_from_lifetime_without_an_amount_bills_the_minimum_of_the_new_type(self):
+        self._apply_4933(self._insert_4933(self._lifetime_4933(), requested_amount=500))
+        frappe.db.set_value("Membership Type", self.yearly, "minimum_amount", 12)
+        self.assertEqual(self._invoice_4933(self._insert_4933(requested_amount=0)), (12.0, 12))
+
+    def test_a_fee_change_that_names_a_lifetime_type_is_still_asked(self):
+        """It does not change the type of the membership, so the schedule goes on and the amount is billed."""
+        new = self._new_4933(self._lifetime_4933(), amendment_type="Fee Change")
+        self.assert_refused_4933(new.insert, "normally billed once", "per month")
+        new.replacement_billing_frequency = "Monthly"
+        self.assertEqual(get_amendment_billing(new.as_json())["billed"], "€ 120.00 per month")
 
     # ------------------------------------------------------------------ pending from before
 

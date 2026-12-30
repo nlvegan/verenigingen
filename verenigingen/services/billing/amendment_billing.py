@@ -8,6 +8,9 @@ another one, the person who makes the amendment has to say which one is meant: t
 
 Nothing is guessed. If it is not known how often an amount is billed, or if that changed after the approval,
 the amendment is not applied and staff decide.
+
+A change to a Lifetime type ends the dues schedule (#4450). There is nothing to ask then: its amount is not
+billed by the amendment.
 """
 
 import frappe
@@ -16,7 +19,12 @@ from frappe.utils import flt, fmt_money
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.agreed_dues import template_terms
-from verenigingen.services.billing.billing_period_calculator import frequency_from_membership_type
+from verenigingen.services.billing.billing_period_calculator import (
+    frequency_from_membership_type,
+    membership_type_has_no_dues_schedule,
+)
+
+LIFETIME = ("Lifetime", None, None)
 
 
 def per_period(period):
@@ -68,13 +76,25 @@ def usual_period(membership_type):
 
     A schedule has no frequency for a lifetime type, so there the template says nothing about it.
     """
-    if frappe.db.get_value("Membership Type", membership_type, "billing_period") == "Lifetime":
-        return ("Lifetime", None, None)
+    if membership_type_has_no_dues_schedule(membership_type):
+        return LIFETIME
     return _period_of_new_schedule(membership_type)
 
 
+def ends_the_schedule(request):
+    """A change of the membership to a type without a dues schedule. A Fee Change leaves the membership as it is."""
+    return request.amendment_type == "Membership Type Change" and membership_type_has_no_dues_schedule(
+        request.requested_membership_type
+    )
+
+
 def period_to_bill(request):
-    """What the request bills if it is applied now: the choice, else what the member has, else the type's."""
+    """What the request bills if it is applied now: the choice, else what the member has, else the type's.
+
+    LIFETIME if it ends the schedule: then nothing is billed by it.
+    """
+    if ends_the_schedule(request):
+        return LIFETIME
     new_type = request.requested_membership_type if changes_type(request) else None
     if new_type and request.replacement_billing_frequency:
         return (request.replacement_billing_frequency, None, None)
@@ -85,7 +105,13 @@ def period_to_bill(request):
 
 
 def frequency_choices(member, membership_type):
-    """(present, usual) billing period if they differ, else None: then there is nothing to choose."""
+    """What a change to this type asks: (present, usual) billing period if they differ, else None."""
+    if membership_type_has_no_dues_schedule(membership_type):
+        return None
+    return _different_periods(member, membership_type)
+
+
+def _different_periods(member, membership_type):
     present, usual = present_period(member), usual_period(membership_type)
     return (present, usual) if present and usual and present != usual else None
 
@@ -117,6 +143,10 @@ def amount_to_bill(request):
 
 def record_approved_terms(request):
     """Write into the request what is approved: later the schedule or the type can have another amount or period."""
+    if ends_the_schedule(request):  # nothing is billed, so no amount is filled in either
+        request.approved_billing_period = _as_text(LIFETIME)
+        request.replacement_billing_frequency = None
+        return
     if changes_type(request):
         request.requested_amount = amount_to_bill(request)
     period = period_to_bill(request)
@@ -168,6 +198,18 @@ def amendment_billing(request):
     """What the form shows and asks, as plain values; None if the amendment says nothing about an amount."""
     if request.amendment_type not in ("Fee Change", "Membership Type Change") or not request.member:
         return None
+    if ends_the_schedule(request):
+        return {
+            "amount": fmt_money(flt(request.requested_amount), currency="EUR"),
+            "billed": _("nothing; a Lifetime membership has no dues schedule"),
+            "type": request.requested_membership_type,
+            "present": None,
+            "usual": per_period(LIFETIME),
+            "ask": False,
+            "unusual": False,
+            "options": [],
+            "must_choose": False,
+        }
     new_type = request.requested_membership_type if changes_type(request) else None
     amount = amount_to_bill(request) if new_type else request.requested_amount
     if not amount:
@@ -176,7 +218,7 @@ def amendment_billing(request):
 
     chosen = new_type and request.replacement_billing_frequency
     period = period_to_bill(request)
-    choices = frequency_choices(request.member, new_type) if new_type else None
+    choices = _different_periods(request.member, new_type) if new_type else None
     usual = usual_period(new_type) if new_type else None
     return {
         "amount": amount,
@@ -202,6 +244,12 @@ def require_frequency(request):
 
     A Custom frequency cannot be filled in, so a member who has one is not refused; the form still asks.
     """
+    if ends_the_schedule(request) and request.replacement_billing_frequency:
+        frappe.throw(
+            _("{0} has no dues schedule: a Lifetime membership is not billed again. Empty {1}.").format(
+                request.requested_membership_type, _("Replacement Billing Frequency")
+            )
+        )
     require_known_frequency(request)
     billing = amendment_billing(request)
     if billing and billing["must_choose"]:

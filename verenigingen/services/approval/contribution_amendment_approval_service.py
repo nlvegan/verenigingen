@@ -23,6 +23,7 @@ from frappe.utils import now_datetime, today
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.agreed_dues import billing_period
 from verenigingen.services.billing.amendment_billing import (
+    LIFETIME,
     amendment_billing,
     amount_to_bill,
     period_to_bill,
@@ -511,6 +512,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             if membership_type_has_no_dues_schedule(self.request.requested_membership_type):
                 # Annual -> Lifetime: the running schedule ends, its invoices stay as they are (#4450).
+                require_approved_period(self.request, LIFETIME)
                 cancel_result = repo.end_live_schedule_for_lifetime_membership(
                     self.request.member,
                     membership.name,
