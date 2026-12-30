@@ -716,6 +716,37 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
         claim = frappe.get_doc("Expense Claim", result.get("expense_claim_name"))
         self.assertEqual(claim.total_claimed_amount, 11.25)
 
+    def test_volunteer_files_a_claim_while_customer_and_supplier_lookups_are_scoped(self):
+        """The volunteer profile holds `select` on Customer and Supplier without `read`, so its
+        lookups there follow the member scope; filing an expense claim must still work for it.
+        The control: a Customer that belongs to no member the caller sees is not listed, and the
+        caller's own is, in the same session. Probe shortcut: `Member.customer` is set by db_set."""
+        from frappe.desk.search import search_link
+
+        portal_user = self._provision_portal_filer_4202b()
+        token = f"ZqExpLs{frappe.generate_hash(length=6)}"
+        own_customer = self.factory.create_test_customer(customer_name=f"{token} Own").name
+        other_customer = self.factory.create_test_customer(customer_name=f"{token} Other").name
+        self.test_member.db_set("customer", own_customer)
+        expense_data = {
+            "category": "Travel",
+            "organization_type": "National",
+            "amount": 12.75,
+            "description": "Claim filed under scoped lookups",
+            "expense_date": today(),
+        }
+        with self.as_user(portal_user):
+            self.assertFalse(frappe.has_permission("Customer", "read", user=portal_user))
+            found = {row["value"] for row in search_link("Customer", token, page_length=20)}
+            self.assertEqual(found, {own_customer}, f"{other_customer} must not be listed")
+            result = submit_expense(expense_data)
+            own_claims = frappe.get_list("Expense Claim", pluck="name")
+
+        self.assertTrue(result.get("success"), f"claim was not filed: {result}")
+        self.assertIn(result.get("expense_claim_name"), own_claims)
+        claim = frappe.get_doc("Expense Claim", result.get("expense_claim_name"))
+        self.assertEqual(claim.total_claimed_amount, 12.75)
+
     def test_unicode_description_real_database(self):
         """Test Unicode character handling in expense descriptions"""
         
