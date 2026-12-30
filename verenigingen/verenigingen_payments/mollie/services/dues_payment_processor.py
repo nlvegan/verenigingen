@@ -25,6 +25,7 @@ from verenigingen.utils.bank_account_creation import create_party_bank_account, 
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
+from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
 from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_manager import (
@@ -213,7 +214,7 @@ class DuesPaymentProcessor:
                 return
 
             # Clean IBAN
-            clean_iban = consumer_account.replace(" ", "").upper()
+            clean_iban = normalize_iban(consumer_account)
 
             # Get Member document
             member = frappe.get_doc("Member", member_name)

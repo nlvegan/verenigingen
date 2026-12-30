@@ -81,6 +81,15 @@ class TestGuardOnAPlainTestCase(unittest.TestCase):
         self._run_probe(lambda probe: seen.update(docs=frappe.local.response.get("docs")))
         self.assertEqual(seen["docs"], [])
 
+    def test_a_document_left_by_an_earlier_test_is_not_inherited(self):
+        """A plain FrappeTestCase that opens a form (``getdoc``) leaves its document in ``docs``."""
+        original = frappe.local.response
+        self.addCleanup(setattr, frappe.local, "response", original)
+        frappe.local.response = frappe._dict(docs=["left behind"])
+        seen = {}
+        self._run_probe(lambda probe: seen.update(docs=list(frappe.local.response["docs"])))
+        self.assertEqual(seen["docs"], [])
+
     def test_cleanup_restores_the_original_object_and_its_contents(self):
         original = frappe._dict(docs=["kept"], marker="before", headers={"Pragma": "kept"})
         self.addCleanup(setattr, frappe.local, "response", frappe.local.response)

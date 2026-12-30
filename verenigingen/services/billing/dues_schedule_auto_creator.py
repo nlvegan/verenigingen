@@ -5,11 +5,24 @@
 Scheduled task to auto-create missing dues schedules for members with assigned membership types
 """
 
-import frappe
-from frappe.utils import add_days, add_months, add_years, getdate, today
+import html
 
+import frappe
+from frappe import _
+from frappe.utils import flt, today
+from markupsafe import Markup
+
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear, agreed_dues_rate, billing_period
+from verenigingen.services.billing.billing_period_calculator import (
+    NO_DUES_SCHEDULE_TYPES_SQL,
+    calculate_next_invoice_date,
+    frequency_for_new_schedule,
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.notification_helpers import resolve_admin_recipients
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
@@ -24,25 +37,6 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 
 # One predicate for "the member already has a schedule" (#4015): any live status, not only Active.
 LIVE_SCHEDULE_STATUSES_SQL = live_schedule_statuses_sql()
-
-
-def _calculate_next_invoice_date(billing_frequency):
-    """Calculate next invoice date based on billing frequency"""
-    if billing_frequency == "Daily":
-        return add_days(today(), 1)
-    elif billing_frequency == "Weekly":
-        return add_days(today(), 7)
-    elif billing_frequency == "Monthly":
-        return add_months(today(), 1)
-    elif billing_frequency == "Quarterly":
-        return add_months(today(), 3)
-    elif billing_frequency == "Semi-Annual":
-        return add_months(today(), 6)
-    elif billing_frequency == "Annual":
-        return add_years(today(), 1)
-    else:
-        # Default to monthly for other frequencies
-        return add_months(today(), 1)
 
 
 def _get_template_dues_rate(template):
@@ -74,39 +68,84 @@ def _validate_final_dues_rate(template_dues_rate, membership_type_doc):
     )
 
 
-def _get_validated_dues_rate(member):
-    """Get validated dues rate for a member - for preview mode only"""
-    try:
-        # Get membership details
-        membership = frappe.db.get_value(
-            "Membership",
-            {"member": member.member_name, "status": "Active", "docstatus": 1},
-            ["name", "membership_type"],
-            as_dict=True,
+def _new_schedule_terms(member_name, membership_type_doc):
+    """Amount, frequency and currency of the missing schedule of this member (#4903).
+
+    The amount agreed with the member, or the standard amount if there never was one. An amount belongs to
+    a frequency, so the two are decided together. Raises AgreedDuesUnclear if staff must decide.
+    """
+    standard = _standard_terms(membership_type_doc)
+    agreed = agreed_dues_rate(
+        member_name, membership_type_doc.name, billing_period(standard), standard.template_rate
+    )
+    if agreed is not None:
+        standard.update(
+            dues_rate=agreed, reason=f"Auto-created with the amount agreed with the member ({agreed:.2f})"
         )
+        return standard
 
-        if not membership:
-            return 0
+    # Validate dues rate - require explicit configuration, with minimum_amount as floor constraint
+    dues_rate = _validate_final_dues_rate(standard.template_rate, membership_type_doc)
+    standard.update(
+        dues_rate=max(dues_rate, flt(membership_type_doc.minimum_amount)),
+        reason=f"Auto-created from membership type {membership_type_doc.name}",
+    )
+    return standard
 
-        membership_type_doc = frappe.get_doc("Membership Type", membership.membership_type)
 
-        # Get template dues rate
-        template_dues_rate = 0
-        if membership_type_doc.dues_schedule_template:
-            try:
-                template = frappe.get_doc(
-                    "Membership Dues Schedule", membership_type_doc.dues_schedule_template
-                )
-                template_dues_rate = _get_template_dues_rate(template)
-            except Exception:
-                pass
+def _apply_terms(dues_schedule, terms):
+    """Put the terms on the new schedule: the one place for every route, so none of them forgets a part."""
+    dues_schedule.update(
+        {
+            "dues_rate": terms.dues_rate,
+            "currency": terms.currency,
+            "billing_frequency": terms.billing_frequency,
+            "custom_frequency_number": terms.custom_frequency_number,
+            "custom_frequency_unit": terms.custom_frequency_unit,
+            "next_invoice_date": calculate_next_invoice_date(
+                terms.billing_frequency, None, terms.custom_frequency_number, terms.custom_frequency_unit
+            ),
+        }
+    )
 
-        # Validate and return rate
-        return _validate_final_dues_rate(template_dues_rate, membership_type_doc)
 
-    except Exception:
-        # Return 0 for preview if validation fails
-        return 0
+def _standard_terms(membership_type_doc):
+    """The standard amount of the membership type with its own frequency, and the currency.
+
+    The rate and its period come from the same source. A type with a template takes the template's rate, so
+    the template's frequency (Monthly when it names none); a type with no template takes its own minimum
+    amount, priced for the type's billing_period, else Monthly.
+
+    A template that cannot be read is an error for this member. Going on with Monthly could bill the amount
+    of a year every month.
+    """
+    terms = frappe._dict(template_rate=0, currency="EUR")
+    if membership_type_doc.dues_schedule_template:
+        template = frappe.get_doc("Membership Dues Schedule", membership_type_doc.dues_schedule_template)
+        terms.update(currency=template.currency or "EUR", template_rate=_get_template_dues_rate(template))
+        frequency = frequency_for_new_schedule(template)
+    else:
+        frequency = frequency_for_new_schedule(
+            None, membership_type_doc.billing_period, membership_type_doc.billing_period_in_months
+        )
+    terms.billing_frequency, terms.custom_frequency_number, terms.custom_frequency_unit = frequency
+    return terms
+
+
+def _preview_terms(member_name, membership_type):
+    """(terms, reason why no schedule would be made) for the previews; what the real run does, unsaved."""
+    try:
+        return _new_schedule_terms(member_name, frappe.get_doc("Membership Type", membership_type)), None
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        return None, str(e)
+
+
+def _add_not_created(result, member_name, full_name, reason):
+    """Not an error: staff have to say which amount is right (#4903)."""
+    result["not_created"].append({"member": member_name, "member_name": full_name, "reason": str(reason)})
 
 
 def _warn_if_ambiguous_membership_type(member, result, ambiguous_members):
@@ -156,13 +195,18 @@ def _auto_create_missing_dues_schedules_impl():
 
     # Only send summary email if inner function didn't already send one
     # (i.e., when there are errors but no creations)
-    if result.get("created_count", 0) == 0 and result.get("error_count", 0) > 0:
+    if (
+        result.get("created_count", 0) == 0
+        and result.get("error_count", 0) > 0
+        and not result.get("email_sent")
+    ):
         _send_summary_email(result)
 
     return {
         "total_found": result.get("total_members", 0),
         "created": result.get("created_count", 0),
         "errors": result.get("error_count", 0),
+        "not_created": len(result.get("not_created", [])),
     }
 
 
@@ -249,6 +293,7 @@ def preview_missing_dues_schedules():
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -264,6 +309,10 @@ def preview_missing_dues_schedules():
     """,
         as_dict=True,
     )
+    for member in members_without_schedules:
+        terms, member.not_created_reason = _preview_terms(member.member_name, member.membership_type)
+        member.dues_rate = terms and terms.dues_rate
+        member.billing_frequency = terms and terms.billing_frequency
 
     return members_without_schedules
 
@@ -324,6 +373,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -353,6 +403,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                 m.status = 'Active'
                 AND m.docstatus = 1
                 AND m.membership_type IS NOT NULL
+                AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND NOT EXISTS (
                     SELECT 1
                     FROM `tabMembership Dues Schedule` mds
@@ -370,6 +421,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         "created_count": 0,
         "error_count": 0,
         "created_schedules": [],
+        "not_created": [],
         "errors": [],
         "preview_mode": preview_mode,
     }
@@ -378,13 +430,17 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         # Just return the members that would be processed
         for member in members_without_schedules:
             _warn_if_ambiguous_membership_type(member, result, ambiguous_members)
+            terms, reason = _preview_terms(member.member_name, member.membership_type)
+            if reason:
+                _add_not_created(result, member.member_name, member.full_name, reason)
+                continue
             result["created_schedules"].append(
                 {
                     "member": member.member_name,
                     "member_name": member.full_name,
                     "membership_type": member.membership_type,
-                    "dues_rate": _get_validated_dues_rate(member),
-                    "billing_frequency": "Monthly",
+                    "dues_rate": terms.dues_rate,
+                    "billing_frequency": terms.billing_frequency,
                 }
             )
         return result
@@ -394,6 +450,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         try:
             _warn_if_ambiguous_membership_type(member, result, ambiguous_members)
             membership_type_doc = frappe.get_doc("Membership Type", member.membership_type)
+            terms = _new_schedule_terms(member.member_name, membership_type_doc)
 
             dues_schedule = frappe.new_doc("Membership Dues Schedule")
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
@@ -406,59 +463,14 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             dues_schedule.membership = member.membership_name
             dues_schedule.membership_type = member.membership_type
             dues_schedule.status = "Active"
-            # Get billing frequency (and currency) from template if available.
-            billing_frequency = "Monthly"  # Explicit default for dues schedule auto-creation
-            schedule_currency = None
-            if membership_type_doc.dues_schedule_template:
-                try:
-                    template = frappe.get_doc(
-                        "Membership Dues Schedule", membership_type_doc.dues_schedule_template
-                    )
-                    # Only use template frequency if it's explicitly set and not empty
-                    if template.billing_frequency and template.billing_frequency.strip():
-                        billing_frequency = template.billing_frequency
-                    if template.currency:
-                        schedule_currency = template.currency
-                except NON_RESUMABLE_DB_ERRORS:
-                    raise
-                except Exception as template_error:
-                    reraise_if_job_timeout(template_error)
-            dues_schedule.billing_frequency = billing_frequency
-            # Ensure the mandatory currency field is populated (default to EUR for
-            # the association rather than relying on the system default currency).
-            dues_schedule.currency = schedule_currency or "EUR"
-
-            # Get dues_rate from template, with minimum_amount as floor constraint
-            template_dues_rate = 0
-            if membership_type_doc.dues_schedule_template:
-                try:
-                    template = frappe.get_doc(
-                        "Membership Dues Schedule", membership_type_doc.dues_schedule_template
-                    )
-                    template_dues_rate = _get_template_dues_rate(template)
-                except NON_RESUMABLE_DB_ERRORS:
-                    raise
-                except Exception as template_error:
-                    reraise_if_job_timeout(template_error)
-
-            # Validate dues rate - require explicit configuration
-            dues_rate = _validate_final_dues_rate(template_dues_rate, membership_type_doc)
-
-            # Validate that dues_rate meets minimum_amount constraint
-            minimum_amount = getattr(membership_type_doc, "minimum_amount", 0)
-            if minimum_amount and dues_rate < minimum_amount:
-                dues_rate = minimum_amount
-
-            dues_schedule.dues_rate = dues_rate
+            _apply_terms(dues_schedule, terms)
             dues_schedule.contribution_mode = "Fixed"  # Auto-created schedules use Fixed mode
             dues_schedule.uses_custom_amount = 1  # Mark as custom amount
             dues_schedule.custom_amount_approved = 1  # Auto-approve for system creation
-            dues_schedule.custom_amount_reason = f"Auto-created from membership type {member.membership_type}"
+            dues_schedule.custom_amount_reason = terms.reason
             dues_schedule.custom_amount_approved_by = frappe.session.user
             dues_schedule.custom_amount_approved_date = today()
             dues_schedule.auto_generate = 1
-            # Set next invoice date based on billing frequency
-            dues_schedule.next_invoice_date = _calculate_next_invoice_date(billing_frequency)
             dues_schedule.notes = f"Auto-created via manual trigger on {today()}"
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
@@ -499,7 +511,7 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
                         "billing_frequency": dues_schedule.billing_frequency,
                         "dues_rate": dues_schedule.dues_rate,
                         "change_type": "Schedule Created",
-                        "reason": f"Auto-created from membership type {member.membership_type}",
+                        "reason": terms.reason,
                         "changed_by": frappe.session.user,
                     },
                 )
@@ -529,6 +541,8 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
             )
             result["created_count"] += 1
 
+        except AgreedDuesUnclear as reason:
+            _add_not_created(result, member.member_name, member.full_name, reason)
         except NON_RESUMABLE_DB_ERRORS as lock_error:
             # #4147 (maintainer, 2026-12-22): a lock error on ONE member fails that member and the run
             # goes on. The inner handlers (templates, field sync) re-raise it to here.
@@ -553,10 +567,9 @@ def auto_create_missing_dues_schedules_enhanced(preview_mode: bool = False, send
         frappe.db.commit()
 
     # Send email if requested and not in preview mode
-    if send_emails and not preview_mode and result["created_count"] > 0:
+    if send_emails and not preview_mode and (result["created_count"] > 0 or _staff_do_not_know_yet(result)):
         try:
-            _send_summary_email(result)
-            result["email_sent"] = True
+            result["email_sent"] = _send_summary_email(result)
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
@@ -587,8 +600,60 @@ def _fail_member_on_lock_error(result, member_label, lock_error):
         frappe.db.rollback()
 
 
+def _not_created_comment(row):
+    """The comment on the Member that says staff were told; the same reason gives the same text."""
+    text = _("No dues schedule was made for this member: {0}. Staff got a mail about it.").format(
+        row["reason"]
+    )
+    return html.escape(text, quote=False)
+
+
+def _staff_do_not_know_yet(result):
+    """The members without a schedule about whom no summary went out yet (#4903).
+
+    The job sees them again every day. Without this it would send the same mail every day. A comment from
+    before the last change of the member's schedules is about an earlier case.
+    """
+    return [row for row in result["not_created"] if not _staff_were_told(row)]
+
+
+def _staff_were_told(row):
+    filters = {
+        "reference_doctype": "Member",
+        "reference_name": row["member"],
+        "comment_type": "Info",
+        "content": _not_created_comment(row),
+    }
+    last_change = frappe.db.get_value(
+        "Membership Dues Schedule",
+        {"member": row["member"], "is_template": 0},
+        "modified",
+        order_by="modified desc",
+    )
+    if last_change:
+        filters["creation"] = [">", last_change]
+    return frappe.db.exists("Comment", filters)
+
+
+def _not_created_html(result):
+    """The list for the summary. Names and reasons are text, never HTML."""
+    rows = result.get("not_created")
+    if not rows:
+        return ""
+    items = "".join(
+        f'<li><a href="{html.escape(frappe.utils.get_url_to_form("Member", row["member"]))}">'
+        f'{html.escape(row["member_name"] or row["member"])}</a>: {html.escape(row["reason"])}</li>'
+        for row in rows
+    )
+    explanation = _(
+        "No dues schedule was made for these members, so they get no invoices. "
+        "Decide which amount is right and make the schedule by hand:"
+    )
+    return f"<p>{html.escape(explanation)}</p><ul>{items}</ul>"
+
+
 def _send_summary_email(result):
-    """Send summary email about manual dues schedule creation"""
+    """Send summary email about manual dues schedule creation; True if it went out"""
     # The key's own recipients (seeded: Verenigingen Administrator), by role or by role profile, never
     # the Administrator user (#2169, #2240); the settings lists below remain the fallback.
     admins = resolve_admin_recipients(
@@ -607,33 +672,34 @@ def _send_summary_email(result):
                 hasattr(settings, "stuck_schedule_notification_emails")
                 and settings.stuck_schedule_notification_emails
             ):
-                admins = [
-                    email.strip()
-                    for email in settings.stuck_schedule_notification_emails.split(",")
-                    if email.strip()
-                ]
+                admins = split_email_addresses(settings.stuck_schedule_notification_emails)
             elif (
                 payments_settings
                 and hasattr(payments_settings, "financial_admin_emails")
                 and payments_settings.financial_admin_emails
             ):
-                admins = [
-                    email.strip()
-                    for email in payments_settings.financial_admin_emails.split(",")
-                    if email.strip()
-                ]
+                admins = split_email_addresses(payments_settings.financial_admin_emails)
             elif hasattr(settings, "member_contact_email") and settings.member_contact_email:
                 admins = [settings.member_contact_email]
         except Exception:
             pass
 
+        if not admins and result.get("not_created"):
+            # A member without invoices must reach somebody: the other half of the administrators
+            admins = resolve_admin_recipients(
+                default_roles=[Roles.SYSTEM_MANAGER], exclude_users=("Administrator",), key_first=True
+            )
+
         if not admins:
             frappe.logger().warning(
                 "Manual dues schedule creation: No valid admin emails found for notifications. Configure stuck_schedule_notification_emails in Verenigingen Settings or financial_admin_emails in Verenigingen Payments Settings."
             )
-            return
+            return False
 
     subject = f"Manual Dues Schedule Creation - {today()}"
+    not_created = result.get("not_created") or []
+    if not_created:
+        subject += " - " + _("{0} member(s) without a schedule").format(len(not_created))
 
     message = f"""
     <h3>Manual Dues Schedule Creation Summary</h3>
@@ -655,6 +721,8 @@ def _send_summary_email(result):
         </tr>
     </table>
 
+    {_not_created_html(result)}
+
     <p>Created by: {frappe.session.user}</p>
     """
 
@@ -671,16 +739,19 @@ def _send_summary_email(result):
             "amount": f"{result['created_count']} created",
             "payment_date": str(today()),
             "payment_method": "Manual Admin Action",
-            "action_required": message,
+            # The template escapes text; this is HTML in which every name and reason is escaped already
+            "action_required": Markup(message),
             "next_steps": (
                 f"Review any errors ({result['error_count']}) in the system logs."
                 if result["error_count"] > 0
+                else _("Make the dues schedules that are missing by hand.")
+                if not_created
                 else "No action required."
             ),
             "company": get_mollie_config().get_default_company(),
         }
 
-        email_service.send_templated_email(
+        sent = email_service.send_templated_email(
             template_name="payment_notification",
             recipients=admins,
             context=context,
@@ -689,11 +760,17 @@ def _send_summary_email(result):
             reference_name=None,
             notification_key="dues_schedule_manual_creation",
         )
+        if not sent.success or (sent.data or {}).get("skipped"):
+            return False
+        for row in _staff_do_not_know_yet({"not_created": not_created}):
+            frappe.get_doc("Member", row["member"]).add_comment("Info", _not_created_comment(row))
+        return True
     except NON_RESUMABLE_DB_ERRORS:
         # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
         raise
-    except Exception as e:
-        frappe.logger().error(f"Error sending manual dues schedule creation email: {str(e)}")
+    except Exception:  # swallow-ok: best-effort (the schedules are made; the next run mails again)
+        frappe.log_error(title="Dues schedule creation: summary mail failed", message=frappe.get_traceback())
+        return False
 
 
 @frappe.whitelist()
@@ -734,6 +811,7 @@ def get_members_without_dues_schedules():
             WHERE
                 mb.status = 'Active'
                 AND mb.membership_type IS NOT NULL
+                AND mb.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
                 AND mb.membership_type != ''
                 AND mb.docstatus = 1
                 AND ds.name IS NULL
@@ -818,6 +896,8 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
         "created_count": 0,
         "error_count": 0,
         "created_schedules": [],
+        "not_created": [],
+        "skipped": [],
         "errors": [],
     }
 
@@ -836,43 +916,17 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                 result["error_count"] += 1
                 continue
 
+            if membership_type_has_no_dues_schedule(membership.membership_type):
+                # Not an error: a Lifetime membership has no schedule (#4450). Say so to the person.
+                result["skipped"].append(
+                    f"{member_name}: {no_dues_schedule_message(membership.membership_type)}"
+                )
+                continue
+
             # Get membership type details
             membership_type_doc = frappe.get_doc("Membership Type", membership.membership_type)
 
-            # Get dues_rate from template, with minimum_amount as floor constraint
-            template_dues_rate = 0
-            if membership_type_doc.dues_schedule_template:
-                try:
-                    template = frappe.get_doc(
-                        "Membership Dues Schedule", membership_type_doc.dues_schedule_template
-                    )
-                    template_dues_rate = _get_template_dues_rate(template)
-                except NON_RESUMABLE_DB_ERRORS:
-                    raise
-                except Exception as template_error:
-                    reraise_if_job_timeout(template_error)
-
-            # Validate dues rate - require explicit configuration
-            dues_rate = _validate_final_dues_rate(template_dues_rate, membership_type_doc)
-
-            # Validate that dues_rate meets minimum_amount constraint
-            minimum_amount = getattr(membership_type_doc, "minimum_amount", 0)
-            if minimum_amount and dues_rate < minimum_amount:
-                dues_rate = minimum_amount
-
-            # Resolve currency: prefer the template's currency, otherwise default
-            # to EUR. Building the doc via frappe.get_doc({...}) does NOT apply the
-            # DocType field default, so currency (a mandatory field) must be set
-            # explicitly or insert fails with a "currency" mandatory error.
-            schedule_currency = "EUR"
-            if membership_type_doc.dues_schedule_template:
-                template_currency = frappe.db.get_value(
-                    "Membership Dues Schedule",
-                    membership_type_doc.dues_schedule_template,
-                    "currency",
-                )
-                if template_currency:
-                    schedule_currency = template_currency
+            terms = _new_schedule_terms(member_name, membership_type_doc)
 
             # Create dues schedule with new naming pattern
             from verenigingen.utils.schedule_naming_helper import generate_dues_schedule_name
@@ -885,21 +939,18 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
                     "member": member_name,
                     "membership": membership.name,
                     "membership_type": membership.membership_type,
-                    "currency": schedule_currency,
-                    "dues_rate": dues_rate,
-                    "billing_frequency": "Monthly",
                     "status": "Active",
-                    "next_invoice_date": _calculate_next_invoice_date("Monthly"),
                     "contribution_mode": "Fixed",  # Auto-created schedules use Fixed mode
                     "uses_custom_amount": 1,  # Mark as custom amount
                     "custom_amount_approved": 1,  # Auto-approve for system creation
-                    "custom_amount_reason": f"Auto-created from membership type {membership.membership_type}",
+                    "custom_amount_reason": terms.reason,
                     "custom_amount_approved_by": frappe.session.user,
                     "custom_amount_approved_date": frappe.utils.today(),
                     "auto_generate": 1,
                     "notes": "Auto-created by dues schedule creator",
                 }
             )
+            _apply_terms(dues_schedule, terms)
 
             # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
             operation_result = secure_document_operation(
@@ -928,6 +979,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
             )
             result["created_count"] += 1
 
+        except AgreedDuesUnclear as reason:
+            full_name = frappe.db.get_value("Member", member_name, "full_name")
+            _add_not_created(result, member_name, full_name, reason)
         except NON_RESUMABLE_DB_ERRORS as lock_error:
             # #4147: as in the auto-creator loop, fail this member and carry on
             _fail_member_on_lock_error(result, member_name, lock_error)
@@ -944,10 +998,9 @@ def create_dues_schedules_for_members(members: str, send_emails: bool = False):
     frappe.db.commit()
 
     # Send email if requested
-    if send_emails and result["created_count"] > 0:
+    if send_emails and (result["created_count"] > 0 or _staff_do_not_know_yet(result)):
         try:
-            _send_summary_email(result)
-            result["email_sent"] = True
+            result["email_sent"] = _send_summary_email(result)
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise

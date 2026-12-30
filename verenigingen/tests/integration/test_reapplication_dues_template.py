@@ -15,12 +15,15 @@ is the Member BEFORE approval (what the reapplication wrote onto it), materialis
 confirmed application, because approve_application would carry the member on to Active.
 """
 
+from contextlib import nullcontext
+
 import frappe
 from frappe.utils import add_days, add_months, flt, getdate, today
 from freezegun import freeze_time
 
 from verenigingen.tests.utils.clock_race import assert_written_today
 from verenigingen.services.member.application.application_materialiser import materialise_member
+from verenigingen.services.member.approval.application_helpers import _reset_application_dues_choice
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
 
 
@@ -56,6 +59,7 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         overrides = {"email": email}
         if template:
             overrides["selected_dues_schedule"] = template.name
+            self._let_applicant_choose(template.name, own_amount=amount is not None)
         if amount is not None:
             overrides["custom_contribution_fee"] = amount
             overrides["uses_custom_amount"] = 1
@@ -127,7 +131,7 @@ class TestReapplicationDuesTemplate(ApprovalCase):
 
     # -- voluntary-Quit rejoiner (#1741, #1737) ----------------------------
 
-    def _quit(self, member, termination_date=None):
+    def _quit(self, member, termination_date=None, cancel_outstanding_invoices=None):
         """Run a REAL voluntary termination (status Executed) on an approved ``member``.
 
         PROBE SHORTCUT: only the Membership's commitment_end_date is backdated, so a
@@ -139,7 +143,9 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         termination_date = termination_date or add_days(today(), -30)
         old_membership = frappe.db.get_value("Member", member, "current_membership_plan")
         frappe.db.set_value("Membership", old_membership, "commitment_end_date", add_days(termination_date, -30))
-        request = execute_real_termination(self, member, termination_date)
+        request = execute_real_termination(
+            self, member, termination_date, cancel_outstanding_invoices=cancel_outstanding_invoices
+        )
         self.assertEqual(request.status, "Executed")
         self.assertEqual(frappe.db.get_value("Member", member, "status"), "Quit")
         return old_membership
@@ -240,14 +246,48 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         return flt(self.default_template.dues_rate or self.default_template.suggested_amount)
 
     def test_quit_rejoiner_is_billed_from_the_rejoin_not_for_the_months_away(self):
-        """The gap is never caught up (#1741 point 3).
+        """The gap is never caught up (#1741 point 3), with the earlier invoice still standing.
 
         Measured on develop (schedule forced Active by hand): the first invoice after the
         rejoin covered the month after the OLD coverage ended, 200 days earlier, because the
         coverage sequence chains onto the latest invoice, not onto next_invoice_date.
         The earlier membership, its invoice and the real termination happen 200 days in the
         past (freezegun); the reapplication and approval happen now.
+
+        The termination runs with "Cancel Outstanding Invoices" explicitly OFF: since #4648 the
+        box defaults to ON (maintainer ruling 2026-12-22, Q11: termination cancels open dues
+        invoices by default) and that would cancel this unpaid invoice, leaving nothing for the
+        coverage sequence to chain onto. The default is pinned by the next test.
         """
+        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago(
+            cancel_outstanding_invoices=0
+        )
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
+            1,
+            "precondition: the earlier invoice survives the termination",
+        )
+        self._assert_billed_from_the_rejoin(email, member, schedule_name, old_coverage_end)
+
+    def test_quit_rejoiner_whose_open_invoice_the_default_termination_cancelled_is_billed_from_the_rejoin(
+        self,
+    ):
+        """Maintainer ruling 2026-12-22 (Q11), #4648: termination cancels open dues invoices by default.
+
+        The box is NOT set here, so this takes the DocType default. The unpaid earlier invoice is
+        an open dues invoice and is cancelled; the rejoiner is still billed from the rejoin.
+        """
+        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago()
+        self.assertGreater(flt(first.outstanding_amount), 0, "precondition: the invoice was open (unpaid)")
+        self.assertEqual(
+            frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
+            2,
+            "the default termination cancels the member's open dues invoice",
+        )
+        self._assert_billed_from_the_rejoin(email, member, schedule_name, old_coverage_end)
+
+    def _quit_after_invoicing_long_ago(self, cancel_outstanding_invoices=None):
+        """Invoice an approved member 200 days ago and Quit them 10 days after that coverage ended."""
         email = self._fresh_email()
         with freeze_time(add_days(today(), -200)):
             member = self._approved_member(email, self.monthly_template, None)
@@ -255,14 +295,16 @@ class TestReapplicationDuesTemplate(ApprovalCase):
             first = frappe.get_doc("Membership Dues Schedule", schedule_name).generate_invoice()
         self.assertIsNotNone(first, "precondition: the first membership was invoiced")
         old_coverage_end = getdate(first.custom_coverage_end_date)
-        # Terminated 10 days after that coverage ended, so termination keeps the invoice
-        # (it cancels only invoices covering time after the termination date).
-        self._quit(member, termination_date=add_days(old_coverage_end, 10))
-        self.assertEqual(
-            frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
-            1,
-            "precondition: the earlier invoice survives the termination",
+        # Terminated 10 days after that coverage ended, so the "future invoices" operation
+        # (invoices covering time after the termination date) leaves it alone.
+        self._quit(
+            member,
+            termination_date=add_days(old_coverage_end, 10),
+            cancel_outstanding_invoices=cancel_outstanding_invoices,
         )
+        return email, member, schedule_name, first, old_coverage_end
+
+    def _assert_billed_from_the_rejoin(self, email, member, schedule_name, old_coverage_end):
         self._approve_for_schedule(self._apply_for_membership(email, self.monthly_template, None))
 
         schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
@@ -433,3 +475,101 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         self.assertEqual(flt(kept.dues_rate), flt(staff_amount))
         self.assertEqual(kept.fee_override_reason, "krappe beurs")
         self.assertEqual(kept.application_dues_schedule, self.annual_template.name)
+
+    # -- after a Lifetime membership (#4903, #4450) --------------------------
+
+    def _set_by_staff(self, member, amount):
+        with self.as_user(self.admin_user.email):
+            doc = frappe.get_doc("Member", member)
+            doc.update({"dues_rate": amount, "fee_override_reason": "agreed with staff"})
+            doc.save(ignore_version=False)  # with the change log, which Frappe leaves out in tests
+
+    def _former_lifetime_member(self, email, amount, days_ago=0):
+        """Staff filled in what the member pays once; then the member quit, all on one day."""
+        with freeze_time(add_days(today(), -days_ago)) if days_ago else nullcontext():
+            return self._lifetime_member_who_quits(email, amount)
+
+    def _lifetime_member_who_quits(self, email, amount):
+        lifetime = self.factory.ensure_membership_type(
+            f"Reapp Lifetime {frappe.generate_hash(length=6)}", {"amount": 300, "billing_period": "Annual"}
+        )
+        lifetime.get_or_create_membership_item()
+        frappe.db.set_value("Membership Type", lifetime.name, "billing_period", "Lifetime")
+        application = self._stage_and_confirm(
+            email=email,
+            selected_membership_type=lifetime.name,
+            uses_custom_amount=1,
+            custom_contribution_fee=300,
+        )
+        self.assertTrue(self._approve_as(application, membership_type=lifetime.name)["success"])
+        member = self._member_of(application)
+        live = {"member": member, "is_template": 0, "status": ["!=", "Cancelled"]}
+        self.assertFalse(frappe.db.exists("Membership Dues Schedule", live), "Lifetime has no schedule")
+        self._set_by_staff(member, amount)
+        self._quit(member, today())
+        return member, lifetime
+
+    def test_a_former_lifetime_member_is_approved_on_the_standard_amount(self):
+        """The new application is the new agreement: what was paid once does not stop the approval, and is
+        not on the first invoice."""
+        email = self._fresh_email()
+        member, _ = self._former_lifetime_member(email, 500)
+        rejoin = self._apply_for_membership(email)
+        result = self._approve_as(rejoin, membership_type=self.membership_type.name, create_invoice=True)
+        self.assertTrue(result["success"], result)
+
+        standard = self._default_rate()
+        [name] = self._schedules(member)
+        schedule = frappe.get_doc("Membership Dues Schedule", name)
+        self.assertEqual(flt(schedule.dues_rate), standard)
+        invoices = frappe.get_all(
+            "Sales Invoice", {"member": member, "membership": schedule.membership}, pluck="grand_total"
+        )
+        self.assertEqual([flt(total) for total in invoices], [standard])
+
+    def _dues_after_new_application(self, member):
+        doc = frappe.get_doc("Member", member)
+        doc.selected_membership_type = self.membership_type.name
+        _reset_application_dues_choice(doc, {})
+        return flt(doc.dues_rate)
+
+    def test_only_the_latest_membership_decides_whether_the_amount_is_cleared(self):
+        """Lifetime long ago, then monthly, with 8 from staff: the 8 has nothing to do with the Lifetime one."""
+        email = self._fresh_email()
+        member, _ = self._former_lifetime_member(email, 500, days_ago=40)
+        self._approve_for_schedule(self._apply_for_membership(email))
+        self._set_by_staff(member, 8)
+        self._quit(member, today())
+        self.assertEqual(self._dues_after_new_application(member), 8)
+        # Without the old schedule only the memberships can say where the 8 belongs.
+        frappe.db.delete("Membership Dues Schedule", {"member": member, "is_template": 0})
+        self.assertEqual(self._dues_after_new_application(member), 8)
+
+    def test_an_amount_that_staff_set_after_the_lifetime_membership_stays(self):
+        member, _ = self._former_lifetime_member(self._fresh_email(), 500, days_ago=40)
+        self._set_by_staff(member, 8)
+        self.assertEqual(self._dues_after_new_application(member), 8)
+        frappe.db.delete("Version", {"ref_doctype": "Member", "docname": member})
+        self.assertEqual(self._dues_after_new_application(member), 0, "nothing shows when it was set")
+        frappe.db.set_value("Member", member, "fee_override_date", today())
+        self.assertEqual(self._dues_after_new_application(member), 8, "the date on the member shows it")
+
+    def test_an_amount_of_the_latest_lifetime_membership_is_cleared(self):
+        member, _ = self._former_lifetime_member(self._fresh_email(), 500)
+        self.assertEqual(self._dues_after_new_application(member), 0)
+
+    def test_an_earlier_monthly_membership_does_not_keep_the_lifetime_amount(self):
+        email = self._fresh_email()
+        with freeze_time(add_days(today(), -40)):
+            member = self._approved_member(email)
+            self._quit(member, today())
+        self.assertEqual(self._former_lifetime_member(email, 500)[0], member)
+        self.assertEqual(self._dues_after_new_application(member), 0)
+
+    def test_a_lifetime_amount_stays_for_a_new_lifetime_application(self):
+        email = self._fresh_email()
+        member, lifetime = self._former_lifetime_member(email, 500)
+        doc = frappe.get_doc("Member", member)
+        doc.selected_membership_type = lifetime.name
+        _reset_application_dues_choice(doc, {})
+        self.assertEqual(flt(doc.dues_rate), 500)

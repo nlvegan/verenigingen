@@ -10,7 +10,7 @@
  * Key Features:
  * - Intelligent status management with automated workflows
  * - CRM integration for lead and opportunity creation
- * - Auto-population of member details for efficiency
+ * - Member name, email and phone filled by fetch_from in the DocType, not by this script
  * - Priority-based response scheduling
  * - Role-based field visibility for security
  *
@@ -141,18 +141,6 @@ frappe.ui.form.on('Member Contact Request', {
 		}
 	},
 
-	member(frm) {
-		// Auto-populate member details when member is selected
-		if (frm.doc.member) {
-			frappe.db.get_doc('Member', frm.doc.member).then((member) => {
-				frm.set_value('member_name', member.member_name);
-				frm.set_value('email', member.email_address);
-				frm.set_value('phone', member.phone_number);
-				frm.set_value('organization', member.organization);
-			});
-		}
-	},
-
 	request_type(frm) {
 		// Set urgency based on request type
 		if (frm.doc.request_type === 'Complaint') {
@@ -217,9 +205,7 @@ function create_opportunity_from_lead(frm) {
 					contact_mobile: lead.phone,
 					source: lead.source,
 					opportunity_type: 'Sales',
-					title: `Follow-up: ${frm.doc.subject}`,
-					custom_member_contact_request: frm.doc.name,
-					custom_member_id: frm.doc.member
+					title: `Follow-up: ${frm.doc.subject}`
 				});
 			}
 		}

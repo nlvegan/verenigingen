@@ -18,10 +18,13 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 import frappe
+from frappe.utils import flt
 
+from verenigingen.services.billing.eligibility_checker import EligibilityChecker
 from verenigingen.services.csv_import.membership_import_service import (
     get_membership_import_service,
 )
+from verenigingen.services.customer_handling_service import CustomerHandlingService
 from verenigingen.utils.csv.base_csv_import import (
     BaseCSVImport,
     format_truncated_error_log,
@@ -29,7 +32,9 @@ from verenigingen.utils.csv.base_csv_import import (
     prepare_background_import,
     run_csv_validation,
 )
+from verenigingen.utils.csv.data_transformers import map_payment_period_to_billing_frequency
 from verenigingen.utils.csv.procurios_membership_validator import (
+    READ_COLUMNS,
     ProcuriosMembershipRow,
     ProcuriosMembershipValidator,
 )
@@ -37,6 +42,7 @@ from verenigingen.utils.csv_import_processor import single_run_per_import_doc
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.service_user import restores_session_user
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -52,6 +58,17 @@ DUES_TEMPLATE_SETTINGS = [
 
 # Per-reason skip counters, in the order they appear in skipped_summary.
 _SKIP_REASONS = ("no_member", "ambiguous_member", "duplicate", "already_active", "error")
+
+
+_SHOWN_ERRORS = 50
+
+
+def _error_text(errors: List[str]) -> str:
+    """The errors for the error log, with their number in front when not all of them are shown."""
+    text = format_truncated_error_log(errors, max_lines=_SHOWN_ERRORS)
+    if len(errors) > _SHOWN_ERRORS:
+        return f"{len(errors)} errors, the first {_SHOWN_ERRORS} are shown:\n{text}"
+    return text
 
 
 @dataclass
@@ -76,6 +93,7 @@ class ProcuriosMembershipImport(BaseCSVImport):
         "verenigingen.verenigingen.doctype.procurios_membership_import."
         "procurios_membership_import.process_import_background"
     )
+    _READ_COLUMNS = READ_COLUMNS
 
     @property
     def _validator(self) -> ProcuriosMembershipValidator:
@@ -103,7 +121,7 @@ class ProcuriosMembershipImport(BaseCSVImport):
             self._sync_type_mapping(self._validator.extract_membership_types(csv_data))
 
             mapped, errors = self._validator.validate_and_map(csv_data)
-            row_error_log = format_truncated_error_log(errors) if errors else ""
+            row_error_log = _error_text(errors)
 
             preview = [
                 {
@@ -130,8 +148,8 @@ class ProcuriosMembershipImport(BaseCSVImport):
             )
 
             combined_error_log = "\n\n".join(filter(None, [row_error_log, dues_warning_log]))
-            if combined_error_log:
-                self.db_set("error_log", combined_error_log)
+            # Always written: a corrected file must not show the errors of the file before it.
+            self.db_set("error_log", combined_error_log)
 
             self.db_set("import_status", "Ready for Import" if mapped else "Failed")
             if not mapped and not errors:
@@ -304,6 +322,14 @@ class ProcuriosMembershipImport(BaseCSVImport):
         frappe.db.savepoint(savepoint)
         try:
             member_doc = frappe.get_doc("Member", member_name)
+            amount_on_member = flt(member_doc.dues_rate)
+            had_schedule = bool(self._schedule_of(member_name))
+            if not member_doc.customer:
+                # A member without an e-mail address has none, and an invoice needs one (#4934).
+                customer = CustomerHandlingService().create_customer_for_member(
+                    member_doc, suppress_messages=True
+                )
+                member_doc.db_set("customer", customer, update_modified=False)
             row_data = {
                 "member_id": row.debiteur_id,
                 "membership_type": caches.type_mapping[row.procurios_type],
@@ -319,6 +345,10 @@ class ProcuriosMembershipImport(BaseCSVImport):
                 raise frappe.ValidationError(
                     f"membership creation returned no result for member {member_name}"
                 )
+
+            self._refuse_billing_that_differs_from_the_row(
+                row, member_name, row_data["membership_type"], had_schedule, amount_on_member
+            )
 
             # Invariant: Step 4 (already_active skip) prevents reaching this for a
             # member who already holds an active Membership, so create_membership_from_csv's
@@ -352,6 +382,88 @@ class ProcuriosMembershipImport(BaseCSVImport):
             caches.members_with_active_membership.add(member_name)
             return ("created", membership_name)
 
+    @staticmethod
+    def _schedule_of(member_name: str) -> Optional[str]:
+        return frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            "name",
+        )
+
+    def _refuse_billing_that_differs_from_the_row(
+        self,
+        row: ProcuriosMembershipRow,
+        member_name: str,
+        membership_type: str,
+        had_schedule: bool,
+        amount_on_member: float,
+    ) -> None:
+        """What the member will be billed must be the amount and period of the file (#4934).
+
+        The shared service falls back to the membership type's own template, or keeps a schedule or amount
+        that the member already had, without an error. The caller rolls the row back.
+        """
+        schedule_name = self._schedule_of(member_name)
+        if not schedule_name:
+            raise frappe.ValidationError(
+                f"member {member_name} would have no active dues schedule, so would never be invoiced. "
+                "Make the membership and its dues schedule by hand."
+            )
+        schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
+        expected = map_payment_period_to_billing_frequency(row.payment_period, unknown=None)
+        same_period = schedule.billing_frequency == expected
+        if not same_period or flt(schedule.dues_rate, 2) != flt(row.dues_rate, 2):
+            if had_schedule:
+                advice = (
+                    f"The member already has dues schedule {schedule_name}. Make the membership by hand and "
+                    "then correct that schedule."
+                )
+            elif not same_period:
+                advice = (
+                    "Set a CSV dues schedule template of this membership type for this period in "
+                    "Verenigingen Settings, or make the membership by hand."
+                )
+            elif amount_on_member:
+                advice = (
+                    "That amount is in the member record (Dues Rate) and goes before the file. Put it in the "
+                    "file if it is right; if not, make the membership by hand and correct its dues schedule."
+                )
+            else:
+                advice = (
+                    "An amount of 0 needs a free membership type: minimum, dues rate and suggested amount 0 "
+                    "in its template. Or make the membership by hand."
+                )
+            raise frappe.ValidationError(
+                f"the file says {flt(row.dues_rate):.2f} ({expected}), but member {member_name} would be "
+                f"billed {flt(schedule.dues_rate):.2f} ({schedule.billing_frequency}). {advice}"
+            )
+        self._refuse_schedule_that_makes_no_invoices(schedule, member_name, membership_type, had_schedule)
+
+    @staticmethod
+    def _refuse_schedule_that_makes_no_invoices(
+        schedule, member_name: str, membership_type: str, had_schedule: bool
+    ) -> None:
+        """Ask the check that the invoice run uses. A period that is already invoiced is no obstacle.
+
+        That check accepts a schedule in test mode, which the run itself leaves out.
+
+        The schedule can only be saved while the member has an active membership, hence the order in the advice.
+        """
+        result = EligibilityChecker(schedule).check_eligibility(skip_concurrency_check=True)
+        if not schedule.test_mode and (result.can_generate or result.category == "duplicate"):
+            return
+        reason = "it is in test mode" if schedule.test_mode else result.reason
+        if had_schedule:
+            advice = (
+                f"The member already has dues schedule {schedule.name} (status {schedule.status}, type "
+                f"{schedule.membership_type}). If this member must be billed, make the membership by hand and "
+                f"then correct that schedule: Active, Auto Generate on, Test Mode off, for type {membership_type}."
+            )
+        else:
+            advice = "Correct this and import the row again, or make the membership by hand."
+        raise frappe.ValidationError(f"member {member_name} would not be invoiced: {reason}. {advice}")
+
+    @restores_session_user
     def _create_historical_membership(
         self,
         row: ProcuriosMembershipRow,
@@ -398,7 +510,6 @@ class ProcuriosMembershipImport(BaseCSVImport):
 
         savepoint = f"procurios_membership_historical_{frappe.generate_hash(length=8)}"
         frappe.db.savepoint(savepoint)
-        original_user = frappe.session.user
         original_suppress = frappe.flags.get("suppress_grace_period_message")
         try:
             frappe.set_user("Administrator")
@@ -422,7 +533,6 @@ class ProcuriosMembershipImport(BaseCSVImport):
             caches.existing_membership_ids.add(row.procurios_membership_id)
             return ("created", membership.name)
         finally:
-            frappe.set_user(original_user)
             # Reset the flag we set above so it does not leak True onto the rest
             # of the batch (other rows / callers rely on the default behaviour).
             frappe.flags.suppress_grace_period_message = original_suppress
@@ -447,8 +557,7 @@ class ProcuriosMembershipImport(BaseCSVImport):
         self.memberships_skipped = sum(counters.values())
         self.import_status = "Completed"
 
-        if error_log:
-            self.error_log = format_truncated_error_log(error_log)
+        self.error_log = _error_text(error_log)
 
         self.skipped_summary = "\n".join(f"{k}: {counters.get(k, 0)}" for k in _SKIP_REASONS)
 
@@ -471,8 +580,6 @@ def validate_import_file(import_doc_name: str) -> dict:
 @restored_flags("in_background_job", "ignore_version_changes")  # #2577: restore the caller's values
 def process_import_background(import_doc_name: str, test_mode=False):
     """Background job: validate, build caches, process, finalize."""
-    import traceback
-
     from verenigingen.utils.csv_import_processor import CSVImportBackgroundProcessor
 
     doc, test_mode = prepare_background_import("Procurios Membership Import", import_doc_name, test_mode)
@@ -504,14 +611,10 @@ def process_import_background(import_doc_name: str, test_mode=False):
 
         mapped, validator_errors = doc._validator.validate_and_map(csv_data)
         if not mapped:
-            mark_import_failed(
-                doc,
-                (
-                    format_truncated_error_log(validator_errors)
-                    if validator_errors
-                    else "No valid rows to import"
-                ),
-            )
+            mark_import_failed(doc, "No valid rows to import")
+            if validator_errors:
+                # mark_import_failed() keeps one line; staff need the reason of every row.
+                doc.db_set("error_log", _error_text(validator_errors), commit=True)
             return
 
         if test_mode:
@@ -553,5 +656,6 @@ def process_import_background(import_doc_name: str, test_mode=False):
             },
         )
 
-    except Exception:
-        mark_import_failed(doc, traceback.format_exc())
+    except Exception as e:
+        # Not the traceback: the sanitizer keeps only its first line, which holds no reason (#4771).
+        mark_import_failed(doc, str(e))

@@ -21,6 +21,7 @@ from verenigingen.services.member.core.member_fee_change_service import (
     get_member_fee_change_service,
 )
 from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.utils.status_transition_guard import ANY_DOCUMENT, MEMBER_CSV_IMPORT, MEMBER_SYSTEM_UPDATE, server_context
 
 
 class TestMemberFeeChangeService(FrappeTestCase):
@@ -30,7 +31,6 @@ class TestMemberFeeChangeService(FrappeTestCase):
         """Test that CSV imports bypass fee override handling"""
         class SimpleMemberDoc:
             name = "Test-Member-001"
-            _csv_import = True  # Flag set
             dues_rate = 50.0
 
             def is_new(self):
@@ -42,10 +42,10 @@ class TestMemberFeeChangeService(FrappeTestCase):
         member_doc = SimpleMemberDoc()
 
         # Mock justified: boundary - the permission validator is a separate service; the
-        # logic under test is only that the skip flags return before reaching it.
+        # logic under test is only that the skip contexts return before reaching it.
         with patch(
             "verenigingen.services.member.core.member_fee_change_service.get_member_fee_validation_service"
-        ) as mock_get_validation:
+        ) as mock_get_validation, server_context(MEMBER_CSV_IMPORT, subject=ANY_DOCUMENT):  # context entered by the server
             get_member_fee_change_service().handle_fee_override_changes(member_doc)
 
         mock_get_validation.return_value.validate_fee_override_permissions.assert_not_called()
@@ -55,7 +55,6 @@ class TestMemberFeeChangeService(FrappeTestCase):
         """Test that system updates bypass fee override handling"""
         class SimpleMemberDoc:
             name = "Test-Member-002"
-            _system_update = True  # Flag set
             dues_rate = 50.0
 
             def is_new(self):
@@ -67,13 +66,32 @@ class TestMemberFeeChangeService(FrappeTestCase):
         member_doc = SimpleMemberDoc()
 
         # Mock justified: boundary - the permission validator is a separate service; the
-        # logic under test is only that the skip flags return before reaching it.
+        # logic under test is only that the skip contexts return before reaching it.
         with patch(
             "verenigingen.services.member.core.member_fee_change_service.get_member_fee_validation_service"
-        ) as mock_get_validation:
+        ) as mock_get_validation, server_context(MEMBER_SYSTEM_UPDATE, subject=ANY_DOCUMENT):  # context entered by the server
             get_member_fee_change_service().handle_fee_override_changes(member_doc)
 
         mock_get_validation.return_value.validate_fee_override_permissions.assert_not_called()
+
+
+    def test_an_attribute_of_the_document_does_not_skip_processing(self):
+        """CONTROL: the former document attributes no longer skip the permission check."""
+        class SimpleMemberDoc:
+            name = "Test-Member-004"
+            _csv_import = True
+            _system_update = True
+            dues_rate = 50.0
+
+            def is_new(self):
+                return False
+
+        with patch(
+            "verenigingen.services.member.core.member_fee_change_service.get_member_fee_validation_service"
+        ) as mock_get_validation:
+            get_member_fee_change_service().handle_fee_override_changes(SimpleMemberDoc())
+
+        mock_get_validation.return_value.validate_fee_override_permissions.assert_called_once()
 
 
     def test_new_document_skips_change_tracking(self):
@@ -84,8 +102,6 @@ class TestMemberFeeChangeService(FrappeTestCase):
             fee_override_reason = "Initial setup"
             fee_override_date = None
             fee_override_by = None
-            _csv_import = False
-            _system_update = False
 
             def is_new(self):
                 return True

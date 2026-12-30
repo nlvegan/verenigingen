@@ -246,8 +246,6 @@ _get_default_cost_center::3
 _get_email_config_service::2  # clone family, 1 near-identical pair(s)
 _get_headers::2
 _get_inner_fn::2
-_get_member_for_user::2  # clone family, 1 near-identical pair(s)
-_get_member_sepa_mandate::2  # clone family, 1 near-identical pair(s)
 _get_memory_usage::2  # clone family, 1 near-identical pair(s)
 _get_mollie_client::4
 _get_nested_model_class::13  # clone family, 16 near-identical pair(s)
@@ -292,11 +290,10 @@ _install_request::2
 _inv::2
 _invoice::5  # clone family, 1 near-identical pair(s)
 _is_chair_role::2  # clone family, 1 near-identical pair(s)
-_is_chapter_board_member::3  # clone family, 1 near-identical pair(s)
+_is_chapter_board_member::2
 _is_deadlock_error::2
-_is_movement_member::2
 _is_retryable_error::2
-_is_team_member::3  # clone family, 1 near-identical pair(s)
+_is_team_member::2
 _isolate_mollie_client::2  # clone family, 1 near-identical pair(s)
 _leaf_account::2  # clone family, 1 near-identical pair(s)
 _link_bank_transaction_to_payment::2
@@ -377,7 +374,7 @@ _make_member_with_membership::4
 _make_member_with_mollie::2
 _make_member_with_schedule::3  # clone family, 1 near-identical pair(s)
 _make_member_with_user::20  # clone family, 24 near-identical pair(s)
-_make_membership_type::9  # clone family, 8 near-identical pair(s)
+_make_membership_type::9  # clone family, 7 near-identical pair(s)
 _make_migration::11  # clone family, 4 near-identical pair(s)
 _make_migration_doc::4  # clone family, 3 near-identical pair(s)
 _make_mock_je::2  # clone family, 1 near-identical pair(s)
@@ -596,7 +593,6 @@ _txn_dict::2  # clone family, 1 near-identical pair(s)
 _uid::4
 _unallocated_payment::2
 _unique_email::13  # clone family, 22 near-identical pair(s)
-_unique_iban::2  # clone family, 1 near-identical pair(s)
 _unique_id::2
 _unwrap::2
 _update_member_tracking_fields::2
@@ -612,7 +608,7 @@ _validate_email::2
 _validate_fields::2
 _validate_fixtures::2  # clone family, 1 near-identical pair(s)
 _validate_iban::3
-_validate_iban_format::3  # clone family, 3 near-identical pair(s)
+_validate_iban_format::2  # clone family, 1 near-identical pair(s)
 _validate_identifier::2
 _validate_mandate::2
 _validate_preconditions::2
