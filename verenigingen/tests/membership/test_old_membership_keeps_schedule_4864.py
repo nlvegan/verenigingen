@@ -42,11 +42,15 @@ class _TwoMemberships4864(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
         super().setUp()
         self.member = self._create_schedule_test_member("Old4864")
 
-    def _membership(self, start_offset_days=-30, period="Monthly", second=False):
+    def _membership(self, start_offset_days=-30, period="Monthly", second=False, membership_type=None):
         frappe.flags.allow_multiple_memberships = second  # what "Create Anyway" sets
         try:
             membership = self._submit_membership_via_template(
-                self.member, period, period, start_date=add_days(today(), start_offset_days)
+                self.member,
+                period,
+                period,
+                start_date=add_days(today(), start_offset_days),
+                membership_type=membership_type,
             )
         finally:
             frappe.flags.allow_multiple_memberships = False
@@ -311,24 +315,72 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
         self._endpoint(first)
         name = self._schedule().name
 
-        third = self._membership(0)
+        # The same type: for another one staff decide about the dues first (#4908)
+        third = self._membership(0, membership_type=self._type_of(first))
 
         self.assertEqual(self._schedule().name, name)
         self.assertEqual((self._schedule().status, self._schedule().membership), ("Active", third))
 
     def test_an_approval_takes_over_the_link(self):
-        """Approval submits without the schedule step and finds the schedule itself."""
-        old, new = self._expired_and_active()
-        self._link_as_before(old)
-        membership = frappe.get_doc("Membership", new)
+        """Approval submits without the schedule step and finds the schedule itself; an import does the same."""
+        for from_application in (True, False):
+            with self.subTest(from_application=from_application):
+                self._new_member()
+                old, new = self._expired_and_active()
+                self._link_as_before(old)
+                membership = frappe.get_doc("Membership", new)
 
-        get_membership_creation_service()._ensure_dues_schedule_exists(
-            frappe.get_doc("Member", self.member.name),
-            membership,
-            frappe.get_doc("Membership Type", membership.membership_type),
-        )
+                get_membership_creation_service()._ensure_dues_schedule_exists(
+                    frappe.get_doc("Member", self.member.name),
+                    membership,
+                    frappe.get_doc("Membership Type", membership.membership_type),
+                    from_application=from_application,
+                )
 
-        self._assert_billed(new)
+                self._assert_billed(new)
+
+    def _with_lifetime(self):
+        """(ordinary, Lifetime): both active; the schedule belongs to the ordinary one (#4450)."""
+        ordinary = self._membership(-60)
+        # PROBE SHORTCUT: the periods may not overlap.
+        frappe.db.set_value("Membership", ordinary, "renewal_date", add_days(today(), -40))
+        lifetime_type = self.create_test_membership_type(billing_period="Lifetime").name
+        frappe.flags.allow_multiple_memberships = True
+        try:
+            lifetime = self.create_test_membership(member=self.member.name, membership_type=lifetime_type)
+            lifetime.submit()
+        finally:
+            frappe.flags.allow_multiple_memberships = False
+        frappe.db.set_value("Membership", ordinary, "renewal_date", add_days(today(), 200))
+        self._assert_schedule_follows(ordinary)
+        return ordinary, lifetime.name
+
+    def test_a_lifetime_membership_does_not_keep_the_schedule(self):
+        """It is paid once: the schedule of the other membership would bill it every period."""
+        for route in ROUTES:
+            with self.subTest(route=route):
+                self._new_member()
+                ordinary, lifetime = self._with_lifetime()
+                frappe.clear_messages()
+
+                getattr(self, route)(ordinary)
+
+                self.assertEqual(self._schedule().status, "Cancelled")
+                self.assertNotIn(self._schedule().name, self._messages())
+                self.assertEqual(frappe.db.get_value("Membership", lifetime, "status"), "Active")
+
+    def test_cancelling_the_lifetime_membership_keeps_the_schedule_of_the_other_one(self):
+        ordinary, lifetime = self._with_lifetime()
+        before = self._schedule()
+        self._button(lifetime)
+        self.assertEqual(self._schedule(), before)
+
+    def test_an_old_schedule_of_a_lifetime_membership_is_left_alone(self):
+        """PROBE SHORTCUT: made before #4450; nothing makes one now."""
+        ordinary, lifetime = self._with_lifetime()
+        name = self._link_as_before(lifetime, membership_type=self._type_of(lifetime))
+        self._button(ordinary)
+        self.assertEqual((self._schedule().name, self._schedule().status), (name, "Active"))
 
     def _with_an_unfit_type(self, fault):
         """Two active memberships; the type of the first cannot take the schedule of the second over."""
@@ -536,7 +588,7 @@ class TestTwoSessions4864(_TwoMemberships4864):
         old = self._membership(-60)
         frappe.db.set_value("Membership", old, "status", "Expired")
         draft = self.create_test_membership(
-            member=self.member.name, membership_type=self.create_test_membership_type().name
+            member=self.member.name, membership_type=frappe.db.get_value("Membership", old, "membership_type")
         )
         return old, draft.name
 

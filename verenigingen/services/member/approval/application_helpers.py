@@ -9,6 +9,7 @@ from frappe import _
 from frappe.utils import flt, now_datetime, today
 
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
+from verenigingen.services.member.approval.approval_amount import sent_the_standard
 from verenigingen.utils.dutch_name_utils import format_dutch_full_name
 from verenigingen.utils.member_utils import get_orphan_volunteer_for_email
 from verenigingen.utils.select_options import coerce_select_option
@@ -562,7 +563,8 @@ def _apply_custom_contribution_fee(member, data, context_label="application", qu
                 )
                 custom_contribution_fee = 0
 
-        if custom_contribution_fee > 0:
+        # The standard amount is no agreement of this member only (#4908)
+        if custom_contribution_fee > 0 and not sent_the_standard(data):
             member.dues_rate = custom_contribution_fee
             member.fee_override_reason = (
                 f"Custom amount selected during {context_label}: "
@@ -768,7 +770,7 @@ _APPLICATION_FEE_STAMP = "Custom amount selected during "
 _OVERRIDE_FIELDS = ("dues_rate", "fee_override_reason", "fee_override_date", "fee_override_by")
 
 
-def _fee_came_from_application(member):
+def fee_came_from_application(member):
     """True when dues_rate/fee_override_* are the earlier application's own custom amount.
 
     _apply_custom_contribution_fee writes dues_rate, application_custom_fee and a reason
@@ -789,14 +791,19 @@ def _reset_application_dues_choice(member, data):
     application would otherwise survive: approval would bill the new amount on the old
     template (or, with no amount, the old fee on the new template). An application that
     picks nothing takes the membership type's default template, as a new one does.
-    A fee override set by staff is not the application's and is left alone.
+    A fee override set by staff is not the application's and is left alone, unless it was for a Lifetime
+    membership and this application is for a type that is billed every period (#4903).
 
     Scope: Rejected, Pending and voluntary-Quit reapplications. A Quit rejoiner's earlier
     dues schedule is reused at approval and takes this choice there (#1737, #1741,
     MembershipCreationService._reactivate_schedule_for_rejoin).
     """
     member.application_dues_schedule = data.get("selected_dues_schedule") or None
-    if _fee_came_from_application(member):
+    from verenigingen.services.billing.agreed_dues import is_left_from_lifetime
+
+    # The check before the approval runs this while the member still has the type of the earlier application
+    applied_for = data.get("selected_membership_type") or member.selected_membership_type
+    if fee_came_from_application(member) or is_left_from_lifetime(member, applied_for):
         for fieldname in _OVERRIDE_FIELDS:
             member.set(fieldname, None)
     member.application_custom_fee = None

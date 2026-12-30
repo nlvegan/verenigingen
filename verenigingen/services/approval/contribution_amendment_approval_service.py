@@ -21,7 +21,11 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
-from verenigingen.services.billing.billing_period_calculator import BILLING_PERIOD_TO_FREQUENCY
+from verenigingen.services.billing.billing_period_calculator import (
+    BILLING_PERIOD_TO_FREQUENCY,
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.infrastructure.base_service import StatefulService
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.status_transition_guard import (
@@ -473,7 +477,22 @@ class ContributionAmendmentApprovalService(StatefulService):
                 self.request.member, fields=["name", "dues_rate", "billing_frequency", "membership_type"]
             )
 
-            if existing_schedule_info:
+            if membership_type_has_no_dues_schedule(self.request.requested_membership_type):
+                # Annual -> Lifetime: the running schedule ends, its invoices stay as they are (#4450).
+                cancel_result = repo.end_live_schedule_for_lifetime_membership(
+                    self.request.member,
+                    membership.name,
+                    f"Amendment {self.request.name}: membership type changed to Lifetime type "
+                    f"{self.request.requested_membership_type}",
+                )
+                if cancel_result and not cancel_result.success:
+                    frappe.throw(
+                        _("Failed to cancel dues schedule {0}: {1}").format(
+                            cancel_result.schedule_name, "; ".join(cancel_result.errors)
+                        )
+                    )
+                self.request.new_dues_schedule = ""
+            elif existing_schedule_info:
                 update_result = repo.update_schedule_for_type_change(
                     schedule_name=existing_schedule_info.name,
                     new_membership_type=self.request.requested_membership_type,
@@ -549,7 +568,11 @@ class ContributionAmendmentApprovalService(StatefulService):
             self.request.processing_notes = (
                 f"Membership type changed from {old_membership_type} to "
                 f"{self.request.requested_membership_type}. "
-                f"Dues schedule {self.request.new_dues_schedule} updated."
+                + (
+                    "The dues schedule ended: a Lifetime membership has none."
+                    if not self.request.new_dues_schedule
+                    else f"Dues schedule {self.request.new_dues_schedule} updated."
+                )
             )
 
         except Exception as e:
@@ -568,6 +591,16 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             if not membership:
                 frappe.throw(_("No active membership found for creating dues schedule"))
+
+            target_type = (
+                self.request.requested_membership_type
+                if self.request.amendment_type == "Membership Type Change"
+                and self.request.requested_membership_type
+                else membership.membership_type
+            )
+            if membership_type_has_no_dues_schedule(target_type):
+                # Before the existing schedule is cancelled: a Lifetime membership has none (#4450).
+                frappe.throw(no_dues_schedule_message(target_type))
 
             # Deactivate existing active or paused dues schedule
             repo = DuesScheduleRepository()

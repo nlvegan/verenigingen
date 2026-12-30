@@ -17,11 +17,13 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, date_diff, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import NO_DUES_SCHEDULE_TYPES_SQL
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
 from verenigingen.utils.security.types import SecurityLevel
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
+from verenigingen.verenigingen_payments.utils.sepa_constants import COLLECTABLE_INVOICE_STATUSES
 
 
 # CRITICAL and POST-only, deliberately (#2280 ruling): this lists every member needing an invoice by
@@ -137,7 +139,7 @@ def _member_dues_status(period_start: str = None, period_end: str = None) -> Ope
 
         # Count members with active Membership but no active Dues Schedule
         members_without_schedule = frappe.db.sql(
-            """
+            f"""
             SELECT COUNT(DISTINCT m.name)
             FROM `tabMember` m
             WHERE m.status IN ('Active', 'Pending', 'Suspended')
@@ -146,6 +148,7 @@ def _member_dues_status(period_start: str = None, period_end: str = None) -> Ope
                 WHERE mem.member = m.name
                 AND mem.status = 'Active'
                 AND mem.docstatus = 1
+                AND mem.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
             )
             AND NOT EXISTS (
                 SELECT 1 FROM `tabMembership Dues Schedule` mds
@@ -321,7 +324,7 @@ def validate_sepa_eligibility(invoice_list: List[str] = None) -> OperationResult
         if not invoice_list:
             unpaid_invoices = frappe.get_all(
                 "Sales Invoice",
-                filters={"status": ["in", ["Unpaid", "Overdue"]], "docstatus": 1},
+                filters={"status": ["in", COLLECTABLE_INVOICE_STATUSES], "docstatus": 1},
                 pluck="name",
             )
             invoice_list = unpaid_invoices

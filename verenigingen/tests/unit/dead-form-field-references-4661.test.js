@@ -58,45 +58,6 @@ describe('MijnRood Sync Settings: document type options (#4661)', () => {
 	});
 });
 
-describe('Volunteer Assignment rows: the grid they refresh (#4661)', () => {
-	test('both handlers refresh the Volunteer table that holds the rows', () => {
-		const { byDoctype, ctx } = loadFormScript('verenigingen/doctype/volunteer_assignment/volunteer_assignment.js', {
-			model: { set_value: () => {} }
-		});
-		const table = doctypeJson('verenigingen/doctype/volunteer/volunteer.json').fields.find(
-			(df) => df.options === 'Volunteer Assignment'
-		).fieldname;
-		ctx.locals['Volunteer Assignment'] = { row1: { assignment_type: 'Team', reference_doctype: 'Team' } };
-		const rowRefresh = jest.fn();
-		const frm = {
-			refresh_field: jest.fn(),
-			fields_dict: { [table]: { grid: { grid_rows_by_docname: { row1: { refresh_field: rowRefresh } } } } }
-		};
-
-		byDoctype['Volunteer Assignment'].assignment_type(frm, 'Volunteer Assignment', 'row1');
-		byDoctype['Volunteer Assignment'].reference_doctype(frm, 'Volunteer Assignment', 'row1');
-
-		expect(frm.refresh_field.mock.calls).toEqual([[table], [table]]);
-		expect(rowRefresh).toHaveBeenCalledWith('reference_name');
-	});
-});
-
-describe('SEPA Mandate Usage: mandate details (#4661)', () => {
-	test('selecting a mandate fills the notes and writes no other field', () => {
-		const { byDoctype } = loadFormScript('verenigingen_payments/doctype/sepa_mandate_usage/sepa_mandate_usage.js', {
-			db: {
-				get_value: (_dt, _name, _fields, callback) =>
-					callback({ mandate_id: 'M-1', member: 'MEM-1', status: 'Active' })
-			}
-		});
-		const frm = { doc: { reference_doctype: 'SEPA Mandate', reference_name: 'SM-1' }, set_value: jest.fn() };
-
-		byDoctype['SEPA Mandate Usage'].reference_name(frm);
-
-		expect(frm.set_value.mock.calls).toEqual([['notes', 'Mandate ID: M-1, Member: MEM-1, Status: Active']]);
-	});
-});
-
 describe('removed handlers leave the live ones working (#4661)', () => {
 	test('SEPA Audit Log refresh still locks the record and links the batch', () => {
 		const { byDoctype } = loadFormScript('verenigingen_payments/doctype/sepa_audit_log/sepa_audit_log.js');

@@ -19,6 +19,11 @@ from frappe.utils import (
 from rq.timeouts import JobTimeoutException
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.billing.dues_schedule_lifecycle_service import (
     LIVE_SCHEDULE_STATUSES,
     require_schedule_still_live,
@@ -210,6 +215,10 @@ class Membership(Document):
             )
             return
 
+        if membership_type_has_no_dues_schedule(self.membership_type):
+            self._end_dues_schedule_for_lifetime_type()
+            return
+
         # Check if member has CSV import custom fee set (optimized query)
         custom_fee, custom_fee_reason = frappe.db.get_value(
             "Member", self.member, ["csv_import_custom_fee", "csv_import_custom_fee_reason"]
@@ -231,7 +240,11 @@ class Membership(Document):
         else:
             # Create new dues schedule from template with enhanced error handling
             try:
-                if self._reuse_cancelled_dues_schedule(custom_fee):
+                try:
+                    if self._reuse_cancelled_dues_schedule(custom_fee):
+                        return
+                except AgreedDuesUnclear as e:
+                    self._ask_staff_about_dues(e)
                     return
 
                 from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
@@ -296,6 +309,45 @@ class Membership(Document):
                 else:
                     # Permanent failure - show error
                     self._handle_dues_schedule_error(e, "create")
+
+    def _ask_staff_about_dues(self, unclear):
+        """The membership stays, without a schedule that bills; staff decide which amount is right (#4908)."""
+        from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
+
+        frappe.msgprint(
+            _("No dues are invoiced for this membership yet: {0}.").format(
+                frappe.utils.escape_html(str(unclear))
+            ),
+            title=_("Dues Schedule Issue"),
+            indicator="orange",
+        )
+        DuesScheduleCreationService()._create_failure_alert(
+            member_name=self.member,
+            membership_name=self.name,
+            error=str(unclear),
+            error_category="validation",
+            retry_count=0,
+        )
+
+    def _end_dues_schedule_for_lifetime_type(self):
+        """A Lifetime membership gets no dues schedule (#4450); a running one of an earlier type ends.
+
+        Only the schedule is cancelled: invoices it already made stay as they are. A member who
+        also holds another Active membership of a billable type keeps that membership's schedule.
+        """
+        frappe.logger().info(
+            f"[DUES SCHEDULE] {no_dues_schedule_message(self.membership_type)}; none created for {self.member}"
+        )
+        result = DuesScheduleRepository().end_live_schedule_for_lifetime_membership(
+            self.member, self.name, f"Membership {self.name} is of Lifetime type {self.membership_type}"
+        )
+        if result and not result.success:
+            # Fail the submit rather than leave the earlier schedule invoicing a Lifetime member.
+            frappe.throw(
+                _("The running dues schedule {0} of this member could not be ended: {1}").format(
+                    result.schedule_name, "; ".join(result.errors or [result.message])
+                )
+            )
 
     def _reuse_cancelled_dues_schedule(self, custom_fee):
         """Reactivate the schedule a staff/EoP/voluntary ending cancelled instead of adding a second one (#2134).
@@ -1031,17 +1083,21 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
     With ``member`` (every cancellation) the last live Membership takes every live schedule of theirs
     along, whatever its link says (#2134, #4855). While another Membership of the member is live, the
     schedule that bills them stays and follows that one; only a spare one of this Membership ends.
+    A Lifetime Membership needs no schedule (#4450), so it keeps none here; an old schedule of a Lifetime
+    type that is its own is left alone, as when such a Membership is submitted.
     """
     from verenigingen.services.termination.termination_integration import cancel_dues_schedule_safe
 
-    others = _get_other_live_memberships(member, membership_name) if member else []
+    live = _get_other_live_memberships(member, membership_name) if member else []
+    others = [other for other in live if not membership_type_has_no_dues_schedule(other.membership_type)]
+    lifetime = {other.name for other in live} - {other.name for other in others}
     schedules = frappe.db.get_values(
         "Membership Dues Schedule",
         {
             **({"member": member, "is_template": 0} if member else {"membership": membership_name}),
             "status": ["!=", "Cancelled"],
         },
-        ["name", "membership", "status"],
+        ["name", "membership", "membership_type", "status"],
         as_dict=True,
         for_update=True,  # an amendment may have replaced it since our snapshot
         # Active first: Membership Dues Schedule.validate refuses any save of a member's
@@ -1051,6 +1107,8 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
     kept = _schedule_that_stays(schedules, membership_name, others) if others else None
     for schedule in schedules:
         if schedule is kept or (others and schedule.membership != membership_name):
+            continue
+        if schedule.membership in lifetime and membership_type_has_no_dues_schedule(schedule.membership_type):
             continue
         if not cancel_dues_schedule_safe(schedule.name):
             frappe.throw(

@@ -184,15 +184,19 @@ class TestMt940ImportStatusScope(MemberOwnershipProbeMixin, EnhancedTestCase):
     def test_auditor_refused(self):
         self._assert_mt940_refused("Verenigingen Auditor")
 
-    def test_board_member_with_accounts_user_still_sees_transactions(self):
-        """Opposite-harm control: the Chapter Board Member profile carries Accounts
-        User, which reads Bank Transaction in the list view already; an admin-only
-        refusal here would remove access the doctype grants."""
+    def test_board_member_without_accounts_user_is_refused_the_transactions(self):
+        """The Chapter Board Member profile used to carry Accounts User, which read Bank Transaction, so
+        this endpoint listed amounts and IBAN-bearing descriptions to every seat. The profile no longer
+        carries it and nothing else grants a seat Bank Transaction read, so the doctype check refuses
+        (the old premise, "an admin-only refusal would remove access the doctype grants", is gone with the
+        role). Control: staff still sees them, below."""
         chapter = self.create_test_chapter()
         board = self.create_test_board_member(chapter.name)
+        self.assertNotIn("Accounts User", frappe.get_roles(board.user), "setup: seat still holds the role")
         result, names = self._names_for(board.user)
-        self.assertTrue(result["success"])
-        self.assertIn(self.txn, names)
+        self.assertNotIn(self.txn, names)
+        self.assertFalse(result["success"])
+        self.assertIn("Bank Transaction", result["message"])
 
     def test_staff_sees_transactions(self):
         staff_user = self._staff_user("Mt940Staff", role="Verenigingen Staff")

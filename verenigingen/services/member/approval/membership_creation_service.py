@@ -38,8 +38,21 @@ import contextlib
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, date_diff, getdate, today
+from frappe.utils import add_months, date_diff, flt, getdate, today
 
+from verenigingen.services.billing.agreed_dues import (
+    APPROVAL_REASON,
+    application_rate,
+    billing_period,
+    last_ended_schedule,
+    left_over_schedules,
+    rejoin_rate,
+    template_terms,
+)
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
 from verenigingen.utils.status_transition_guard import (
@@ -137,6 +150,7 @@ class MembershipCreationService(StatelessService):
         is_csv_import=False,
         approval_fields=None,
         system_follow_on=False,
+        agreed_amount=None,
     ):
         """
         Create membership record when application is approved.
@@ -155,6 +169,8 @@ class MembershipCreationService(StatelessService):
                 bypassed, as the acting user.
                 Only for a caller that has already authorised the approver (#1930: a chapter board
                 approver); every other caller keeps its own permissions for those steps.
+            agreed_amount: The amount the reviewer filled in for the approved type; 0 counts, None is "not
+                filled in" (#4908)
 
         Returns:
             Membership: Created or reused membership document
@@ -188,8 +204,18 @@ class MembershipCreationService(StatelessService):
             )
 
             # Step 4: Ensure dues schedule exists
+            if agreed_amount is None and custom_dues_rate not in (None, ""):
+                agreed_amount = custom_dues_rate
             with self._follow_on_privileges(system_follow_on):
-                self._ensure_dues_schedule_exists(member_doc, membership, membership_type)
+                self._ensure_dues_schedule_exists(
+                    member_doc, membership, membership_type, agreed_amount, from_application=not is_csv_import
+                )
+
+            if not is_csv_import and membership_type_has_no_dues_schedule(membership_type.name):
+                approval_fields = {
+                    **(approval_fields or {}),
+                    **self._settle_lifetime_amount(member_doc, membership_type, agreed_amount),
+                }
 
             # Step 4b: A Fixed date door plan starts the member's periods at its anchor (#3450)
             anchor = self._apply_fixed_date_anchor(member_doc, membership, membership_type)
@@ -493,7 +519,7 @@ class MembershipCreationService(StatelessService):
         )
         return selected
 
-    def _update_schedule_from_template(self, schedule_name, template_name, member_doc=None):
+    def _update_schedule_from_template(self, schedule_name, template_name, rate=None):
         """Update an existing schedule to match a different template.
 
         Called when the membership on_submit hook auto-created a schedule using the
@@ -502,17 +528,20 @@ class MembershipCreationService(StatelessService):
         Args:
             schedule_name: Name of the existing schedule to update
             template_name: Name of the template to copy fields from
-            member_doc: When given, the applicant's chosen amount overrides the template's rate
+            rate: The agreed amount; None is the standard amount of the template
         """
         schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
-        self._apply_template_and_amount(schedule, template_name, member_doc)
+        self._apply_template_and_amount(schedule, template_name, rate)
         schedule.save()
         self.logger.info(
             f"MembershipCreationService: Updated schedule {schedule_name} " f"from template '{template_name}'"
         )
 
-    def _apply_template_and_amount(self, schedule, template_name, member_doc=None):
-        """Copy the template onto ``schedule`` (unsaved), then the applicant's own amount."""
+    def _apply_template_and_amount(self, schedule, template_name, rate=None):
+        """Copy the template onto ``schedule`` (unsaved), with ``rate`` or else its standard amount.
+
+        The amount is always written with the frequency: the old number never stays (#4908).
+        """
         template = frappe.get_doc("Membership Dues Schedule", template_name)
 
         copy_fields = [
@@ -527,7 +556,6 @@ class MembershipCreationService(StatelessService):
             "billing_day",
             "payment_terms_template",
             "auto_generate",
-            "dues_rate",
         ]
         for field in copy_fields:
             value = getattr(template, field, None)
@@ -535,39 +563,26 @@ class MembershipCreationService(StatelessService):
                 setattr(schedule, field, value)
 
         schedule.template_reference = template_name
-        chosen = self._chosen_amount(member_doc)
-        if chosen:
-            schedule.dues_rate = chosen
+        schedule.dues_rate = template_terms(template_name)[1] if rate is None else rate
 
-    def _chosen_amount(self, member_doc):
-        """The amount the applicant (or staff) chose, as the create branch resolves it.
+    def _rate_for(self, member_doc, membership_type, template_name, agreed_amount, from_application, last):
+        """The amount of the member's schedule under ``template_name`` (rules: agreed_dues, #4908).
 
-        Member.dues_rate only counts with a fee_override_reason: without one it is the
-        denormalised mirror of the earlier schedule's rate (a rejoiner keeps it), not a choice.
+        Raises AgreedDuesUnclear instead of choosing an amount nobody agreed on.
         """
-        if member_doc is None:
-            return None
-        csv_fee = getattr(member_doc, "csv_import_custom_fee", None)
-        if csv_fee:
-            return csv_fee
-        if getattr(member_doc, "dues_rate", None) and getattr(member_doc, "fee_override_reason", None):
-            return member_doc.dues_rate
-        return None
-
-    def _is_voluntary_quit_rejoin(self, member_doc, schedule_name):
-        """A Cancelled schedule that a rejoin may reuse (#1741 voluntary Quit; #2134 staff/EoP cancel).
-
-        The rule lives in DuesScheduleLifecycleService.is_reusable_for_rejoin, which the Membership
-        submit path shares; a schedule cancelled any other way is left alone.
-        """
-        from verenigingen.services.billing.dues_schedule_lifecycle_service import (
-            get_dues_schedule_lifecycle_service,
-        )
-
-        return get_dues_schedule_lifecycle_service().is_reusable_for_rejoin(member_doc.name, schedule_name)
+        if agreed_amount is not None:
+            return flt(agreed_amount)
+        period, standard_rate = template_terms(template_name)
+        if from_application:
+            return application_rate(member_doc, membership_type.name, period, standard_rate, last)
+        return rejoin_rate(member_doc, membership_type.name, period, standard_rate)
 
     def reuse_cancelled_schedule(self, member_doc, membership, membership_type):
-        """Reactivate the member's reusable Cancelled schedule for ``membership``; its name, or None (#2134)."""
+        """Reactivate the member's reusable Cancelled schedule for ``membership``; its name, or None (#2134).
+
+        For a Membership that did not come from an application (staff form, API). Raises AgreedDuesUnclear
+        when the old agreement does not fit the new membership; nothing is changed then (#4908).
+        """
         from verenigingen.services.billing.dues_schedule_lifecycle_service import (
             get_dues_schedule_lifecycle_service,
         )
@@ -576,10 +591,20 @@ class MembershipCreationService(StatelessService):
             member_doc.name
         )
         if schedule_name:
-            self._reactivate_schedule_for_rejoin(schedule_name, member_doc, membership, membership_type)
+            self._reactivate_schedule_for_rejoin(
+                schedule_name, member_doc, membership, membership_type, from_application=False
+            )
         return schedule_name
 
-    def _reactivate_schedule_for_rejoin(self, schedule_name, member_doc, membership, membership_type):
+    def _reactivate_schedule_for_rejoin(
+        self,
+        schedule_name,
+        member_doc,
+        membership,
+        membership_type,
+        agreed_amount=None,
+        from_application=True,
+    ):
         """Reuse the earlier schedule for the new membership: new template and amount, billed from now.
 
         The rejoiner who picks no template gets the type's default one, as a new member does.
@@ -589,7 +614,12 @@ class MembershipCreationService(StatelessService):
         )
         schedule = frappe.get_doc("Membership Dues Schedule", schedule_name)
         if template_name:
-            self._apply_template_and_amount(schedule, template_name, member_doc)
+            rate = self._rate_for(
+                member_doc, membership_type, template_name, agreed_amount, from_application, last=schedule
+            )
+            self._apply_template_and_amount(schedule, template_name, rate)
+        else:  # only without an application: the old agreement has to fit as it is
+            schedule.dues_rate = rejoin_rate(member_doc, membership_type.name, billing_period(schedule), 0)
         # The new Membership may be of another type; invoicing refuses a schedule whose type differs (#2134).
         schedule.membership_type = membership.membership_type
 
@@ -665,7 +695,9 @@ class MembershipCreationService(StatelessService):
 
         return authorised_follow_on_steps()
 
-    def _ensure_dues_schedule_exists(self, member_doc, membership, membership_type):
+    def _ensure_dues_schedule_exists(
+        self, member_doc, membership, membership_type, agreed_amount=None, from_application=True
+    ):
         """
         Ensure membership dues schedule exists.
 
@@ -676,25 +708,58 @@ class MembershipCreationService(StatelessService):
             member_doc: Member document instance
             membership: Membership document
             membership_type: Membership Type document
+            agreed_amount: The amount the reviewer or the import gave; 0 counts, None is "not given"
+            from_application: False for an import: without an amount only the old agreement can continue
         """
+        if membership_type_has_no_dues_schedule(membership_type.name):
+            # A Lifetime membership has no schedule (#4450); its amount is on the Member (_settle_lifetime_amount)
+            self.logger.info(
+                f"MembershipCreationService: {no_dues_schedule_message(membership_type.name)}; "
+                f"none created for {member_doc.name}"
+            )
+            return
+
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import (
+            get_dues_schedule_lifecycle_service,
+        )
+
+        # A Cancelled schedule a rejoin may reuse (#1741, #2134): the member's last one, and only if none is live
+        reusable = get_dues_schedule_lifecycle_service().find_reusable_cancelled_schedule(member_doc.name)
+        if reusable:
+            self._reactivate_schedule_for_rejoin(
+                reusable, member_doc, membership, membership_type, agreed_amount, from_application
+            )
+            return
+
+        left_over = left_over_schedules(member_doc.name, membership.name) if from_application else []
+        if left_over:  # the member left, but the schedule could not be cancelled then: continue it as above
+            for extra in left_over[1:]:  # each one would be invoiced
+                frappe.db.set_value("Membership Dues Schedule", extra.name, "status", "Cancelled")
+            self._reactivate_schedule_for_rejoin(
+                left_over[0].name, member_doc, membership, membership_type, agreed_amount
+            )
+            return
+
         existing_schedule = frappe.db.get_value(
             "Membership Dues Schedule", {"member": member_doc.name, "is_template": 0}, "name"
         )
 
         if existing_schedule:
-            if self._is_voluntary_quit_rejoin(member_doc, existing_schedule):
-                self._reactivate_schedule_for_rejoin(
-                    existing_schedule, member_doc, membership, membership_type
-                )
-                return
             # Check if applicant selected a different template than what was auto-created
             template_name = self._resolve_dues_template(member_doc, membership_type)
+            reviewed = from_application and agreed_amount is not None  # always written, whatever the template
+            if reviewed and not template_name:
+                template_name = membership_type.dues_schedule_template
             if template_name:
                 current_ref = frappe.db.get_value(
                     "Membership Dues Schedule", existing_schedule, "template_reference"
                 )
-                if current_ref != template_name:
-                    self._update_schedule_from_template(existing_schedule, template_name, member_doc)
+                if reviewed or current_ref != template_name:
+                    schedule = frappe.get_doc("Membership Dues Schedule", existing_schedule)
+                    rate = self._rate_for(
+                        member_doc, membership_type, template_name, agreed_amount, from_application, schedule
+                    )
+                    self._update_schedule_from_template(existing_schedule, template_name, rate)
             self._link_schedule_to_membership(existing_schedule, membership.name)
             self.logger.info(
                 f"MembershipCreationService: Dues schedule {existing_schedule} "
@@ -722,6 +787,17 @@ class MembershipCreationService(StatelessService):
 
         # Use applicant's selected template if valid, otherwise fall back to membership type default
         template_name = self._resolve_dues_template(member_doc, membership_type)
+        # A new application settles the amount; Member.dues_rate can be left from an earlier membership (#4908)
+        agreed_rate = None
+        if from_application:
+            agreed_rate = self._rate_for(
+                member_doc,
+                membership_type,
+                template_name or membership_type.dues_schedule_template,
+                agreed_amount,
+                from_application,
+                last=None,
+            )
 
         try:
             schedule_name = MembershipDuesSchedule.create_from_template(
@@ -731,6 +807,7 @@ class MembershipCreationService(StatelessService):
                 membership_name=membership.name,
                 custom_amount=custom_amount,
                 custom_amount_reason=custom_amount_reason,
+                agreed_rate=agreed_rate,
             )
             self.logger.info(
                 f"MembershipCreationService: Created dues schedule {schedule_name} for {member_doc.name}"
@@ -778,6 +855,72 @@ class MembershipCreationService(StatelessService):
                 update_modified=False,
             )
 
+    def _settle_lifetime_amount(self, member_doc, membership_type, agreed_amount):
+        """Put what a Lifetime membership costs once on the Member; returns the changed fields (#4908).
+
+        There is no schedule that has it. The Member can still have the amount per month or year of an earlier
+        membership: nobody agreed on that for a Lifetime one, so it is cleared.
+        """
+        from verenigingen.services.member.approval.application_helpers import _OVERRIDE_FIELDS
+        from verenigingen.services.member.approval.approval_amount import agreed_amount_fields
+
+        rate = self._rate_for(
+            member_doc,
+            membership_type,
+            self._resolve_dues_template(member_doc, membership_type)
+            or membership_type.dues_schedule_template,
+            agreed_amount,
+            from_application=True,
+            last=last_ended_schedule(member_doc.name),
+        )
+        if agreed_amount is not None:
+            fields = {
+                **agreed_amount_fields(member_doc, membership_type.name, agreed_amount),
+                "dues_rate": agreed_amount,
+            }
+        elif self._has_agreed_amount(member_doc) and flt(member_doc.dues_rate) == flt(rate):
+            return {}
+        else:
+            fields = dict.fromkeys(_OVERRIDE_FIELDS)
+        member_doc.update(fields)
+        return fields
+
+    @staticmethod
+    def _has_agreed_amount(member_doc):
+        """Without a reason of somebody, Member.dues_rate is only the copy of an earlier schedule."""
+        return member_doc.fee_override_reason not in (None, "", APPROVAL_REASON)
+
+    def _lifetime_amount(self, member_doc, membership_type):
+        """What the member pays once: the amount that was agreed (with a reason; also 0), else the standard."""
+        if self._has_agreed_amount(member_doc):
+            return flt(member_doc.dues_rate)
+        template = self._resolve_dues_template(member_doc, membership_type)
+        return template_terms(template or membership_type.dues_schedule_template)[1]
+
+    def _first_invoice_amount(self, member_doc, membership_type):
+        """The amount of the dues schedule, so that the first invoice can never differ from it (#5041).
+
+        member_doc can still have the amount of the earlier membership, and the fee service reads an agreed 0
+        as "no amount" (#4908).
+        """
+        if membership_type_has_no_dues_schedule(membership_type.name):
+            return self._lifetime_amount(member_doc, membership_type)
+        amount = frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_doc.name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            "dues_rate",
+        )
+        if amount is not None:
+            return amount
+        # The service, not member_doc.get_current_membership_fee(): that is a whitelisted
+        # @standard_api endpoint, and calling it here ticks a second rate-limit bucket and
+        # re-runs the MEDIUM gate inside an already-authorised approval (#2927).
+        from verenigingen.services.member.financial.member_fee_calculation_service import (
+            get_member_fee_calculation_service,
+        )
+
+        return get_member_fee_calculation_service().get_current_membership_fee(member_doc)["amount"]
+
     def _create_membership_invoice(self, member_doc, membership, membership_type, period_start=None):
         """
         Create membership invoice.
@@ -793,16 +936,9 @@ class MembershipCreationService(StatelessService):
         from verenigingen.utils.application_payments import create_membership_invoice
 
         try:
-            # The service, not member_doc.get_current_membership_fee(): that is a whitelisted
-            # @standard_api endpoint, and calling it here ticks a second rate-limit bucket and
-            # re-runs the MEDIUM gate inside an already-authorised approval (#2927).
-            from verenigingen.services.member.financial.member_fee_calculation_service import (
-                get_member_fee_calculation_service,
-            )
-
-            current_fee = get_member_fee_calculation_service().get_current_membership_fee(member_doc)
+            amount = self._first_invoice_amount(member_doc, membership_type)
             invoice = create_membership_invoice(
-                member_doc, membership, membership_type, current_fee["amount"], period_start=period_start
+                member_doc, membership, membership_type, amount, period_start=period_start
             )
             self.logger.info(
                 f"MembershipCreationService: Created invoice {invoice.name} for {member_doc.name}"
