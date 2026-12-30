@@ -535,6 +535,38 @@ class TestASystemToDoCannotBeTakenOver(HeldTodoKeyBase):
                     )
                 self.assertEqual(frappe.db.get_value("ToDo", name, "allocated_to"), self.personas["admin"])
 
+    def test_a_change_that_also_replaces_the_text_is_refused(self):
+        """The stored text decides, not the text the change brings along."""
+        _team, person = self._held_back("newtext")
+        name = self._row_for_admin(person.user)
+        fields = ["allocated_to", "description", "modified_by"]
+        before = frappe.db.get_value("ToDo", name, fields, as_dict=True)
+        actor = self.personas["member"]
+        with self.assertRaises(frappe.PermissionError):
+            self._call_as_user(
+                actor,
+                lambda: frappe.client.set_value("ToDo", name, {"allocated_to": actor, "description": "x"}),
+            )
+        self.assertEqual(frappe.db.get_value("ToDo", name, fields, as_dict=True), before)
+
+    def test_the_account_no_longer_lists_people_whose_todo_the_system_closed_or_cancelled(self):
+        import json
+
+        def listed(user):
+            return set(json.loads(frappe.db.get_value("User", user, "_assign") or "[]"))
+
+        for ending in ("grant", "seat end"):
+            with self.subTest(ending=ending):
+                team, person = self._held_back("assignlist")
+                self.assertIn(self.personas["admin"], listed(person.user), "fixture: listed while open")
+                if ending == "grant":
+                    self._grant_as_admin(person.user)
+                else:
+                    self._end_seat(team, person)
+                    self._nightly_for(person.user)
+                self.assertFalse(self._todos(person.user), "fixture: none is open")
+                self.assertEqual(listed(person.user), set())
+
     def test_a_row_last_changed_by_a_person_below_stops_counting_and_is_left_alone(self):
         for persona in self.below:
             with self.subTest(persona=persona):

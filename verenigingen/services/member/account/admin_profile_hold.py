@@ -199,6 +199,7 @@ def settle_held_todos(user, derived, account_profiles) -> None:
         rows = [row for row in rows if _is_administrator_level(row.modified_by)]
         if not rows:
             return
+        settled = None
         for profile in _administrator_profiles():
             key = _todo_key("profile", profile)
             kept = profile in derived or _requested_by_account_request(user, profile)
@@ -207,6 +208,10 @@ def settle_held_todos(user, derived, account_profiles) -> None:
                     status = _settled_status(profile in account_profiles, kept, row.status)
                     if status:
                         _write_as_system(row.name, {"status": status})
+                        settled = row.name
+        if settled:
+            # The column write runs no ToDo hook: let the framework rebuild the account's list of assignees.
+            frappe.get_doc("ToDo", settled).update_in_reference()
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception:
