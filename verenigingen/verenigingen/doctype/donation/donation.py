@@ -719,6 +719,7 @@ def send_payment_confirmation_email(donation_id):
             reference_doctype="Donation",
             reference_name=donation.name,
             notification_key="donation_payment_confirmation",
+            cooldown_scope=donation.name,  # per donation: a donor can give twice within the hour (#5081)
         )
 
         # A skip (cooldown, disabled key, opt-out) is not a send (#2096)

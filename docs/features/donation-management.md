@@ -81,6 +81,7 @@ A donation that came in by bank or in cash is recorded in two steps. Neither doe
    books nothing.
    - Treasurer: open the Donor, choose "Actions > Mark Donation as Paid" and pick the donation. The button
      is there when the donor has an unpaid donation. The treasurer cannot open or change the donation itself.
+     If a message asks for a change on the donation itself, ask an administrator.
    - Administrator: tick "Paid" on the Donation. For a bank transfer, also fill in
      "Bank Reference/Transaction ID".
 

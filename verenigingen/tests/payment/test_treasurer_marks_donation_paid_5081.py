@@ -18,7 +18,16 @@ from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
-from verenigingen.verenigingen.doctype.donation.donation import mark_donation_paid_as_treasurer
+from verenigingen.tests.utils.notification_state import own_notification_keys
+from verenigingen.tests.utils.reminder_mail_state import (
+    clear_email_cooldowns,
+    configure_notification_key,
+    ensure_outgoing_email_account,
+)
+from verenigingen.verenigingen.doctype.donation.donation import (
+    mark_donation_paid_as_treasurer,
+    send_payment_confirmation_email,
+)
 
 RECEIPT = "send_payment_confirmation_email"
 TREASURER = "Verenigingen Treasurer"
@@ -154,6 +163,31 @@ class TestTreasurerMarksPaid5081(DonationPaidBase5081):
         self.assertEqual(
             frappe.db.get_value("Donation", donation.name, ["donation_purpose_type", "paid"]), ("Specific Goal", 0)
         )
+
+
+class TestReceiptPerDonation5081(DonationPaidBase5081):
+    """The mail has a cooldown of 60 minutes: per donation, not per donor."""
+
+    KEY = "donation_payment_confirmation"
+
+    def setUp(self):
+        super().setUp()
+        ensure_outgoing_email_account(self)
+        self.addCleanup(clear_email_cooldowns)
+        clear_email_cooldowns()
+        own_notification_keys(self, self.KEY)
+        configure_notification_key(self.KEY, 1, 60)
+
+    def test_two_donations_of_one_donor_give_two_receipts(self):
+        first = self.donation_5081()
+        second = self.donation_5081(donor=first.donor)
+        treasurer = self.user_5081(TREASURER)
+        for donation in (first, second):
+            job = self.mark_5081(donation.name, treasurer)[0]
+            self.assertTrue(send_payment_confirmation_email(job.kwargs["donation_id"]))
+        self.assertFalse(send_payment_confirmation_email(first.name), "the same donation again")
+        mailed = [mail["kwargs"]["reference_name"] for mail in self.get_sent_emails(method="frappe.sendmail")]
+        self.assertEqual(mailed, [first.name, second.name])
 
 
 class TestNobodyElseAndNothingElse5081(DonationPaidBase5081):
