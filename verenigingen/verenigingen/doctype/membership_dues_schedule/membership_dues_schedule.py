@@ -55,6 +55,7 @@ class MembershipDuesSchedule(Document):
         if not self.is_template:
             # Only a template (or the type) can allow dues of 0; a member's own schedule never does (#4728)
             self.allow_zero_dues = 0
+        self.set_currency_from_company()
         self.validate_permissions()
         self.validate_template_or_instance()
         self.validate_type_takes_a_schedule()
@@ -75,6 +76,16 @@ class MembershipDuesSchedule(Document):
         self._initialize_next_invoice_date()
 
         # Note: Old values tracking moved to before_save() to capture actual previous values
+
+    def set_currency_from_company(self):
+        """The currency is the one the invoice is made in and cannot be chosen (#5009).
+
+        The invoice always carries the company's currency with this schedule's number, so another
+        currency here would only be shown next to an amount that is billed in the company's.
+        """
+        from verenigingen.services.billing.dues_currency import dues_invoice_currency
+
+        self.currency = dues_invoice_currency() or self.currency
 
     def validate_template_frequency_not_in_use(self):
         """A template's period is what an applicant's chosen amount is billed on. Once a door plan
