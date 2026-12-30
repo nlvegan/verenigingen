@@ -108,10 +108,7 @@ class TestRetryFailedPaymentTier2596(EnhancedTestCase):
         self.assertEqual(unknown[2], forbidden[2])
 
     def test_staff_can_retry_on_a_members_behalf(self):
-        """The role decides: Staff read invoices and do not write them, and still retry for a member."""
         staff = self._user_2596("Verenigingen Staff")
-        with self.as_user(staff):
-            self.assertFalse(frappe.has_permission("Sales Invoice", "write"), "setup: Staff may write invoices")
         result, error, _ = self._dispatch_2596(staff, self.invoice.name)
         self.assertIsNone(error)
         self.assertTrue(result["success"], result)

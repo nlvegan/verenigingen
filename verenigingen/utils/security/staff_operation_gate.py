@@ -25,6 +25,14 @@ from verenigingen.utils.constants import Roles
 GLOBAL_OPERATION_PROFILES = frozenset({Roles.VERENIGINGEN_STAFF})
 
 
+def holds_staff_profile(user: str | None = None) -> bool:
+    """True for a holder of the Staff PROFILE, in either profile source. Not for the Staff role alone, and not
+    for administrators: for what was decided for Staff only."""
+    from verenigingen.services.member.account.user_role_profile_calculator import get_users_holding_profiles
+
+    return bool(get_users_holding_profiles([Roles.VERENIGINGEN_STAFF], user=user or frappe.session.user))
+
+
 def holds_global_operation_scope(user: str | None = None) -> bool:
     """True for administrators and for holders of a profile in ``GLOBAL_OPERATION_PROFILES``."""
     user = user or frappe.session.user

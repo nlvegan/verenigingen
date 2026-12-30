@@ -46,6 +46,7 @@ from frappe import _
 
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.service_user import require_service_user, restoring_session_user
+from verenigingen.verenigingen_payments.services.payment.booking_preflight import WEBHOOK_USER
 
 if TYPE_CHECKING:
     from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
@@ -65,7 +66,7 @@ def _erpnext_payment_entry(**invoice_and_amount) -> "PaymentEntry":
         return get_payment_entry(**invoice_and_amount)
     with restoring_session_user():
         frappe.set_user(
-            require_service_user("Verenigingen Payments Settings", "webhook_user", "Mollie payments page")
+            require_service_user(*WEBHOOK_USER)
         )
         return get_payment_entry(**invoice_and_amount)
 

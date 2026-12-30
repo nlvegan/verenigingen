@@ -12,6 +12,7 @@ from erpnext.accounts.utils import get_fiscal_year
 from frappe.utils import today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.utils.constants import Roles
 from verenigingen.verenigingen_payments.api.dd_batch_api import can_create_dd_batches
 from verenigingen.www import dues_coverage_manager
 
@@ -29,6 +30,17 @@ READ_ONLY = (
     "ING Checkout Transaction",
 )
 READ_AND_WRITE = ("Donation Campaign", "Periodic Donation Agreement")
+# What the other profiles may do on the doctypes that Staff read, as it was before Staff got their own role.
+# r=read t=report x=export w=write c=create s=submit n=cancel d=delete, in the order of STAFF_READS
+LETTERS = dict(zip("rtxwcsnd", ("read", "report", "export", "write", "create", "submit", "cancel", "delete")))
+STAFF_READS = READ_ONLY + READ_AND_WRITE
+OTHER_PROFILES = {
+    "Verenigingen National Board Member": ("rt", "", "", "r", "", "", "", "r", ""),
+    "Verenigingen Treasurer": ("rtwcsnd", "rtxwcsnd", "rtxwcsnd", "rtwc", "rtxwcd", "", "", "r", ""),
+    "Verenigingen Chapter Board Member": ("rt", "", "", "r", "", "", "", "r", ""),
+    "Verenigingen Administrator": ("rtwcsnd", "rtxwcsnd", "rtxwcsnd", "rtwc", "rtxwcd", "rtxwcd", "rtxwcd", "rtxwcd", "rtxwcd"),
+    "Verenigingen System Administrator": ("", "", "rtxwcsnd", "", "rtxwcd", "rtxwcd", "rtxwcd", "rtxwcd", "rtxwcd"),
+}
 
 
 class TestStaffReadsTheAccounts(EnhancedTestCase):
@@ -69,6 +81,33 @@ class TestStaffReadsTheAccounts(EnhancedTestCase):
     def test_staff_edit_campaigns_and_agreements_but_do_not_make_them(self):
         granted = self._rights_sra(self.staff, READ_AND_WRITE, ("read", "report", "write", "create", "delete"))
         self.assertEqual(granted, {(dt, p) for dt in READ_AND_WRITE for p in ("read", "report", "write")})
+
+    def test_only_the_staff_profile_carries_the_reading_role(self):
+        carriers = frappe.get_all(
+            "Has Role", {"role": Roles.STAFF_ACCOUNTS, "parenttype": "Role Profile"}, pluck="parent"
+        )
+        self.assertEqual(carriers, [STAFF])
+
+    def test_the_other_profiles_keep_exactly_the_rights_they_had(self):
+        for profile, expected in OTHER_PROFILES.items():
+            user = self._holder_sra(profile)
+            granted = self._rights_sra(user, STAFF_READS, LETTERS.values())
+            for doctype, letters in zip(STAFF_READS, expected, strict=True):
+                with self.subTest(profile=profile, doctype=doctype):
+                    self.assertEqual({p for dt, p in granted if dt == doctype}, {LETTERS[x] for x in letters})
+
+    def test_the_other_profiles_open_the_same_anbi_report_as_before(self):
+        for profile, opens in (
+            ("Verenigingen National Board Member", False),
+            ("Verenigingen System Administrator", False),
+            ("Verenigingen Treasurer", True),
+            (STAFF, True),
+        ):
+            with self.subTest(profile=profile), self.as_user(self._holder_sra(profile)):
+                allowed = frappe.get_doc("Report", "ANBI Expense Report").is_permitted() and frappe.has_permission(
+                    frappe.db.get_value("Report", "ANBI Expense Report", "ref_doctype"), "report"
+                )
+                self.assertEqual(bool(allowed), opens)
 
     def test_the_ledger_stays_closed(self):
         self.assertEqual(self._rights_sra(self.staff, ("GL Entry",), ("read", "report")), set())
@@ -129,7 +168,12 @@ class TestStaffReadsTheAccounts(EnhancedTestCase):
     def test_staff_list_the_invoices_for_a_direct_debit(self):
         with self.as_user(self.staff):
             self.assertTrue(can_create_dd_batches())
-        for profile in ("Verenigingen Volunteer", BOARD, "Verenigingen Webhook User"):
+        for profile in (
+            "Verenigingen Volunteer",
+            BOARD,
+            "Verenigingen National Board Member",
+            "Verenigingen Webhook User",
+        ):
             with self.subTest(profile=profile), self.as_user(self._holder_sra(profile)):
                 self.assertFalse(can_create_dd_batches())
 
@@ -162,10 +206,3 @@ class TestStaffReadsTheAccounts(EnhancedTestCase):
         both, ours, theirs = self._seat_with_sra(STAFF)
         self.assertNotIn("Accounts User", frappe.get_roles(both))
         self.assertEqual(self._listed_sra(both) & {ours, theirs}, {ours, theirs})
-
-    def test_a_seat_with_the_staff_profile_in_the_old_field_reads_every_invoice(self):
-        seat, ours, theirs = self._seat_with_sra(STAFF)
-        frappe.db.delete("User Role Profile", {"parent": seat, "role_profile": STAFF})
-        self.assertEqual(self._listed_sra(seat) & {ours, theirs}, {ours}, "control: the role alone does not lift it")
-        frappe.db.set_value("User", seat, "role_profile_name", STAFF, update_modified=False)
-        self.assertEqual(self._listed_sra(seat) & {ours, theirs}, {ours, theirs})

@@ -39,6 +39,7 @@ from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_mana
 from verenigingen.verenigingen_payments.mollie.utils.validators import validate_iban
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import get_bank_transaction_creator
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+from verenigingen.verenigingen_payments.services.payment.booking_preflight import refuse_unless_user_may_book
 from verenigingen.verenigingen_payments.services.payment.payment_entry_creation_service import (
     payment_entry_service,
 )
@@ -909,6 +910,10 @@ class DuesPaymentProcessor:
                 and bool(invoice_name)
                 and idempotency_check.get("docstatus") != 0
             )
+
+            if invoice_name:
+                # Before the first write: a refusal after the Bank Transaction would leave it half booked
+                refuse_unless_user_may_book(invoice_name)
 
             # Extract and save consumer bank data from Mollie payment
             # This populates Member.iban and creates Bank Account links for future matching

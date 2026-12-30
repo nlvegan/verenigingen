@@ -36,6 +36,7 @@ from verenigingen.verenigingen_payments.services.payment import payment_entry_se
 from verenigingen.verenigingen_payments.utils import payment_processing_recovery as recovery
 
 AMOUNT = 22.5
+PAYER_IBAN = "NL91ABNA0417164300"
 BOOKED = ("Bank Transaction", "Payment Entry", "Sales Invoice", "Journal Entry")
 
 
@@ -73,7 +74,7 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
         self.staff = self._profile_user_mp("Verenigingen Staff")
         self.member = self._member_with_customer()
         self.mollie_customer = f"cst_{frappe.generate_hash(length=10)}"
-        frappe.db.set_value("Member", self.member.name, "mollie_customer_id", self.mollie_customer)
+        frappe.db.set_value("Member", self.member.name, {"mollie_customer_id": self.mollie_customer, "iban": None})
         membership_type = self.create_test_membership_type(amount=AMOUNT)
         frappe.db.set_single_value("Verenigingen Settings", "default_membership_type", membership_type.name)
         frappe.db.set_single_value("Verenigingen Settings", "mode_of_payment", None)
@@ -116,19 +117,21 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
         payment.created_at = stamp
         payment.method = "ideal"
         payment.metadata = {}
+        payment.details = {"consumerName": "Payer", "consumerAccount": PAYER_IBAN}
         return payment
 
-    def _open_invoice(self):
+    def _open_invoice(self, member=None):
+        member = member or self.member
         invoice = _make_eur_invoice(
             self.company,
-            self.member.customer,
+            member.customer,
             self.income_account,
             AMOUNT,
             coverage_start=add_days(today(), -15),
             coverage_end=add_days(today(), 15),
             selling_price_list=self._ensure_selling_price_list("EUR"),
         )
-        frappe.db.set_value("Sales Invoice", invoice.name, "member", self.member.name)
+        frappe.db.set_value("Sales Invoice", invoice.name, "member", member.name)
         return invoice.name
 
     def _booked(self, payment):
@@ -142,6 +145,9 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
     def _assert_nothing_booked(self, *payments):
         for payment in payments or self.payments:
             self.assertEqual(self._booked(payment), ([], []))
+        # the bank account of the payer is saved with the first booking step
+        self.assertFalse(frappe.db.get_value("Member", self.member.name, "iban"))
+        self.assertFalse(frappe.db.exists("Bank Account", {"iban": PAYER_IBAN}))
         self.assertEqual(frappe.db.count("Sales Invoice", {"owner": self.staff}), 0)
 
     def _assert_booked_and_linked(self, payment, invoice):
@@ -390,10 +396,164 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
             frappe.get_attr(method)(**arguments)
         self._assert_nothing_booked()
 
+    # -- all or nothing: what cannot be finished is refused before the first write ------------------------
+
+    def _process_as(self, user, invoice, on=page):
+        """One payment on `invoice`, the way the browser asks for it. Returns the answer for that payment."""
+        modes = {self.payments[0].id: {"mode": "bt_pe_reconcile", "matching_invoice": invoice}}
+        with self.as_user(user):
+            result = on.bulk_process_member_payments(self._ids(), 1, json.dumps(modes))
+        self.assertIsNone(follow_on_ignore_permissions())
+        return result
+
+    def _ways_to_name(self, invoice):
+        """The page, its job and the debug page: every way on which the caller names the invoice."""
+        modes = {self.payments[0].id: {"mode": "bt_pe_reconcile", "matching_invoice": invoice}}
+
+        def job():
+            with self.as_user(self.staff):
+                return page.process_payment_batch_job(1, [self.payments[0].id], 1, modes, "x")
+
+        return {
+            "page": lambda: self._process_as(self.staff, invoice),
+            "job": job,
+            "debug page": lambda: self._process_as(self.administrator, invoice, on=debug_page),
+        }
+
+    def test_an_invoice_that_is_not_an_open_one_of_the_payer_is_refused(self):
+        self.expectErrorLog("Mollie Payment Orchestrator Error")
+        self.administrator = self._profile_user_mp("Verenigingen Administrator")
+        other = self._open_invoice(self._member_with_customer())
+        cancelled, draft = self._open_invoice(), self._open_invoice()
+        frappe.get_doc("Sales Invoice", cancelled).cancel()
+        frappe.db.set_value("Sales Invoice", draft, "docstatus", 0)
+        invoices = {
+            "of another member": other,
+            "cancelled": cancelled,
+            "draft": draft,
+            "not existing": "ACC-SINV-NONE",
+            "a filter": {"invoice_name": {"name": other}},
+        }
+        for label, invoice in invoices.items():
+            for way, book in self._ways_to_name(invoice).items():
+                with self.subTest(invoice=label, way=way):
+                    result = book()
+                    self.assertEqual((result["processed"], result["errors"]), (0, 1), result)
+                    self.assertIn("submitted invoice of the payer", result["results"][0]["error"])
+                    self._assert_nothing_booked()
+        self.assertEqual(frappe.db.get_value("Sales Invoice", other, "outstanding_amount"), AMOUNT)
+
+    def test_an_invoice_of_another_member_on_the_same_customer_is_accepted(self):
+        """A parent or partner who pays for two members: one customer, an invoice for each of them."""
+        child = self._member_with_customer()
+        frappe.db.set_value("Member", child.name, "customer", self.member.customer)
+        child.reload()
+        invoice = self._open_invoice(child)
+        result = self._process_as(self.staff, invoice)
+        self.assertEqual((result["processed"], result["errors"]), (1, 0), result)
+        self._assert_booked_and_linked(self.payments[0], invoice)
+
+    def _limit_to_another_customer(self, user):
+        frappe.get_doc(
+            {
+                "doctype": "User Permission",
+                "user": user,
+                "allow": "Customer",
+                "for_value": self._member_with_customer().customer,
+            }
+        ).insert()
+
+    def _ways_to_book(self):
+        """Everything on the page that books, for one payment that has an open invoice."""
+        return {
+            "named invoice": lambda: page.bulk_process_member_payments(
+                self._ids(),
+                1,
+                json.dumps({self.payments[0].id: {"mode": "bt_pe_reconcile", "matching_invoice": self.invoice}}),
+            ),
+            "matched invoice": lambda: page.bulk_process_member_payments(self._ids(), 1),
+            "job": lambda: page.process_payment_batch_job(1, [self.payments[0].id], 1, None, "x"),
+            "dues batch": lambda: page.batch_process_dues_payments(self._ids(), self.mollie_customer),
+            "recovery": lambda: page.execute_payment_recovery(self._ids()),
+        }
+
+    def _assert_every_way_is_refused(self, user, ways=None):
+        self.expectErrorLog(
+            "Mollie Payment Orchestrator Error",
+            "Dues Payment Processing Error",
+            "Mollie payments page: no usable service user",
+            "Execute payment recovery error",
+            "Bulk process member payments error",
+            "Mollie batch process dues payments error",
+        )
+        for way, book in (ways or self._ways_to_book()).items():
+            with self.subTest(way=way):
+                frappe.cache().delete(f"dues_batch_limit:{user}")
+                with self.as_user(user):
+                    try:
+                        answer = book()
+                    except frappe.PermissionError:
+                        answer = {"error": "refused"}
+                self.assertTrue(answer.get("error") or answer.get("errors"), answer)
+                self._assert_nothing_booked()
+                self.assertEqual(frappe.db.count("Sales Invoice", {"owner": user}), 0)
+
+    def test_a_user_who_may_not_read_the_invoice_books_nothing(self):
+        self.invoice = self._open_invoice()
+        self._limit_to_another_customer(self.staff)
+        with self.as_user(self.staff):
+            self.assertFalse(frappe.has_permission("Sales Invoice", "read", self.invoice), "setup")
+        self._assert_every_way_is_refused(self.staff)
+
+    def test_no_invoice_is_made_that_the_user_may_not_read(self):
+        self._limit_to_another_customer(self.staff)
+        ways = {"recovery": lambda: page.execute_payment_recovery(self._ids())}
+        self._assert_every_way_is_refused(self.staff, ways)
+
+    def test_a_system_administrator_is_refused_before_anything_is_written(self):
+        """May make bank transactions, and has no right on payment entries or invoices."""
+        self.invoice = self._open_invoice()
+        self._assert_every_way_is_refused(self._profile_user_mp("Verenigingen System Administrator"))
+
+    def test_without_a_usable_webhook_user_nothing_is_booked(self):
+        self.invoice = self._open_invoice()
+        webhook_user = frappe.db.get_single_value("Verenigingen Payments Settings", "webhook_user")
+        self.assertTrue(webhook_user, "setup")
+        for state in ("missing", "disabled", "without rights"):
+            with self.subTest(state=state):
+                frappe.db.set_value("User", webhook_user, "enabled", 0 if state == "disabled" else 1)
+                chosen = {"missing": None, "without rights": self._profile_user_mp("Verenigingen Volunteer")}
+                frappe.db.set_single_value(
+                    "Verenigingen Payments Settings", "webhook_user", chosen.get(state, webhook_user)
+                )
+                frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
+                self._assert_every_way_is_refused(self.staff)
+        frappe.db.set_value("User", webhook_user, "enabled", 1)
+
+    def test_a_member_without_a_customer_is_not_half_booked(self):
+        self.expectErrorLog("Mollie Payment Orchestrator Error")
+        frappe.db.set_value("Member", self.member.name, "customer", None)
+        with self.as_user(self.staff):
+            result = page.bulk_process_member_payments(self._ids(), 1)
+        self.assertEqual((result["processed"], result["errors"]), (0, 1), result)
+        self._assert_nothing_booked()
+
     # -- the page's own check, on the real user ----------------------------------------------------------
 
     def test_who_the_page_does_not_admit_books_nothing(self):
-        for profile in ("Verenigingen Chapter Board Member", "Verenigingen Volunteer"):
+        """The page opens for the national board and the treasurer; booking on it was decided for Staff only."""
+        self.expectErrorLog(
+            "Bulk process member payments error",
+            "Mollie batch process dues payments error",
+            "Execute payment recovery error",
+            "Mollie Bulk Run failed",
+        )
+        for profile in (
+            "Verenigingen Chapter Board Member",
+            "Verenigingen Volunteer",
+            "Verenigingen National Board Member",
+            "Verenigingen Treasurer",
+        ):
             outsider = self._profile_user_mp(profile)
             job = page.process_payment_batch_job
             run = frappe.get_doc(
@@ -405,14 +565,23 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
                 "recovery": lambda: page.execute_payment_recovery(self._ids()),
                 "job": lambda: job(1, [self.payments[0].id], 1, None, "x"),
                 "bulk run": lambda: mollie_bulk_run_service.execute_bulk_run(run.name),
+                "start a run": lambda: mollie_bulk_run_api.start_bulk_run(today(), today()),
+                "more than a hundred": lambda: page.bulk_process_member_payments(
+                    json.dumps([f"tr_{frappe.generate_hash(length=20)}" for _ in range(101)]), 1
+                ),
             }
             for label, call in calls.items():
                 with self.subTest(profile=profile, call=label):
-                    with self.as_user(outsider):
+                    runs = frappe.db.count("Mollie Bulk Run")
+                    with self.as_user(outsider), patch.object(frappe, "enqueue") as queue:
                         try:
-                            call()
-                        except (frappe.PermissionError, frappe.ValidationError):
-                            pass
+                            answer = call()
+                        except frappe.PermissionError:
+                            answer = {"error": "refused"}
+                    if label != "bulk run":  # the worker writes the refusal on the run
+                        self.assertTrue(answer.get("error"), answer)
+                    queue.assert_not_called()
+                    self.assertEqual(frappe.db.count("Mollie Bulk Run"), runs)
                     self._assert_nothing_booked()
 
     def test_the_scope_is_closed_again_after_a_failure(self):

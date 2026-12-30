@@ -487,16 +487,16 @@ class TestCompletePartialPaymentsDryRun(RecoveryBase):
 
     def test_auto_discovery_no_incomplete_returns_message(self):
         """When no ids are given and discovery finds nothing incomplete, a
-        message is returned. We stub find_incomplete_payments to return an empty
+        message is returned. We stub get_incomplete_payments to return an empty
         set (config boundary: avoids scanning ambient site BTs)."""
         import verenigingen.verenigingen_payments.utils.payment_processing_recovery as mod
 
-        orig = mod.find_incomplete_payments
-        mod.find_incomplete_payments = lambda *a, **k: {"incomplete_payments": []}
+        orig = mod.get_incomplete_payments
+        mod.get_incomplete_payments = lambda *a, **k: {"incomplete_payments": []}
         try:
             result = rec.complete_partial_payments(payment_ids=None, dry_run=True)
         finally:
-            mod.find_incomplete_payments = orig
+            mod.get_incomplete_payments = orig
         self.assertEqual(result.get("message"), "No incomplete payments found")
 
 

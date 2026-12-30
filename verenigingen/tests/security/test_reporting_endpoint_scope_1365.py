@@ -26,7 +26,7 @@ definition is written:
 - get_mt940_import_status (verenigingen_payments/utils/mt940_import.py) listed
   the 20 most recent Bank Transactions -- amounts and bank descriptions, which
   carry counterparty names and IBANs. Bank Transaction's DocPerm grants read
-  to Accounts User/Manager, System Manager and Verenigingen Staff; the Volunteer and Auditor
+  to Accounts User/Manager, System Manager and Verenigingen Staff Accounts; the Volunteer and Auditor
   profiles hold none of those, the Chapter Board Member profile holds Accounts
   User. So Volunteer/Auditor are refused and a board member keeps what the
   Bank Transaction list view already shows them.

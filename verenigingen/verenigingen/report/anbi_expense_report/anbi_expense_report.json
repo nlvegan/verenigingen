@@ -14,7 +14,7 @@
  "name": "ANBI Expense Report",
  "owner": "Administrator",
  "prepared_report": 0,
- "ref_doctype": "Staff ANBI Allocation",
+ "ref_doctype": "Payment Entry",
  "report_name": "ANBI Expense Report",
  "report_type": "Script Report",
  "roles": [
@@ -28,7 +28,7 @@
    "role": "Accounts User"
   },
   {
-   "role": "Verenigingen Staff"
+   "role": "Verenigingen Staff Accounts"
   }
  ]
 }

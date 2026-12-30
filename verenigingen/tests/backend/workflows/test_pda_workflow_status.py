@@ -313,7 +313,7 @@ class TestPeriodicDonationAgreementWorkflow(VereningingenTestCase):
         """A user holding `role`, or the roles of Role Profile `profile`.
 
         cancel_agreement sits behind a HIGH security tier that needs a role profile, so the
-        realistic writer for it is Verenigingen Staff (the role has write on the agreement).
+        realistic writer for it is Verenigingen Staff (its profile has write on the agreement).
         """
         name = (profile or role).lower().replace(" ", "-")
         email = f"pda-1850-{name}@example.com"

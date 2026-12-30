@@ -16,6 +16,7 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import require_login
 from verenigingen.utils.secure_operations import authorised_follow_on_steps
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
+from verenigingen.utils.security.staff_operation_gate import holds_global_operation_scope, holds_staff_profile
 from verenigingen.utils.settings_utils import populate_mollie_context
 from verenigingen.verenigingen_payments.mollie.services import bulk_payment_admin_service
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
@@ -56,20 +57,40 @@ def has_payment_processing_access():
 BATCH_JOB = "verenigingen.templates.pages.mollie_payment_processing.process_payment_batch_job"
 
 
+def may_book_on_this_page():
+    """Who may book here: the Staff profile and administrators.
+
+    The page itself also opens for the national board and the treasurer (they carry the Staff role). Booking never
+    worked for them: they may not read the Mollie settings. They get a refusal before anything is written.
+    """
+    return has_payment_processing_access() and holds_global_operation_scope()
+
+
+@contextmanager
+def staff_scope():
+    """For a holder of the Staff PROFILE: the steps run without that user's document rights, still as that user
+    (`authorised_follow_on_steps`, #1930). For anybody else nothing changes: their own rights are asked.
+
+    Staff read the accounts and do not book in them; this page is the exception. The page's own check of the real
+    user always comes first. Yields whether the user is on the Staff profile.
+    """
+    if not holds_staff_profile():
+        yield False
+        return
+    with authorised_follow_on_steps():
+        yield True
+
+
 @contextmanager
 def page_booking():
-    """Book payments for a user of this page who may not book in ERPNext themselves.
-
-    Staff read the accounts and do not book in them; this page is the exception. The page's own check is made
-    here, on the real user; only then do the steps run without that user's document rights, still as that user
-    (`authorised_follow_on_steps`, #1930). Only this page and its two jobs enter it: large requests
+    """The page's check, then `staff_scope`. Only this page and its two jobs enter it: large requests
     (`process_payment_batch_job`) and bulk runs (`execute_bulk_run`). A job starts without the scope of the
     request that queued it, so it checks again.
     """
-    if not has_payment_processing_access():
+    if not may_book_on_this_page():
         frappe.throw(_("Access denied"), frappe.PermissionError)
-    with authorised_follow_on_steps():
-        yield
+    with staff_scope() as for_staff:
+        yield for_staff
 
 
 # =============================================================================
@@ -93,7 +114,7 @@ def retrieve_customer_payments_for_processing(customer_id: str, limit: int = 250
     Security: POST-only to prevent CSRF attacks on financial operations
     """
     return bulk_payment_admin_service.retrieve_customer_payments_for_processing(
-        customer_id, limit, access_check=has_payment_processing_access, booking_scope=page_booking
+        customer_id, limit, access_check=has_payment_processing_access, booking_scope=staff_scope
     )
 
 
@@ -116,7 +137,7 @@ def batch_process_dues_payments(payment_ids: str, customer_id: str = None):
     Security: POST-only to prevent CSRF attacks on financial operations
     """
     return bulk_payment_admin_service.batch_process_dues_payments(
-        payment_ids, customer_id, access_check=has_payment_processing_access, booking_scope=page_booking
+        payment_ids, customer_id, access_check=may_book_on_this_page, booking_scope=page_booking
     )
 
 
@@ -156,7 +177,7 @@ def bulk_retrieve_all_member_payments(
         payment_status_filter,
         retrieval_mode,
         access_check=has_payment_processing_access,
-        booking_scope=page_booking,
+        booking_scope=staff_scope,
     )
 
 
@@ -185,7 +206,7 @@ def bulk_process_member_payments(
         docstatus,
         payment_modes,
         create_bank_transactions,
-        access_check=has_payment_processing_access,
+        access_check=may_book_on_this_page,
         booking_scope=page_booking,
         batch_job=BATCH_JOB,
     )
@@ -237,8 +258,13 @@ def scan_incomplete_payments() -> dict:
         if not has_payment_processing_access():
             frappe.throw(_("Access denied"))
 
-        with page_booking():
-            result = payment_processing_recovery.find_payment_gaps()
+        with staff_scope() as for_staff:
+            # Others go through the endpoint, which asks its own access tier
+            result = (
+                payment_processing_recovery.find_payment_gaps()
+                if for_staff
+                else payment_processing_recovery.analyze_payment_gaps()
+            )
 
         # Enhance the result with additional UI-friendly data
         result["has_gaps"] = result["total_bank_transactions"] > result["complete"]
@@ -305,8 +331,13 @@ def preview_payment_recovery(payment_ids: str = None, max_payments: int = 100):
             except (ValueError, TypeError):
                 payment_ids = None
 
-        with page_booking():
-            result = payment_processing_recovery.run_payment_recovery(
+        with staff_scope() as for_staff:
+            recover = (
+                payment_processing_recovery.run_payment_recovery
+                if for_staff
+                else payment_processing_recovery.complete_partial_payments
+            )
+            result = recover(
                 payment_ids=payment_ids,
                 dry_run=True,
                 max_payments=int(max_payments),
@@ -362,7 +393,7 @@ def execute_payment_recovery(payment_ids: str = None, max_payments: int = 50):
     Security: Enforces smaller batch size than preview for safety
     """
     try:
-        if not has_payment_processing_access():
+        if not may_book_on_this_page():
             frappe.throw(_("Access denied"))
 
         # Parse payment_ids if provided
@@ -384,8 +415,13 @@ def execute_payment_recovery(payment_ids: str = None, max_payments: int = 50):
         # Enforce reasonable batch size for live execution
         max_payments = min(int(max_payments), 100)
 
-        with page_booking():
-            result = payment_processing_recovery.run_payment_recovery(
+        with page_booking() as for_staff:
+            recover = (
+                payment_processing_recovery.run_payment_recovery
+                if for_staff
+                else payment_processing_recovery.complete_partial_payments
+            )
+            result = recover(
                 payment_ids=payment_ids,
                 dry_run=False,
                 max_payments=max_payments,
@@ -434,7 +470,7 @@ def get_payment_status(payment_id: str):
         except ValueError as e:
             frappe.throw(str(e))
 
-        with page_booking():
+        with staff_scope():
             return payment_processing_recovery.get_payment_processing_status(payment_id)
 
     except Exception as e:

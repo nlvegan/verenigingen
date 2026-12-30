@@ -21,6 +21,7 @@ from verenigingen.utils.security.api_security_framework import (
     get_security_framework,
 )
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
+from verenigingen.utils.security.staff_operation_gate import holds_staff_profile
 from verenigingen.utils.security.types import SecurityLevel
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
@@ -771,13 +772,15 @@ def _self_retry_limit_exceeded():
 def _retry_failed_payment(invoice_id):
     try:
         member = get_member_from_user()
-        # The role decides (#2596). No right on the invoice is asked: a retry writes its own record and does
-        # not change the invoice, and Staff read invoices without write.
-        may_act_for_members = bool(Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles()))
+        has_write = frappe.has_permission("Sales Invoice", "write")
+        # Staff read invoices without write and may still retry: a retry writes its own record, not the invoice
+        may_act_for_members = (has_write or holds_staff_profile()) and bool(
+            Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles())
+        )
 
         # Resolve ownership from a cheap field lookup, not frappe.get_doc, and
         # decide authorization BEFORE deciding whether invoice_id exists at
-        # all (#1314): an unauthorized caller (none of those roles, not
+        # all (#1314): an unauthorized caller (no Sales Invoice write, not
         # the invoice's own member) then gets the identical refusal whether
         # invoice_id is real or made up.
         #
@@ -786,7 +789,7 @@ def _retry_failed_payment(invoice_id):
         # Sales Invoices have it NULL (1495 of them outstanding). A single
         # `invoice_member is None` check conflated "no such invoice" with "a
         # real invoice whose member happens to be blank", so a staff caller
-        # (who never needs ownership at all) got a false
+        # (has_write=True, who never needs ownership at all) got a false
         # "Invoice not found" on a real invoice.
         invoice_row = frappe.db.get_value("Sales Invoice", invoice_id, ["name", "member"], as_dict=True)
         invoice_exists = invoice_row is not None

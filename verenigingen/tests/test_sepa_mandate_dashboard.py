@@ -310,14 +310,14 @@ class TestSepaMandateDashboard(EnhancedTestCase):
         dues = self._connection(mandate.name, "Membership Dues Schedule")
         self.assertEqual([(d["count"], d["names"]) for d in dues], [(0, [])])
 
-    def _only_system_managers_read(self, doctype):
-        """Custom DocPerm on ``doctype`` for System Manager only: a Custom DocPerm
+    def _deny_dues_schedule_read(self):
+        """Custom DocPerm on Membership Dues Schedule for System Manager only: a Custom DocPerm
         replaces the stock permission set, so Staff (who may read SEPA Mandate) loses read.
         Removed again on cleanup, with the permission cache cleared."""
         perm = frappe.get_doc(
             {
                 "doctype": "Custom DocPerm",
-                "parent": doctype,
+                "parent": "Membership Dues Schedule",
                 "parenttype": "DocType",
                 "parentfield": "permissions",
                 "role": "System Manager",
@@ -328,14 +328,14 @@ class TestSepaMandateDashboard(EnhancedTestCase):
 
         def _undo():
             frappe.delete_doc("Custom DocPerm", perm.name, force=True)
-            frappe.clear_cache(doctype=doctype)
+            frappe.clear_cache(doctype="Membership Dues Schedule")
 
         self.addCleanup(_undo)
-        frappe.clear_cache(doctype=doctype)
+        frappe.clear_cache(doctype="Membership Dues Schedule")
 
     def test_user_without_dues_schedule_read_gets_no_group_and_no_count(self):
         mandate, schedule, _other, _agreement = self._mandate_for_member_with_schedule()
-        self._only_system_managers_read("Membership Dues Schedule")
+        self._deny_dues_schedule_read()
         email = f"mandate-dash-{frappe.generate_hash(length=8)}@example.com"
         self.create_test_user_with_roles(email=email, roles=["Verenigingen Staff"])
         self._switch_to_dashboard_viewer(email)
@@ -350,14 +350,12 @@ class TestSepaMandateDashboard(EnhancedTestCase):
         direct = frappe.get_attr(get_data()["method"])(
             "SEPA Mandate", mandate.name, ["Membership Dues Schedule", "Periodic Donation Agreement"]
         )["count"]["external_links_found"]
-        # Staff read agreements, so that group is there and shows the call itself was answered.
-        self.assertEqual([row["doctype"] for row in direct], ["Periodic Donation Agreement"])
+        self.assertEqual(direct, [])
 
-    def test_a_user_without_agreement_read_sees_dues_schedules_only(self):
-        """Each group follows its own doctype's permission. The role Staff was the user without the right
-        on agreements until it got read and write on them; the right is now taken away for the test."""
+    def test_staff_sees_dues_schedules_but_not_agreements(self):
+        """Staff may read Membership Dues Schedule but not Periodic Donation Agreement:
+        each group follows its own doctype's permission."""
         mandate, schedule, _other, _agreement = self._mandate_for_member_with_schedule()
-        self._only_system_managers_read("Periodic Donation Agreement")
         email = f"mandate-dash-{frappe.generate_hash(length=8)}@example.com"
         self.create_test_user_with_roles(email=email, roles=["Verenigingen Staff"])
         self._switch_to_dashboard_viewer(email)

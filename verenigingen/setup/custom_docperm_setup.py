@@ -100,12 +100,13 @@ CORE_GRANTS = (
     # reference doctype; the rows are narrowed by get_sales_invoice_permission_query and
     # has_sales_invoice_permission. Nothing is exported (see NO_EXPORT_GRANTS).
     ("Sales Invoice", "Verenigingen Chapter Board Member", ("read", "report")),
-    # Staff read the accounts and do not book in them: read and report, no write of any kind. The Staff
-    # profile carries no ERPNext accounting role; what Staff book, they book on the Mollie payments page.
-    ("Sales Invoice", "Verenigingen Staff", ("read", "report")),
-    ("Payment Entry", "Verenigingen Staff", ("read", "report")),
-    ("Bank Transaction", "Verenigingen Staff", ("read", "report")),
-    ("Mode of Payment", "Verenigingen Staff", ("read", "report")),
+    # Staff read the accounts and do not book in them: read and report, no write of any kind. The role is
+    # carried by the Staff profile only (the role "Verenigingen Staff" also comes with the national board and
+    # the treasurer). What Staff book, they book on the Mollie payments page.
+    ("Sales Invoice", "Verenigingen Staff Accounts", ("read", "report")),
+    ("Payment Entry", "Verenigingen Staff Accounts", ("read", "report")),
+    ("Bank Transaction", "Verenigingen Staff Accounts", ("read", "report")),
+    ("Mode of Payment", "Verenigingen Staff Accounts", ("read", "report")),
     ("Contact", "Sales User", ("read", "write", "create", "report", "export", "share", "print", "email")),
     ("Contact", "Accounts User", ("read", "write", "create", "report", "export", "share", "print", "email")),
     ("Contact", "Purchase User", ("read", "write", "create", "report", "export", "share", "print", "email")),
@@ -288,10 +289,10 @@ NO_EXPORT_GRANTS = (
     ("Item", "Verenigingen Chapter Board Member"),
     ("Mode of Payment", "Verenigingen Chapter Board Member"),
     ("Sales Invoice", "Verenigingen Chapter Board Member"),
-    ("Sales Invoice", "Verenigingen Staff"),
-    ("Payment Entry", "Verenigingen Staff"),
-    ("Bank Transaction", "Verenigingen Staff"),
-    ("Mode of Payment", "Verenigingen Staff"),
+    ("Sales Invoice", "Verenigingen Staff Accounts"),
+    ("Payment Entry", "Verenigingen Staff Accounts"),
+    ("Bank Transaction", "Verenigingen Staff Accounts"),
+    ("Mode of Payment", "Verenigingen Staff Accounts"),
 )
 
 _ROW_META = ("name", "doctype", "creation", "modified", "modified_by", "owner", "docstatus")

@@ -2,8 +2,13 @@
 
 import frappe
 
-from verenigingen.patches.v2_2.staff_profile_without_accounts_user import PROFILE, ROLE, execute
-from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.patches.v2_2.staff_profile_without_accounts_user import (
+    PROFILE,
+    READING_ROLE,
+    ROLE,
+    execute,
+)
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, suspend_insert_capture
 
 BOARD = "Verenigingen Chapter Board Member"
 WEBHOOK = "Verenigingen Webhook User"
@@ -14,6 +19,8 @@ class TestStaffProfileWithoutAccountsUserPatch(EnhancedTestCase):
         super().setUp()
         # A site that has not run the patch: the profile lists the role and its users hold it
         self._hand_out_spu(PROFILE, "Role Profile")
+        frappe.db.delete("Has Role", {"parent": PROFILE, "role": READING_ROLE})
+        frappe.clear_document_cache("Role Profile", PROFILE)
         self.staff_only = self._holder_spu(PROFILE)
         self.assertTrue(self._holds_spu(self.staff_only), "setup")
 
@@ -46,14 +53,25 @@ class TestStaffProfileWithoutAccountsUserPatch(EnhancedTestCase):
         before = set(frappe.get_all("Has Role", {"parent": self.staff_only}, pluck="role"))
         execute()
         after = set(frappe.get_all("Has Role", {"parent": self.staff_only}, pluck="role"))
-        self.assertEqual(after, before - {ROLE})
+        self.assertEqual(after, before - {ROLE} | {READING_ROLE})
         self.assertNotIn(ROLE, frappe.get_roles(self.staff_only))
+        self.assertIn(READING_ROLE, frappe.get_roles(self.staff_only))
         self.assertEqual(len(self._notes_spu(self.staff_only)), 1)
 
     def test_the_profile_loses_the_role_and_keeps_the_rest(self):
         before = set(frappe.get_all("Has Role", {"parent": PROFILE}, pluck="role"))
         execute()
-        self.assertEqual(set(frappe.get_all("Has Role", {"parent": PROFILE}, pluck="role")), before - {ROLE})
+        self.assertEqual(set(frappe.get_all("Has Role", {"parent": PROFILE}, pluck="role")), before - {ROLE} | {READING_ROLE})
+
+    def test_the_reading_role_is_made_when_the_site_does_not_have_it(self):
+        """The patch runs before the fixtures that ship the role."""
+        frappe.db.delete("Role", {"name": READING_ROLE})
+        frappe.clear_document_cache("Role", READING_ROLE)
+        # The drain deletes by name what a test inserted, and would take the site's own role with it
+        with suspend_insert_capture():
+            execute()
+        self.assertEqual(frappe.db.get_value("Role", READING_ROLE, "desk_access"), 1)
+        self.assertIn(READING_ROLE, frappe.get_roles(self.staff_only))
 
     def test_a_board_member_who_is_also_staff_loses_it(self):
         """The board patch left the role here, because the Staff profile still gave it."""
@@ -70,6 +88,7 @@ class TestStaffProfileWithoutAccountsUserPatch(EnhancedTestCase):
         execute()
         for user in (both, in_old_field):
             self.assertTrue(self._holds_spu(user))
+            self.assertIn(READING_ROLE, frappe.get_roles(user))
             self.assertEqual(self._notes_spu(user), [])
 
     def test_users_of_other_profiles_are_untouched(self):
@@ -79,6 +98,8 @@ class TestStaffProfileWithoutAccountsUserPatch(EnhancedTestCase):
         execute()
         self.assertTrue(self._holds_spu(webhook))
         self.assertTrue(self._holds_spu(by_hand))
+        for user in (webhook, by_hand):
+            self.assertNotIn(READING_ROLE, frappe.get_roles(user))
 
     def test_the_profile_in_the_old_field_counts(self):
         user = self._holder_spu()
@@ -98,6 +119,8 @@ class TestStaffProfileWithoutAccountsUserPatch(EnhancedTestCase):
         execute()
         self.assertEqual(len(self._notes_spu(self.staff_only)), 1)
         self.assertEqual(frappe.db.get_value("User", self.staff_only, "modified"), modified)
+        for parent in (PROFILE, self.staff_only):
+            self.assertEqual(frappe.db.count("Has Role", {"parent": parent, "role": READING_ROLE}), 1)
 
     def test_a_row_of_a_user_that_is_gone_does_not_stop_the_patch(self):
         ghost = f"spu-ghost-{frappe.generate_hash(length=8)}0@example.com"

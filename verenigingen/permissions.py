@@ -2753,15 +2753,13 @@ def has_application_permission(doc, user=None, ptype=None):
 # the invoices of the chapters where it holds an ACTIVE seat, plus its own member's, nothing else.
 # Its own member's includes an invoice that names no Member, on a Customer that member alone holds (#2493).
 # The grant is `read` and `report` on the board role (CORE_GRANTS); this pair narrows it. It binds a
-# user whose Sales Invoice read comes from the board role alone, also when that user holds the Staff ROLE (a
-# national seat): that role reads all invoices, but it lifts the limit only for a holder of the Staff
-# PROFILE, because the national board profile carries the role too. Fail closed: only another role whose
+# user whose Sales Invoice read comes from the board role alone, also when that user holds Staff (a
+# national seat): Staff has no Sales Invoice row of its own. Fail closed: only another role whose
 # row gives UNRESTRICTED read lifts the limit (accounts, treasurer, webhook, administrators), or a live
 # Financial or Admin seat on the national board chapter (Chapter Role.permissions_level), who then reads the
 # invoices that belong to a member, of every chapter. A row
 # restricted to the owner, and a row for a role every seat holds anyway, do not.
 BOARD_PROFILE = "Verenigingen Chapter Board Member"
-STAFF_PROFILE = "Verenigingen Staff"
 _ROLES_EVERY_USER_HOLDS = frozenset({"All", "Guest", "Desk User"})
 
 
@@ -2773,20 +2771,8 @@ def _sales_invoice_unrestricted_readers():
         # Cannot say which roles every seat holds, so no other role may lift the limit (fail closed). A
         # database error here is not caught: the read is refused.
         return set()
-    # The Staff role is judged by the profile (_is_on_the_staff_profile), not here
     return _unrestricted_reader_roles(
-        frappe.get_meta("Sales Invoice").permissions,
-        _ROLES_EVERY_USER_HOLDS | set(profile_roles) | {Roles.VERENIGINGEN_STAFF},
-    )
-
-
-def _is_on_the_staff_profile(user):
-    """By the role_profiles table, or by the deprecated role_profile_name field that Frappe moves into it."""
-    return bool(
-        frappe.db.exists(
-            "User Role Profile", {"parent": user, "parenttype": "User", "role_profile": STAFF_PROFILE}
-        )
-        or frappe.db.get_value("User", user, "role_profile_name") == STAFF_PROFILE
+        frappe.get_meta("Sales Invoice").permissions, _ROLES_EVERY_USER_HOLDS | set(profile_roles)
     )
 
 
@@ -2812,8 +2798,6 @@ def _sales_invoice_board_scope(user):
     if Roles.CHAPTER_BOARD_MEMBER not in roles:
         return None
     if roles & _sales_invoice_unrestricted_readers():
-        return None
-    if Roles.VERENIGINGEN_STAFF in roles and _is_on_the_staff_profile(user):
         return None
     return "all" if _holds_national_financial_or_admin_seat(user) else "own"
 

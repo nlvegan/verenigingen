@@ -2,7 +2,9 @@
 
 All endpoints gated to the same roles that already access the Mollie
 payment processing page (Administrator / Verenigingen Administrator /
-Verenigingen Staff / System Manager / Treasurer).
+Verenigingen Staff / System Manager / Treasurer). Starting or resuming a run
+books payments, so that asks who may book on the page (the Staff profile and
+administrators).
 """
 
 from __future__ import annotations
@@ -27,11 +29,18 @@ def _check_access() -> None:
         frappe.throw(_("You don't have permission to manage Mollie bulk runs"), frappe.PermissionError)
 
 
+def _check_booking() -> None:
+    from verenigingen.templates.pages.mollie_payment_processing import may_book_on_this_page
+
+    if not may_book_on_this_page():
+        frappe.throw(_("You don't have permission to manage Mollie bulk runs"), frappe.PermissionError)
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
 def start_bulk_run(date_from: str, date_to: str, batch_strategy: str = "Month") -> dict:
     """Create a new Mollie Bulk Run and enqueue its worker."""
-    _check_access()
+    _check_booking()
 
     date_from_d = getdate(date_from)
     date_to_d = getdate(date_to)
@@ -53,7 +62,7 @@ def start_bulk_run(date_from: str, date_to: str, batch_strategy: str = "Month") 
     )
     # Suppress after_insert auto-enqueue (we enqueue explicitly below to capture job_id)
     run.flags.skip_auto_enqueue = True
-    # Security: Access gate enforced by _check_access above (Admin / Staff / Treasurer roles).
+    # Security: Access gate enforced by _check_booking above (Staff profile / administrators).
     # Insert bypass needed because Mollie Bulk Run has no explicit Create perm for Staff role,
     # but the action is authorized by the role-based API gate.
     run.insert(ignore_permissions=True)
@@ -114,7 +123,7 @@ def request_cancel(run_name: str) -> dict:
 @high_security_api(operation_type=OperationType.ADMIN)
 def resume_bulk_run(run_name: str) -> dict:
     """Re-enqueue a Failed/Timed Out/Cancelled run from its last checkpoint."""
-    _check_access()
+    _check_booking()
 
     run = frappe.get_doc("Mollie Bulk Run", run_name)
     if run.status not in ("Failed", "Timed Out", "Cancelled"):

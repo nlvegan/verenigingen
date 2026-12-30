@@ -48,9 +48,9 @@ Role profiles in Verenigingen provide appropriate access levels for different ty
 ### 7. Verenigingen Staff
 
 - **For**: National office staff and support team members
-- **Roles**: Verenigingen Staff, Verenigingen Member, Employee, Employee Self Service, Projects User, Support Team, Sales User, Purchase User, Expense Approver
+- **Roles**: Verenigingen Staff, Verenigingen Staff Accounts, Verenigingen Member, Employee, Employee Self Service, Projects User, Support Team, Sales User, Purchase User, Expense Approver
 - **Use Case**: Day-to-day administrative and support operations
-- **Accounts**: read only. The role Verenigingen Staff reads invoices, payment entries and bank transactions and does not create, submit or cancel them. Mollie payments are booked on the Mollie payments page (`/mollie_payment_processing`), which checks who uses it and then books on their behalf. Other booking is for the treasurer or an administrator
+- **Accounts**: read only. The role Verenigingen Staff Accounts, which only this profile carries, reads invoices, payment entries and bank transactions and does not create, submit or cancel them. Mollie payments are booked on the Mollie payments page (`/mollie_payment_processing`), which checks who uses it and then books on their behalf. Other booking is for the treasurer or an administrator. A user without a profile, whose roles were set by hand, is not changed: if such a user still has Accounts User, an administrator must take it away or give the profile
 
 ### 8. Verenigingen Administrator
 
@@ -86,7 +86,7 @@ Role profiles in Verenigingen provide appropriate access levels for different ty
 | 4 | Verenigingen Chapter Board Member | 7 |
 | 5 | Verenigingen National Board Member | 11 |
 | 6 | Verenigingen Treasurer | 14 |
-| 7 | Verenigingen Staff | 9 |
+| 7 | Verenigingen Staff | 10 |
 | 8 | Verenigingen Administrator | 9 |
 | 9 | Verenigingen System Administrator | 4 |
 | 10 | Verenigingen Auditor | 4 |

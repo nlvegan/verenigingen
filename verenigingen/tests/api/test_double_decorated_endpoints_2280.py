@@ -14,7 +14,6 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from verenigingen.tests.utils.base import VereningingenTestCase
-from verenigingen.utils.constants import Roles
 
 DUES = "verenigingen.api.dues_invoice_workflow."
 PAY = "verenigingen.api.payment_dashboard."
@@ -344,17 +343,17 @@ class TestDoubleDecoratedEndpoints2280(VereningingenTestCase):
                 self.assertIsNone(error)
                 self.assertTrue(result["success"], result)
 
-    def test_retry_failed_payment_body_still_refuses_a_non_owner_without_the_role(self):
-        """The body's own check (a role that may retry for a member, or ownership) is independent of the
-        decorator: a caller who clears it, has no such role and does not own the invoice is refused, and
-        nothing is scheduled. The caller was a National Board Member while the check asked Sales Invoice
-        write; that profile carries the Staff role, which now decides."""
+    def test_retry_failed_payment_body_still_refuses_a_critical_non_owner_without_write(self):
+        """The body's own check (Sales Invoice write or ownership) is independent of the decorator:
+        a CRITICAL caller who may not write Sales Invoices and does not own the invoice is refused,
+        and nothing is scheduled."""
         member = self.create_test_member(first_name="Retry", last_name="Owner", status="Active")
         invoice = self.create_test_sales_invoice(member=member.name)
         invoice.submit()  # a retry needs a submitted invoice (#2596)
         cmd = PAY + "retry_failed_payment"
-        outsider = self._user_with_profile_2280("Verenigingen Chapter Board Member")
-        self.assertFalse(Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles(outsider)))  # precondition
+        outsider = self._user_with_profile_2280("Verenigingen National Board Member")
+        with self.as_user(outsider):
+            self.assertFalse(frappe.has_permission("Sales Invoice", "write"))  # precondition
         result, error, buckets = self._dispatch_2280(cmd, outsider, "POST", invoice_id=invoice.name)
         self.assertIsNone(error, "the tier gate must have passed so the body check is what refuses")
         self.assertFalse(result["success"], result)
