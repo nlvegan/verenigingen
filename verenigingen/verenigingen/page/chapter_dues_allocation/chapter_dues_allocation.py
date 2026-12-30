@@ -11,6 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, nowdate
 
+from verenigingen.permissions import get_sales_invoice_permission_query
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.settings_utils import get_payments_settings
 from verenigingen.verenigingen.domain.chapter_dues import DuesAllocationService
@@ -54,6 +55,15 @@ def get_allocation_preview(
     # Build query conditions
     conditions = ["si.docstatus = 1", "si.custom_member_chapter IS NOT NULL"]
     filters = {"from_date": from_date, "to_date": to_date}
+
+    # A chapter board seat reads the invoices of its own chapters' members only (the Sales Invoice list's rule).
+    invoice_scope = get_sales_invoice_permission_query(frappe.session.user)
+    if invoice_scope:
+        conditions.append(
+            "si.name IN (SELECT `tabSales Invoice`.`name` FROM `tabSales Invoice` WHERE "
+            + invoice_scope.replace("%", "%%")
+            + ")"
+        )
 
     if chapter:
         conditions.append("si.custom_member_chapter = %(chapter)s")

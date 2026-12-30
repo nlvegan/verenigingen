@@ -5,6 +5,8 @@ import frappe
 from frappe import _
 from frappe.utils import get_url_to_form
 
+from verenigingen.utils.member_read_scope import member_scope_sql
+
 
 def execute(filters=None):
     """
@@ -61,6 +63,10 @@ def get_data(filters):
     """Get volunteer activities grouped by tags"""
 
     conditions = ["1=1"]
+
+    scope = member_scope_sql("v.member")
+    if scope:
+        conditions.append(scope)
 
     if filters:
         if filters.get("tag"):
@@ -125,7 +131,7 @@ def get_data(filters):
         GROUP BY va.name, vat.tag
         ORDER BY vat.tag, v.volunteer_name, va.start_date DESC
     """,
-        filters,
+        filters or {},
         as_dict=1,
     )
 

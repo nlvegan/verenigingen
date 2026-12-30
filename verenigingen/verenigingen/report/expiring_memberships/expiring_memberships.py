@@ -6,6 +6,8 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
+from verenigingen.utils.member_read_scope import member_scope_sql
+
 
 def execute(filters=None):
     columns = get_columns(filters)
@@ -42,8 +44,9 @@ def get_data(filters):
     except (ValueError, TypeError):
         year = getdate().year
 
+    scope = member_scope_sql("m.name")
     return frappe.db.sql(
-        """
+        f"""
         select ms.membership_type, ms.name, m.name, m.full_name, m.email, ms.expiry_date,
                ms.grace_period_status, ms.grace_period_expiry_date
         from `tabMember` m
@@ -74,6 +77,7 @@ def get_data(filters):
               )
         ) ms on m.name = ms.member
         where month(ms.expiry_date) = %(month)s and year(ms.expiry_date) = %(year)s
+          {"and " + scope if scope else ""}
         order by ms.expiry_date asc
         """,
         {"month": month_number, "year": year},
