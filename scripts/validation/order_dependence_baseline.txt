@@ -409,6 +409,7 @@ COMMIT_EXEMPT tests/payment/test_ponto_link_payment_entry_guard_4711.py::2  # or
 COMMIT_EXEMPT tests/payment/test_ponto_paused_executed_payment_2125_unit.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_payment_request_paid_after_pe.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_submitted_documents.py::5  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_ponto_webhook_redelivery.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_recurring_donation_charge.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_retry_now_outcome_4659.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  # order-dep-exempt
