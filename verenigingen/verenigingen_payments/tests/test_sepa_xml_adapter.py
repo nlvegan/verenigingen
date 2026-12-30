@@ -49,7 +49,8 @@ def seed_sales_invoice(name):
     if frappe.db.exists("Sales Invoice", name):
         return
     invoice = frappe.new_doc("Sales Invoice")
-    invoice.update({"name": name, "docstatus": 1, "currency": "EUR", "outstanding_amount": 50})
+    invoice.name = name
+    invoice.update({"docstatus": 1, "currency": "EUR", "outstanding_amount": 50})
     invoice.db_insert()
 
 
