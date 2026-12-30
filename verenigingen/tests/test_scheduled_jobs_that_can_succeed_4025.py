@@ -33,33 +33,49 @@ class TestScheduledSnapshots(FrappeTestCase):
         with patch.object(snap, "today", return_value=iso_date), patch.object(frappe.db, "commit"):
             snap.create_scheduled_snapshots()
 
-    def _snapshot_types_on_4025(self, iso_date):
-        return sorted(frappe.get_all(SNAP, filters={"snapshot_date": iso_date}, pluck="snapshot_type"))
+    def _snapshot_types_4025(self, year):
+        """Type and date of the snapshots from November before that year up to its end."""
+        between = ["between", [f"{year - 1}-11-01", f"{year}-12-31"]]
+        rows = frappe.get_all(SNAP, filters={"snapshot_date": between}, fields=["snapshot_type", "snapshot_date"])
+        return sorted((row.snapshot_type, str(row.snapshot_date)) for row in rows)
+
+    def _all_ended_4025(self, day_before, last_day, sunday):
+        """A snapshot is of the period that has ended, dated on its last day (#4960)."""
+        ended = [("Daily", day_before), ("Daily", last_day), ("Weekly", sunday)]
+        return sorted(ended + [(name, last_day) for name in ("Monthly", "Quarterly", "Yearly")])
 
     def test_sunday_first_of_january_creates_every_snapshot_type(self):
-        # 2023-01-01 is a Sunday, a month start, a quarter start and a year start.
+        # 2023-01-01 is a Sunday (its week is not over), a month start, a quarter start and a year start.
         self._run_snapshots_on_4025("2023-01-01")
-        self.assertEqual(self._snapshot_types_on_4025("2023-01-01"), ["Daily", "Monthly", "Quarterly", "Weekly", "Yearly"])
+        self.assertEqual(
+            self._snapshot_types_4025(2023), self._all_ended_4025("2022-12-30", "2022-12-31", "2022-12-25")
+        )
 
-    def test_sunday_mid_month_creates_daily_and_weekly_only(self):
-        # control: types whose date gate is closed must NOT be created
-        self._run_snapshots_on_4025("2023-01-08")
-        self.assertEqual(self._snapshot_types_on_4025("2023-01-08"), ["Daily", "Weekly"])
-
-    def test_weekday_creates_daily_only(self):
-        self._run_snapshots_on_4025("2023-01-10")
-        self.assertEqual(self._snapshot_types_on_4025("2023-01-10"), ["Daily"])
+    def test_the_next_day_creates_only_what_has_ended_since(self):
+        # control: a type of which no period ended must NOT be created again
+        self._run_snapshots_on_4025("2023-01-01")
+        first = self._snapshot_types_4025(2023)
+        self._run_snapshots_on_4025("2023-01-02")  # Monday
+        second = self._snapshot_types_4025(2023)
+        self.assertEqual(sorted(set(second) - set(first)), [("Daily", "2023-01-01"), ("Weekly", "2023-01-01")])
+        self._run_snapshots_on_4025("2023-01-03")
+        third = self._snapshot_types_4025(2023)
+        self.assertEqual(sorted(set(third) - set(second)), [("Daily", "2023-01-02")])
 
     def test_running_twice_is_idempotent(self):
         self._run_snapshots_on_4025("2017-01-01")
         self._run_snapshots_on_4025("2017-01-01")
-        self.assertEqual(self._snapshot_types_on_4025("2017-01-01"), ["Daily", "Monthly", "Quarterly", "Weekly", "Yearly"])
+        self.assertEqual(
+            self._snapshot_types_4025(2017), self._all_ended_4025("2016-12-30", "2016-12-31", "2016-12-25")
+        )
 
     def test_existing_daily_does_not_block_the_other_types(self):
         with patch.object(frappe.db, "commit"):
-            snap.create_snapshot("Daily", "2023-01-15")
-        self._run_snapshots_on_4025("2023-01-15")
-        self.assertEqual(self._snapshot_types_on_4025("2023-01-15"), ["Daily", "Weekly"])
+            snap.create_snapshot("Daily", "2019-12-31")
+        self._run_snapshots_on_4025("2020-01-01")
+        self.assertEqual(
+            self._snapshot_types_4025(2020), self._all_ended_4025("2019-12-30", "2019-12-31", "2019-12-29")
+        )
 
 
 class TestScheduledSessionCleanup(FrappeTestCase):

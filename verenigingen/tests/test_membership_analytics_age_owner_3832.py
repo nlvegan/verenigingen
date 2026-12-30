@@ -46,12 +46,15 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
 
     def _member_aged(self, years, delta_days=0):
         """A real Active member who is `years` old on the SITE date (+delta_days on the birth date)."""
-        return self.create_test_member(
+        member = self.create_test_member(
             first_name="AgeOwner",
             last_name=f"A{frappe.generate_hash(length=6)}",
             birth_date=str(add_days(add_years(self.site_date, -years), delta_days)),
             status="Active",
         )
+        # Without a date of joining nobody is in a snapshot (#4956).
+        frappe.db.set_value("Member", member.name, "member_since", add_years(self.site_date, -1))
+        return member
 
     def _snapshot_counts(self):
         snapshot = frappe._dict()
@@ -89,7 +92,7 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
         member = self._member_aged(20)  # 20 on the site date, 19 by the DB clock
         with self._site_clock_3832():
             self.assertEqual(calculate_member_age(member.birth_date), 20)
-        self.assertIn(member.name, self._filter_names("20-25"))
+        self.assertIn(member.name, self._filter_names("20-24"))
         self.assertNotIn(member.name, self._filter_names("Under 20"))
 
     def test_control_page_age_filter_day_before_the_birthday(self):
@@ -97,7 +100,7 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
         with self._site_clock_3832():
             self.assertEqual(calculate_member_age(member.birth_date), 19)
         self.assertIn(member.name, self._filter_names("Under 20"))
-        self.assertNotIn(member.name, self._filter_names("20-25"))
+        self.assertNotIn(member.name, self._filter_names("20-24"))
 
     def test_snapshot_band_edges_34_35_64_65(self):
         """Each edge member's age is read from the owner (birthday today by the site clock); the

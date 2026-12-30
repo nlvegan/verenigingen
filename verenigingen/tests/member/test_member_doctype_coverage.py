@@ -237,20 +237,9 @@ class TestMembershipAnalyticsSnapshot(EnhancedTestCase):
         Uses a Daily period (start_date == end_date == today) and a REAL
         termination dated today, via TerminationExecutionService (not a
         hand-set status -- #1530 was found precisely because an earlier fix
-        trusted a status string). Test members are created WITHOUT
-        member_since (stays NULL), so they can never satisfy new_members'
-        or members_at_start's date-range filters -- isolating this test to
-        lost_members/active_members and what is derived from them, without
-        needing to control ambient member_since data on a shared test site.
-
-        Every non-obvious expected value is DERIVED from the fixture
-        (mid.*, this test's own delta) rather than hardcoded, and
-        churn_rate/retention_rate are additionally checked for internal
-        formula consistency against the SAME snapshot's own lost_members/
-        active_members -- this guards against a clamp (e.g. max(0, ...))
-        silently masking a wrong numerator, which the current
-        active_members>0 guard does not trigger here since two real Active
-        members exist throughout.
+        trusted a status string). The test members joined long ago, so they
+        were members at the start of the period and are not new in it. Rates
+        are about the members at the start, as on the page (#4956).
 
         Control: a Membership Termination Request left at status="Draft"
         (never executed) must NOT move any of these four metrics -- this is
@@ -270,11 +259,13 @@ class TestMembershipAnalyticsSnapshot(EnhancedTestCase):
         period = calculate_period("Daily", snapshot_date)
 
         def _make_member(tag):
-            return self.create_test_member(
+            member = self.create_test_member(
                 first_name="SnapChurn",
                 last_name=tag,
                 email=f"snap.churn.{tag.lower()}.{frappe.generate_hash(length=8)}@example.com",
             )
+            frappe.db.set_value("Member", member.name, "member_since", "2015-03-10")
+            return member
 
         # keeps active_members >= 1 after the termination below removes one.
         _make_member("Survivor")
@@ -298,19 +289,16 @@ class TestMembershipAnalyticsSnapshot(EnhancedTestCase):
         after = frappe._dict()
         calculate_member_metrics(after, period)
 
-        # new_members is untouched (member_since is NULL for all three test
-        # members), so net_growth's only moving part is lost_members.
+        # new_members is untouched, so net_growth's only moving part is lost_members.
         self.assertEqual(after.new_members, mid.new_members)
         self.assertEqual(after.lost_members, mid.lost_members + 1)
         self.assertEqual(after.active_members, mid.active_members - 1)
         self.assertEqual(after.net_growth, mid.net_growth - 1)
 
-        # active_members > 0 throughout (the Survivor member), so the
-        # division guard never fires -- churn_rate/retention_rate must
-        # match their own formula against THIS snapshot's own counts, not
-        # be silently clamped.
-        self.assertGreater(after.active_members, 0)
-        self.assertAlmostEqual(after.churn_rate, (after.lost_members / after.active_members) * 100, places=6)
+        # Nobody of the start group has left before today, so the start group is who is still
+        # there or left today, minus who joined today.
+        at_start = after.total_members + after.lost_members - after.new_members
+        self.assertAlmostEqual(after.churn_rate, after.lost_members / at_start * 100, places=6)
         self.assertAlmostEqual(after.retention_rate, 100 - after.churn_rate, places=6)
         self.assertGreater(after.churn_rate, mid.churn_rate)
         self.assertLess(after.retention_rate, mid.retention_rate)

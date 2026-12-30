@@ -112,12 +112,14 @@ class TestCohortRetentionRejoinTerminations(ApprovalCase):
         retained in their NEW (post-rejoin) cohort -- the old, superseded
         termination request must not exclude them."""
         # The rejoin resets member_since to today(), so the cohort this member
-        # will end up in is THIS calendar month. Snapshot it BEFORE the member
-        # (and their rejoin) exist, so the delta below isolates this test's
-        # fixture from whatever else already shares that cohort on this site.
-        cohort_month = getdate(today()).replace(day=1)
-        cohort_month_str = cohort_month.strftime("%Y-%m")
-        period_end_date = add_months(cohort_month, 1)
+        # will end up in is THIS calendar month. A snapshot has no retention of
+        # months to come (#4956), so once the rejoin is checked the join date is
+        # moved to two months ago (declared shortcut). Snapshot that cohort BEFORE
+        # the member (and their rejoin) exist, so the delta below isolates this
+        # test's fixture from whatever else already shares that cohort on this site.
+        rejoined_on = add_months(getdate(today()).replace(day=1), -2)
+        cohort_month_str = rejoined_on.strftime("%Y-%m")
+        period_end_date = today()
         month_offset = 1
         before = self._cohort_entry(period_end_date, cohort_month_str)
 
@@ -164,6 +166,7 @@ class TestCohortRetentionRejoinTerminations(ApprovalCase):
             "as 'no longer a member')",
         )
 
+        frappe.db.set_value("Member", member.name, "member_since", rejoined_on, update_modified=False)
         delta_initial, delta_retained = self._retained_delta(
             period_end_date, cohort_month_str, month_offset, before
         )
@@ -298,14 +301,12 @@ class TestCohortRetentionRejoinTerminations(ApprovalCase):
         vacuously true because the date falls outside the window. The shared
         create_draft_termination_request() fixture (from
         verenigingen.tests.support.termination_request) fixes
-        termination_date=today(), so member_since/check_date are placed
-        around it instead: 2 months before today (member_since) and 6 months
-        after the cohort month (check_date, comfortably past today
-        regardless of day-of-month rounding)."""
-        join_date = add_months(today(), -2)
+        termination_date=today(), so it is moved
+        back to a month after joining (declared shortcut)."""
+        join_date = add_months(today(), -4)
         cohort_month = getdate(join_date).replace(day=1)
         cohort_month_str = cohort_month.strftime("%Y-%m")
-        month_offset = 6
+        month_offset = 3
         period_end_date = add_months(cohort_month, month_offset)
 
         # Snapshot BEFORE this test's member exists, so the delta below isolates
@@ -323,7 +324,8 @@ class TestCohortRetentionRejoinTerminations(ApprovalCase):
         )
         frappe.db.set_value("Member", member.name, "member_since", join_date, update_modified=False)
 
-        create_draft_termination_request(self, member.name)
+        request = create_draft_termination_request(self, member.name)
+        frappe.db.set_value(request.doctype, request.name, "termination_date", add_months(join_date, 1))
 
         delta_initial, delta_retained = self._retained_delta(
             period_end_date, cohort_month_str, month_offset, before
