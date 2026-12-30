@@ -585,12 +585,12 @@ Set up monitoring for critical events:
 
 1. **Identify orphaned payments** in Mollie dashboard
 2. **Check webhook delivery** in Mollie logs
-3. **Manual payment entry creation**:
-   ```python
-   # Create manual payment entry
-   manual_payment_confirmation("DONATION-ID", "tr_mollie_payment_id",
-                             "Manual reconciliation - webhook missed")
-   ```
+3. **Process a missed webhook again**: open `/mollie_payments_debug` (administrators and the treasurer),
+   enter the `tr_` ID under "Test Webhook Processing" and press "Process Webhook". The payment is fetched
+   from Mollie, booked, and the donation is marked as paid.
+
+Do not type another reference over the `tr_` ID in the Payment ID of the donation: the payment can then no
+longer be matched to it.
 
 **Balance Discrepancies**
 

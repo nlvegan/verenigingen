@@ -67,6 +67,15 @@ Donations can be processed through several payment methods:
 - **Mollie** (iDEAL, credit card, Bancontact, and other Dutch payment methods)
 - **SEPA Direct Debit** (for recurring donations linked to a SEPA mandate)
 - **Bank transfer** (manual reconciliation)
+- **Cash** (Journal Entry by hand)
+
+A donation that came in by bank or in cash is recorded in two steps. Neither does the other:
+
+1. **Book the money.** Bank: in the Bank Reconciliation Tool, create a Journal Entry from the bank line,
+   against the donation income account. Cash: a Journal Entry from the cash account to the donation income
+   account.
+2. **Mark the donation.** An administrator ticks "Paid" on the Donation and fills in the Payment ID. This
+   sends the donor the receipt; it books nothing.
 
 For online payments, the Mollie integration handles the payment flow and webhook callbacks to confirm payment status. See [Dutch Compliance](dutch-compliance.md) for SEPA details.
 
