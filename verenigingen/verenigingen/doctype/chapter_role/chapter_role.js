@@ -252,7 +252,7 @@ function check_for_duplicate_chair_roles(frm) {
 				frm.set_intro(
 					__(
 						'Warning: There are other roles also marked as Chair: {0}. Having multiple chair roles may cause confusion.',
-						[r.message.map((role) => role.role_name).join(', ')]
+						[r.message.map((role) => frappe.utils.escape_html(role.role_name)).join(', ')]
 					),
 					'orange'
 				);
@@ -263,7 +263,7 @@ function check_for_duplicate_chair_roles(frm) {
 					indicator: 'orange',
 					message: __(
 						'There are other roles also marked as Chair:<br><br>{0}<br><br>Having multiple chair roles may cause confusion when automatically setting Chapter Heads.',
-						[r.message.map((role) => `• ${role.role_name}`).join('<br>')]
+						[r.message.map((role) => `• ${frappe.utils.escape_html(role.role_name)}`).join('<br>')]
 					)
 				});
 			} else {
