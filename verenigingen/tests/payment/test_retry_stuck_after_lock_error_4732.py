@@ -213,15 +213,16 @@ class TestInterruptedRetry4732(_Interrupted4732):
         self.assertEqual((rec.status, rec.last_error), ("Retried", None))
         self.assertEqual(self._drafts_and_live(), ([], [result["data"]["batch"]]))
 
-    def test_a_deadlock_that_the_audit_log_hides_is_not_reported_as_a_success(self):
-        """The audit row is written after the file, and a failure to write it is only logged."""
+    def test_a_deadlock_on_the_audit_row_is_not_reported_as_a_success(self):
+        """The audit row is written after the file. A deadlock there undoes the submit, and is passed on (#4856)."""
         rec = self._committed_record_4732()
         self._interrupt(rec, "1213", "INSERT INTO `tabAPI Audit Log`")
-        self._assert_reopened(rec, "undid the submit")
+        self._assert_reopened(rec, "1213")
 
     def test_a_deadlock_after_the_retry_does_not_undo_it(self):
         """The second audit row is that of the retry itself, written after it returned."""
         rec = self._committed_record_4732()
+        frappe.db.connect()  # as in a request: this connection never went back to a savepoint
         with driver_fault(1213, match="INSERT INTO `tabAPI Audit Log`", skip=1, rollback_sql="ROLLBACK") as fired:
             result = frappe.get_attr(FORM_METHOD)(retry_record=rec.name)
         self.assertTrue(fired)
