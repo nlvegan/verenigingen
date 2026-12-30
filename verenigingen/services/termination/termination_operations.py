@@ -130,9 +130,18 @@ class TerminationOperation(ABC):
 
     @property
     def already_left(self) -> bool:
-        """The member had left before this termination (they died since, #5051): what an earlier one
-        ended must not be noted a second time. What is still open is ended as usual."""
-        return is_terminated_member_status(self.member_doc.status)
+        """An earlier termination was executed and the member did not come back (they died since, #5051):
+        what it ended must not be noted a second time. What is still open is ended as usual."""
+        return is_terminated_member_status(self.member_doc.status) and bool(
+            frappe.db.exists(
+                "Membership Termination Request",
+                {
+                    "member": self.member_name,
+                    "status": "Executed",
+                    "name": ["!=", self.termination_request.name],
+                },
+            )
+        )
 
     @abstractmethod
     def execute(self, results: TerminationResults) -> None:

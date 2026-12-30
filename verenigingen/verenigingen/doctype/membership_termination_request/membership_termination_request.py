@@ -24,9 +24,25 @@ DISCIPLINARY_TYPES = ("Policy Violation", "Disciplinary Action", "Expulsion")
 OPEN_STATUSES = ("Draft", "Pending", "Approved")
 
 
-def can_record_death(member_status, termination_type) -> bool:
-    """The one termination that is possible after somebody has left: they have died since (#5051)."""
-    return termination_type == "Deceased" and member_status in ("Quit", "Banned")
+def can_record_death(member, termination_type, request=None) -> bool:
+    """The one termination that is possible after somebody has left: they have died since (#5051).
+
+    An import only sets the status Deceased: then one request can still end what is open.
+    """
+    if termination_type != "Deceased":
+        return False
+    member_status = frappe.db.get_value("Member", member, "status")
+    if member_status != "Deceased":
+        return member_status in ("Quit", "Banned")
+    return not frappe.db.exists(
+        "Membership Termination Request",
+        {
+            "name": ["!=", request or ""],
+            "member": member,
+            "termination_type": "Deceased",
+            "status": ["in", [*OPEN_STATUSES, "Executed"]],
+        },
+    )
 
 
 class MembershipTerminationRequest(Document):
@@ -353,7 +369,7 @@ class MembershipTerminationRequest(Document):
         member_status = frappe.db.get_value("Member", self.member, "status")
         # Allow termination of Expired members (formal closure), but not already Terminated/Banned/Deceased
         if member_status in ["Quit", "Banned", "Deceased"] and not can_record_death(
-            member_status, self.termination_type
+            self.member, self.termination_type, self.name
         ):
             frappe.throw(_("Cannot terminate member with status: {0}").format(member_status))
 

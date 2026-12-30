@@ -213,14 +213,18 @@ class TestDeceasedIsFinal5051(LeavingBase5051):
 
 
 class TestWhatIsEnded5051(LeavingBase5051):
-    def left_with_everything_5051(self, prefix):
-        """Somebody who left and had a user account, a volunteer record and a Mollie subscription."""
+    def member_with_everything_5051(self, prefix):
+        """A member with a user account, a volunteer record and a Mollie subscription."""
         who = self.member_with_dues_invoice_4648(prefix)
         who.user = self.create_test_user(f"user-{who.email}").name
         frappe.db.set_value(
             "Member", who.member, {"user": who.user, "mollie_subscription_id": "sub_5051", "mollie_customer_id": "cst_5051"}
         )
         who.volunteer = self.create_test_volunteer(member=who.member).name
+        return who
+
+    def left_with_everything_5051(self, prefix):
+        who = self.member_with_everything_5051(prefix)
         self.leave_5051(who)
         return who
 
@@ -259,12 +263,58 @@ class TestWhatIsEnded5051(LeavingBase5051):
         frappe.db.set_value("Volunteer", who.volunteer, "status", "Active")
         frappe.db.set_value(REQUEST, {"member": who.member}, "mollie_cancellation_status", "Not Cancelled")
         request = self.die_5051(who, cancel_outstanding_invoices=1)
+        self.assertEqual(self.mails_to_4648(who.email), 0)
         after = self.notes_5051(who)
         self.assertEqual(
             (after["mandate"][0], after["user"][0], after["volunteer"][0], after["invoice"][0]),
             ("Cancelled", 0, "Inactive", 2),
         )
         self.assertEqual(frappe.db.get_value(REQUEST, request.name, "mollie_cancellation_status"), "Pending")
+
+    def test_the_mandate_mail_does_not_go_to_a_member_who_dies(self):
+        for termination_type, mails in (("Administrative", 1), ("Deceased", 0)):  # the first is the control
+            with self.subTest(termination_type):
+                who = self.member_with_everything_5051(f"Mandate{termination_type[:3]}")
+                self.mark(who.email)
+                self.execute_5051(self.approved_request_5051(who, termination_type))
+                self.assertEqual(frappe.db.get_value("SEPA Mandate", who.mandate, "status"), "Cancelled")
+                self.assertEqual(self.mails_to_4648(who.email), mails)
+
+    def test_staff_finish_a_death_that_came_with_the_import(self):
+        """The import sets the status only; a request of type Deceased ends the rest, once."""
+        who = self.member_with_everything_5051("Finish")
+        self.a_year_later_5051(who)
+        row = {"member_id": frappe.db.get_value("Member", who.member, "member_id"), "membership_type": "overleden"}
+        with patch("frappe.db.begin"), patch("frappe.db.commit"):
+            result = get_member_import_service().create_or_update_member(row, "5051")
+        self.assertEqual(result, ("updated", who.member))
+        self.assertEqual(
+            frappe.db.get_value("Member", who.member, ["status", "member_end_date"]), ("Deceased", None)
+        )
+        before = self.notes_5051(who)
+        self.assertEqual(
+            (before["mandate"][0], before["user"][0], before["membership"][0], before["schedule"][0]),
+            ("Active", 1, "Active", "Active"),
+        )
+        self.mark(who.email)
+        self.mark(who.user)
+        for termination_type in ("Voluntary", "Administrative"):
+            with self.subTest(termination_type), self.assertRaises(frappe.ValidationError):
+                self.approved_request_5051(who, termination_type)
+        request = self.approved_request_5051(who, "Deceased")
+        with self.assertRaises(frappe.ValidationError):  # one is running
+            self.approved_request_5051(who, "Deceased")
+        self.execute_5051(request)
+        after = self.notes_5051(who)
+        self.assertEqual(
+            (after["mandate"][0], after["user"][0], after["membership"][0], after["schedule"][0], after["volunteer"][0]),
+            ("Cancelled", 0, "Cancelled", "Cancelled", "Inactive"),
+        )
+        self.assertIn("Member terminated", after["customer"] or "", "noted, because no termination did so before")
+        self.assertEqual((self.mails_to_4648(who.email), self.mails_to_4648(who.user)), (0, 0))
+        self.assert_deceased_5051(who, today())
+        with self.assertRaises(frappe.ValidationError):  # one is executed
+            self.approved_request_5051(who, "Deceased")
 
     def test_the_status_mail_does_not_go_to_somebody_who_has_died(self):
         self.key("member_status_change", "Document-Field")

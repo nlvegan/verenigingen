@@ -86,10 +86,7 @@ class MijnRoodTerminationSyncService:
             if old_email:
                 member_name = frappe.db.get_value("Member", {"email": old_email}, "name")
 
-        if not was_active and (
-            not member_name
-            or not can_record_death(frappe.db.get_value("Member", member_name, "status"), termination_type)
-        ):
+        if not was_active and not (member_name and can_record_death(member_name, termination_type)):
             return None
 
         if not member_name:
@@ -107,7 +104,7 @@ class MijnRoodTerminationSyncService:
 
         # Skip if member is already in a terminal state. That somebody who left has died since is new (#5051)
         if member_doc.status in ("Quit", "Banned", "Deceased") and not can_record_death(
-            member_doc.status, termination_type
+            member_name, termination_type
         ):
             return {
                 "success": True,
