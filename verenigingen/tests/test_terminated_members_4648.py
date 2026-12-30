@@ -21,7 +21,7 @@ Run:
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, today
+from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.payment.sepa_batch_loader_test_helpers import free_batch_date_for_create
@@ -30,6 +30,7 @@ from verenigingen.tests.support.sepa_test_company import (
     get_eur_test_company,
 )
 from verenigingen.tests.test_mail_body_escaping_2307 import MailBodyEscapingBase
+from verenigingen.verenigingen_payments.utils.sepa_input_validation import SEPAInputValidator
 
 TERMINATIONS_4648 = {
     # Member.status reached -> (termination type, needs the disciplinary paperwork)
@@ -64,6 +65,10 @@ class TerminatedMembersBase4648(MailBodyEscapingBase):
         member = sepa.create_test_member(
             first_name=prefix, last_name=f"T{self.token}", email=email_addr, birth_date="1990-01-01"
         )
+        # Tracked, so the harness's teardown rolls this test's rows back. With nothing tracked it does not, and
+        # on a site without a default outgoing mail account (CI) the mail fixture's committing cleanup then made
+        # every row of the test permanent: 7 Direct Debit Batches and about 100 members per run of the module.
+        self.track_doc("Member", member.name)
         customer = member.customer
         if not customer:
             customer = sepa.create_test_customer(customer_name=f"Customer {member.full_name}").name
@@ -132,6 +137,12 @@ class TerminatedMembersBase4648(MailBodyEscapingBase):
             f"keys={[k for k, v in request.as_dict().items() if isinstance(v, list)]}",
         )
         return request
+
+    def insert_batch_4648(self, values):
+        """Insert a Direct Debit Batch and hand it to the harness's cleanup."""
+        batch = frappe.get_doc(values).insert()
+        self.track_doc("Direct Debit Batch", batch.name)
+        return batch
 
     def audit_4648(self, request):
         request.reload()
@@ -623,7 +634,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         partly = self.extra_dues_invoice_4648(who, 32)
         self.pay_4648(partly, amount=10)
         in_batch = self.extra_dues_invoice_4648(who, 33)
-        batch = frappe.get_doc(
+        batch = self.insert_batch_4648(
             {
                 "doctype": "Direct Debit Batch",
                 "batch_date": add_days(today(), 5),
@@ -649,7 +660,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
                     }
                 ],
             }
-        ).insert()
+        )
         donation = self.sepa_4648.create_test_sales_invoice(
             customer=who.customer, member=who.member, grand_total=12, status="Unpaid", submit=True
         ).name
@@ -940,13 +951,14 @@ class TestRound2SharedCustomerAndOutcomes4648(TerminatedMembersBase4648):
 
     def draft_batch_4648(self, who, invoice):
         member = frappe.get_doc("Member", who.member)
-        batch = frappe.get_doc(self.batch_values_4648(who, invoice, member.full_name)).insert()
-        return batch
+        return self.insert_batch_4648(self.batch_values_4648(who, invoice, member.full_name))
 
     def batch_values_4648(self, who, invoice, member_name, row_member=None):
         return {
             "doctype": "Direct Debit Batch",
-            "batch_date": str(free_batch_date_for_create()),
+            # Inserted as a document, which does not look at other batches on the date: any date will do. A
+            # "free" date was taken here for each of six batches, out of the about 20 the create endpoint accepts.
+            "batch_date": add_days(today(), 5),
             "batch_description": f"Test Batch 4648 {frappe.generate_hash(length=6)}",
             "currency": "EUR",
             "status": "Draft",
@@ -1014,15 +1026,20 @@ class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
         self.assertEqual(frappe.db.get_value("Direct Debit Batch", batch.name, "docstatus"), 0)
 
     def draft_batch_4648_local(self, who):
-        return frappe.get_doc(self.values_4648(who)).insert()
+        return self.insert_batch_4648(self.values_4648(who))
 
     def test_create_sepa_batch_validated_refuses_a_terminated_member(self):
         from verenigingen.verenigingen_payments.api.sepa_batch_ui import create_sepa_batch_validated
 
         who = self.terminated_with_mandate_4648()
         mandate = frappe.get_doc("SEPA Mandate", who.mandate)
+        # The endpoint accepts today+1..today+30 only, and refuses a date that already holds a batch BEFORE it
+        # looks at the invoices. On a site whose every weekday in that window holds a batch this test got
+        # "Collection date too late" in place of the refusal it is about. So: the first free weekday PAST
+        # the window (a forward scan with no end), and the window's far edge moved for this one call.
+        batch_date = free_batch_date_for_create(offset_days=SEPAInputValidator.MAX_COLLECTION_DATE_OFFSET + 1)
         params = {
-            "batch_date": str(free_batch_date_for_create()),
+            "batch_date": str(batch_date),
             "batch_type": "CORE",
             "invoice_list": [
                 {
@@ -1036,8 +1053,10 @@ class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
             ],
         }
         before = frappe.db.count("Direct Debit Batch")
+        days_ahead = (batch_date - getdate(today())).days
         try:
-            result = create_sepa_batch_validated(**params)
+            with patch.object(SEPAInputValidator, "MAX_COLLECTION_DATE_OFFSET", days_ahead):
+                result = create_sepa_batch_validated(**params)
         except frappe.ValidationError as refusal:
             result = {"success": False, "errors": [str(refusal)]}
         self.assertFalse(result.get("success"), result)
@@ -1046,7 +1065,7 @@ class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
 
     def test_an_active_members_row_still_saves(self):
         who = self.member_with_dues_invoice_4648("Fine")
-        batch = frappe.get_doc(self.values_4648(who)).insert()
+        batch = self.insert_batch_4648(self.values_4648(who))
         self.assertTrue(batch.name)
 
     def test_a_suspended_members_row_still_saves(self):
@@ -1055,7 +1074,7 @@ class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
         who = self.member_with_dues_invoice_4648("Susp")
         frappe.get_doc("Member", who.member).suspend_member("4648 control", suspend_user=False, suspend_teams=False)
         self.assertEqual(frappe.db.get_value("Member", who.member, "status"), "Suspended")
-        self.assertTrue(frappe.get_doc(self.values_4648(who)).insert().name)
+        self.assertTrue(self.insert_batch_4648(self.values_4648(who)).name)
 
     def test_a_submitted_batch_of_a_member_who_later_quit_can_still_be_updated(self):
         """The check guards the way IN (new, draft saves, the submit); a batch already with the bank must keep
@@ -1063,7 +1082,7 @@ class TestBatchDocumentRefusesTerminatedMembers4648(TerminatedMembersBase4648):
         ``validate`` on an update after submit, so this pins that nobody moves the check into the
         update-after-submit hook.)"""
         who = self.member_with_dues_invoice_4648("Sent")
-        batch = frappe.get_doc(self.values_4648(who)).insert()
+        batch = self.insert_batch_4648(self.values_4648(who))
         frappe.db.set_value("Direct Debit Batch", batch.name, "docstatus", 1)  # shortcut: as if submitted earlier
         self.terminate_4648(who, "Quit", cancel_outstanding_invoices=0, cancel_sepa_mandates=0)
         batch = frappe.get_doc("Direct Debit Batch", batch.name)
