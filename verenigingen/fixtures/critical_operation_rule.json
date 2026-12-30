@@ -15055,21 +15055,6 @@
  },
  {
   "doctype": "Critical Operation Rule",
-  "name": "manual_payment_confirmation",
-  "operation_name": "manual_payment_confirmation",
-  "operation_type": "admin",
-  "description": "Execute manual payment confirmation operation",
-  "enabled": 1,
-  "security_level": "medium",
-  "business_context": "Payment processing and financial transaction management",
-  "required_roles": "System Manager\nVerenigingen Staff",
-  "rate_limit_calls": 5000,
-  "rate_limit_period_seconds": 3600,
-  "rate_limit_scope": "per_user",
-  "audit_level": "standard"
- },
- {
-  "doctype": "Critical Operation Rule",
   "name": "manual_subscription_retry",
   "operation_name": "manual_subscription_retry",
   "operation_type": "admin",
