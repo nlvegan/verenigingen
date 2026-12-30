@@ -366,19 +366,17 @@ def mark_donation_paid_as_treasurer(donation_id: str):
 
     # Locked: of two clicks at once the second one sees that it is paid
     donation = frappe.get_doc("Donation", donation_id, for_update=True)
-    if donation.docstatus == 2:
-        frappe.throw(_("Donation {0} is cancelled, so it cannot be marked as paid.").format(donation.name))
     if donation.paid:
         frappe.throw(
             _("Donation {0} is already marked as paid. No new receipt was sent.").format(donation.name)
         )
-    if donation.docstatus == 1:
-        frappe.throw(_("Donation {0} is submitted, so it cannot be changed any more.").format(donation.name))
 
     # payment_id stays as it is: a late Mollie notification finds the donation by it and books the money
     donation.paid = 1
     donation.flags.marked_by_treasurer = True
-    donation.save(ignore_permissions=True)  # the role was checked above, and only "paid" is set
+    # Security: the Treasurer has no right on Donation; the role was checked above and only "paid" is set.
+    # Frappe refuses an old row that is submitted or cancelled.
+    donation.save(ignore_permissions=True)
     return {"donation": donation.name}
 
 

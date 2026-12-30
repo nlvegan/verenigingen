@@ -129,7 +129,7 @@ class TestTreasurerMarksPaid5081(DonationPaidBase5081):
         self.assert_refused_5081(donation.name, self.treasurer, "already marked as paid")
 
     def test_a_submitted_or_cancelled_donation(self):
-        for docstatus, message in ((1, "submitted"), (2, "cancelled")):
+        for docstatus, message in ((1, "Not allowed to change .*Paid"), (2, "Cannot edit cancelled document")):
             with self.subTest(message):
                 donation = self.donation_5081()
                 frappe.db.set_value("Donation", donation.name, "docstatus", docstatus)
