@@ -166,9 +166,7 @@ class SEPAMandateNotificationManager:
             as_dict=True,
         )
 
-        from verenigingen.services.termination.termination_utils import has_died
-
-        if not member_data or not member_data[0].email or has_died(mandate.member):
+        if not member_data or not member_data[0].email:
             return
 
         member = member_data[0]

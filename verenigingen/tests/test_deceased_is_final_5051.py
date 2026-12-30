@@ -14,11 +14,14 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, today
 
+from verenigingen.services.communication.email_service import get_email_service
 from verenigingen.services.csv_import.member_import_service import get_member_import_service
 from verenigingen.services.member.lifecycle.member_status_notification_service import (
     send_status_change_notification_job,
 )
+from verenigingen.email.email_group_sync import sync_email_groups_manually
 from verenigingen.tests import test_terminated_members_4648 as base_4648
+from verenigingen.verenigingen_payments.utils.sepa_notifications import SEPAMandateNotificationManager
 
 REQUEST = "Membership Termination Request"
 
@@ -228,6 +231,16 @@ class TestWhatIsEnded5051(LeavingBase5051):
         self.leave_5051(who)
         return who
 
+    def gets_the_volunteer_newsletter_5051(self, who):
+        """Whether the daily sync has them in the group."""
+        if not frappe.db.exists("Email Group", {"title": "All Volunteers"}):
+            frappe.get_doc({"doctype": "Email Group", "title": "All Volunteers"}).insert()
+        frappe.db.set_value("Member", who.member, "accepts_optional_communications", 1)
+        with patch("frappe.db.commit"):
+            sync_email_groups_manually()
+        group = frappe.db.get_value("Email Group", {"title": "All Volunteers"})
+        return bool(frappe.db.exists("Email Group Member", {"email_group": group, "email": who.email}))
+
     def notes_5051(self, who):
         """Every text to which a termination adds a line, and the rows that it writes."""
         return {
@@ -271,6 +284,45 @@ class TestWhatIsEnded5051(LeavingBase5051):
         )
         self.assertEqual(frappe.db.get_value(REQUEST, request.name, "mollie_cancellation_status"), "Pending")
 
+    def test_no_member_mail_goes_to_somebody_who_has_died(self):
+        """Through the one place that every mail passes; the control is a member who quit."""
+        manager = SEPAMandateNotificationManager()
+        for termination_type, mails in (("Administrative", 1), ("Deceased", 0)):
+            who = self.member_with_everything_5051(f"Every{termination_type[:3]}")
+            self.execute_5051(self.approved_request_5051(who, termination_type))
+            mandate = frappe.get_doc("SEPA Mandate", who.mandate)
+            mandate.expiry_date = add_days(today(), 10)
+            payment = frappe.get_doc("Payment Entry", self.pay_4648(who.invoice))
+            for what, send in {
+                "payment received": lambda: manager.send_payment_success_notification(payment),
+                "mandate expiring": lambda: manager.send_mandate_expiring_notification(mandate, 10),
+            }.items():
+                with self.subTest(f"{termination_type}: {what}"):
+                    self.mark(who.email)
+                    send()
+                    self.assertEqual(self.mails_to_4648(who.email), mails)
+
+    def test_an_address_that_somebody_else_uses_too_is_still_mailed(self):
+        died, partner = (self.member_with_dues_invoice_4648(name) for name in ("Died", "Partner"))
+        staff = self.member_with_dues_invoice_4648("OwnAddr")  # a colleague filled in their own address
+        self.create_test_user(staff.email, roles=["Verenigingen Staff"])
+        frappe.db.set_value("Member", partner.member, "email", died.email)
+        for who in (died, staff):
+            self.die_5051(who)
+        for address in (died.email, staff.email):
+            with self.subTest(address):
+                self.mark(address)
+                result = get_email_service().send_simple_email(recipients=address, subject="5051", message="5051")
+                self.assertTrue(result.success, result)
+                self.assertEqual(self.mails_to_4648(address), 1)
+        frappe.db.set_value("Member", partner.member, "status", "Deceased")
+        for spelling in (died.email, f"Their Name <{died.email.upper()}>"):  # nobody who lives uses it any more
+            with self.subTest(spelling):
+                queued = frappe.db.count("Email Queue")
+                result = get_email_service().send_simple_email(recipients=[spelling], subject="5051", message="5051")
+                self.assertTrue(result.data.get("skipped"), result.data)
+                self.assertEqual(frappe.db.count("Email Queue"), queued)
+
     def test_the_mandate_mail_does_not_go_to_a_member_who_dies(self):
         for termination_type, mails in (("Administrative", 1), ("Deceased", 0)):  # the first is the control
             with self.subTest(termination_type):
@@ -296,6 +348,7 @@ class TestWhatIsEnded5051(LeavingBase5051):
             (before["mandate"][0], before["user"][0], before["membership"][0], before["schedule"][0]),
             ("Active", 1, "Active", "Active"),
         )
+        self.assertTrue(self.gets_the_volunteer_newsletter_5051(who), "the import alone does not end this")
         self.mark(who.email)
         self.mark(who.user)
         for termination_type in ("Voluntary", "Administrative"):
@@ -312,6 +365,7 @@ class TestWhatIsEnded5051(LeavingBase5051):
         )
         self.assertIn("Member terminated", after["customer"] or "", "noted, because no termination did so before")
         self.assertEqual((self.mails_to_4648(who.email), self.mails_to_4648(who.user)), (0, 0))
+        self.assertFalse(self.gets_the_volunteer_newsletter_5051(who))
         self.assert_deceased_5051(who, today())
         with self.assertRaises(frappe.ValidationError):  # one is executed
             self.approved_request_5051(who, "Deceased")

@@ -61,8 +61,7 @@ class MemberStatusNotificationService(StatelessService):
         Returns:
             bool: True if notification was sent, False if skipped (e.g., no email)
         """
-        # Never to the address of somebody who has died (#5051)
-        if not member_doc.email or new_status == "Deceased":
+        if not member_doc.email:
             return False
 
         notification_config = self._get_notification_config(old_status, new_status)
