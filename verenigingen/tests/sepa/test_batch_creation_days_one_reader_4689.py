@@ -24,6 +24,7 @@ from verenigingen.verenigingen_payments.utils import sepa_config_manager
 # July 2027 has 31 days; 06:00 UTC is the same calendar day in every site timezone used here.
 PROBE_DAYS_4689 = (1, 5, 15, 18, 19, 20, 31)
 UNUSABLE_TITLE_4689 = "SEPA batch creation days unusable"
+SETTINGS_4689 = "Verenigingen Payments Settings"
 NOTIFY_4689 = "verenigingen.verenigingen_payments.api.sepa_batch_notifications.send_system_error_notification"
 
 
@@ -247,6 +248,51 @@ class TestBatchCreationDaysRefusedOnSave4689(EnhancedTestCase):
         for days in ("", None, "abc"):
             with self.subTest(days=days):
                 self._payments_settings_4689(0, days).save()
+
+    def _stored_payments_settings_4689(self, auto_creation, days, **other):
+        """Put the Single in a stored state (uncommitted) the way an older version could have left it."""
+        for field, value in dict(enable_auto_batch_creation=auto_creation, batch_creation_days=days, **other).items():
+            frappe.db.set_single_value(SETTINGS_4689, field, value)
+        frappe.clear_document_cache(SETTINGS_4689, SETTINGS_4689)
+
+    def test_a_stored_unusable_state_does_not_block_saving_other_fields(self):
+        for days in ("", "abc", "15,x"):
+            with self.subTest(days=days):
+                self._stored_payments_settings_4689(1, days, financial_admin_emails="")
+                settings = frappe.get_single(SETTINGS_4689)
+                settings.financial_admin_emails = "treasurer-4689@example.com"
+                settings.save()
+                self.assertEqual(
+                    frappe.db.get_single_value(SETTINGS_4689, "financial_admin_emails"),
+                    "treasurer-4689@example.com",
+                )
+                self.assertEqual(frappe.db.get_single_value(SETTINGS_4689, "enable_auto_batch_creation"), 1)
+
+    def test_the_webhook_user_save_goes_through_on_a_stored_unusable_state(self):
+        """The save `configure_webhook_user_in_settings` performs after a migrate: same load, same
+        document, a changed `webhook_user`. (The function itself commits, so it is not driven here.)"""
+        self._stored_payments_settings_4689(1, "", webhook_user="Guest")
+        settings_doc = frappe.get_doc(SETTINGS_4689, SETTINGS_4689)
+        settings_doc.webhook_user = None
+        settings_doc.save()
+        self.assertFalse(frappe.db.get_single_value(SETTINGS_4689, "webhook_user"))
+
+    def test_turning_auto_creation_on_or_spoiling_the_days_is_still_refused(self):
+        cases = (
+            ("turn on over blank days", (0, ""), dict(enable_auto_batch_creation=1)),
+            ("turn on over unreadable days", (0, "15,x"), dict(enable_auto_batch_creation=1)),
+            ("blank the days while on", (1, "1"), dict(batch_creation_days="")),
+            ("spoil the days while on", (1, "1"), dict(batch_creation_days="1,x")),
+            ("change unusable days to other unusable days", (1, ""), dict(batch_creation_days="abc")),
+        )
+        for label, stored, change in cases:
+            with self.subTest(label):
+                self._stored_payments_settings_4689(*stored)
+                settings = frappe.get_single(SETTINGS_4689)
+                settings.update(change)
+                with self.assertRaises(frappe.ValidationError) as refused:
+                    settings.save()
+                self.assertIn("Batch Creation Days", str(refused.exception))
 
     def test_the_config_manager_does_not_store_an_unusable_value(self):
         manager = sepa_config_manager.SEPAConfigManager()

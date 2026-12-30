@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import cint
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.email_addresses import check_email_addresses
@@ -92,18 +93,30 @@ class VerenigingenPaymentsSettings(Document):
             self.company_iban = normalize_iban(self.company_iban)
 
     def _validate_batch_creation_days(self):
-        """With automatic creation on, the days must be readable: the jobs have no fallback day (#4689).
+        """Turning automatic creation on, or changing the days while it is on, needs readable days:
+        the jobs have no fallback day (#4689).
 
-        Not checked while it is off, so a value stored before this rule does not block
-        saving unrelated settings.
+        Only a save that changes one of the two fields is checked. A state stored before this
+        rule must not block unrelated saves (the webhook user is set through this document on
+        every migrate); the daily jobs keep telling staff about it.
         """
-        if not self.enable_auto_batch_creation:
+        if not self.enable_auto_batch_creation or not self._batch_creation_fields_changed():
             return
         from verenigingen.verenigingen_payments.utils.sepa_config_manager import batch_creation_days_refusal
 
         refusal = batch_creation_days_refusal(self.batch_creation_days)
         if refusal:
             frappe.throw(refusal)
+
+    def _batch_creation_fields_changed(self):
+        before = self.get_doc_before_save()
+        if before is None:
+            return True
+        # None, "" and whitespace are the same stored blank; has_value_changed would call them different.
+        return (
+            cint(before.enable_auto_batch_creation) != cint(self.enable_auto_batch_creation)
+            or (before.batch_creation_days or "").strip() != (self.batch_creation_days or "").strip()
+        )
 
     def _validate_ing_checkout_configuration(self):
         """Validate ING Checkout (Pay.nl) configuration"""
