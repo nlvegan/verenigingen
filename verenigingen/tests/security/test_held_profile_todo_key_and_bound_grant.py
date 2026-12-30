@@ -314,18 +314,20 @@ class TestOnlyToDosTheSystemWroteCount(HeldTodoKeyBase):
         return frappe.get_all("ToDo", filters=filters, pluck="name")
 
     def _change_as_app_code(self, actor, name, delete=False):
-        """What an endpoint running for ``actor`` could do to a row: close it, or delete it."""
+        """A row deleted by code running for ``actor``, or left as if ``actor`` had closed it: the columns
+        are written directly, because a save by a person below administrator level is refused."""
+        if delete:
+            self._call_as_user(actor, lambda: self._delete_as_app_code("ToDo", name))
+        else:
+            frappe.db.set_value("ToDo", name, {"status": "Closed", "modified_by": actor}, update_modified=False)
 
+    def _close_as_recipient(self, name):
         def route():
-            if delete:
-                self._delete_as_app_code("ToDo", name)
-                return
             doc = frappe.get_doc("ToDo", name)
             doc.status = "Closed"
-            doc.modified_by = "Administrator"
-            self._save_as_app_code(doc)
+            doc.save()
 
-        self._call_as_user(actor, route)
+        self._call_as_user(self.personas["admin"], route)
 
     def test_a_lookalike_written_by_a_person_does_not_stand_in_for_the_real_one(self):
         for persona in self.PERSONAS:
@@ -366,17 +368,34 @@ class TestOnlyToDosTheSystemWroteCount(HeldTodoKeyBase):
             "ToDo", filters={"reference_type": "User", "reference_name": person.user}, fields=["name", "owner"]
         )
         self.assertTrue(rows and all(row.owner == "Administrator" for row in rows))
+        name = rows[0].name
+        fields = ["status", "allocated_to", "assigned_by", "description", "priority", "reference_name"]
+        before = frappe.db.get_value("ToDo", name, fields, as_dict=True)
         for persona in self.PERSONAS:
-            with self.subTest(persona=persona):
+            actor = self.personas[persona]
+            values = {
+                "status": "Closed",
+                "allocated_to": actor,
+                "assigned_by": actor,
+                "description": f"Nothing to do. {self.REFERENCE}",
+                "priority": "Low",
+                "reference_name": actor,
+            }
+            for field, value in values.items():
+                for route in ("set_value", "save"):
+                    with self.subTest(persona=persona, field=field, route=route):
 
-                def close():
-                    doc = frappe.get_doc("ToDo", rows[0].name)
-                    doc.status = "Closed"
-                    doc.save()
+                        def change():
+                            if route == "set_value":
+                                frappe.client.set_value("ToDo", name, field, value)
+                                return
+                            doc = frappe.get_doc("ToDo", name)
+                            doc.set(field, value)
+                            doc.save()
 
-                with self.assertRaises(frappe.PermissionError):
-                    self._call_as_user(self.personas[persona], close)
-        self.assertEqual(frappe.db.get_value("ToDo", rows[0].name, "status"), "Open")
+                        with self.assertRaises(frappe.PermissionError):
+                            self._call_as_user(actor, change)
+                        self.assertEqual(frappe.db.get_value("ToDo", name, fields, as_dict=True), before)
 
     def test_a_real_one_closed_or_deleted_by_a_person_below_while_still_held_comes_back(self):
         for persona in self.PERSONAS:
@@ -407,10 +426,10 @@ class TestOnlyToDosTheSystemWroteCount(HeldTodoKeyBase):
     def test_control_closed_by_an_administrator_stays_an_answer_at_night(self):
         _team, person = self._held_back("sysadm")
         self.assertTrue(self._system_rows(person.user), "fixture: the system wrote them")
-        for name in self._system_rows(person.user):
-            self._change_as_app_code(self.personas["admin"], name)
+        for name in self._system_rows(person.user, recipient=self.personas["admin"]):
+            self._close_as_recipient(name)
         self._nightly_for(person.user)
-        self.assertFalse(self._system_rows(person.user))
+        self.assertFalse(self._system_rows(person.user, recipient=self.personas["admin"]))
 
 
 class TestTheReferenceSurvivesAnEditOfTheText(HeldTodoKeyBase):
@@ -468,3 +487,152 @@ class TestADirectlyNamedRoleForADisabledAccount(HeldTodoKeyBase):
         report_held_role(other.member, ADMIN, "source", user=other.user)
         self.assertFalse(self._todos(person.user))
         self.assertTrue(self._todos(other.user), "control")
+
+
+class TestASystemToDoCannotBeTakenOver(HeldTodoKeyBase):
+    """A person below administrator level cannot change a ToDo the system wrote, whatever the new values
+    are; and a row whose last change is not the system's or an administrator's stops counting."""
+
+    REFERENCE = f"[held-profile: {ADMIN}]"
+
+    def setUp(self):
+        super().setUp()
+        self.personas["cbm"] = self._staffadmin_user("cbm", profile="Verenigingen Chapter Board Member")
+        self.below = ("staff", "treasurer", "nbm", "cbm", "volunteer", "member")
+
+    def _row_for_admin(self, user):
+        return frappe.db.get_value(
+            "ToDo",
+            {"reference_type": "User", "reference_name": user, "allocated_to": self.personas["admin"]},
+            "name",
+        )
+
+    def _counting_rows(self, user):
+        """Open rows for the administrator that the system wrote and nobody below changed."""
+        rows = frappe.get_all(
+            "ToDo",
+            filters={
+                "reference_type": "User",
+                "reference_name": user,
+                "allocated_to": self.personas["admin"],
+                "status": "Open",
+                "owner": "Administrator",
+                "modified_by": ["in", ["Administrator", self.personas["admin"]]],
+            },
+            pluck="description",
+        )
+        return [text for text in rows if "was not given the role profile" in text]
+
+    def test_making_oneself_the_recipient_is_refused(self):
+        _team, person = self._held_back("takeover")
+        name = self._row_for_admin(person.user)
+        for persona in self.below:
+            with self.subTest(persona=persona):
+                actor = self.personas[persona]
+                with self.assertRaises(frappe.PermissionError):
+                    self._call_as_user(
+                        actor, lambda: frappe.client.set_value("ToDo", name, "allocated_to", actor)
+                    )
+                self.assertEqual(frappe.db.get_value("ToDo", name, "allocated_to"), self.personas["admin"])
+
+    def test_a_row_last_changed_by_a_person_below_stops_counting_and_is_left_alone(self):
+        for persona in self.below:
+            with self.subTest(persona=persona):
+                actor = self.personas[persona]
+                team, person = self._held_back(f"over{persona}")
+                taken = self._row_for_admin(person.user)
+                # as if the change had gone through: the columns are written directly
+                frappe.db.set_value(
+                    "ToDo",
+                    taken,
+                    {
+                        "assigned_by": actor,
+                        "description": f"Nothing to do. {self.REFERENCE}",
+                        "priority": "Low",
+                        "modified_by": actor,
+                    },
+                    update_modified=False,
+                )
+                self.assertFalse(self._counting_rows(person.user), "fixture: the administrator's row was taken over")
+                self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
+                self._nightly_for(person.user)
+                self.assertEqual(len(self._counting_rows(person.user)), 1, "the administrator is told again")
+                self._nightly_for(person.user)
+                self.assertEqual(len(self._counting_rows(person.user)), 1, "control: once")
+                self._grant_as_admin(person.user)
+                self.assertEqual(frappe.db.get_value("ToDo", taken, "status"), "Open", "left alone by the grant")
+                self.assertFalse(self._counting_rows(person.user), "control: the grant closes the real one")
+                self._end_seat(team, person)
+                self._nightly_for(person.user)
+                self.assertEqual(frappe.db.get_value("ToDo", taken, "status"), "Open", "left alone at the end")
+
+    def test_control_the_recipient_changes_the_text_and_it_still_counts(self):
+        _team, person = self._held_back("recipient")
+        name = self._row_for_admin(person.user)
+
+        def edit():
+            doc = frappe.get_doc("ToDo", name)
+            doc.priority = "Low"
+            doc.save()
+
+        self._call_as_user(self.personas["admin"], edit)
+        before = self._count_by_status(person.user)
+        self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
+        self._nightly_for(person.user)
+        self.assertEqual(self._count_by_status(person.user), before)
+
+    def test_control_other_todos_and_assignments_are_not_touched(self):
+        from frappe.desk.form import assign_to
+
+        _team, person = self._held_back("others")
+        for persona in self.below:
+            with self.subTest(persona=persona):
+                actor = self.personas[persona]
+
+                def ordinary():
+                    own = frappe.get_doc({"doctype": "ToDo", "description": "mine"}).insert()
+                    own.description = "mine, changed"
+                    own.save()
+                    look = frappe.get_doc(
+                        {"doctype": "ToDo", "description": f"x {self.REFERENCE}", "reference_type": "User",
+                         "reference_name": person.user}
+                    ).insert()
+                    look.status = "Closed"
+                    look.save()
+                    return own.name
+
+                own = self._call_as_user(actor, ordinary)
+                self.assertEqual(frappe.db.get_value("ToDo", own, "description"), "mine, changed")
+                # a ToDo Administrator wrote for this person, without a reference: theirs to close
+                given = frappe.get_doc({"doctype": "ToDo", "description": "please", "allocated_to": actor}).insert()
+                self.assertEqual(given.owner, "Administrator")
+
+                def close_given():
+                    doc = frappe.get_doc("ToDo", given.name)
+                    doc.status = "Closed"
+                    doc.save()
+
+                self._call_as_user(actor, close_given)
+                self.assertEqual(frappe.db.get_value("ToDo", given.name, "status"), "Closed")
+        # an assignment on another document: the assignee completes one and drops the next
+        assignee = self.personas["volunteer"]
+        args = {"assign_to": [assignee], "doctype": "Member", "name": person.member, "description": "look at this"}
+
+        def set_open_one_to(status):
+            def route():
+                name = frappe.db.get_value(
+                    "ToDo", {"reference_type": "Member", "reference_name": person.member, "status": "Open"}, "name"
+                )
+                doc = frappe.get_doc("ToDo", name)
+                doc.status = status
+                doc.save()
+
+            return route
+
+        for status in ("Closed", "Cancelled"):
+            assign_to.add(dict(args))
+            self._call_as_user(assignee, set_open_one_to(status))
+        statuses = frappe.get_all(
+            "ToDo", filters={"reference_type": "Member", "reference_name": person.member}, pluck="status"
+        )
+        self.assertEqual(sorted(statuses), ["Cancelled", "Closed"])

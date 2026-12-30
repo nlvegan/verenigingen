@@ -18,8 +18,9 @@ failure of the judgment itself leaves the profile out. A ToDo is closed once the
 profile and cancelled once the profile is no longer derived (`settle_held_todos`). A ToDo is found
 again by a fixed reference in its text (`_todo_key`), never by its wording: the wording depends on the
 language of the session that wrote it and on the person's name. Only rows the system wrote count
-(``SYSTEM_OWNER``). At night a Closed row is an answer only when an administrator closed it; closed by
-anyone else, or deleted, while the profile is still held, a new ToDo is written.
+(``SYSTEM_OWNER``), and only while their last change is the system's or an administrator's; nobody below
+administrator level can change such a row (`refuse_change_of_held_todo`). A row that stopped counting, or
+was deleted, while the profile is still held is replaced by a new ToDo.
 
 Who is an administrator for the button: a session user holding System Manager or Verenigingen
 Administrator. Administrator inside a background job (`frappe.local.job`, set by Frappe's job runner for
@@ -31,7 +32,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, escape_html, get_datetime, now_datetime, strip_html
+from frappe.utils import add_days, escape_html, get_datetime, now, now_datetime, strip_html
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -41,11 +42,15 @@ ADMIN_LEVEL = frozenset({Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN})
 # completed (time for an administrator to act on it; afterwards the request is history, not a wish).
 ACCOUNT_REQUEST_UNDER_WAY = ("Requested", "Queued", "Processing")
 ACCOUNT_REQUEST_KEEPS_DAYS = 30
-# The owner of every ToDo this module writes, and the only rows it ever counts, closes or cancels. No
-# session other than Administrator gets this owner: an insert takes the session user, a save refuses to
-# change it. A row somebody else wrote is theirs, whatever its text says.
+# Every ToDo this module writes is owned by Administrator and stamped as last changed by Administrator.
+# No session other than Administrator gets this owner: an insert takes the session user, a save refuses
+# to change it. A row counts (and is closed or cancelled by the system) only with that owner AND when its
+# last change is the system's or an administrator's: a row somebody else wrote is theirs whatever its
+# text says, and a system row that somebody below administrator level changed stops counting. Such a
+# change is also refused where it is made (`refuse_change_of_held_todo`, a ToDo validate hook).
 SYSTEM_OWNER = "Administrator"
 _LINE_ENDS = re.compile(r"<br\s*/?>|</(?:p|div|li|h[1-6])>", re.IGNORECASE)
+_HELD_REFERENCE = re.compile(r"\[held-(?:profile|role): [^\n]*\][ \t\xa0]*$", re.MULTILINE)
 
 
 def acting_person_is_administrator() -> bool:
@@ -189,8 +194,9 @@ def settle_held_todos(user, derived, account_profiles) -> None:
                 "status": ["in", ["Open", "Closed"]],
                 "owner": SYSTEM_OWNER,
             },
-            fields=["name", "description", "status"],
+            fields=["name", "description", "status", "modified_by"],
         )
+        rows = [row for row in rows if _is_administrator_level(row.modified_by)]
         if not rows:
             return
         for profile in _administrator_profiles():
@@ -200,7 +206,7 @@ def settle_held_todos(user, derived, account_profiles) -> None:
                 if _carries_key(row.description, key):
                     status = _settled_status(profile in account_profiles, kept, row.status)
                     if status:
-                        frappe.db.set_value("ToDo", row.name, "status", status)
+                        _write_as_system(row.name, {"status": status})
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception:
@@ -452,13 +458,37 @@ def _create_todo(recipient, ref_type, ref_name, key, text, closed_counts=False) 
     )
     # Security: ignore_permissions is safe here: a system-generated note for administrators, its text built from ids and escaped names; the actor may be a person with no ToDo rights.
     todo.insert(ignore_permissions=True)
-    # The insert made the acting person the owner; the row is the system's (see SYSTEM_OWNER).
-    frappe.db.set_value("ToDo", todo.name, "owner", SYSTEM_OWNER, update_modified=False)
+    # The insert made the acting person the owner and the last to change it; the row is the system's.
+    _write_as_system(todo.name, {"owner": SYSTEM_OWNER})
+
+
+def _write_as_system(name, values) -> None:
+    """A direct column write that leaves the row stamped as last changed by the system, whoever acts."""
+    frappe.db.set_value(
+        "ToDo", name, {**values, "modified_by": SYSTEM_OWNER, "modified": now()}, update_modified=False
+    )
 
 
 def _still_an_answer(row) -> bool:
-    """An Open row, or a Closed one that an administrator closed (the last change is theirs)."""
-    return row.status == "Open" or _is_administrator_level(row.modified_by)
+    """Open or Closed, a row is an answer only while its last change is the system's or an administrator's."""
+    return _is_administrator_level(row.modified_by)
+
+
+def refuse_change_of_held_todo(doc, method=None) -> None:
+    """ToDo validate hook: a ToDo the system wrote for a held profile or role is changed by administrators
+    only. Judged on the stored row, so no new value (a new recipient, another text) makes it someone
+    else's. Every other ToDo is left alone."""
+    if doc.is_new():
+        return
+    stored = frappe.db.get_value("ToDo", doc.name, ["owner", "description"], as_dict=True)
+    if not stored or stored.owner != SYSTEM_OWNER or not _has_held_reference(stored.description):
+        return
+    if not _is_administrator_level(frappe.session.user):
+        frappe.throw(_("Only an administrator can change this ToDo."), frappe.PermissionError)
+
+
+def _has_held_reference(description) -> bool:
+    return bool(_HELD_REFERENCE.search(_plain(_LINE_ENDS.sub("\n", description or ""))))
 
 
 def _is_administrator_level(user) -> bool:

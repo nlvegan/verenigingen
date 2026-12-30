@@ -523,6 +523,10 @@ doc_events = {
     # on_update fires on insert as well, so these need no after_insert twin — listing
     # them under both ran every one of them twice per newly created User/Role Profile/
     # Has Role. on_trash is a separate operation and is kept.
+    # a ToDo the system wrote for a held administrator profile is changed by administrators only
+    "ToDo": {
+        "validate": "verenigingen.services.member.account.admin_profile_hold.refuse_change_of_held_todo",
+    },
     "User": {
         # before anything is written, on the document being saved; the validate hooks run in this order:
         # the first after the controller's own validate (which rebuilds the roles from the profiles that are
