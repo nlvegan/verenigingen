@@ -878,18 +878,10 @@ def get_segmentation_data(year, period="year", filters: dict | None = None):
 def build_filter_conditions(filters):
     """Build SQL conditions on Member (m) from filters, see MEMBER_FILTERS.
 
-    The filters follow the rights of the user: they need a role of the page.
-
     Returns:
         tuple: (conditions_string, params_list) where conditions_string uses %s placeholders
                and params_list contains the corresponding parameter values.
     """
-    if (
-        any(filters.get(name) for name in MEMBER_FILTERS)
-        and not frappe.get_doc("Page", "membership-analytics").is_permitted()
-    ):
-        frappe.throw(_("You are not permitted to use these filters"), frappe.PermissionError)
-
     conditions = []
     params = []
 

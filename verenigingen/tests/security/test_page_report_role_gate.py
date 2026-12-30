@@ -60,6 +60,18 @@ class TestPageAndReportDataMethodsNeedARole(MemberOwnershipProbeMixin, EnhancedT
         with self.as_user(user):
             return getattr(importlib.import_module(module), method)(**kwargs())
 
+    def _prg_assert_figures(self, user, module, method, kwargs):
+        """The call answers with figures: no error answer, and for the two member counts the fixture's
+        members are in them and the caller gets the administrator's numbers."""
+        result = self._prg_call(user, module, method, kwargs)
+        self.assertIsNotNone(result)
+        if isinstance(result, dict):
+            self.assertNotIn("error", result)
+        for counted, key in (("get_report_summary", "total"), ("get_summary_metrics", "total_members")):
+            if method == counted:
+                self.assertGreaterEqual(result[key], 1, "fixture: a member without a membership")
+                self.assertEqual(result[key], self._prg_call("Administrator", module, method, kwargs)[key])
+
     def _prg_roles_of(self, document):
         return set(frappe.get_all("Has Role", filters={"parent": document[1], "parenttype": document[0]}, pluck="role"))
 
@@ -99,12 +111,12 @@ class TestPageAndReportDataMethodsNeedARole(MemberOwnershipProbeMixin, EnhancedT
                 with self.subTest(method=method, role=role):
                     if role not in holders:
                         holders[role] = self._prg_holder_of(role)
-                    self.assertIsNotNone(self._prg_call(holders[role], module, method, kwargs))
+                    self._prg_assert_figures(holders[role], module, method, kwargs)
 
     def test_the_administrator_still_gets_the_figures(self):
         for module, method, kwargs, _document in DATA_METHODS:
             with self.subTest(method=method):
-                self.assertIsNotNone(self._prg_call("Administrator", module, method, kwargs))
+                self._prg_assert_figures("Administrator", module, method, kwargs)
 
     def test_a_role_added_to_the_list_lets_its_holder_in(self):
         """The list is read from the document, not kept in code."""
@@ -114,4 +126,4 @@ class TestPageAndReportDataMethodsNeedARole(MemberOwnershipProbeMixin, EnhancedT
                     {"doctype": "Has Role", "parent": document[1], "parenttype": document[0],
                      "parentfield": "roles", "role": "Verenigingen Chapter Board Member"}
                 ).insert()
-                self.assertIsNotNone(self._prg_call(self.seat, module, method, kwargs))
+                self._prg_assert_figures(self.seat, module, method, kwargs)
