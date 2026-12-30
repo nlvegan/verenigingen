@@ -1,4 +1,5 @@
 import frappe
+from frappe import _
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.utils.constants import Roles
@@ -332,26 +333,27 @@ def process_overdue_termination_requests():
             count = len(pending) + len(not_executed)
             frappe.logger().warning(f"Found {count} overdue termination requests")
 
-            notification_content = "<h3>Overdue Termination Requests</h3>"
+            notification_content = f"<h3>{_('Overdue Termination Requests')}</h3>"
             if not_executed:
                 notification_content += _overdue_table(
-                    "These requests are approved and the last day has passed, but they are not executed. "
-                    "Execute them:",
-                    "Last Day",
+                    _(
+                        "These requests are approved and the last day has passed, but they are not executed. Execute them:"
+                    ),
+                    _("Last Day"),
                     "termination_date",
                     not_executed,
                 )
             if pending:
                 notification_content += _overdue_table(
-                    "The following termination requests have been pending for more than 7 days:",
-                    "Request Date",
+                    _("The following termination requests have been pending for more than 7 days:"),
+                    _("Request Date"),
                     "request_date",
                     pending,
                 )
 
             # Send in-app notification to administrators
             result = notify_administrators(
-                subject=f"Overdue Termination Requests - {count} items",
+                subject=_("Overdue Termination Requests - {0} items").format(count),
                 message=notification_content,
                 setting_field="termination_notification_emails",
                 default_roles=list(Roles.ADMIN_PAIR),
@@ -387,7 +389,7 @@ def _overdue_table(intro, date_label, date_field, requests):
         <tr>
             <td>{escape_html(request.name or "")}</td>
             <td>{escape_html(request.member_name or "")}</td>
-            <td>{escape_html(request.termination_type or "")}</td>
+            <td>{escape_html(_(request.termination_type or ""))}</td>
             <td>{request[date_field]}</td>
             <td>{(getdate(today()) - getdate(request[date_field])).days}</td>
         </tr>
@@ -398,11 +400,11 @@ def _overdue_table(intro, date_label, date_field, requests):
         <p>{intro}</p>
         <table border="1" style="border-collapse: collapse;">
             <tr>
-                <th>Request ID</th>
-                <th>Member</th>
-                <th>Type</th>
+                <th>{_("Request ID")}</th>
+                <th>{_("Member")}</th>
+                <th>{_("Type")}</th>
                 <th>{date_label}</th>
-                <th>Days Overdue</th>
+                <th>{_("Days Overdue")}</th>
             </tr>
             {rows}
         </table>

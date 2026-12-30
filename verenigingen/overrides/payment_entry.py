@@ -13,6 +13,8 @@ functionality where appropriate.
 import frappe
 from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry as StandardPaymentEntry
 
+from verenigingen.services.billing.payment_lock import refuse_a_cancelled_invoice
+
 
 class PaymentEntry(StandardPaymentEntry):
     """
@@ -25,4 +27,10 @@ class PaymentEntry(StandardPaymentEntry):
     while preserving all other ERPNext functionality.
     """
 
-    pass  # Simply inherit standard PaymentEntry behavior
+    # Methods and not doc_events: a hook may not roll back (#4996). Before the first ledger row, so that the invoice
+    # is always locked first.
+    def before_submit(self):
+        refuse_a_cancelled_invoice(self)
+
+    def before_update_after_submit(self):
+        refuse_a_cancelled_invoice(self)

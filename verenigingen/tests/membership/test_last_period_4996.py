@@ -24,6 +24,7 @@ from verenigingen.services.billing.bulk_invoice_generation_service import (
 from verenigingen.services.billing.dues_schedule_lifecycle_service import DuesScheduleLifecycleService
 from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 from verenigingen.services.billing.sales_invoice_hooks import extend_membership_renewal_on_submit
+from verenigingen.services.mollie_debug_service import MollieDebugService
 from verenigingen.tests.integration.test_application_record_approval import ApprovalCase
 from verenigingen.templates.pages import member_portal
 from verenigingen.templates.pages import payment_dashboard as payment_page
@@ -51,7 +52,9 @@ class LastPeriodCase4996(ApprovalCase):
     def member_4996(self, billing_period="Monthly", start=None, amount=10.00, create_invoice=True):
         """A member since `start` (default: a month and 10 days ago) as a namespace of names."""
         self.membership_type = self.factory.ensure_membership_type(
-            f"Last Period {frappe.generate_hash(length=6)}", {"amount": amount, "billing_period": billing_period}
+            f"Last Period {frappe.generate_hash(length=6)}",
+            # The template of the factory knows no Biannual; without it the app makes its own, "Semi-Annual"
+            {"amount": amount, "billing_period": billing_period, "create_template": billing_period != "Biannual"},
         )
         self.membership_type.get_or_create_membership_item()
         self.email = self._fresh_applicant_email()
@@ -136,6 +139,21 @@ class TestOnlyTheLastPeriodIsAPart4996(LastPeriodCase4996):
                 self.assertEqual(
                     getdate(invoices[1].custom_coverage_end_date), calculate_coverage_end("Monthly", start)
                 )
+
+    def test_a_member_who_stays_pays_the_full_dues_for_every_kind_of_period(self):
+        for kind in ("Monthly", "Quarterly", "Biannual", "Annual"):
+            with self.subTest(billing_period=kind):
+                who = self.member_4996(kind, amount=60.00)
+                frequency = self.schedule_4996(who).billing_frequency
+                for _number in range(2):
+                    start = self.next_start_4996(who)
+                    invoice = self.schedule_4996(who).generate_invoice(force=True)
+                    self.assertEqual(getdate(invoice.custom_coverage_start_date), start)
+                    self.assertEqual(
+                        getdate(invoice.custom_coverage_end_date), calculate_coverage_end(frequency, start)
+                    )
+                    self.assertEqual(flt(invoice.grand_total, 2), 60.00)
+                    self.assertIsNone(invoice.custom_full_period_end)
 
     def test_a_short_period_that_is_not_the_last_one_costs_the_full_dues(self):
         who = self.member_4996()
@@ -415,8 +433,9 @@ class TestReportAndPages4996(LastPeriodCase4996):
 
     def test_the_pages_show_no_payment_after_the_last_one(self):
         who, start, last_day, amount = self.leaving_4996()
+        # Billing looks at the days that no invoice covers, so a later date on the schedule does not stop it
         frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", add_days(last_day, 1))
-        self.assertEqual([], self.dates_4996(who), "the membership is over by then")
+        self.assertEqual([max(start, getdate(today()))], self.dates_4996(who))
         frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", start)
         self.assertEqual(self.dates_4996(who), [start])
         last = add_days(calculate_coverage_end("Monthly", start), 10)
@@ -427,6 +446,28 @@ class TestReportAndPages4996(LastPeriodCase4996):
         self.end_on_4996(who, calculate_coverage_end("Monthly", start))
         frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", today())
         (row,) = payment_dashboard._payment_schedule(who.member).data
+
+    def test_the_pages_show_the_rest_when_the_end_moves_later(self):
+        """The date on the schedule was set after the shorter invoice, and is past the new last day as well."""
+        who = self.member_4996()
+        start = self.next_start_4996(who)
+        self.request_4996(who, add_days(start, 11))
+        part = self.schedule_4996(who).generate_invoice()
+        self.assertEqual(getdate(part.custom_coverage_end_date), add_days(start, 11))
+        self.assertEqual(self.dates_4996(who), [], "nothing left to bill")
+        last_day = add_days(start, 26)
+        frappe.db.set_value(
+            "Membership Termination Request", {"member": who.member}, "termination_date", last_day
+        )
+        self.assertGreater(self.schedule_4996(who).next_invoice_date, last_day)
+        rest_from = getdate(add_days(start, 12))
+        self.assertEqual(self.dates_4996(who), [max(rest_from, getdate(today()))])
+        (row,) = payment_dashboard._payment_schedule(who.member).data
+        _columns, (reported,) = coverage_report.execute({"member": who.member})
+        self.assertEqual(reported["next_invoice_due"], getdate(row["date"]))
+        rest = self.schedule_4996(who).generate_invoice()
+        self.assertEqual(getdate(rest.custom_coverage_start_date), rest_from)
+        self.assertEqual(flt(rest.grand_total, 2), row["amount"])
 
     def test_the_pages_and_the_report_say_what_is_billed(self):
         """The invoice is made on another day than its period starts: only the billing knows that period."""
@@ -450,12 +491,16 @@ class TestReportAndPages4996(LastPeriodCase4996):
 
     def test_a_suspended_member_with_a_date_from_mollie_who_returns_is_billed(self):
         who = self.member_4996()
-        # Stated shortcut: what MollieDebugService._sync_single_member_end_date writes (it commits); no type
-        ended = add_days(today(), -15)
-        frappe.db.set_value("Member", who.member, {"status": "Suspended", "member_end_date": ended})
-        frappe.db.set_value(
-            "Membership", who.membership, {"cancellation_date": ended, "renewal_date": add_days(today(), 1)}
-        )
+        ended = getdate(add_days(today(), -15))
+        frappe.db.set_value("Member", who.member, "status", "Suspended")
+        # The day after the day of Mollie, which is also what a cancellation by a person writes
+        frappe.db.set_value("Membership", who.membership, "renewal_date", add_days(ended, 1))
+        note = self.sync_from_mollie_4996(who, ended)["membership_note"]
+        self.assertIn("not changed", note)
+        self.assertIsNone(frappe.db.get_value("Membership", who.membership, "cancellation_date"))
+        self.assertEqual(frappe.db.get_value("Member", who.member, "member_end_date"), ended)
+        self.assertIsNone(last_period.last_day_of_membership(who.member))
+        frappe.db.set_value("Membership", who.membership, "renewal_date", add_days(today(), 1))
         frappe.db.set_value("Member", who.member, "status", "Active")
         self.assertEqual(coverage_report.get_membership_periods(who.member)[-1][1], getdate(today()))
         invoice = self.schedule_4996(who).generate_invoice()
@@ -472,6 +517,42 @@ class TestReportAndPages4996(LastPeriodCase4996):
         self.assertEqual(self.schedule_4996(who).status, "Active")
         frappe.db.set_value("Membership", who.membership, "status", "Expired")
         self.assertFalse(DuesScheduleLifecycleService._membership_was_cancelled(who.membership))
+
+    def test_mollie_does_not_overwrite_a_cancellation_that_still_has_to_come(self):
+        for status in ("Suspended", "Quit"):
+            for kind in ("Immediate", "End of Period"):
+                with self.subTest(status=status, kind=kind):
+                    who = self.member_4996()
+                    asked = add_days(today(), 5)
+                    membership_module.cancel_membership(who.membership, asked, "moves abroad", kind)
+                    last_day = last_period.last_day_of_membership(who.member)
+                    self.assertGreaterEqual(last_day, getdate(asked))
+                    frappe.db.set_value("Member", who.member, "status", status)
+                    for dry_run in (True, False):
+                        self.sync_from_mollie_4996(who, getdate(add_days(today(), -15)), dry_run)
+                    frappe.db.set_value("Member", who.member, "status", "Active")
+                    self.assertEqual(last_period.last_day_of_membership(who.member), last_day)
+                    self.assertEqual(
+                        frappe.db.get_value("Membership", who.membership, "cancellation_date"), getdate(asked)
+                    )
+
+    def sync_from_mollie_4996(self, who, ended, dry_run=False):
+        """The repair tool for one member. Mollie is not contacted: only its answer is a stub."""
+        service = MollieDebugService.__new__(MollieDebugService)
+        service.logger = frappe.logger()
+        member = frappe.db.get_value(
+            "Member", who.member, ["name", "status", "mollie_customer_id"], as_dict=True
+        )
+        noted = {}
+        # Mock justified: `commit` would leave the rows of this test behind
+        with (
+            mock.patch.object(service, "_fetch_mollie_cancellation_date", return_value=ended),
+            mock.patch.object(frappe.db, "commit"),
+        ):
+            service._sync_single_member_end_date(
+                member, noted, {"updates_needed": 0, "updates_applied": 0}, dry_run
+            )
+        return noted
 
     def request_4996(self, who, last_day):
         """Stated shortcut: an approved request, without what the approval does with open invoices."""

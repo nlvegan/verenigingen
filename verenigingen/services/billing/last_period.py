@@ -31,8 +31,6 @@ FREE_DAYS_BEFORE_END = 3
 # `cancellation_end` for a query with `tabMembership` as `mb`
 CANCELLATION_END_SQL = (
     "CASE WHEN mb.cancellation_date IS NULL THEN NULL"
-    " WHEN mb.status NOT IN ('Cancelled', 'Expired') AND IFNULL(mb.cancellation_type, '') != 'End of Period'"
-    " AND NOT mb.renewal_date <=> DATE_ADD(mb.cancellation_date, INTERVAL 1 DAY) THEN NULL"
     " WHEN mb.cancellation_type = 'End of Period' THEN DATE_SUB(mb.renewal_date, INTERVAL 1 DAY)"
     " ELSE mb.cancellation_date END"
 )
@@ -90,26 +88,18 @@ def last_day_of_membership(member_name, on=None) -> Optional[date]:
 
 
 def is_cancelled_or_pending(membership) -> bool:
-    """Whether somebody cancelled this running membership; a date alone does not say that.
+    """Whether this membership was cancelled, also when the end still has to come.
 
-    The Mollie repair tool writes the day a subscription was stopped as `cancellation_date`. The type does not
-    tell either: Frappe fills in its first option, "Immediate", on every membership. But a pending cancellation
-    also moves `renewal_date`, to the day after.
+    Only the date says so: Frappe fills in the first cancellation type, "Immediate", on every membership. So nothing
+    may write `cancellation_date` on a running membership but a cancellation. The Mollie repair tool leaves it alone
+    for somebody who may come back (MollieDebugService._sync_single_member_end_date).
     """
-    if not membership.cancellation_date:
-        return False
-    if membership.cancellation_type == "End of Period":
-        return True
-    return bool(membership.renewal_date) and getdate(membership.renewal_date) == getdate(
-        add_days(membership.cancellation_date, 1)
-    )
+    return bool(membership.cancellation_date)
 
 
 def cancellation_end(membership) -> Optional[date]:
     """The last day of one cancelled membership, also while the cancellation is still pending."""
-    if not membership.cancellation_date:
-        return None
-    if membership.status not in ("Cancelled", "Expired") and not is_cancelled_or_pending(membership):
+    if not is_cancelled_or_pending(membership):
         return None
     if membership.cancellation_type == "End of Period":
         return getdate(add_days(membership.renewal_date, -1)) if membership.renewal_date else None

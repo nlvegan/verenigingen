@@ -297,6 +297,27 @@ class TestTerminationUtils(EnhancedTestCase):
                 said = str(notify.call_args)
                 self.assertEqual(req.name in said, named, said)
 
+    def test_the_daily_message_is_in_the_language_of_the_site(self):
+        req = self._make_termination_request(self._make_member(), status="Pending")
+        frappe.db.set_value("Membership Termination Request", req.name, "request_date", add_days(today(), -10))
+        late = self._make_termination_request(self._make_member(), status="Pending")
+        frappe.db.set_value(
+            "Membership Termination Request",
+            late.name,
+            {"status": "Approved", "termination_date": add_days(today(), -1)},
+        )
+        with (
+            patch.object(frappe.local, "lang", "nl"),
+            patch("verenigingen.utils.notification_helpers.notify_administrators") as notify,
+        ):
+            notify.return_value = {"success": True}
+            tu.process_overdue_termination_requests()
+        sent = notify.call_args.kwargs
+        self.assertIn("Opzegverzoeken die blijven liggen: ", sent["subject"])
+        for text in ("Voer ze uit:", "langer dan 7 dagen", "Laatste dag", "Datum verzoek", "Dagen te laat"):
+            self.assertIn(text, sent["message"])
+        self.assertNotIn("Request", sent["message"])
+
     # ==================================================================
     # staff alert events recorded by the two termination_overdue call sites (#1979)
     # ==================================================================

@@ -242,7 +242,7 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
             self.assertLessEqual(sum(row.grand_total for row in rows), DUES)
 
         total(20)
-        for day, bill in ((15, False), (10, False), (25, True), (14, False), (8, False), (28, True)):
+        for day, bill in ((15, False), (10, False), (25, True), (14, False), (8, False), (27, True)):
             with self.subTest(day=day):
                 move(day)
                 if bill:  # later: the next invoice bills the rest
@@ -270,14 +270,14 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
         self.assertIsNone(SEPABatchProcessor().create_dues_invoice(schedule, today()))
         self.assertEqual(self.open_4996(who), before)
 
-    def test_a_date_alone_is_no_cancellation(self):
-        """The Mollie repair tool writes only the date, of a subscription that ended (stated shortcut)."""
+    def test_a_cancellation_date_is_a_cancellation(self):
+        """Whatever `renewal_date` says: only somebody who cancels writes the date on a running membership."""
         who = self.member_4996("NoType")
         membership = frappe.db.get_value("Membership", {"member": who.member})
         self.assertEqual(frappe.db.get_value("Membership", membership, "cancellation_type"), "Immediate", "a default")
         frappe.db.set_value("Membership", membership, "cancellation_date", add_days(who.start, -30))
-        self.assertIsNone(last_day_of_membership(who.member))
-        self.assertTrue(frappe.get_doc("Membership Dues Schedule", who.schedule).generate_invoice(force=True))
+        self.assertEqual(last_day_of_membership(who.member), add_days(who.start, -30))
+        self.assertFalse(frappe.get_doc("Membership Dues Schedule", who.schedule).generate_invoice(force=True))
         frappe.db.set_value("Membership", membership, "status", "Cancelled")
         self.assertEqual(last_day_of_membership(who.member), add_days(who.start, -30), "an imported old one")
 

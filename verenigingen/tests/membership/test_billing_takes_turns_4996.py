@@ -6,9 +6,11 @@ invoice that nobody is told about: whoever comes second must see the other's wor
 """
 
 import threading
+from functools import partial
 from unittest import mock
 
 import frappe
+from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
 from frappe.utils import add_days, flt, getdate, today
 
 from verenigingen.services.billing import member_lock
@@ -17,8 +19,10 @@ from verenigingen.services.billing.bulk_invoice_generation_service import (
     BulkInvoiceGenerationService,
 )
 from verenigingen.services.billing.last_period import days_in
+from verenigingen.services.termination.termination_integration import _cancel_and_record
 from verenigingen.tests.membership import test_last_period_4996 as periods  # the module: its tests must not run here
 from verenigingen.tests.membership.test_member_check_then_insert_4630 import _Session4630
+from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 REQUEST = "Membership Termination Request"
@@ -40,6 +44,11 @@ class TestBillingTakesTurns4996(periods.LastPeriodCase4996):
         """The sessions commit for real, so the harness never saw what they made."""
         frappe.db.rollback()
         for member in self.members:
+            invoices = frappe.get_all("Sales Invoice", {"member": member}, pluck="name")
+            for name in frappe.get_all(
+                "Payment Entry Reference", {"reference_name": ["in", invoices]}, pluck="parent", distinct=True
+            ):
+                self.track_doc("Payment Entry", name)
             for doctype in ("Sales Invoice", REQUEST):
                 for name in frappe.get_all(doctype, {"member": member}, pluck="name", order_by="creation desc"):
                     self.track_doc(doctype, name)
@@ -119,6 +128,172 @@ class TestBillingTakesTurns4996(periods.LastPeriodCase4996):
             self.assertFalse(session.is_alive())
         self.assertIsNone(a.error, repr(a.error))
         return b
+
+    # ---------------------------------------------------- a payment of the invoice that is cancelled
+
+    def pay_4996(self, invoice, submitted=None, go_on=None):
+        """The money of the member arrives; `submitted` is set just before it is booked on the invoice."""
+        entry = get_payment_entry("Sales Invoice", invoice)
+        entry.reference_no, entry.reference_date = f"4996 {invoice}", today()
+        entry.insert()
+        if submitted:
+            submitted.set()
+            assert go_on.wait(WAIT)
+        entry.submit()
+        return entry.name
+
+    def cancel_by_hand_4996(self, who, invoice):
+        frappe.get_doc("Sales Invoice", invoice).cancel()
+
+    def cancel_by_termination_4996(self, who, invoice):
+        results = {"invoices_cancelled": 0, "errors": [], "left_alone": []}
+        _cancel_and_record(invoice, "Test reason 4996", results)
+        return results
+
+    def assert_no_money_on_a_cancelled_invoice_4996(self, invoice):
+        self._create_commit_4996()  # a new snapshot
+        paid = frappe.get_all(
+            "Payment Entry Reference", {"reference_name": invoice, "docstatus": 1}, pluck="allocated_amount"
+        )
+        if frappe.db.get_value("Sales Invoice", invoice, "docstatus") == 2:
+            self.assertEqual(paid, [], "booked on the cancelled invoice")
+        else:
+            self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount"), 100 - sum(paid))
+        return bool(paid)
+
+    def every_way_to_cancel_4996(self, check):
+        ways = {
+            "approval": lambda who, invoice: self.approve_4996(who),
+            "by hand": self.cancel_by_hand_4996,
+            "termination": self.cancel_by_termination_4996,
+        }
+        for mode in self.modes_4996():
+            for name, cancel in ways.items():
+                with self.subTest(innodb_snapshot_isolation=mode, cancelled=name):
+                    who = self._create_committed_member_4996()
+                    invoice = self.bill_4996(who).name
+                    self._create_commit_4996()
+                    check(mode, name, who, invoice, partial(cancel, who, invoice))
+
+    def test_a_payment_that_read_the_invoice_before_it_was_cancelled(self):
+        """The payment is refused with a lock error, which the routes that book payments try again."""
+
+        def check(mode, _name, _who, invoice, cancel):
+            b = self.second_waits_for_first_4996(cancel, lambda: self.pay_4996(invoice), mode)
+            self.assertFalse(self.assert_no_money_on_a_cancelled_invoice_4996(invoice))
+            self.assertIsInstance(b.error, NON_RESUMABLE_DB_ERRORS)
+            with self.assertRaises(frappe.ValidationError):  # again: now it is seen that it was cancelled
+                self.pay_4996(invoice)
+            frappe.db.rollback()
+
+        self.every_way_to_cancel_4996(check)
+
+    def test_the_second_try_of_a_payment_sees_the_cancellation(self):
+        """As the Mollie sync does it: try again after a lock error, then note the error and go on."""
+
+        def check(mode, _name, _who, invoice, cancel):
+            def pay():
+                try:
+                    return execute_with_deadlock_retry(lambda: self.pay_4996(invoice), log_errors=False)
+                except frappe.ValidationError as error:
+                    return error
+
+            b = self.second_waits_for_first_4996(cancel, pay, mode)
+            self.assertIsNone(b.error)
+            self.assertIsInstance(b.result, frappe.ValidationError)
+            self._create_commit_4996()  # a new snapshot
+            self.assertFalse(frappe.db.exists("Payment Entry Reference", {"reference_name": invoice}))
+
+        self.every_way_to_cancel_4996(check)
+
+    def test_a_cancellation_that_read_the_invoice_before_it_was_paid(self):
+        def check(mode, name, who, invoice, cancel):
+            b = self.second_waits_for_first_4996(lambda: self.pay_4996(invoice), cancel, mode)
+            self.assertTrue(self.assert_no_money_on_a_cancelled_invoice_4996(invoice))
+            if name == "approval":  # again: a paid invoice stays
+                self.assertIsInstance(b.error, NON_RESUMABLE_DB_ERRORS)
+                self.approve_4996(who)
+                self.assertTrue(self.assert_no_money_on_a_cancelled_invoice_4996(invoice))
+            elif name == "termination" and not b.error:  # left alone, and the request says so
+                self.assertEqual([row["invoice"] for row in b.result["left_alone"]], [invoice])
+            else:
+                self.assertIsInstance(b.error, (frappe.TimestampMismatchError, *NON_RESUMABLE_DB_ERRORS))
+
+        self.every_way_to_cancel_4996(check)
+
+    def test_a_payment_halfway_when_the_invoice_is_cancelled(self):
+        """The payment has checked the invoice and is a draft; then the cancellation runs, then it is booked."""
+
+        def check(mode, _name, _who, invoice, cancel):
+            submitted, go_on = threading.Event(), threading.Event()
+            payment = self.session_4996(lambda _s: self.pay_4996(invoice, submitted, go_on), mode)
+            cancellation = self.session_4996(lambda _s: cancel(), mode)
+            payment.start()
+            self.assertTrue(submitted.wait(WAIT), repr(payment.error))
+            cancellation.start()
+            cancellation.join(WAIT)
+            cancelled_first = not cancellation.is_alive()
+            go_on.set()
+            for session in (cancellation, payment):
+                session.join(WAIT * 2)
+                self.assertFalse(session.is_alive())
+            self.assertTrue(cancelled_first, "a payment that is still a draft must not hold up a cancellation")
+            self.assertIsNone(cancellation.error)
+            self.assertIsInstance(payment.error, NON_RESUMABLE_DB_ERRORS)
+            self.assertFalse(self.assert_no_money_on_a_cancelled_invoice_4996(invoice))
+
+        self.every_way_to_cancel_4996(check)
+
+    def test_an_amount_allocated_later_on(self):
+        """Payment Reconciliation adds the invoice to a payment that was booked before."""
+        who = self._create_committed_member_4996()
+        entry = self.pay_4996(self.invoices_4996(who)[0].name)
+        cancelled = self.bill_4996(who).name
+        self.cancel_by_hand_4996(who, cancelled)
+        self._create_commit_4996()
+        for name, refused in ((cancelled, True), (None, False)):
+            with self.subTest(new_row=name):
+                doc = frappe.get_doc("Payment Entry", entry)
+                doc.load_doc_before_save()
+                if name:
+                    doc.append("references", {"reference_doctype": "Sales Invoice", "reference_name": name})
+                else:  # stated shortcut: a payment on a cancelled invoice, from before, can still be repaired
+                    frappe.db.set_value("Sales Invoice", doc.references[0].reference_name, "docstatus", 2)
+                if refused:
+                    with self.assertRaises(frappe.QueryDeadlockError):
+                        doc.run_method("before_update_after_submit")
+                else:
+                    doc.run_method("before_update_after_submit")
+                frappe.db.rollback()
+
+    def test_a_payment_and_an_approval_at_once(self):
+        for mode in self.modes_4996():
+            for delay in (0, 0.05, 0.1, 0.2, 0.3, 0.45):
+                with self.subTest(innodb_snapshot_isolation=mode, delay=delay):
+                    who = self._create_committed_member_4996()
+                    invoice = self.bill_4996(who).name
+                    self._create_commit_4996()
+                    start = threading.Barrier(2)
+
+                    def approve(_session, who=who):
+                        start.wait(WAIT)
+                        self.approve_4996(who)
+
+                    def pay(_session, invoice=invoice, delay=delay):
+                        start.wait(WAIT)
+                        threading.Event().wait(delay)
+                        self.pay_4996(invoice)
+
+                    sessions = [self.session_4996(approve, mode), self.session_4996(pay, mode)]
+                    for session in sessions:
+                        session.start()
+                    for session in sessions:
+                        session.join(WAIT * 2)
+                        self.assertFalse(session.is_alive())
+                        if session.error:
+                            self.assertIsInstance(session.error, (frappe.ValidationError, *NON_RESUMABLE_DB_ERRORS))
+                    self.assertFalse(all(session.error for session in sessions), "one of them must get through")
+                    self.assert_no_money_on_a_cancelled_invoice_4996(invoice)
 
     def test_an_approval_that_waited_for_the_billing(self):
         for mode in self.modes_4996():
