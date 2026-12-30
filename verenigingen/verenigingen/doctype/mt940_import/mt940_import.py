@@ -10,6 +10,7 @@ from frappe.utils import formatdate, getdate, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.settings_utils import resolve_company
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class MT940Import(Document):
@@ -74,6 +75,8 @@ class MT940Import(Document):
 
                 # Extract and set date range information
                 self.extract_date_range_from_result(result)
+                if self.import_type != "Mollie Bulk Import":
+                    self._show_every_line(result)
             else:
                 self.import_status = "Failed"
                 errors = result.get("errors") or []
@@ -89,6 +92,21 @@ class MT940Import(Document):
             self.error_log = frappe.get_traceback()
             self.save()
             raise
+
+    def _show_every_line(self, result):
+        """No line is lost without a word (#5011): not one that failed, nor one that the summary only counts."""
+        if result.get("errors"):
+            self.import_status = "Completed With Errors"
+            self.error_log = "\n".join(result["errors"])
+        repeated = [f"{line}: stored already." for line in result.get("repeated_lines") or []]
+        not_shown = [
+            line
+            for line in (result.get("lines_to_check") or []) + repeated
+            if line not in self.import_summary
+        ]
+        if not_shown:
+            self.import_summary += "\nThe comments below list the lines that are only counted here."
+            self.add_comment("Comment", "<br>".join(frappe.utils.escape_html(line) for line in not_shown))
 
     def extract_date_range_from_result(self, result):
         """Extract date range from import result and create descriptive name"""
@@ -117,6 +135,8 @@ class MT940Import(Document):
             self.descriptive_name = self.generate_descriptive_name()
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a fallback name
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error extracting date range: {str(e)}")
             # Fallback naming
             self.statement_from_date = self.import_date
@@ -153,6 +173,8 @@ class MT940Import(Document):
             return None, None
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into "no dates"
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error getting transaction date range: {str(e)}")
             return None, None
 
@@ -194,6 +216,8 @@ class MT940Import(Document):
             return descriptive_name
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a fallback name
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error generating descriptive name: {str(e)}")
             # Fallback to basic naming
             return f"{self.bank_account} - {formatdate(self.import_date or today(), 'dd-MM-yyyy')}"
@@ -223,6 +247,8 @@ class MT940Import(Document):
             return result
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a failed import
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error in MT940 import processing: {str(e)}")
             return {"success": False, "message": f"Processing failed: {str(e)}", "errors": [str(e)]}
 
@@ -488,6 +514,8 @@ def submit_import(import_name: str):
         }
 
     except Exception as e:
+        # #2235: never turn an RQ job timeout into a failed submit
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Error submitting import {import_name}: {str(e)}", "MT940 Import Submit")
         return {"success": False, "error": str(e)}
 
