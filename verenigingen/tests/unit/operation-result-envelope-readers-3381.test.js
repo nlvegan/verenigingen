@@ -284,69 +284,6 @@ describe('mollie_member_reconciliation.html readers (get_member_reconciliation_d
 	});
 });
 
-/* ------------------------------------------------------------------ mt940_import.html */
-
-describe('mt940_import.html import_mt940_improved reader', () => {
-	const REL = 'templates/pages/mt940_import.html';
-
-	function submitImport(message) {
-		document.body.innerHTML = '';
-		const doc = lazyDocument();
-		const frappe = { ...answer(message), msgprint() {} };
-		const listeners = {};
-		const realAdd = doc.addEventListener.bind(document);
-		const fakeDoc = new Proxy(doc, {
-			get(target, prop) {
-				if (prop === 'addEventListener') return (evt, fn) => (listeners[evt] = fn);
-				return target[prop];
-			}
-		});
-		const script = pageScript(REL, "document.addEventListener('DOMContentLoaded'");
-		new Function('frappe', 'document', 'FileReader', 'btoa', `${script}`)(
-			frappe,
-			fakeDoc,
-			function FileReader() {
-				this.readAsBinaryString = () => this.onload({ target: { result: ':20:X' } });
-			},
-			(s) => s
-		);
-		realAdd; // keep jsdom's own listener untouched
-		listeners.DOMContentLoaded();
-		const fileInput = fakeDoc.getElementById('mt940_file');
-		Object.defineProperty(fileInput, 'files', { value: [{ name: 'x.sta' }] });
-		const form = fakeDoc.getElementById('mt940-import-form');
-		form.dispatchEvent(new window.Event('submit', { cancelable: true }));
-		return fakeDoc.getElementById('results-content').innerHTML;
-	}
-
-	test('unknown-IBAN failure shows error.message and the extracted IBAN hint (meta.extracted_iban)', () => {
-		const out = submitImport(env('import_mt940_improved.fail_unknown_iban'));
-		expect(out).toContain('No Bank Account found with IBAN NL91ABNA0417164300');
-		expect(out).toContain('<strong>Extracted IBAN:</strong> NL91ABNA0417164300');
-		expect(out).not.toContain('Unknown error occurred');
-	});
-
-	test('a failure without meta shows error.message and no IBAN hint (control)', () => {
-		const out = submitImport(env('import_mt940_improved.fail_no_iban'));
-		expect(out).toContain('Could not extract IBAN from MT940 file and no bank account specified');
-		expect(out).not.toContain('Extracted IBAN');
-	});
-
-	test('the failure text is escaped as text, not markup', () => {
-		const message = env('import_mt940_improved.fail_unknown_iban');
-		message.error.message = '<img src=x onerror=alert(1)>';
-		const out = submitImport(message);
-		expect(out).not.toContain('<img');
-		expect(out).toContain('&lt;img');
-	});
-
-	test('success still renders the import summary (control)', () => {
-		const out = submitImport(env('import_mt940_improved.ok'));
-		expect(out).toContain('Import Successful!');
-		expect(out).toContain('<strong>Transactions Created:</strong> 2');
-	});
-});
-
 /* ------------------------------------------------------------------ e_boekhouden_migration.js */
 
 describe('e_boekhouden_migration.js account type review (review_account_types, fix_account_type_issues)', () => {

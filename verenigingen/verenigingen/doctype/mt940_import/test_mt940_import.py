@@ -32,6 +32,7 @@ The dead debug_enhanced_import endpoint was removed (no callers).
 
 import frappe
 from frappe.utils import add_days, getdate, today
+from frappe.utils.background_jobs import execute_job
 
 from verenigingen.tests.fixtures import mt940_sample_statements as S
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
@@ -459,6 +460,23 @@ class TestMT940ImportWhitelistedEndpoints(MT940ControllerTestBase):
         self.assertEqual(doc.docstatus, 1)
         self.assertEqual(doc.import_status, "Completed")
         self.assertEqual(frappe.db.count("Bank Transaction", {"bank_account": self.bank_account}), 1)
+
+    def test_a_background_job_imports_for_the_user_who_started_it(self):
+        """The list view submits 20 or more documents in a job, which runs as that user."""
+        with self.as_role("Verenigingen Treasurer"):
+            doc = self._make_file_import_doc(S.SEPA_INCOMING_CREDIT)
+            failed = execute_job(
+                site=frappe.local.site,
+                method="frappe.desk.doctype.bulk_update.bulk_update._bulk_action",
+                event=None,
+                job_name="submit MT940 Import",
+                kwargs={"doctype": doc.doctype, "docnames": [doc.name], "action": "submit", "data": None},
+                user=frappe.session.user,
+                is_async=False,
+            )
+        self.assertEqual(failed, [])
+        doc.reload()
+        self.assertEqual((doc.import_status, doc.transactions_created), ("Completed", 1))
 
     def test_submit_import_returns_completed_status_and_counts(self):
         """#3165: the MT940 page branches on import_status; the response must carry it."""

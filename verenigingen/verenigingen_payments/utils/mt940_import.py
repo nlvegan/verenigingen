@@ -9,12 +9,18 @@ from functools import partial
 from types import SimpleNamespace
 
 import frappe
+from frappe import _
 from frappe.database import get_db
 from frappe.utils import getdate, today
 
 from verenigingen.utils.csv_safety import neutralise_csv_cell
 from verenigingen.utils.db_advisory_lock import get_lock, release_lock
-from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.security.api_security_framework import (
+    OperationType,
+    critical_api,
+    high_security_api,
+    standard_api,
+)
 from verenigingen.utils.sql_like import escape_sql_like_wildcards
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -43,7 +49,7 @@ ING_INTERNAL_ACCOUNT_PATTERN = r"^L\d{6,10}$"
 MAX_LINES_SHOWN = 20
 
 # Why staff should look at a line, the most certain and unusual kinds first (#5011)
-NOT_STORED = "not stored because of an error; the Error Log of this import says which."
+NOT_STORED = "not stored because of an error; the errors of this import say which."
 UNREADABLE = "a line of this statement was lost while reading the file."
 READ_ONCE = "in the file twice, read once."
 REVERSED = (
@@ -553,6 +559,12 @@ def _ensure_bank_account_link(iban: str, party: str, party_type: str) -> None:
         raise
 
 
+def require_import_permission():
+    """One rule for the form, the page and the import: who may submit an "MT940 Import" may import."""
+    if not frappe.has_permission("MT940 Import", "submit"):
+        frappe.throw(_("You don't have permission to import bank transactions"), frappe.PermissionError)
+
+
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.FINANCIAL)
 def import_mt940_file(bank_account, file_content, company=None):
@@ -567,6 +579,7 @@ def import_mt940_file(bank_account, file_content, company=None):
     Returns:
         dict: Import results with success/error information
     """
+    require_import_permission()
     try:
         # Validate inputs
         if not bank_account:
@@ -607,6 +620,13 @@ def import_mt940_file(bank_account, file_content, company=None):
         frappe.logger().error(f"Error in MT940 import: {str(e)}")
         frappe.logger().error(traceback.format_exc())
         return {"success": False, "message": f"Import failed with error: {str(e)}"}
+
+
+@frappe.whitelist()
+@critical_api(operation_type=OperationType.FINANCIAL)
+def import_mt940_page_file(file_content, bank_account):
+    """The import of the form, for the page /mt940_import (#5019)."""
+    return {**import_mt940_file(bank_account, file_content), "bank_account": bank_account}
 
 
 def extract_sepa_data_enhanced(mt940_transaction):
@@ -990,6 +1010,34 @@ def _key_without_the_mark(transaction, sepa_data):
     return get_enhanced_duplicate_hash(unmarked, sepa_data)[:TRANSACTION_HASH_LENGTH]
 
 
+def _key_of_the_old_page(transaction, sepa_data, bank_account):
+    """The key under which the page /mt940_import stored this line before #5019, when it had its own import."""
+    data, parsed = transaction.data, sepa_data["parsed_sepa"]
+    statement_reference = data.get("transaction_reference") or ""
+    reference = parsed.get("end_to_end_ref") or statement_reference
+    name = parsed.get("counterparty_name") or data.get("customer_reference") or ""
+    purpose = parsed.get("remittance_info") or parsed.get("payment_purpose")
+    parts = [purpose] if purpose else [data.get("extra_details"), data.get("transaction_details")]
+    if data.get("funds_code"):
+        parts.append(f"Funds: {data['funds_code']}")
+    if statement_reference and statement_reference != reference:
+        parts.append(f"Ref: {statement_reference}")
+    description = " | ".join(filter(None, parts)) or DEFAULT_TRANSACTION_DESCRIPTION
+    description = re.sub(r"\s+", " ", re.sub(r"[\r\n]+", "", description)).strip()
+    amount = data.get("amount") or 0
+    components = [
+        str(data.get("date")),
+        str(float(getattr(amount, "amount", amount))),  # without a look at the mark, as it was
+        description[:100],
+        "" if name.upper() == "NONREF" else name,
+        parsed.get("counterparty_account") or data.get("counterparty_account") or "",
+        reference,
+        data.get("bank_reference") or "",
+        bank_account,
+    ]
+    return hashlib.sha256("|".join(components).encode()).hexdigest()[:16]
+
+
 def _describe_line(transaction, sepa_data):
     """One line in words for staff. No IBAN: the text is stored and shown."""
     return (
@@ -1112,6 +1160,7 @@ def _import_mt940_content(mt940_content, bank_account, company):
                 all_ibans.append(sepa_data["counterparty_iban"])
             keys.add(get_enhanced_duplicate_hash(stmt, sepa_data)[:TRANSACTION_HASH_LENGTH])
             keys.add(_key_without_the_mark(stmt, sepa_data))
+            keys.add(_key_of_the_old_page(stmt, sepa_data, bank_account))
         preloaded_lookups = batch_preload_party_lookups(all_ibans)
         stored = _stored_lines(bank_account, keys)
         wrong_deposits = {key for key, states in stored.items() if set(states) != {2}}
@@ -1149,6 +1198,11 @@ def _import_mt940_content(mt940_content, bank_account, company):
                     # statements, as between files, the highest number of equal lines counts and not the sum.
                     equal_lines[number, transaction_id] += 1
                     occurrence = equal_lines[number, transaction_id]
+                    old_key = _key_of_the_old_page(statement, sepa_data, bank_account)
+                    reversed_credit = statement.data.get("status") == "RC"
+                    if len(stored[transaction_id]) < occurrence and stored[old_key] and not reversed_credit:
+                        # A row of the old page stands for one line; that page stored a reversal as a deposit.
+                        stored[transaction_id].append(stored[old_key].pop())
                     if _has_bank_reference(statement) and occurrence > 1:
                         to_check[ONE_REFERENCE].append(description)
                     elif len(stored[transaction_id]) < occurrence:
@@ -1161,10 +1215,10 @@ def _import_mt940_content(mt940_content, bank_account, company):
                         )
                         stored[transaction_id].append(1)
                         transactions_created += 1
-                        if (
-                            statement.data.get("status") == "RC"
-                            and _key_without_the_mark(statement, sepa_data) in wrong_deposits
-                        ):
+                        if reversed_credit and wrong_deposits & {
+                            old_key,
+                            _key_without_the_mark(statement, sepa_data),
+                        }:
                             to_check[REVERSED].append(description)
                         continue
                     elif 2 in stored[transaction_id]:

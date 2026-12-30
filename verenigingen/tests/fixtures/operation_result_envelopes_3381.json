@@ -306,46 +306,6 @@
 			}
 		}
 	},
-	"import_mt940_improved.fail_unknown_iban": {
-		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; MT940 whose :25: IBAN matches no Bank Account",
-		"envelope": {
-			"success": false,
-			"timestamp": "2026-12-03 20:28:21.161649",
-			"error": {
-				"message": "No Bank Account found with IBAN NL91ABNA0417164300"
-			},
-			"meta": {
-				"extracted_iban": "NL91ABNA0417164300"
-			}
-		}
-	},
-	"import_mt940_improved.fail_no_iban": {
-		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; MT940 with no IBAN and no account given",
-		"envelope": {
-			"success": false,
-			"timestamp": "2026-12-03 20:22:23.574112",
-			"error": {
-				"message": "Could not extract IBAN from MT940 file and no bank account specified"
-			}
-		}
-	},
-	"import_mt940_improved.ok": {
-		"source": "DERIVED: serialised by the real OperationResult.to_dict(scrub_sensitive=True), the call the framework decorator makes; the payload is hand-written",
-		"envelope": {
-			"success": true,
-			"timestamp": "2026-12-03 20:42:14.954371",
-			"data": {
-				"transactions_created": 2,
-				"transactions_skipped": 1,
-				"bank_account": "Test Bank - TC",
-				"errors": [],
-				"debug_info": {}
-			},
-			"meta": {
-				"message": "Import completed: 2 transactions created, 1 skipped"
-			}
-		}
-	},
 	"get_coverage_data.ok": {
 		"source": "captured from the real decorated endpoint on test_site_20 as Administrator; member rows trimmed to one",
 		"envelope": {

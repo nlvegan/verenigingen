@@ -155,7 +155,6 @@ Admin-only endpoints for reviewing and processing membership applications.
 | `bulk_assign_members_to_chapters(assignments)` | Login | -- | Bulk assigns members to chapters. `assignments`: list of `{member, chapter}` |
 | `get_members_with_chapter_info(filters, limit)` | Login | -- | Returns members enriched with chapter info |
 | `get_mt940_import_url()` | Login | `@standard_api(UTILITY)` | Returns the URL for MT940 bank import |
-| `import_mt940_improved(file_content, bank_account, company)` | Login | -- | Imports MT940 bank statement file and creates bank transactions |
 | `get_chapter_member_emails(chapter_name)` | Login | `@standard_api(MEMBER_DATA)` | Returns email addresses for all members in a chapter |
 
 ---
