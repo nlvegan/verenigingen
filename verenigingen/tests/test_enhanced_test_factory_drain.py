@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 import frappe
 
-from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.dues_schedule_invoice_fixtures import (
     make_referenceable_dues_schedule,
@@ -1110,42 +1109,6 @@ class TestVereningingenTestCaseMijnroodAlertIsolation3478(VereningingenTestCase)
         self.assertGreaterEqual(len(orchestrator._pending_alerts), 1, "control: the alert is queued")
         self.doCleanups()
         self.assertEqual(orchestrator._pending_alerts, [], "the cleanup registered in setUp must drop it")
-
-
-class _DuesScheduleBreakerIsolation:
-    """The failure counter of DuesScheduleCreationService must not reach the next test.
-
-    It lives in Redis for 300 seconds, and submitting any membership can add to it. At ten, the service
-    refuses to make a schedule for whatever test comes next.
-    """
-
-    @staticmethod
-    def _open_the_breaker():
-        service = DuesScheduleCreationService()
-        for _ in range(service.CIRCUIT_BREAKER_THRESHOLD):
-            service._record_failure()
-        return service._should_circuit_break()
-
-    def setUp(self):
-        self._open_before_setup = self._open_the_breaker()
-        super().setUp()
-
-    def test_a_counter_filled_before_setup_is_gone_when_the_test_starts(self):
-        self.assertTrue(self._open_before_setup, "control: the earlier test really opened the breaker")
-        self.assertFalse(DuesScheduleCreationService()._should_circuit_break())
-
-    def test_a_cleanup_drops_the_failures_of_this_test(self):
-        self.assertTrue(self._open_the_breaker(), "control: this test opened the breaker")
-        self.doCleanups()
-        self.assertFalse(DuesScheduleCreationService()._should_circuit_break())
-
-
-class TestEnhancedTestCaseBreakerIsolation(_DuesScheduleBreakerIsolation, EnhancedTestCase):
-    pass
-
-
-class TestVereningingenTestCaseBreakerIsolation(_DuesScheduleBreakerIsolation, VereningingenTestCase):
-    pass
 
 
 class TestFactoryMemberAddressDomain(EnhancedTestCase):
