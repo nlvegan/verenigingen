@@ -585,8 +585,8 @@ Set up monitoring for critical events:
 
 1. **Identify orphaned payments** in Mollie dashboard
 2. **Check webhook delivery** in Mollie logs
-3. **Process a missed webhook again**: open `/mollie_payments_debug` (administrators, treasurer,
-   staff and national board can open it), enter the `tr_` ID under "Test Webhook Processing" and press
+3. **Process a missed webhook again**: open `/mollie_payments_debug` (for administrators and the
+   treasurer), enter the `tr_` ID under "Test Webhook Processing" and press
    "Process Webhook". For a donation, the payment is fetched from Mollie and booked, and the donation is
    marked as paid.
 
