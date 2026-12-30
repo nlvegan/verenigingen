@@ -36,6 +36,7 @@ Usage Context:
 from typing import Any, Dict, List, Optional
 
 import frappe
+from frappe import _
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.utils.email_addresses import split_email_addresses
@@ -58,12 +59,9 @@ def parse_batch_creation_days(value) -> tuple:
         token = token.strip()
         if not token:
             continue
-        try:
-            day = int(token)
-        except ValueError:
-            day = None
-        if day is not None and 1 <= day <= 31:
-            days.add(day)
+        # Plain digits only: int() would also read "+5", "1_5" and non-ASCII digits as days.
+        if token.isascii() and token.isdigit() and 1 <= int(token) <= 31:
+            days.add(int(token))
         else:
             unreadable.append(token)
     return sorted(days), unreadable
@@ -87,14 +85,40 @@ def batch_creation_days_problem(value) -> Optional[str]:
     return None
 
 
-def report_unusable_batch_creation_days(problem: Optional[str]) -> None:
-    """Called by each scheduled job once auto creation is known to be on.
+def batch_creation_days_refusal(value) -> Optional[str]:
+    """Why this value may not be stored as the creation days, or None when it may."""
+    days, unreadable = parse_batch_creation_days(value)
+    if unreadable:
+        return _(
+            "Batch Creation Days must be days of the month (1-31) separated by commas. Not a day: {0}"
+        ).format(", ".join(unreadable))
+    if not days:
+        return _(
+            "Fill in Batch Creation Days (days of the month, 1-31, separated by commas), "
+            "or switch automatic batch creation off."
+        )
+    return None
+
+
+def report_unusable_batch_creation_days(problem: Optional[str], names_no_day: bool) -> None:
+    """Called by each scheduled job, on a day it does not run, once auto creation is known to be on.
 
     Not called from the parser: the same value is read for display while auto creation is
-    off, and a blank value is then nothing to report.
+    off, and a blank value is then nothing to report. A value that names no day also goes
+    to the financial admins, because then no automatic batch is created at all; a value
+    with a usable day next to an unreadable token still runs, so it is only logged. Like
+    the jobs' other failure reports it is sent on every run, so once per job per day until
+    the setting is corrected.
     """
-    if problem:
-        frappe.log_error(title=UNUSABLE_BATCH_CREATION_DAYS_TITLE, message=problem)
+    if not problem:
+        return
+    frappe.log_error(title=UNUSABLE_BATCH_CREATION_DAYS_TITLE, message=problem)
+    if names_no_day:
+        from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
+            send_system_error_notification,
+        )
+
+        send_system_error_notification(problem)
 
 
 class SEPAConfigManager:
@@ -411,6 +435,9 @@ class SEPAConfigManager:
             setting_key = f"{section}.{key}"
             if setting_key in field_mapping:
                 field_name = field_mapping[setting_key]
+                if field_name == "batch_creation_days" and batch_creation_days_refusal(value):
+                    frappe.logger().error(f"Refused SEPA setting {setting_key} = {value!r}")
+                    return False
                 setattr(settings, field_name, value)
                 settings.save()
 

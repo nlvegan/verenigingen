@@ -35,6 +35,8 @@ from verenigingen.verenigingen_payments.utils.sepa_config_manager import (
 )
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_is_submitted
 
+SETTINGS_UNREADABLE_TITLE = "Batch Scheduler: payments settings unreadable"
+
 
 def daily_batch_optimization():
     """
@@ -58,6 +60,10 @@ def _daily_batch_optimization_impl():
     try:
         # Check if auto-creation is enabled
         payments_settings = get_payments_settings()
+        if payments_settings is None:
+            _report_unreadable_payments_settings()
+            return
+
         if not getattr(payments_settings, "enable_auto_batch_creation", False):
             frappe.logger().info("Auto batch creation is disabled")
             return
@@ -65,6 +71,11 @@ def _daily_batch_optimization_impl():
         # Check if today is a configured batch creation day
         if not is_batch_creation_day():
             frappe.logger().info("Not a scheduled batch creation day")
+            creation_days = getattr(payments_settings, "batch_creation_days", None)
+            report_unusable_batch_creation_days(
+                batch_creation_days_problem(creation_days),
+                names_no_day=not parse_batch_creation_days(creation_days)[0],
+            )
             return
 
         # Don't create batches on weekends or holidays
@@ -270,17 +281,30 @@ def report_failed_batch_creation(result, target_date):
     send_system_error_notification(detail)
 
 
+def _report_unreadable_payments_settings():
+    """A failed settings read is not "auto creation is off": say what happened (#4689)."""
+    from verenigingen.verenigingen_payments.api.sepa_batch_notifications import (
+        send_system_error_notification,
+    )
+
+    detail = (
+        "Automated SEPA batch creation did not run: Verenigingen Payments Settings could not be "
+        "read, so it is not known whether automatic creation is on or which days are set. The "
+        "failed read has its own Error Log row."
+    )
+    frappe.log_error(title=SETTINGS_UNREADABLE_TITLE, message=detail)
+    send_system_error_notification(detail)
+
+
 def is_batch_creation_day():
     """Check if today is a configured batch creation day.
 
     Reads the setting through the one parser both scheduled jobs share (#4689). There is
-    no fallback day: a blank or unreadable value opens the gate on no day, and a failure
-    to read the settings propagates to the job's own handler instead of opening the gate
-    on the 1st.
+    no fallback day: a blank or unreadable value opens the gate on no day, and so do
+    settings that could not be read (None). It only answers; the job does the reporting.
     """
     value = getattr(get_payments_settings(), "batch_creation_days", None)
     configured_days, _unreadable = parse_batch_creation_days(value)
-    report_unusable_batch_creation_days(batch_creation_days_problem(value))
     return getdate().day in configured_days
 
 

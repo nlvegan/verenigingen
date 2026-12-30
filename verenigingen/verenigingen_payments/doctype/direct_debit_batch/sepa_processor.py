@@ -84,11 +84,12 @@ def _create_monthly_dues_collection_batch_impl():
         frappe.logger().info("Auto batch creation is disabled in configuration")
         return None
 
-    # Auto creation is on, so a setting that names no day (or only some) is the operator's to know.
-    report_unusable_batch_creation_days(timing_config.get("creation_days_problem"))
-
     # Check if today is a batch creation day
     if not timing_config["is_creation_day"]:
+        # Auto creation is on, so a setting that names no day (or only some) is staff's to know.
+        report_unusable_batch_creation_days(
+            timing_config.get("creation_days_problem"), names_no_day=not timing_config["creation_days"]
+        )
         creation_days = ", ".join([str(day) for day in timing_config["creation_days"]])
         frappe.logger().info(
             f"Skipping SEPA batch creation - today is {current_date.day}, runs on: {creation_days}"

@@ -24,6 +24,7 @@ from verenigingen.verenigingen_payments.utils import sepa_config_manager
 # July 2027 has 31 days; 06:00 UTC is the same calendar day in every site timezone used here.
 PROBE_DAYS_4689 = (1, 5, 15, 18, 19, 20, 31)
 UNUSABLE_TITLE_4689 = "SEPA batch creation days unusable"
+NOTIFY_4689 = "verenigingen.verenigingen_payments.api.sepa_batch_notifications.send_system_error_notification"
 
 
 @contextmanager
@@ -88,6 +89,9 @@ class TestBatchCreationDaysOneReader4689(EnhancedTestCase):
         self.assertEqual(parse("1,32,abc, ,0"), ([1], ["32", "abc", "0"]))
         self.assertEqual(parse(None), ([], []))
         self.assertEqual(parse(15), ([15], []))
+        # Only plain digits are a day: int() would also take these three.
+        self.assertEqual(parse("+5,1_5,\u0665,05"), ([5], ["+5", "1_5", "\u0665"]))
+        self.assertEqual(parse("\u00b2"), ([], ["\u00b2"]))
 
     def test_the_optimizer_records_an_unusable_value_and_does_not_run(self):
         for value, logs_expected in (("", 1), ("abc", 1), ("15,x", 1), ("15", 0)):
@@ -154,3 +158,106 @@ class TestBatchCreationDaysOneReader4689(EnhancedTestCase):
             schedule = sched.get_batch_creation_schedule()
         self.assertEqual(schedule["configured_days"], [5, 20])
         self.assertEqual(str(schedule["next_run"]), "2027-07-05")
+
+    def test_staff_are_told_when_no_day_is_set_and_only_then(self):
+        """One notification per job run; a value with a usable day is logged, not mailed."""
+        for value, notifications in (("", 1), ("abc", 1), ("15,x", 0), ("15", 0)):
+            with self.subTest(value=value, job="optimizer"):
+                with (
+                    payments_settings_with_creation_days_4689(value),
+                    freeze_time("2027-07-01 06:00:00"),
+                    patch(NOTIFY_4689) as notify,
+                ):
+                    sched._daily_batch_optimization_impl()
+                self.assertEqual(notify.call_count, notifications)
+                if notifications:
+                    self.assertIn("names no day", notify.call_args.args[0])
+            with self.subTest(value=value, job="monthly"):
+                with (
+                    payments_settings_with_creation_days_4689(value),
+                    freeze_time("2027-07-19 06:00:00"),
+                    patch(NOTIFY_4689) as notify,
+                ):
+                    sepa_processor._create_monthly_dues_collection_batch_impl()
+                self.assertEqual(notify.call_count, notifications)
+
+    def test_staff_are_not_told_while_auto_creation_is_off(self):
+        with (
+            payments_settings_with_creation_days_4689("") as settings,
+            freeze_time("2027-07-01 06:00:00"),
+            patch(NOTIFY_4689) as notify,
+        ):
+            settings.enable_auto_batch_creation = 0
+            sched._daily_batch_optimization_impl()
+            sepa_processor._create_monthly_dues_collection_batch_impl()
+        notify.assert_not_called()
+
+    def test_asking_whether_today_is_a_creation_day_records_nothing(self):
+        """The diagnostics endpoint asks this too, also while auto creation is off."""
+        before = unusable_days_error_logs_4689()
+        with payments_settings_with_creation_days_4689(""), freeze_time("2027-07-01 06:00:00"):
+            self.assertFalse(sched.is_batch_creation_day())
+        self.assertEqual(unusable_days_error_logs_4689(), before)
+
+    def test_unreadable_settings_stop_the_optimizer_and_are_named_as_the_cause(self):
+        before_unusable = unusable_days_error_logs_4689()
+        before_unread = frappe.db.count("Error Log", {"method": sched.SETTINGS_UNREADABLE_TITLE})
+        with (
+            freeze_time("2027-07-01 06:00:00"),
+            patch.object(sched, "get_payments_settings", return_value=None),
+            patch.object(sched, "create_optimal_batches") as create_batches,
+            patch(NOTIFY_4689) as notify,
+        ):
+            self.assertFalse(sched.is_batch_creation_day())
+            sched._daily_batch_optimization_impl()
+        create_batches.assert_not_called()
+        self.assertEqual(unusable_days_error_logs_4689(), before_unusable)
+        self.assertEqual(
+            frappe.db.count("Error Log", {"method": sched.SETTINGS_UNREADABLE_TITLE}) - before_unread, 1
+        )
+        notify.assert_called_once()
+        self.assertIn("could not be read", notify.call_args.args[0])
+
+
+class TestBatchCreationDaysRefusedOnSave4689(EnhancedTestCase):
+    """Nothing here is committed: the per-test rollback restores the Single."""
+
+    def _payments_settings_4689(self, auto_creation, days):
+        settings = frappe.get_single("Verenigingen Payments Settings")
+        settings.enable_auto_batch_creation = auto_creation
+        settings.batch_creation_days = days
+        return settings
+
+    def test_saving_with_auto_creation_on_needs_readable_days(self):
+        for days in ("", None, "abc", "0", "15,x", "+5"):
+            with self.subTest(days=days):
+                settings = self._payments_settings_4689(1, days)
+                with self.assertRaises(frappe.ValidationError) as refused:
+                    settings.save()
+                self.assertIn("Batch Creation Days", str(refused.exception))
+
+    def test_saving_with_auto_creation_on_and_readable_days_is_accepted(self):
+        settings = self._payments_settings_4689(1, "1, 15")
+        settings.save()
+        self.assertEqual(
+            frappe.db.get_single_value("Verenigingen Payments Settings", "batch_creation_days"), "1, 15"
+        )
+
+    def test_an_old_unusable_value_does_not_block_saving_while_auto_creation_is_off(self):
+        for days in ("", None, "abc"):
+            with self.subTest(days=days):
+                self._payments_settings_4689(0, days).save()
+
+    def test_the_config_manager_does_not_store_an_unusable_value(self):
+        manager = sepa_config_manager.SEPAConfigManager()
+        self._payments_settings_4689(0, "7").save()
+        for days in ("", "abc", "15,x"):
+            with self.subTest(days=days):
+                self.assertFalse(manager.update_setting("batch_timing", "batch_creation_days", days))
+                self.assertEqual(
+                    frappe.db.get_single_value("Verenigingen Payments Settings", "batch_creation_days"), "7"
+                )
+        self.assertTrue(manager.update_setting("batch_timing", "batch_creation_days", "8,9"))
+        self.assertEqual(
+            frappe.db.get_single_value("Verenigingen Payments Settings", "batch_creation_days"), "8,9"
+        )

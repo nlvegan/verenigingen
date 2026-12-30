@@ -16,6 +16,7 @@ class VerenigingenPaymentsSettings(Document):
         """Validate payment settings configuration"""
         self._validate_webhook_user()
         self._validate_sepa_configuration()
+        self._validate_batch_creation_days()
         self._validate_ing_checkout_configuration()
         check_email_addresses(self, "financial_admin_emails")
 
@@ -89,6 +90,20 @@ class VerenigingenPaymentsSettings(Document):
             if not result.get("valid"):
                 frappe.throw(_("Invalid Company IBAN: {0}").format(result.get("message")))
             self.company_iban = normalize_iban(self.company_iban)
+
+    def _validate_batch_creation_days(self):
+        """With automatic creation on, the days must be readable: the jobs have no fallback day (#4689).
+
+        Not checked while it is off, so a value stored before this rule does not block
+        saving unrelated settings.
+        """
+        if not self.enable_auto_batch_creation:
+            return
+        from verenigingen.verenigingen_payments.utils.sepa_config_manager import batch_creation_days_refusal
+
+        refusal = batch_creation_days_refusal(self.batch_creation_days)
+        if refusal:
+            frappe.throw(refusal)
 
     def _validate_ing_checkout_configuration(self):
         """Validate ING Checkout (Pay.nl) configuration"""
