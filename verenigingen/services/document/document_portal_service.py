@@ -9,7 +9,10 @@ Handles authorization and document upload for Chapters, Teams, and Movements.
 Permission Model:
 - Chapter: Must be active board member
 - Team: Must be active team member
-- Movement: Must be movement member
+- Movement: Must be an active movement member
+
+``DocumentPortalService.can_upload_to`` is the single upload rule: the Organization
+Document controller calls it too, so the portal and a direct insert cannot disagree.
 
 Architecture Notes:
 - Single service combining authorization and upload (per Martin Fowler feedback)
@@ -32,6 +35,11 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.document_categories import _format_category_options, get_category_icon
 from verenigingen.utils.jinja_safe_url import safe_url
+from verenigingen.utils.member_utils import (
+    get_member_name_for_board_access,
+    get_volunteer_for_member,
+    get_volunteer_name_for_user,
+)
 
 
 @dataclass
@@ -151,7 +159,7 @@ class DocumentPortalService(StatelessService):
         try:
             # Get user's member and volunteer records
             member_name = self._get_member_for_user(user)
-            volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+            volunteer_name = self._get_volunteer_for_user(user)
 
             organizations = {
                 "chapters": [],
@@ -160,13 +168,15 @@ class DocumentPortalService(StatelessService):
             }
 
             # Get chapters where user is board member
-            if volunteer_name:
-                chapters = self._get_user_chapters(volunteer_name)
+            board_volunteer_name = self._get_board_volunteer_for_user(user)
+            if board_volunteer_name:
+                chapters = self._get_user_chapters(board_volunteer_name)
                 organizations["chapters"] = [
                     {"name": c, "display_name": c, "organization_type": "Chapter"} for c in chapters
                 ]
 
-                # Get teams where user is active member
+            # Get teams where user is active member
+            if volunteer_name:
                 teams = self._get_user_teams(volunteer_name)
                 organizations["teams"] = [
                     {"name": t, "display_name": t, "organization_type": "Team"} for t in teams
@@ -199,6 +209,11 @@ class DocumentPortalService(StatelessService):
             self._end_operation("get_upload_context", start_time, success=False)
             return self.handle_error(e, "get_upload_context", raise_error=False)
 
+    def has_upload_organization(self, user: str) -> bool:
+        """True when the user can upload to at least one organization (the portal's own list)."""
+        organizations = self.get_upload_context(user).get("organizations") or {}
+        return any(organizations.values())
+
     def can_upload_to(self, user: str, organization_type: str, organization_name: str) -> bool:
         """
         Check if user can upload documents to an organization.
@@ -216,11 +231,10 @@ class DocumentPortalService(StatelessService):
         if Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles:
             return True
 
-        member_name = self._get_member_for_user(user)
-        volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+        volunteer_name = self._get_volunteer_for_user(user)
 
         if organization_type == "Chapter":
-            return self._is_chapter_board_member(volunteer_name, organization_name)
+            return self._is_chapter_board_member(self._get_board_volunteer_for_user(user), organization_name)
         elif organization_type == "Team":
             return self._is_team_member(volunteer_name, organization_name)
         elif organization_type == "Movement":
@@ -232,11 +246,14 @@ class DocumentPortalService(StatelessService):
         """Get member name for a user"""
         return frappe.db.get_value("Member", {"user": user}, "name")
 
-    def _get_volunteer_for_member(self, member_name: str) -> Optional[str]:
-        """Get volunteer name for a member"""
-        if not member_name:
-            return None
-        return frappe.db.get_value("Volunteer", {"member": member_name}, "name")
+    def _get_volunteer_for_user(self, user: str) -> Optional[str]:
+        """The caller's Volunteer for team and movement rights, by the canonical helper (#3902)."""
+        return get_volunteer_name_for_user(user)
+
+    def _get_board_volunteer_for_user(self, user: str) -> Optional[str]:
+        """The caller's Volunteer for CHAPTER BOARD rights: Member.user -> Volunteer.member only (#1546)."""
+        member_name = get_member_name_for_board_access(user)
+        return get_volunteer_for_member(member_name) if member_name else None
 
     def _get_user_chapters(self, volunteer_name: str) -> List[str]:
         """Get chapters where user is an active board member"""
@@ -271,7 +288,7 @@ class DocumentPortalService(StatelessService):
         return [r.name for r in results]
 
     def _get_user_movements(self, volunteer_name: str) -> List[str]:
-        """Get movements where user is a member (via volunteer record)"""
+        """Get movements where user is an ACTIVE member (via volunteer record)"""
         if not volunteer_name:
             return []
 
@@ -279,7 +296,7 @@ class DocumentPortalService(StatelessService):
             """
             SELECT DISTINCT parent as name
             FROM `tabMovement Member`
-            WHERE volunteer = %s
+            WHERE volunteer = %s AND status = 'Active'
             """,
             (volunteer_name,),
             as_dict=True,
@@ -308,12 +325,15 @@ class DocumentPortalService(StatelessService):
         )
 
     def _is_movement_member(self, volunteer_name: str, movement_name: str) -> bool:
-        """Check if volunteer is a member of the movement"""
+        """Check if volunteer is an ACTIVE member of the movement (an Inactive row does not count)"""
         if not volunteer_name:
             return False
 
         return bool(
-            frappe.db.exists("Movement Member", {"parent": movement_name, "volunteer": volunteer_name})
+            frappe.db.exists(
+                "Movement Member",
+                {"parent": movement_name, "volunteer": volunteer_name, "status": "Active"},
+            )
         )
 
     # =========================================================================
@@ -454,6 +474,9 @@ class DocumentPortalService(StatelessService):
                 category=request.document_type,
                 year=year,
                 is_private=1,
+                # Security: can_upload_to passed above for this very organization; a member who may
+                # upload has no write permission on the Movement the File is attached to.
+                ignore_permissions=True,
             )
 
             # 8. Clean document title and create Organization Document record
@@ -472,7 +495,12 @@ class DocumentPortalService(StatelessService):
                     "file_hash": file_hash,
                 }
             )
-            org_doc.insert()
+            org_doc.flags.server_metadata = True  # uploaded_by and file_hash are set here, not by the caller
+            try:
+                org_doc.insert()
+            except Exception:
+                self._remove_stored_file(file_result)
+                raise
 
             self._end_operation("upload_document", start_time, success=True)
 
@@ -497,6 +525,13 @@ class DocumentPortalService(StatelessService):
                 "error": "server_error",
                 "message": _("An error occurred while uploading the document"),
             }
+
+    def _remove_stored_file(self, file_result: Dict[str, Any]) -> None:
+        """Delete the File row (and its stored file) this upload created, after the record failed to insert."""
+        # SECURITY JUSTIFICATION: ignore_permissions=True is acceptable here: the row was created by this
+        # very call for the caller, and nothing else refers to it yet.
+        if file_result.get("name") and frappe.db.exists("File", file_result["name"]):
+            frappe.delete_doc("File", file_result["name"], ignore_permissions=True, force=True)
 
     def delete_document(self, document_name: str) -> Dict[str, Any]:
         """
@@ -983,9 +1018,9 @@ class DocumentPortalService(StatelessService):
         try:
             # Get user's access context
             member_name = self._get_member_for_user(user)
-            volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
+            volunteer_name = self._get_volunteer_for_user(user)
             user_roles = frappe.get_roles(user)
-            is_admin = Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles
+            is_admin = self._sees_every_organization(user_roles)
             is_member = "Verenigingen Member" in user_roles
 
             # Get accessible organizations
@@ -1174,6 +1209,16 @@ class DocumentPortalService(StatelessService):
             )
             viewable_chapters.update(c.name for c in member_chapters)
 
+        # 1b. Chapters where the user holds an active board seat: whoever may upload to a chapter
+        # (can_upload_to) may also view its documents, whether or not they are a Chapter Member.
+        board_volunteer = self._get_board_volunteer_for_user(user)
+        if board_volunteer:
+            viewable_chapters.update(
+                chapter
+                for chapter in self._get_user_chapters(board_volunteer)
+                if self._is_chapter_board_member(board_volunteer, chapter)
+            )
+
         # 2. Published chapters (if user has Verenigingen Member role)
         if is_member:
             published_chapters = frappe.db.get_all(
@@ -1206,73 +1251,52 @@ class DocumentPortalService(StatelessService):
 
         return organizations
 
+    def viewing_scope(self, user: str) -> Optional[Dict[str, set]]:
+        """The organizations whose documents the user may view: the ONE viewing rule.
+
+        None means all of them (System Manager, Verenigingen Administrator, Verenigingen Staff).
+        Otherwise {"Chapter": {...}, "Team": {...}, "Movement": {...}}: chapters the user is an active
+        member of, plus published and national chapters for a Verenigingen Member; teams and movements
+        where the user's Volunteer has an active seat.
+
+        The portal pages, ``can_view_organization_documents``, the Organization Document
+        ``has_permission`` hook and its ``permission_query_conditions`` all read this.
+        """
+        user_roles = frappe.get_roles(user)
+        if self._sees_every_organization(user_roles):
+            return None
+
+        organizations = self._get_viewable_organizations(
+            user=user,
+            member_name=self._get_member_for_user(user),
+            volunteer_name=self._get_volunteer_for_user(user),
+            is_admin=False,
+            is_member="Verenigingen Member" in user_roles,
+        )
+        scope = {"Chapter": set(), "Team": set(), "Movement": set()}
+        for organization in organizations:
+            scope[organization["organization_type"]].add(organization["name"])
+        return scope
+
+    @staticmethod
+    def _sees_every_organization(user_roles) -> bool:
+        return bool(
+            {Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN, Roles.VERENIGINGEN_STAFF} & set(user_roles)
+        )
+
     def can_view_organization_documents(
         self, user: str, organization_type: str, organization_name: str
     ) -> bool:
         """
-        Check if user can view documents from an organization.
+        Check if user can view documents from an organization (see ``viewing_scope``).
 
-        View permissions (broader than upload):
-        - Chapter: Member of chapter, OR chapter is published, OR chapter is national
-        - Team: Team member
-        - Movement: Movement member
-        - Admins: Always
-
-        Args:
-            user: User email/ID
-            organization_type: Chapter, Team, or Movement
-            organization_name: Name of the organization
-
-        Returns:
-            True if user can view, False otherwise
+        View permissions are broader than upload permissions: a chapter member, a published or national
+        chapter for any member, a team or movement seat; administrators and staff see everything.
         """
-        user_roles = frappe.get_roles(user)
-
-        # Admins can view anything
-        if Roles.SYSTEM_MANAGER in user_roles or Roles.VERENIGINGEN_ADMIN in user_roles:
+        scope = self.viewing_scope(user)
+        if scope is None:
             return True
-
-        member_name = self._get_member_for_user(user)
-        volunteer_name = self._get_volunteer_for_member(member_name) if member_name else None
-        is_member = "Verenigingen Member" in user_roles
-
-        if organization_type == "Chapter":
-            # Check if user is chapter member
-            if member_name:
-                is_chapter_member = frappe.db.exists(
-                    "Chapter Member",
-                    {
-                        "parent": organization_name,
-                        "member": member_name,
-                        "status": "Active",
-                        "enabled": 1,
-                    },
-                )
-                if is_chapter_member:
-                    return True
-
-            # Check if chapter is published (for any member)
-            if is_member:
-                is_published = frappe.db.get_value("Chapter", organization_name, "published")
-                if is_published:
-                    return True
-
-                # Check if it's the national chapter
-                national_chapter = frappe.db.get_single_value(
-                    "Verenigingen Settings", "national_board_chapter"
-                )
-                if organization_name == national_chapter:
-                    return True
-
-            return False
-
-        elif organization_type == "Team":
-            return self._is_team_member(volunteer_name, organization_name)
-
-        elif organization_type == "Movement":
-            return self._is_movement_member(volunteer_name, organization_name)
-
-        return False
+        return organization_name in scope.get(organization_type, ())
 
 
 # Singleton instance
