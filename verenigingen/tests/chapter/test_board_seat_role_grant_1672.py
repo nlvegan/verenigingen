@@ -8,7 +8,10 @@ was only logged, on every such seating. The seated user still ended with the rol
 applies the board profile, and ``User`` validation derives ``roles`` from the profiles.
 
 Everything here runs through the real flow: a Chapter save by a seated board member whose
-User holds only the board role profile (his chapter write access is his role's DocPerm). The
+User holds only the board role profile (his chapter write access is his role's DocPerm). His
+seat is Admin-level, because only such a seat may change the board table (maintainer rulings of
+2026-12-22 and 2026-12-26, services/chapter/board_table_write_rule.py); the level is a Chapter
+Role setting and gives him no User write. The
 only probe shortcut: the disabled-account test flips ``User.enabled`` with ``db.set_value``
 to stand in for an account an administrator disabled.
 """
@@ -29,12 +32,14 @@ class TestBoardSeatRoleGrant1672(VereningingenTestCase):
             chapter_name=f"Seat1672 {frappe.generate_hash(length=6)}", postal_codes="3000-3999", published=1
         )
         self.board_role = self._chapter_role_1672("Secretary")
-        self.actor = self._seat_1672(self.chapter.name, "Actor")  # seated by the administrator
+        self.actor_role = self._chapter_role_1672("Chair", level="Admin")
+        # seated by the administrator
+        self.actor = self._seat_1672(self.chapter.name, "Actor", role=self.actor_role)
 
-    def _chapter_role_1672(self, label):
+    def _chapter_role_1672(self, label, level="Basic"):
         name = f"{label} {frappe.generate_hash(length=6)}"
         frappe.get_doc(
-            {"doctype": "Chapter Role", "role_name": name, "permissions_level": "Basic", "is_active": 1}
+            {"doctype": "Chapter Role", "role_name": name, "permissions_level": level, "is_active": 1}
         ).insert()
         self.track_doc("Chapter Role", name)
         return name
@@ -48,10 +53,10 @@ class TestBoardSeatRoleGrant1672(VereningingenTestCase):
         volunteer = self.create_test_volunteer(member=member.name)
         return frappe._dict(user=user.name, volunteer=volunteer.name)
 
-    def _seat_1672(self, chapter_name, label):
+    def _seat_1672(self, chapter_name, label, role=None):
         person = self._person_1672(label)
         self.add_board_member_to_chapter(
-            frappe.get_doc("Chapter", chapter_name), person.volunteer, self.board_role, email=person.user
+            frappe.get_doc("Chapter", chapter_name), person.volunteer, role or self.board_role, email=person.user
         )
         return person
 
@@ -119,6 +124,22 @@ class TestBoardSeatRoleGrant1672(VereningingenTestCase):
             self._unseat_as(self.actor, self.chapter.name, seated)
 
         self.assertNotIn(BOARD_ROLE, self._roles_of_1672(seated.user))
+
+    def test_control_a_basic_seat_cannot_seat_or_unseat_and_grants_nothing(self):
+        """Control for the Admin-level actor above: the same two saves by a Basic seat are refused,
+        so the tests above pass because of the actor's seat level, not because any seat may."""
+        basic_actor = self._seat_1672(self.chapter.name, "Basic")
+        seated = self._person_1672("Refused")
+        leaver = self._seat_1672(self.chapter.name, "Stays")
+
+        with self.assertRaises(frappe.PermissionError) as refusal:
+            self._seat_as(basic_actor, self.chapter.name, seated)
+        self.assertIn("Admin-level seat", str(refusal.exception))
+        with self.assertRaises(frappe.PermissionError):
+            self._unseat_as(basic_actor, self.chapter.name, leaver)
+
+        self.assertNotIn(BOARD_ROLE, self._roles_of_1672(seated.user))
+        self.assertIn(BOARD_ROLE, self._roles_of_1672(leaver.user))
 
     # ------------------------------------------- nothing depends on the direct grant
 

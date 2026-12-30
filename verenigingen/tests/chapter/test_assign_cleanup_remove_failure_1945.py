@@ -8,8 +8,11 @@ made ``remove_member`` raise. Measured on test_site_5, each of these raises left
 source row ``enabled=0, status='Active'`` with the member's history still Active:
 
 * the source chapter fails its own validation (legacy data) -> ValidationError;
-* a Verenigingen Administrator (role only) moves a member out of the National
-  Board chapter -> PermissionError, a deliberate refusal;
+* the acting user may not write the old chapter -> PermissionError, a deliberate
+  refusal. (Until 2026-12-29 the example was a Verenigingen Administrator on the
+  National Board chapter; the maintainer ruled that day that such an administrator
+  may edit that chapter, so that move now goes through and is pinned as such below.
+  The refusal is now shown with a user who holds no write access to the chapter.);
 * a lock wait timeout (1205) -> QueryTimeoutError, which the surrounding code
   propagates everywhere else (#561).
 
@@ -92,22 +95,40 @@ class TestAssignCleanupRemoveFailure1945(EnhancedTestCase):
         self._assert_untouched(result)
         self.assertIn(self.source.name, result["message"])
 
-    def test_va_cannot_move_a_member_out_of_the_national_board_chapter(self):
-        user = self.create_test_user_with_roles(roles=[Roles.VERENIGINGEN_ADMIN])
-        user_name = user.name if hasattr(user, "name") else user
+    def _as_user_with_roles_1945(self, roles):
+        user = self.create_test_user_with_roles(roles=roles)
+        self.addCleanup(frappe.set_user, "Administrator")
+        frappe.set_user(user.name if hasattr(user, "name") else user)
+
+    def _source_is_the_national_board_chapter(self):
         original = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
         frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", self.source.name)
         self.addCleanup(
             frappe.db.set_single_value, "Verenigingen Settings", "national_board_chapter", original
         )
 
-        self.expectErrorLog("Failed to remove member", "Secure Operation Failed")
-        self.addCleanup(frappe.set_user, "Administrator")
-        frappe.set_user(user_name)
+    def test_a_user_who_may_not_write_the_old_chapter_cannot_move_a_member_out_of_it(self):
+        self.expectErrorLog("Failed to remove member")
+        self._as_user_with_roles_1945([Roles.VERENIGINGEN_MEMBER])
         result = self._svc().assign_with_cleanup(self.member.name, self.target.name)
 
         self._assert_untouched(result)
-        self.assertIn("National Board", result["message"])
+        self.assertIn(self.source.name, result["message"])
+        self.assertIn("PermissionError", result["message"])
+
+    def test_va_moves_a_member_out_of_the_national_board_chapter(self):
+        """Ruling 2026-12-29: a Verenigingen Administrator (without System Manager) may edit the
+        national chapter. The move goes through the full path, like the control above."""
+        self._source_is_the_national_board_chapter()
+        self._as_user_with_roles_1945([Roles.VERENIGINGEN_ADMIN])
+
+        result = self._svc().assign_with_cleanup(self.member.name, self.target.name)
+
+        self.assertTrue(result["success"], result)
+        rows = self._rows()
+        self.assertEqual(rows[self.source.name][0], 0)
+        self.assertEqual(rows[self.target.name][0], 1)
+        self.assertEqual(self._history(self.source.name), ["Quit"])
 
     def test_lock_timeout_on_the_old_chapter_propagates_and_rolls_back(self):
         # Mock justified: infrastructure fault injection; a real 1205 needs a second
@@ -122,17 +143,9 @@ class TestAssignCleanupRemoveFailure1945(EnhancedTestCase):
         self.assertEqual(self._rows(), {self.source.name: (1, None)})
 
     def test_failed_move_produces_exactly_one_message_with_a_reason(self):
-        """The caller sees one message, and a PermissionError with no text still says why."""
-        user = self.create_test_user_with_roles(roles=[Roles.VERENIGINGEN_ADMIN])
-        user_name = user.name if hasattr(user, "name") else user
-        original = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
-        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", self.source.name)
-        self.addCleanup(
-            frappe.db.set_single_value, "Verenigingen Settings", "national_board_chapter", original
-        )
-        self.expectErrorLog("Failed to remove member", "Secure Operation Failed")
-        self.addCleanup(frappe.set_user, "Administrator")
-        frappe.set_user(user_name)
+        """The caller sees one message, and it carries the reason the old chapter gave."""
+        frappe.db.set_value("Chapter", self.source.name, "postal_codes", BAD_POSTAL)
+        self.expectErrorLog("Failed to remove member", "Range start 9999")
         before = len(frappe.local.message_log)
 
         # Call the cleanup directly: assign_with_cleanup turns the raise into a dict.
@@ -140,7 +153,7 @@ class TestAssignCleanupRemoveFailure1945(EnhancedTestCase):
             self._svc()._cleanup_chapter_memberships(self.member.name, self.target.name)
 
         self.assertEqual(len(frappe.local.message_log) - before, 1, frappe.local.message_log[before:])
-        self.assertIn("National Board", str(ctx.exception))
+        self.assertIn("Range start 9999", str(ctx.exception))
 
     def test_mijnrood_sync_reports_a_failed_move_as_a_message_and_keeps_the_old_chapter(self):
         """Pins the sync behaviour (#1945 review): no raise, a message, the old chapter kept (the alert is #2199's)."""
