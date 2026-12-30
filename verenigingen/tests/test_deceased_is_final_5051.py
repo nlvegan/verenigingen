@@ -73,8 +73,12 @@ class LeavingBase5051(base_4648.TerminatedMembersBase4648):
                 **values,
             }
         ).insert()
-        request.approve_request("approved", notes="5051")
+        request.submit_for_approval()  # as the form does; for an ordinary type this is the approval
         request.reload()
+        if request.status == "Pending":
+            request.approve_request("approved", notes="5051")
+            request.reload()
+        self.assertEqual(request.status, "Approved")
         return request
 
     def execute_5051(self, request):
@@ -258,7 +262,7 @@ class TestWhatIsEnded5051(LeavingBase5051):
         before = self.notes_5051(who)
         self.assertEqual((before["user"][0], before["volunteer"][0], before["mandate"][0]), (0, "Inactive", "Cancelled"))
         self.assertIn("Member terminated", before["customer"])
-        request = self.approved_request_5051(who, "Deceased")  # tells the staff member who asked for it
+        request = self.approved_request_5051(who, "Deceased")
         mails, todos = frappe.db.count("Email Queue"), frappe.db.count("ToDo")
         self.execute_5051(request)
         self.assertEqual(self.notes_5051(who), before)
