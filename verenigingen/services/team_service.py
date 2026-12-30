@@ -436,7 +436,11 @@ class TeamValidationService(StatelessService):
         """A team lead edits this mapping, and it decides their own roles (#1616).
         The national board profiles never belong on a team."""
         from verenigingen.services.member.account.role_profile_mapping_guard import validate_mapped_profiles
+        from verenigingen.services.member.account.role_profile_mapping_row_guard import (
+            refuse_rows_of_other_parents,
+        )
 
+        refuse_rows_of_other_parents(team_doc, "role_specific_profiles")
         mapped = {("default", team_doc.default_role_profile)} | {
             (row.team_role, row.role_profile) for row in team_doc.role_specific_profiles or []
         }
@@ -476,6 +480,8 @@ class TeamValidationService(StatelessService):
         nor anything else, checked a per-row date range or is_active/status
         consistency, so this is what's left to port.
         """
+        from verenigingen.services.termination.termination_integration import note_active_team_place
+
         stored_rows = self._stored_rows(team_doc, "team_members")
         for member in team_doc.team_members or []:
             # getdate(), not a raw `<`: Frappe Date fields are not reliably typed --
@@ -490,6 +496,7 @@ class TeamValidationService(StatelessService):
 
             stored = stored_rows.get(member.name)
             self._settle_active_flag_and_status(member, stored)
+            note_active_team_place(member)
             self._hint_active_after_end_date(member, stored)
 
         return True

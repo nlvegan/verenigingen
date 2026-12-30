@@ -371,6 +371,7 @@ COMMIT_EXEMPT tests/e_boekhouden/test_rest_migration_payments.py::7  # order-dep
 COMMIT_EXEMPT tests/e_boekhouden/test_rest_orchestration_batch.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/e_boekhouden/test_settings.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/email/test_cooldown_follows_transaction_4644.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/email/test_email_group_sync.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/financial/test_mollie_financial_safeguards.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/fixtures/enhanced_test_factory.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/fixtures/test_data_factory.py::1  # order-dep-exempt
@@ -428,6 +429,7 @@ COMMIT_EXEMPT tests/security/test_open_count_name_oracle_3296.py::2  # order-dep
 COMMIT_EXEMPT tests/security/test_permissions_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/security/test_session_kept_after_own_user_switch_4955.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_session_kept_after_user_switch_4942.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
@@ -457,6 +459,7 @@ COMMIT_EXEMPT tests/services/test_customer_handling_service_integration.py::1  #
 COMMIT_EXEMPT tests/services/test_field_sync_integration.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_member_cleanup_service.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_member_lookup_service.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/services/test_termination_failed_run_keeps_executed_4796.py::4  # order-dep-exempt
 COMMIT_EXEMPT tests/services/test_termination_failure_kept_4795.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/setup/__init__.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/support/eboekhouden_settings.py::2  # order-dep-exempt
@@ -487,6 +490,7 @@ COMMIT_EXEMPT tests/test_throwaway_chapter_role_leak_1070.py::1  # order-dep-exe
 COMMIT_EXEMPT tests/test_vacate_board_seats_surfaces_failures_4392.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/test_webhook_user_authentication_1680.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/unit/test_compare_digest_non_ascii_1164.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/unit/test_suspension_team_roles_4821.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/base.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/factories.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/utils/reminder_mail_state.py::1  # order-dep-exempt

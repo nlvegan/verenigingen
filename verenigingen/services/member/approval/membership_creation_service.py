@@ -40,6 +40,10 @@ import frappe
 from frappe import _
 from frappe.utils import add_months, date_diff, getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
 from verenigingen.utils.status_transition_guard import (
@@ -677,6 +681,14 @@ class MembershipCreationService(StatelessService):
             membership: Membership document
             membership_type: Membership Type document
         """
+        if membership_type_has_no_dues_schedule(membership_type.name):
+            # A Lifetime membership has no schedule (#4450); the first invoice below is unaffected.
+            self.logger.info(
+                f"MembershipCreationService: {no_dues_schedule_message(membership_type.name)}; "
+                f"none created for {member_doc.name}"
+            )
+            return
+
         existing_schedule = frappe.db.get_value(
             "Membership Dues Schedule", {"member": member_doc.name, "is_template": 0}, "name"
         )

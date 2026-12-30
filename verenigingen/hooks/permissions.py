@@ -31,6 +31,8 @@ permission_query_conditions = {
     "Expense Claim": "verenigingen.permissions.get_expense_claim_permission_query",
     "Event Contact Campaign": "verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.get_permission_query_conditions",
     "Membership Application Submission": "verenigingen.permissions.get_application_permission_query",
+    "Organization Document": "verenigingen.verenigingen.doctype.organization_document.organization_document.get_permission_query_conditions",
+    "File": "verenigingen.verenigingen.doctype.organization_document.organization_document.get_file_permission_query_conditions",
 }
 
 # Document-level permission checkers
@@ -60,4 +62,6 @@ has_permission = {
     "Expense Claim": "verenigingen.permissions.has_expense_claim_permission",
     "Event Contact Campaign": "verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.has_permission",
     "Membership Application Submission": "verenigingen.permissions.has_application_permission",
+    "Organization Document": "verenigingen.verenigingen.doctype.organization_document.organization_document.has_permission",
+    "File": "verenigingen.verenigingen.doctype.organization_document.organization_document.has_file_permission",
 }
