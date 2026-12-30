@@ -13,8 +13,8 @@ from verenigingen.services.billing.billing_period_calculator import (
     UnknownBillingFrequency,
     require_known_billing_frequency,
 )
-from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
 from verenigingen.services.billing.coming_invoices import next_invoice_date
+from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
 from verenigingen.services.billing.last_period import (
     CANCELLATION_END_SQL,
     amount_for_period,

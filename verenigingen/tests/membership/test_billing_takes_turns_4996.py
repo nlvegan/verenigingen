@@ -61,8 +61,12 @@ class TestBillingTakesTurns4996(periods.LastPeriodCase4996):
                 "termination_date": who.last_day,
             }
         ).insert().name
-        frappe.db.commit()
+        self._create_commit_4996()
         return who
+
+    def _create_commit_4996(self):
+        """The sessions must see the rows. What is committed is deleted in tearDown."""
+        frappe.db.commit()
 
     def session_4996(self, body, mode):
         return _Session4630(self.site, body, mode)
@@ -72,7 +76,7 @@ class TestBillingTakesTurns4996(periods.LastPeriodCase4996):
         return ("OFF", "ON") if known else (None,)
 
     def last_invoice_4996(self, who):
-        frappe.db.commit()  # a new snapshot
+        self._create_commit_4996()  # a new snapshot
         rows = [i for i in self.invoices_4996(who) if getdate(i.custom_coverage_start_date) == who.start]
         return rows[0] if rows else None
 
@@ -229,12 +233,12 @@ class TestBillingTakesTurns4996(periods.LastPeriodCase4996):
         self.assert_refused_while_locked_4996(who, "Direct Debit Batch", batch, approve_after=False)
         for row in rows:
             frappe.db.delete(row["doctype"], {"name": row["name"]})
-        frappe.db.commit()
+        self._create_commit_4996()
         self.approve_4996(who)
         self.assert_part_4996(who)
 
     def assert_refused_while_locked_4996(self, who, doctype, name, approve_after=True):
-        frappe.db.commit()
+        self._create_commit_4996()
         held, done = threading.Event(), threading.Event()
 
         def hold(_session):
