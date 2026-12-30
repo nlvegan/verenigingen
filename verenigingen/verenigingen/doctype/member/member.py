@@ -426,6 +426,9 @@ class Member(
         EXTRACTED: Moved to MemberValidationService.execute_validation()
         for service layer separation.
         """
+        from verenigingen.services.member.validation.member_customer_link_guard import (
+            validate_customer_link_change,
+        )
         from verenigingen.services.member.validation.member_user_link_guard import validate_user_link_change
         from verenigingen.services.member.validation.member_validation_service import (
             get_member_validation_service,
@@ -433,6 +436,7 @@ class Member(
 
         refuse_unowned_member_status_change(self)
         validate_user_link_change(self)
+        validate_customer_link_change(self)
         get_member_validation_service().execute_validation(self)
 
     def on_update(self):

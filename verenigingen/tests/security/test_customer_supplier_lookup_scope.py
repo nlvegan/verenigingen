@@ -61,8 +61,8 @@ class TestCustomerSupplierLookupScope(EnhancedTestCase):
             frappe.db.set_value("Member", member, "customer", customer.name, update_modified=False)
         return customer.name
 
-    def _new_user_ls(self, label, role="Verenigingen Member"):
-        email = f"ls-{label}-{self.uid}0@example.com"
+    def _new_user_ls(self, label, role="Verenigingen Member", email=None):
+        email = email or f"ls-{label}-{self.uid}0@example.com"
         user = frappe.get_doc(
             {
                 "doctype": "User",
@@ -77,10 +77,10 @@ class TestCustomerSupplierLookupScope(EnhancedTestCase):
         self.factory.track_document("User", user.name, priority=2)
         return email
 
-    def _volunteer_persona_ls(self):
+    def _volunteer_persona_ls(self, email=None):
         from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
 
-        email = self._new_user_ls("volunteer")
+        email = self._new_user_ls("volunteer", email=email)
         member = self.create_test_member(
             first_name="Volunteer", last_name=f"Ls{self.uid}", email=email, birth_date="1990-01-01"
         )
@@ -97,6 +97,46 @@ class TestCustomerSupplierLookupScope(EnhancedTestCase):
         )
         member = seat.member if isinstance(seat.member, str) else seat.member.name
         return frappe._dict(user=seat.user, own_customer=self._customer_ls("OwnBoard", member))
+
+    def _national_seat_ls(self):
+        """A Basic seat on the national board chapter, profiled by the app's own sync. Probe shortcut:
+        the national chapter is named in Verenigingen Settings by set_single_value (rolled back)."""
+        from verenigingen.services.member.account.user_role_profile_calculator import sync_user_role_profile
+
+        national = self.create_test_chapter()
+        frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", national.name)
+        frappe.clear_cache(doctype="Verenigingen Settings")
+        seat = self.create_test_board_member(
+            national.name, permissions_level="Basic", role_name=f"Test LS National {self.uid[:6]}"
+        )
+        sync_user_role_profile(seat.user)
+        return seat.user
+
+    def _user_with_extra_row_ls(self, doctype, label, permlevel=0, if_owner=0):
+        """A user holding one stock role that gives `select`, plus a role made here whose only row on
+        `doctype` is a read row at `permlevel`, optionally restricted to the owner. The row is a real
+        Custom DocPerm; the cached meta is dropped again after the test's rollback."""
+        from frappe.permissions import add_permission, update_permission_property
+
+        role = frappe.get_doc({"doctype": "Role", "role_name": f"Zq LS {label} {self.uid}", "desk_access": 1})
+        role.insert()
+        self.factory.track_document("Role", role.name, priority=1)
+        self.addCleanup(frappe.clear_cache, doctype=doctype)
+        add_permission(doctype, role.name, permlevel)  # a read row
+        if if_owner:
+            update_permission_property(doctype, role.name, permlevel, "if_owner", 1, validate=False)
+        frappe.clear_cache(doctype=doctype)
+        rows = [row for row in frappe.get_meta(doctype).permissions if row.role == role.name]
+        self.assertEqual(
+            [(row.read, row.permlevel, row.if_owner) for row in rows], [(1, permlevel, if_owner)]
+        )
+        user = self._new_user_ls(label, role="Projects User" if doctype == "Customer" else "Employee Self Service")
+        frappe.get_doc("User", user).add_roles(role.name)
+        return user
+
+    def _owned_by_ls(self, doctype, name, user):
+        """Probe shortcut: ownership is written with set_value instead of an insert by that user."""
+        frappe.db.set_value(doctype, name, "owner", user, update_modified=False)
 
     def _staff_persona_ls(self):
         from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
@@ -216,6 +256,105 @@ class TestCustomerSupplierLookupScope(EnhancedTestCase):
                 with self.subTest(persona=label, route=route):
                     self.assertEqual(self._seen_ls(persona.user, "Supplier", route), set())
             self.assertFalse(self._may_select_ls(persona.user, "Supplier", self.supplier))
+
+    def test_national_seat_that_reads_purchase_invoices_still_looks_up_suppliers(self):
+        """A user without a Supplier read row who reads Purchase Invoices keeps the Supplier lookup;
+        the chapter seat in the test above is the control."""
+        national = self._national_seat_ls()
+        with self.as_user(national):
+            self.assertFalse(frappe.has_permission("Supplier", "read", user=national))
+            self.assertTrue(frappe.has_permission("Supplier", "select", user=national))
+            self.assertTrue(frappe.has_permission("Purchase Invoice", "read", user=national))
+        for route in LIST_ROUTES_LS:
+            with self.subTest(route=route):
+                self.assertEqual(self._seen_ls(national, "Supplier", route), {self.supplier})
+        self.assertTrue(self._may_select_ls(national, "Supplier", self.supplier))
+
+    def test_select_only_user_who_sees_every_member_looks_up_every_customer(self):
+        """The member scope has nothing to narrow for a user the Member rule shows every member.
+        Probe shortcut: the two roles are assigned by hand (no shipped profile is in this position)."""
+        user = self._new_user_ls("sysmgr", role="Projects User")
+        frappe.get_doc("User", user).add_roles("System Manager")
+        with self.as_user(user):
+            self.assertFalse(frappe.has_permission("Customer", "read", user=user))
+            self.assertTrue(frappe.has_permission("Customer", "select", user=user))
+        customers = {self.in_customer, self.out_customer, self.plain_customer}
+        for route in LIST_ROUTES_LS:
+            with self.subTest(route=route):
+                self.assertEqual(self._seen_ls(user, "Customer", route), customers)
+        self.assertTrue(self._may_select_ls(user, "Customer", self.plain_customer))
+
+    def test_national_seat_still_looks_up_every_customer(self):
+        national = self._national_seat_ls()
+        with self.as_user(national):
+            self.assertEqual(frappe.get_list("Member", filters={"name": self.out_member}, pluck="name"), [self.out_member])
+        customers = {self.in_customer, self.out_customer, self.plain_customer}
+        for route in LIST_ROUTES_LS:
+            with self.subTest(route=route):
+                self.assertEqual(self._seen_ls(national, "Customer", route), customers)
+        self.assertTrue(self._may_select_ls(national, "Customer", self.plain_customer))
+
+    # ------------------------------------------------------------------ other read rows
+
+    def test_owner_restricted_read_row_keeps_own_rows_and_adds_nothing(self):
+        for doctype, own, others in (
+            ("Customer", self.plain_customer, {self.in_customer, self.out_customer}),
+            ("Supplier", self.supplier, set()),
+        ):
+            user = self._user_with_extra_row_ls(doctype, f"own{doctype.lower()}", if_owner=1)
+            for route in LIST_ROUTES_LS:
+                with self.subTest(doctype=doctype, route=route, step="before owning a row"):
+                    self.assertEqual(self._seen_ls(user, doctype, route), set())
+            self._owned_by_ls(doctype, own, user)
+            for route in LIST_ROUTES_LS:
+                with self.subTest(doctype=doctype, route=route):
+                    self.assertEqual(self._seen_ls(user, doctype, route), {own})
+            self.assertTrue(self._may_select_ls(user, doctype, own))
+            with self.as_user(user):
+                self.assertTrue(frappe.has_permission(doctype, "read", doc=own, user=user))
+            for other in others:
+                self.assertFalse(self._may_select_ls(user, doctype, other))
+
+    def test_read_row_at_a_higher_permlevel_does_not_lift_the_scope(self):
+        for doctype in ("Customer", "Supplier"):
+            user = self._user_with_extra_row_ls(doctype, f"lvl{doctype.lower()}", permlevel=1)
+            for route in LIST_ROUTES_LS:
+                with self.subTest(doctype=doctype, route=route):
+                    self.assertEqual(self._seen_ls(user, doctype, route), set())
+
+    def test_user_permission_on_a_row_keeps_that_row_in_the_lookup(self):
+        from frappe.permissions import add_user_permission
+
+        volunteer = self._volunteer_persona_ls()
+        add_user_permission("Customer", self.plain_customer, volunteer.user)
+        add_user_permission("Supplier", self.supplier, volunteer.user)
+        for route in LIST_ROUTES_LS:
+            with self.subTest(route=route):
+                self.assertEqual(self._seen_ls(volunteer.user, "Customer", route), {self.plain_customer})
+                self.assertEqual(self._seen_ls(volunteer.user, "Supplier", route), {self.supplier})
+        self.assertTrue(self._may_select_ls(volunteer.user, "Customer", self.plain_customer))
+        self.assertTrue(self._may_select_ls(volunteer.user, "Supplier", self.supplier))
+        self.assertFalse(self._may_select_ls(volunteer.user, "Customer", self.out_customer))
+
+    # ------------------------------------------------------------------ names with SQL-special characters
+
+    def test_list_and_document_rule_agree_for_a_login_with_special_characters(self):
+        volunteer = self._volunteer_persona_ls(email=f"ls%vo'l-{self.uid}0@example.com")
+        self.assertEqual(self._seen_ls(volunteer.user, "Customer", "get_list"), {volunteer.own_customer})
+        self.assertEqual(self._seen_ls(volunteer.user, "Customer", "search_link"), {volunteer.own_customer})
+        self.assertTrue(self._may_select_ls(volunteer.user, "Customer", volunteer.own_customer))
+        self.assertFalse(self._may_select_ls(volunteer.user, "Customer", self.out_customer))
+
+    def test_list_and_document_rule_agree_for_a_chapter_name_with_special_characters(self):
+        board = self._board_persona_ls()
+        renamed = frappe.rename_doc("Chapter", self.chapter.name, f"Zq%Ls'{self.uid} 100%s", force=True)
+        self.assertIn("%", renamed)
+        frappe.clear_cache()
+        expected = {self.in_customer, board.own_customer}
+        self.assertEqual(self._seen_ls(board.user, "Customer", "get_list"), expected)
+        self.assertEqual(self._seen_ls(board.user, "Customer", "search_link"), expected)
+        self.assertTrue(self._may_select_ls(board.user, "Customer", self.in_customer))
+        self.assertFalse(self._may_select_ls(board.user, "Customer", self.out_customer))
 
     # ------------------------------------------------------------------ unchanged readers
 

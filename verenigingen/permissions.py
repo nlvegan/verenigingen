@@ -2978,18 +2978,54 @@ def has_sales_invoice_permission(doc, user=None, ptype=None):
 # Customer and Supplier lookup scope -------------------------------------------------------------
 # Stock roles give volunteer, team and board profiles `select` on Customer and Supplier so that link
 # fields work, without any `read`. A user in that position looks up the Customer of a Member that
-# the Member list rule already shows them, and no Supplier (none of the forms they can write links
-# to one). The rule keys on the missing read right, not on role names: any role whose row gives
-# plain read (staff, accounts, sales, purchase, administrators) leaves the user unrestricted.
+# the Member list rule already shows them. They look up no Supplier, unless they read Purchase
+# Invoices (the national board profile), in which case the Supplier lookup is left as it is.
+# The rule keys on permission rows, not on role names: any role whose row gives plain read (staff,
+# accounts, sales, purchase, administrators) leaves the user unrestricted. Two things such a user
+# had before stay: rows they own, where a read row restricted to the owner says so, and rows named
+# in a User Permission of theirs.
+def _has_read_row(doctype, user, if_owner=False):
+    """Whether one of the user's roles has a permlevel-0 read row on `doctype`: a plain one, or with
+    `if_owner` one restricted to the owner. Read from the cached meta, no query of its own."""
+    roles = set(frappe.get_roles(user))
+    return any(
+        cint(perm.read)
+        and not cint(perm.permlevel)
+        and bool(cint(perm.if_owner)) == if_owner
+        and perm.role in roles
+        for perm in frappe.get_meta(doctype).permissions
+    )
+
+
 def _looks_up_by_select_only(doctype, user):
     """Whether none of the user's roles gives plain `read` on `doctype`, so that whatever they list
     comes from `select`. A row at a higher permlevel or restricted to the owner does not count."""
-    if user == "Administrator":
-        return False
-    roles = set(frappe.get_roles(user))
-    return not any(
-        cint(perm.read) and not cint(perm.permlevel) and not cint(perm.if_owner) and perm.role in roles
-        for perm in frappe.get_meta(doctype).permissions
+    return user != "Administrator" and not _has_read_row(doctype, user)
+
+
+def _rows_kept_for_select_only(doctype, user):
+    """SQL legs for the rows a select-only user keeps whatever the scope says: their own rows when a
+    read row restricted to the owner covers them, and rows a User Permission names."""
+    table = f"`tab{doctype}`"
+    legs = []
+    if _has_read_row(doctype, user, if_owner=True):
+        legs.append(f"{table}.`owner` = {frappe.db.escape(user)}")
+    from frappe.permissions import get_user_permissions
+
+    permitted = [row.get("doc") for row in get_user_permissions(user).get(doctype, [])]
+    if permitted:
+        legs.append(f"{table}.`name` IN ({', '.join(frappe.db.escape(name) for name in permitted)})")
+    return legs
+
+
+def _stored_row_is_in_scope(doctype, name, condition):
+    """The list condition applied to one stored row, so that list and document rule cannot disagree.
+    The condition's literals come from frappe.db.escape, which writes them for a query that is run
+    with parameters; the name is therefore passed as one."""
+    return bool(
+        frappe.db.sql(
+            f"SELECT 1 FROM `tab{doctype}` WHERE `name` = %(name)s AND {condition} LIMIT 1", {"name": name}
+        )
     )
 
 
@@ -3003,10 +3039,11 @@ def get_customer_permission_query(user):
     member_scope = get_member_permission_query(user)
     if not member_scope:
         return ""  # sees every Member (administrators): nothing to narrow
-    return (
+    legs = [
         "`tabCustomer`.`name` IN (SELECT `tabMember`.`customer` FROM `tabMember` "
         f"WHERE `tabMember`.`customer` IS NOT NULL AND {member_scope})"
-    )
+    ]
+    return "(" + " OR ".join(legs + _rows_kept_for_select_only("Customer", user)) + ")"
 
 
 def has_customer_permission(doc, user=None, ptype=None):
@@ -3016,18 +3053,18 @@ def has_customer_permission(doc, user=None, ptype=None):
     if not doc.get("name") or doc.is_new():
         return True  # nothing stored yet: the doctype's own create rule decides
     condition = get_customer_permission_query(user)
-    if not condition:
-        return True
-    return bool(
-        frappe.db.sql(f"SELECT 1 FROM `tabCustomer` WHERE `name` = %s AND {condition} LIMIT 1", [doc.name])
-    )
+    return not condition or _stored_row_is_in_scope("Customer", doc.name, condition)
 
 
 def get_supplier_permission_query(user):
-    """List scope for Supplier: unchanged for a user with a read right; `select` alone lists none."""
+    """List scope for Supplier: unchanged for a user with a read right, and for a user who reads
+    Purchase Invoices. Anyone else with `select` alone lists no Supplier beyond the rows they keep."""
     if not user:
         user = frappe.session.user
-    return "1=0" if _looks_up_by_select_only("Supplier", user) else ""
+    if not _looks_up_by_select_only("Supplier", user) or _has_read_row("Purchase Invoice", user):
+        return ""
+    legs = _rows_kept_for_select_only("Supplier", user)
+    return "(" + " OR ".join(legs) + ")" if legs else "1=0"
 
 
 def has_supplier_permission(doc, user=None, ptype=None):
@@ -3036,4 +3073,5 @@ def has_supplier_permission(doc, user=None, ptype=None):
         user = frappe.session.user
     if not doc.get("name") or doc.is_new():
         return True  # nothing stored yet: the doctype's own create rule decides
-    return not _looks_up_by_select_only("Supplier", user)
+    condition = get_supplier_permission_query(user)
+    return not condition or _stored_row_is_in_scope("Supplier", doc.name, condition)
