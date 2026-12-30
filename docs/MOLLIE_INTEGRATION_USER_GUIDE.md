@@ -585,9 +585,10 @@ Set up monitoring for critical events:
 
 1. **Identify orphaned payments** in Mollie dashboard
 2. **Check webhook delivery** in Mollie logs
-3. **Process a missed webhook again**: open `/mollie_payments_debug` (administrators and the treasurer),
-   enter the `tr_` ID under "Test Webhook Processing" and press "Process Webhook". The payment is fetched
-   from Mollie, booked, and the donation is marked as paid.
+3. **Process a missed webhook again**: open `/mollie_payments_debug` (administrators, treasurer,
+   staff and national board can open it), enter the `tr_` ID under "Test Webhook Processing" and press
+   "Process Webhook". For a donation, the payment is fetched from Mollie and booked, and the donation is
+   marked as paid.
 
 Do not type another reference over the `tr_` ID in the Payment ID of the donation: the payment can then no
 longer be matched to it.
@@ -639,7 +640,7 @@ A: Yes, but this requires cancelling the current subscription and creating a new
 ### Technical Questions
 
 **Q: What happens if our server is down when Mollie sends a webhook?**
-A: Mollie will retry webhook delivery multiple times over several days. If all retries fail, you can manually process payments by checking the Mollie dashboard and creating Payment Entries in ERPNext.
+A: Mollie will retry webhook delivery multiple times over several days. If all retries fail, look up the `tr_` ID in the Mollie dashboard and use "Process Webhook" on `/mollie_payments_debug` first (see "Unmatched Payments" above). Do not create a Payment Entry for a donation: donations are booked with a Journal Entry.
 
 **Q: How do we handle members who want to pay annually instead of monthly?**
 A: Update their Membership Dues Schedule to "Yearly" frequency, cancel their current Mollie subscription, and create a new subscription with "12 months" interval. Mollie counts in days, weeks and months only -- "1 year" is rejected with 422 "The interval unit is invalid".
