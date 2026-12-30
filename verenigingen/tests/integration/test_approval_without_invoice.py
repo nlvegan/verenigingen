@@ -1062,9 +1062,13 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         plan = frappe.db.get_value("Member", member, "current_membership_plan")
         schedule = frappe.db.get_value("Membership Dues Schedule", {"member": member, "is_template": 0}, "name")
         written = frappe.db.get_value("Membership Dues Schedule", schedule, "next_invoice_date")
-        start = add_months(frappe.db.get_value("Membership", plan, "start_date"), -1)
+        approved_start = frappe.db.get_value("Membership", plan, "start_date")
+        self.assertEqual(getdate(written), getdate(add_months(approved_start, 1)), "precondition")
+        start = add_months(approved_start, -1)
+        # One month after the moved start; add_months(written, -1) is a day off on the 31st after a shorter month
+        next_invoice_date = add_months(start, 1)
         frappe.db.set_value("Membership", plan, "start_date", start)
-        frappe.db.set_value("Membership Dues Schedule", schedule, "next_invoice_date", add_months(written, -1))
+        frappe.db.set_value("Membership Dues Schedule", schedule, "next_invoice_date", next_invoice_date)
 
         response, _mails = self._retry(application)
 
@@ -1072,6 +1076,6 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(start))
         self.assertEqual(
             add_days(getdate(invoice.custom_coverage_end_date), 1),
-            getdate(add_months(written, -1)),
+            getdate(next_invoice_date),
             "the next period starts the day after this one ends: no overlap, no gap",
         )
