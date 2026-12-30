@@ -26,8 +26,10 @@ from verenigingen.utils.security.permission_existence_guard import require_recor
 from verenigingen.utils.status_transition_guard import (
     MEMBER_SYSTEM_UPDATE,
     MEMBERSHIP_CSV_IMPORT,
+    MEMBERSHIP_ENDED_ON,
     in_server_context,
     server_context,
+    server_context_value,
 )
 from verenigingen.utils.transaction_errors import (
     release_savepoint_if_present,
@@ -39,6 +41,14 @@ from verenigingen.utils.validation_utilities import DateRangeValidator
 # How often, and how many seconds apart, a membership row that another session holds is tried.
 LOCKED_ROW_ATTEMPTS = 10
 LOCKED_ROW_PAUSE = 0.5
+
+
+LIFETIME_YEARS = 50
+
+
+def get_lifetime_renewal_date(start_date) -> date:
+    """So far ahead that the expiry job never gets there, also for a member who joined 60 years ago (#5033)."""
+    return getdate(add_to_date(max(getdate(start_date), getdate(today())), years=LIFETIME_YEARS))
 
 
 def status_if_submitted_today(membership_type: str, start_date, cancellation_date=None) -> str:
@@ -609,8 +619,34 @@ class Membership(Document):
                         _("Cancellation is only allowed after a minimum membership period of 1 year")
                     )
 
-    def set_renewal_date(self):
-        """Calculate renewal date based on membership type and start date"""
+    def on_update_after_submit(self) -> None:
+        """Every save of a submitted membership: an edit by staff, an amendment, the API or a data import."""
+        before = self.get_doc_before_save()
+        if before and before.membership_type != self.membership_type and self.status == "Active":
+            self._set_renewal_date_after_type_change(before.membership_type)
+
+    def _set_renewal_date_after_type_change(self, old_type) -> None:
+        """A change to or from a Lifetime type needs another renewal date (#5033): validate() does not run
+        for a submitted membership.
+
+        Between two other types the date stays: it says until when the member has paid. From Lifetime, one
+        period of the new type starts today.
+        """
+        if membership_type_has_no_dues_schedule(old_type) == membership_type_has_no_dues_schedule(
+            self.membership_type
+        ):
+            return
+        if self.cancellation_date and self.cancellation_type == "End of Period":
+            return  # the renewal date is where that cancellation ends
+        self._membership_type_doc = None
+        self.set_renewal_date(count_from=today())
+        self.db_set("renewal_date", self.renewal_date, update_modified=False)  # read-only after submit
+
+    def set_renewal_date(self, count_from=None):
+        """Calculate renewal date based on membership type and start date
+
+        `count_from` (a type change) replaces the start date.
+        """
         if self.membership_type and self.start_date:
             membership_type = self._get_membership_type_doc()
 
@@ -630,7 +666,7 @@ class Membership(Document):
                     months = 12
                     # Only show message once per session
                     message_key = f"renewal_message_{self.name or 'new'}"
-                    if not frappe.flags.get(message_key):
+                    if not count_from and not frappe.flags.get(message_key):
                         frappe.msgprint(
                             _(
                                 "Note: Membership type has a period less than 1 year. Due to the mandatory minimum period, the renewal date is set to 1 year from start date."
@@ -642,7 +678,7 @@ class Membership(Document):
                 if months:
                     # For CSV imports with historic start_date, calculate renewal from today
                     # to ensure Active status rather than Expired
-                    reference_date = self.start_date
+                    reference_date = count_from or self.start_date
                     csv_import = in_server_context(MEMBERSHIP_CSV_IMPORT, self.member)
                     if csv_import and getdate(self.start_date) < getdate(today()):
                         reference_date = today()
@@ -656,9 +692,9 @@ class Membership(Document):
                     # Handle daily period
                     if enforce_minimum:
                         # Even for daily, enforce 1 year minimum
-                        self.renewal_date = add_to_date(self.start_date, months=12)
+                        self.renewal_date = add_to_date(count_from or self.start_date, months=12)
                         message_key = f"daily_minimum_message_{self.name or 'new'}"
-                        if not frappe.flags.get(message_key):
+                        if not count_from and not frappe.flags.get(message_key):
                             frappe.msgprint(
                                 _("Note: Daily membership type has minimum 1-year period enforced."),
                                 indicator="yellow",
@@ -666,39 +702,34 @@ class Membership(Document):
                             frappe.flags[message_key] = True
                     else:
                         # For daily without minimum period, set renewal to 1 day
-                        self.renewal_date = add_to_date(self.start_date, days=1)
+                        self.renewal_date = add_to_date(count_from or self.start_date, days=1)
             else:
                 # Check if minimum period enforcement is enabled for this membership type
                 enforce_minimum = (
                     membership_type.get("enforce_minimum_period", True) if membership_type else True
                 )
 
-                if enforce_minimum:
-                    # For lifetime memberships, still set a minimum 1-year initial period
-                    # This allows the 1-year cancellation rule to be enforced
-                    # For CSV imports with historic start_date, calculate from today
-                    reference_date = self.start_date
-                    csv_import = in_server_context(MEMBERSHIP_CSV_IMPORT, self.member)
-                    if csv_import and getdate(self.start_date) < getdate(today()):
-                        reference_date = today()
-
-                    self.renewal_date = add_to_date(reference_date, months=12)
-                    # Only show message once per session and if renewal date is not already set
-                    message_key = f"lifetime_message_{self.name or 'new'}"
-                    if not frappe.flags.get(message_key) and not getattr(
-                        self, "_lifetime_message_shown", False
-                    ):
-                        frappe.msgprint(
-                            _(
-                                "Note: Although this is a lifetime membership, a 1-year minimum commitment period still applies."
-                            ),
-                            indicator="info",
-                        )
-                        frappe.flags[message_key] = True
-                        self._lifetime_message_shown = True
-                else:
-                    # For lifetime memberships without minimum period, set a far future date
-                    self.renewal_date = add_to_date(self.start_date, years=50)
+                # A Lifetime membership does not expire (#5033); its minimum period is in commitment_end_date.
+                # An import can carry the day on which such a membership ended.
+                self.renewal_date = server_context_value(
+                    MEMBERSHIP_ENDED_ON, self.member
+                ) or get_lifetime_renewal_date(self.start_date)
+                # Only show message once per session
+                message_key = f"lifetime_message_{self.name or 'new'}"
+                if (
+                    enforce_minimum
+                    and not count_from
+                    and not frappe.flags.get(message_key)
+                    and not getattr(self, "_lifetime_message_shown", False)
+                ):
+                    frappe.msgprint(
+                        _(
+                            "Note: Although this is a lifetime membership, a 1-year minimum commitment period still applies."
+                        ),
+                        indicator="info",
+                    )
+                    frappe.flags[message_key] = True
+                    self._lifetime_message_shown = True
 
         # Set commitment end date (typically 1 year from start for welcome gift eligibility)
         # This is separate from renewal_date as it tracks when members can quit
@@ -1044,6 +1075,16 @@ def cancel_membership(
                 )
             else:
                 frappe.throw(_("Cancellation is only allowed after a minimum membership period of 1 year"))
+
+    # The End of Period of a Lifetime membership is not its renewal date, 50 years ahead: it is the end of
+    # the minimum year, or the cancellation date when that is later or there is no minimum (#5033).
+    if cancellation_type == "End of Period" and membership_type_has_no_dues_schedule(
+        membership.membership_type
+    ):
+        end = getdate(cancellation_date)
+        membership.renewal_date = (
+            max(end, getdate(add_months(membership.start_date, 12))) if enforce_minimum else end
+        )
 
     # Set cancellation details
     membership.cancellation_date = cancellation_date

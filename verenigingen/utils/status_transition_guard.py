@@ -110,6 +110,7 @@ DUES_SCHEDULE_IGNORE_PERMISSIONS = "dues_schedule_ignore_permissions"
 DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION = "dues_schedule_skip_membership_validation"
 DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION = "dues_schedule_skip_minimum_validation"
 MEMBERSHIP_CSV_IMPORT = "membership_csv_import"  # back-dated start date keeps the renewal date current
+MEMBERSHIP_ENDED_ON = "membership_ended_on"  # value: the day an imported Lifetime membership ended
 AMENDMENT_FORCE_APPLY = "amendment_force_apply"
 AUTOMATED_BATCH_PROCESSING = "automated_batch_processing"
 
@@ -122,6 +123,7 @@ SERVER_CONTEXT_NAMES = frozenset(
         DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
         DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
         MEMBERSHIP_CSV_IMPORT,
+        MEMBERSHIP_ENDED_ON,
         AMENDMENT_FORCE_APPLY,
         AUTOMATED_BATCH_PROCESSING,
     }
@@ -137,6 +139,7 @@ SUBJECT_REQUIRED_NAMES = frozenset(
         MEMBER_SYSTEM_UPDATE,
         MEMBER_CSV_IMPORT,
         MEMBERSHIP_CSV_IMPORT,
+        MEMBERSHIP_ENDED_ON,
         DUES_SCHEDULE_IGNORE_PERMISSIONS,
         DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
         DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
