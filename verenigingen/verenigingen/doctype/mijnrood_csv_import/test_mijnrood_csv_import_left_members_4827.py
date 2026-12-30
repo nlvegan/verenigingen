@@ -16,6 +16,7 @@ from rq.timeouts import JobTimeoutException
 from verenigingen.services.csv_import.open_member_records import what_is_open
 from verenigingen.services.termination import TerminationAuditService, TerminationExecutionService
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.tests.support.verenigingen_settings import pin_setting
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
@@ -873,7 +874,7 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         doc = self._import_rows(*rows.values())
         for status, row in rows.items():
             self.assertEqual(self._member_status(row), status)
-            # A request for somebody who has left can be neither approved nor rejected
+            # A request for somebody who has left cannot be approved, so there is none
             self.assertEqual(self._termination_requests_of(row), [])
             self.assertIn(
                 f"Lidnr {row['Lidnr.']}: stays {status}, the file says 'Geroyeerd'. "
@@ -912,10 +913,43 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
                 )
         self.assertEqual(frappe.db.get_value("Member", member.name, "status"), "Quit")
 
-    def test_a_pending_request_of_who_has_left_is_for_staff(self):
+    def test_only_an_administrator_can_set_such_a_request_to_cancelled(self):
+        """The others may run this import too, so the report must not tell them to do it themselves."""
+        member = self._known_member(self._file_row("Opgezegd"), "Quit")
+        self.addCleanup(frappe.set_user, frappe.session.user)
+        may = {
+            "Verenigingen Staff": False,
+            "Verenigingen Treasurer": False,
+            "Verenigingen National Board Member": False,
+            "Verenigingen Administrator": True,
+        }
+        for profile, allowed in may.items():
+            user = self.create_test_user(f"cancel-4827-{frappe.generate_hash(length=6)}@example.org", roles=[profile])
+            grant_matching_role_profiles(user.name, profile)
+            for status in ("Draft", "Pending"):
+                with self.subTest(profile=profile, status=status):
+                    frappe.set_user("Administrator")
+                    request = frappe.get_doc(MTR, self._make_stored_request(member.name, "Voluntary", status))
+                    frappe.set_user(user.name)
+                    self.assertTrue(frappe.has_permission("Mijnrood CSV Import", "write"))
+                    request.status = "Cancelled"
+                    if allowed:
+                        request.save()
+                    else:
+                        with self.assertRaisesRegex(
+                            frappe.PermissionError, "changes only by approving or rejecting it"
+                        ):
+                            request.save()
+                    self.assertEqual(
+                        frappe.db.get_value(MTR, request.name, "status"), "Cancelled" if allowed else status
+                    )
+        frappe.set_user("Administrator")
+
+    def test_a_pending_request_of_who_has_left_is_for_an_administrator(self):
         rows = {
             ("Quit", "Opgezegd"): "Voluntary",
             ("Deceased", "Overleden"): "Deceased",
+            ("Quit", "Overleden"): "Deceased",  # this import makes them Deceased
         }
         files = {case: self._file_row(case[1]) for case in rows}
         names = {}
@@ -925,11 +959,12 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         doc = self._import_rows(*files.values())
         for case, row in files.items():
             with self.subTest(case):
-                self.assertEqual(self._member_status(row), case[0])
+                status = "Deceased" if case[1] == "Overleden" else "Quit"
+                self.assertEqual(self._member_status(row), status)
                 self.assertEqual([r.name for r in self._termination_requests_of(row)], [names[case]])
                 self.assertIn(
                     f"Lidnr {row['Lidnr.']}: {names[case]} (Pending) cannot be approved, because the member "
-                    f"is {case[0]}. Reject it or set it to Cancelled, and end these by hand: Membership",
+                    f"is {status}. An administrator has to set it to Cancelled. End these by hand: Membership",
                     doc.error_log,
                 )
                 self.assertNotIn("approve it", doc.error_log)

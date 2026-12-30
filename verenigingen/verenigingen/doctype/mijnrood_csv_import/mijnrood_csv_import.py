@@ -1610,14 +1610,15 @@ class MijnroodCSVImport(Document):
         if unfinished:
             if unfinished.status != "Approved":
                 if has_left_here:
-                    # Such a request can only be closed: nobody can approve it any more
+                    # Nobody can approve such a request any more, and only the admin roles may cancel it
+                    status = member.status if row_data.get("keep_status") else meaning.status
                     return [
                         *to_report,
                         (
                             self.TERMINATION_PROBLEM,
                             f"{unfinished.name} ({unfinished.status}) cannot be approved, because the member "
-                            f"is {member.status}. Reject it or set it to Cancelled, and end these by hand: "
-                            f"{names}",
+                            f"is {status}. An administrator has to set it to Cancelled. "
+                            f"End these by hand: {names}",
                         ),
                     ]
                 row_data["keep_status"] = True
