@@ -24,6 +24,7 @@ CHANGES = "verenigingen.verenigingen.report.recent_chapter_changes.recent_chapte
 EXPIRING = "verenigingen.verenigingen.report.expiring_memberships.expiring_memberships"
 NO_CHAPTER = "verenigingen.verenigingen.report.members_without_chapter.members_without_chapter"
 TAGS = "verenigingen.verenigingen.report.volunteer_activity_by_tag.volunteer_activity_by_tag"
+AUDIT = "verenigingen.verenigingen.report.termination_audit_report.termination_audit_report"
 
 
 class TestReportMemberScope(MemberOwnershipProbeMixin, EnhancedTestCase):
@@ -157,6 +158,16 @@ class TestReportMemberScope(MemberOwnershipProbeMixin, EnhancedTestCase):
                     rows = self._rms_rows(self.admin.user, module, {key: self.chapter_y.name})
                     self.assertFalse(self._rms_who(rows) - {self.member_x.name, self.applicant_x.name})
                     self.assertNotIn(self.member_y.name, self._rms_who(rows))
+        # Control: the filter does select that chapter for a reader of every member, so the rows above
+        # were withheld by the caller's scope and not by a filter that selects nothing.
+        for module, key in ((PAYMENT_INFO, "chapter"), (CHANGES, "current_chapter")):
+            with self.subTest(report=module.rsplit(".", 1)[-1], filter=key, control="staff"):
+                who = self._rms_who(self._rms_rows(self.staff, module, {key: self.chapter_y.name}))
+                self.assertIn(self.member_y.name, who)
+                self.assertNotIn(self.member_x.name, who)
+            with self.subTest(report=module.rsplit(".", 1)[-1], filter=key, control="own chapter"):
+                who = self._rms_who(self._rms_rows(self.admin.user, module, {key: self.chapter_x.name}))
+                self.assertIn(self.member_x.name, who)
 
     def test_a_seat_that_changed_chapter_is_listed_for_the_chapter_it_sits_on(self):
         frappe.db.set_value("Member", self.member_x.name, "previous_chapter", self.chapter_y.name)
@@ -201,6 +212,144 @@ class TestReportMemberScope(MemberOwnershipProbeMixin, EnhancedTestCase):
                 who = self._rms_who(result["result"])
                 self.assertNotIn(self.member_y.name, who)
                 self.assertNotIn(self.member_none.name, who)
+
+    # -- names and logins with characters that SQL and query formatting treat specially ------------
+
+    def _rms_login(self, local_part):
+        """A member whose linked login is `local_part`@example.com, holding the member role only. The link
+        and the owner are written directly (account creation is not under test); the Member list shows a
+        member role its own row through both."""
+        member = self.create_test_member(first_name="RmsLogin")
+        email = f"{local_part}.{frappe.generate_hash(length=8)}1@example.com"
+        frappe.get_doc(
+            {"doctype": "User", "email": email, "first_name": "RmsLogin", "send_welcome_email": 0,
+             "roles": [{"role": "Verenigingen Member"}]}
+        ).insert()
+        frappe.db.set_value("Member", member.name, {"user": email, "owner": email}, update_modified=False)
+        return email, member
+
+    def _rms_age_count(self, user):
+        from verenigingen.api.dashboard_charts import get_member_age_distribution_chart
+
+        with self.as_user(user):
+            return sum(get_member_age_distribution_chart()["data"]["datasets"][0]["values"])
+
+    def _rms_listed_members(self, user):
+        with self.as_user(user):
+            return set(frappe.get_list("Member", pluck="name", limit_page_length=0))
+
+    def test_a_login_with_a_percent_sign_or_a_quote_still_reads_its_own_member(self):
+        for label, local_part in (("percent", "rms%pct"), ("quote", "rms'quo")):
+            with self.subTest(login=label):
+                user, member = self._rms_login(local_part)
+                self.assertEqual(self._rms_listed_members(user), {member.name}, "control: the Member list")
+                rows = self._rms_rows(user, PAYMENT_INFO)
+                self.assertEqual({row["member_name"] for row in rows}, {member.name})
+                self._rms_membership(member)
+                self.assertIn(member.name, {value for row in self._rms_expiring(user) for value in row.values()})
+
+    def test_a_seat_of_a_chapter_named_with_a_percent_sign_and_a_quote_keeps_its_rows(self):
+        """The chapter form refuses such a name today, so the fixture renames a finished chapter to it:
+        the scope must hold for any name the table can carry (an import, a rename, an older row)."""
+        chapter = self.create_test_chapter()
+        member = self._rms_member("RmsPct", chapter)
+        seat = self.create_test_board_member(chapter.name, permissions_level="Admin")
+        self._rms_invoice(member, chapter, 333)
+        self._rms_invoice(self.member_y, self.chapter_y, 222)
+        request = self._rms_termination_request(member)
+        self._rms_requests = {request, self._rms_termination_request(self.member_y)}
+        self._rms_without_erpnext_roles(seat.user)
+        renamed = frappe.rename_doc(
+            "Chapter", chapter.name, f"Rms 50%off d'Or {frappe.generate_hash(length=6)}", force=True
+        )
+        frappe.clear_cache()
+        self.assertIn("%", renamed)
+
+        self.assertIn(member.name, self._rms_listed_members(seat.user), "control: the Member list")
+        who = {row["member_name"] for row in self._rms_rows(seat.user, PAYMENT_INFO)}
+        self.assertIn(member.name, who)
+        self.assertNotIn(self.member_y.name, who)
+        self.assertGreater(self._rms_age_count(seat.user), 0)
+        self.assertEqual(self._rms_preview(seat.user) & {renamed, self.chapter_y.name}, {renamed})
+        self.assertEqual(self._rms_audit_requests(seat.user, {}), {request})
+
+    # -- termination audit ------------------------------------------------------------------------
+
+    def _rms_termination_request(self, member):
+        request = frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": member.name,
+                "termination_type": "Expulsion",
+                "disciplinary_documentation": "Board resolution",
+                "termination_reason": f"RmsReason {member.name}",
+                "requested_by": "Administrator",
+                "request_date": today(),
+            }
+        ).insert()
+        self.track_doc("Membership Termination Request", request.name)
+        return request.name
+
+    def _rms_audit_requests(self, user, filters=None):
+        """The fixture's requests in the audit report's rows for `user`."""
+        import importlib
+
+        with self.as_user(user):
+            rows = importlib.import_module(AUDIT).execute(filters)[1]
+        return {row["request_id"] for row in rows} & self._rms_requests
+
+    def _rms_audit_export(self, user):
+        import importlib
+
+        with self.as_user(user):
+            return importlib.import_module(AUDIT).export_audit_report({})["data"]
+
+    def _rms_audit_total(self, user, filters=None):
+        import importlib
+
+        with self.as_user(user):
+            return importlib.import_module(AUDIT).get_compliance_statistics(filters)["total_audited"]
+
+    def _rms_listed_requests(self, user):
+        with self.as_user(user):
+            try:
+                return set(frappe.get_list("Membership Termination Request", pluck="name", limit_page_length=0))
+            except frappe.PermissionError:  # no read right on the doctype at all: the list shows nothing
+                return set()
+
+    def test_the_termination_audit_lists_only_the_requests_the_callers_own_list_shows(self):
+        req_x = self._rms_termination_request(self.member_x)
+        req_y = self._rms_termination_request(self.member_y)
+        self._rms_requests = {req_x, req_y}
+        volunteer = self._user_linked_to_own_member("RmsVol", "Verenigingen Volunteer", "Verenigingen Volunteer")[0]
+
+        for label, user, expected in (
+            ("basic seat", self.basic.user, {req_x}),
+            ("admin seat", self.admin.user, {req_x}),
+            ("volunteer", volunteer, set()),
+            ("staff", self.staff, {req_x, req_y}),
+            ("administrator", "Administrator", {req_x, req_y}),
+        ):
+            with self.subTest(caller=label):
+                listed = self._rms_listed_requests(user)
+                self.assertEqual(listed & self._rms_requests, expected, "control: the caller's own list")
+                self.assertEqual(self._rms_audit_requests(user, {}), expected)
+                self.assertEqual(self._rms_audit_requests(user, None), expected, "no filters given")
+                export = self._rms_audit_export(user)
+                self.assertEqual({row["request_id"] for row in export} & self._rms_requests, expected)
+                other = [req_y, self.member_y.name, f"RmsReason {self.member_y.name}"]
+                if req_y not in expected:
+                    self.assertFalse([value for value in other if value in frappe.as_json(export)])
+                self.assertEqual(self._rms_audit_total(user, {}), len(listed))
+                self.assertEqual(self._rms_audit_total(user), len(listed), "no filters given")
+
+    def test_a_member_filter_on_the_termination_audit_does_not_reach_another_chapter(self):
+        req_x = self._rms_termination_request(self.member_x)
+        req_y = self._rms_termination_request(self.member_y)
+        self._rms_requests = {req_x, req_y}
+        self.assertEqual(self._rms_audit_requests(self.basic.user, {"member": self.member_y.name}), set())
+        self.assertEqual(self._rms_audit_requests(self.basic.user, {"member": self.member_x.name}), {req_x})
+        self.assertEqual(self._rms_audit_requests(self.staff, {"member": self.member_y.name}), {req_y})
 
     # -- volunteer activity by tag ----------------------------------------------------------------
 
