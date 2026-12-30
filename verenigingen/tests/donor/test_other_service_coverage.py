@@ -195,11 +195,11 @@ class TestDocumentPortalService(EnhancedTestCase):
         result = svc._get_member_for_user("nobody@invalid.tld")
         self.assertIsNone(result)
 
-    # --- _get_volunteer_for_member ---
-    def test_get_volunteer_for_member_none_for_none(self):
-        """_get_volunteer_for_member returns None for None input."""
+    # --- _get_volunteer_for_user ---
+    def test_get_volunteer_for_user_none_for_unlinked_user(self):
+        """_get_volunteer_for_user returns None for a user no Volunteer is linked to."""
         svc = self._get_service()
-        self.assertIsNone(svc._get_volunteer_for_member(None))
+        self.assertIsNone(svc._get_volunteer_for_user("nobody@invalid.tld"))
 
 
 # ---------------------------------------------------------------------------

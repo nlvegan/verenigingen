@@ -68,6 +68,21 @@ _VALID_IBAN = "NL91ABNA0417164300"
 # ---------------------------------------------------------------------------
 
 
+# Rows with an unquoted comma that still fit the header, as (columns, cells) after the id columns, and
+# the same row as it should be written. Both Mollie pages refuse the first and accept the second.
+ROWS_SPLIT_BY_A_COMMA_4799 = (
+    ("amount,description", "42,50 EUR", "42.50,EUR"),
+    ("amount,description", "42,50 EUR,", "42.50,EUR"),
+    ("amount,description", "42,5 euro per maand", "42.50,per maand"),
+    ("amount,description", "42,50€", "42.50,"),
+    ("amount,description", "1,250.00 EUR", "1250.00,EUR"),
+    ("amount,description", "1250,5000", "1250.50,"),
+    ("description,amount,note", "Dues, 2025,1250", '"Dues, 2025",1250,'),
+    ("name,amount,note", "Jansen, 12,1250,", '"Jansen, 12",1250,'),
+    ("amount,description", "42,12345", "42.00,12345"),
+)
+
+
 class _Recorder:
     def __init__(self):
         self.subscriptions_created = []  # list of (customer_id, data)
@@ -463,6 +478,210 @@ class TestValidateCsvMembers(_BulkPageTest):
         self.assertIn("voor lidnummer", row["description"])
         self.assertIn(str(member.member_id), row["description"])
 
+    def test_a_repeated_column_that_is_read_refuses_the_file_4771(self):
+        """The last one won: "25.00,250.00" became a valid row of 250.00, or another member was charged."""
+        self.expectErrorLog("Bulk payment validation error")
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_REP0001", status="Active")
+        first, second = _future_date(30), _future_date(60)
+        for header, row, column, positions in (
+            ("customer_id,amount,amount", f"{cid},25.00,250.00", "amount", "2, 3"),
+            ("customer_id,amount,Amount ", f"{cid},25.00,250.00", "amount", "2, 3"),
+            ("customer_id,amount,customer_id", f"cst_other,25.00,{cid}", "customer_id", "1, 3"),
+            ("customer_id,charge_date,charge_date", f"{cid},{first},{second}", "charge_date", "2, 3"),
+            ("customer_id,description,description", f"{cid},a,b", "description", "2, 3"),
+        ):
+            with self.subTest(header=header), _patch_sdk(FakeSDKClient(mandates=[_Mandate("mdt_REP0001")])):
+                res = page.validate_csv_members(
+                    f"{header}\n{row}\n", global_charge_date=first, global_amount="25.00"
+                )
+                self.assertEqual(res["status"], "error", msg=res)
+                self.assertIn(f"'{column}' column occurs more than once (columns {positions})", res["error"])
+                # create_bulk_payments gets the rows of this answer, so there is nothing to create.
+                self.assertNotIn("results", res)
+
+    def test_a_repeated_column_that_is_not_read_is_accepted_4771(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_REP0002", status="Active")
+        with _patch_sdk(FakeSDKClient(mandates=[_Mandate("mdt_REP0002")])):
+            res = page.validate_csv_members(
+                f"customer_id,amount,note,note,,\n{cid},25.00,a,b,,\n", global_charge_date=_future_date(30)
+            )
+        self.assertEqual(res["status"], "success", msg=res)
+        self.assertEqual([(r["status"], r["amount"]) for r in res["results"]], [("valid", 25.0)])
+
+    def _validate_4799(self, content, global_amount="25.00", global_charge_date=None):
+        with _patch_sdk(FakeSDKClient(mandates=[_Mandate("mdt_4799")])):
+            return page.validate_csv_members(
+                content, global_amount=global_amount, global_charge_date=global_charge_date or _future_date(30)
+            )
+
+    def test_columns_are_recognised_in_any_capitals_and_spaces_4799(self):
+        """'Amount' was ignored, so each row got the global amount and was valid."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        date = _future_date(60)
+        for header in (
+            "customer_id,Amount,Charge_Date,Description",
+            " Customer_ID , AMOUNT,charge_date ,DESCRIPTION",
+            '\ufeffCUSTOMER_ID,"amount ",\u00a0Charge_date,description',
+        ):
+            with self.subTest(header=header):
+                res = self._validate_4799(f"{header}\n{cid},250.00,{date},Dues\n")
+                self.assertEqual(res["status"], "success", msg=res)
+                row = res["results"][0]
+                found = [row[key] for key in ("status", "amount", "charge_date", "description")]
+                self.assertEqual(found, ["valid", 250.0, date, "Dues"])
+                self.assertEqual(res["unknown_columns"], [])
+
+    def test_a_column_that_only_resembles_one_that_is_read_refuses_the_file_4799(self):
+        self.expectErrorLog("Bulk payment validation error")
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for resembling, column in (
+            ("Amount (EUR)", "amount"),
+            ("amount_eur", "amount"),
+            ("Ammount", "amount"),
+            ("Amout", "amount"),
+            ("Bedrag", "amount"),
+            ("Total amount 2025", "amount"),
+            ("Amt", "amount"),
+            ("Contributie", "amount"),
+            ("Tarief", "amount"),
+            ("Betrag", "amount"),
+            ("dues_rate", "amount"),
+            ("Amount <b> & co", "amount"),  # not escaped: the page does that
+            ("Contributiebedrag", "amount"),
+            ("Charge date", "charge_date"),
+            ("chargedate", "charge_date"),
+            ("Chage_date", "charge_date"),
+            ("Date", "charge_date"),
+            ("Incassodatum", "charge_date"),
+        ):
+            with self.subTest(resembling):
+                res = self._validate_4799(f"customer_id,{resembling}\n{cid},250.00\n")
+                self.assertEqual(res["status"], "error", msg=res)
+                self.assertIn(f"'{resembling}'", res["error"])
+                self.assertIn(f"'{column}'", res["error"])
+                self.assertNotIn("results", res)
+
+    def test_a_missing_customer_id_column_names_the_columns_that_were_found_4799(self):
+        for header in ("Customer ID,amount", "customer_id;amount", "klant,amount"):
+            with self.subTest(header):
+                res = self._validate_4799(f"{header}\ncst_a,250.00\n")
+                self.assertEqual(res["status"], "error", msg=res)
+                self.assertIn("Required column: customer_id", res["error"])
+                self.assertIn(header.split(",")[0], res["error"])
+
+    def test_unknown_columns_are_named_and_do_not_refuse_the_file_4799(self):
+        """A resembling column next to the real one is not in doubt either."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        res = self._validate_4799(
+            f"customer_id,amount,Account,Birth_date,Discount,amount paid,,\n{cid},250.00,a,b,c,99,,\n"
+        )
+        self.assertEqual(res["status"], "success", msg=res)
+        self.assertEqual(res["results"][0]["amount"], 250.0)
+        self.assertEqual(res["unknown_columns"], ["Account", "Birth_date", "Discount", "amount paid"])
+        for header, row in (("customer_id,Account,Birth_date,Discount", f"{cid},a,b,c"), ("customer_id", cid)):
+            res = self._validate_4799(f"{header}\n{row}\n")
+            self.assertEqual(res["results"][0]["amount"], 25.0, msg=res)
+            self.assertEqual(res["unknown_columns"], header.split(",")[1:])
+
+    def test_an_amount_that_cannot_be_read_does_not_become_the_global_amount_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for text in ("250,00", "€ 250.00", "0", "-5", "nan", "inf", "2_50", "1.250"):
+            with self.subTest(text):
+                row = self._validate_4799(f'customer_id,amount\n{cid},"{text}"\n')["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("error", None))
+                self.assertIn(f"'{text}'", row["issues"][0])
+        # The page promises the global amount to a row without an amount.
+        for text in ("", " "):
+            row = self._validate_4799(f"customer_id,amount\n{cid},{text}\n")["results"][0]
+            self.assertEqual((row["status"], row["amount"]), ("valid", 25.0))
+
+    def test_a_row_that_a_comma_has_shifted_is_refused_4799(self):
+        """An unquoted '42,50' was a valid row of 42.00, and '1,250.00' one of 1.00."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        date = _future_date(60)
+        for header, rest in (
+            ("customer_id,amount", "42,50"),
+            ("customer_id,amount", "1,250.00"),
+            ("customer_id,description,amount", "Dues, 2025,42.50"),
+            ("customer_id,description,amount,charge_date", "Dues, 2025,42.50"),
+            ("customer_id,description,amount,charge_date", "Dues, 2025,1250.00"),
+            ("customer_id,amount,description", "42,50"),
+            ("customer_id,amount,description", "42,5"),
+            ("customer_id,amount,description", "1,250"),
+            ("customer_id,amount,charge_date,description", f"42,50,{date}"),
+            ("customer_id,amount,", "42,50"),
+            ("customer_id,amount,,", "42.00,,x"),
+        ):
+            with self.subTest(header=header, rest=rest):
+                res = self._validate_4799(f"{header}\n{cid},{rest}\n")
+                row = res["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("error", None), msg=row)
+                self.assertIn("the row", " ".join(row["issues"]).lower())
+
+    def test_an_amount_split_over_two_columns_is_refused_and_the_advice_repairs_it_4799(self):
+        """'42,50 EUR' was a valid row of 42.00, 'Dues, 2025,1250' one of 2025.00."""
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for header, split, repaired in ROWS_SPLIT_BY_A_COMMA_4799:
+            with self.subTest(header=header, split=split):
+                row = self._validate_4799(f"customer_id,{header}\n{cid},{split}\n")["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("error", None), msg=row)
+                row = self._validate_4799(f"customer_id,{header}\n{cid},{repaired}\n")["results"][0]
+                self.assertEqual((row["status"], row["issues"]), ("valid", []), msg=row)
+
+    def test_a_refused_amount_gives_one_issue_that_says_what_to_do_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for rest, part in (
+            ("42,50", "Write the amount with a point and two decimals, such as 25.00"),
+            ('"42,50",x', "Write it as 1250.00"),
+        ):
+            with self.subTest(rest):
+                row = self._validate_4799(f"customer_id,amount,description\n{cid},{rest}\n")["results"][0]
+                self.assertEqual((row["status"], len(row["issues"])), ("error", 1), msg=row)
+                self.assertIn(part, row["issues"][0])
+        # A row that has no amount at all still says so.
+        row = self._validate_4799(f"customer_id\n{cid}\n", global_amount="")["results"][0]
+        self.assertEqual((row["status"], row["issues"]), ("error", ["Amount is required"]))
+
+    def test_a_row_that_no_comma_has_shifted_stays_valid_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        date = _future_date(60)
+        for header, rest, amount in (
+            ("customer_id,amount", "42.50,,", 42.5),
+            ("customer_id,amount,,", "42,,", 42.0),
+            ("customer_id,amount,description", "42", 42.0),
+            ("customer_id,amount,description", "42,1e kwartaal 2027", 42.0),
+            ("customer_id,amount,description", "42,2027", 42.0),
+            ("customer_id,amount,description", "42,2 europese lidmaatschappen", 42.0),
+            ("customer_id,amount,description", "42,12 termijnen per jaar", 42.0),
+            ("customer_id,amount,description", '42.00,"50"', 42.0),
+            ("customer_id,amount,charge_date", f"42,{date}", 42.0),
+            ("customer_id,description,amount", '"Dues, 2025",42.50', 42.5),
+        ):
+            with self.subTest(header=header, rest=rest):
+                row = self._validate_4799(f"{header}\n{cid},{rest}\n")["results"][0]
+                self.assertEqual((row["status"], row["amount"]), ("valid", amount), msg=row)
+
+    def test_a_charge_date_that_cannot_be_used_does_not_become_the_global_date_4799(self):
+        cid = f"cst_{frappe.generate_hash(length=10)}"
+        self._make_member(cid, mandate_id="mdt_4799", status="Active")
+        for text in ("31-12-2099", "x", _future_date(-1), _future_date(500)):
+            with self.subTest(text):
+                row = self._validate_4799(f"customer_id,charge_date\n{cid},{text}\n")["results"][0]
+                self.assertEqual((row["status"], row["charge_date"]), ("error", None), msg=row)
+        for text in ("", " "):
+            row = self._validate_4799(f"customer_id,charge_date\n{cid},{text}\n")["results"][0]
+            self.assertEqual((row["status"], row["charge_date"]), ("valid", _future_date(30)))
+
     # -- input guards ---------------------------------------------------------
     def test_invalid_interval_rejected(self):
         with _patch_sdk(FakeSDKClient()):
@@ -558,6 +777,29 @@ class TestCreateBulkPayments(_BulkPageTest):
         }
         base.update(over)
         return base
+
+    def test_a_refused_row_is_not_paid_and_does_not_stop_the_others_4799(self):
+        """amount None raised in the middle of the batch, after earlier payments were created."""
+        rows = [
+            self._payment(),
+            self._payment(status="error"),
+            self._payment(amount=None),
+            self._payment(amount="42,50"),
+            self._payment(amount=float("nan")),
+            self._payment(amount=float("inf")),
+            self._payment(customer_id="cst_CREATE02", status="valid"),
+        ]
+        sdk = FakeSDKClient()
+        with _patch_sdk(sdk):
+            res = page.create_bulk_payments(json.dumps(rows))
+        self.assertEqual(res["status"], "completed", msg=res)
+        self.assertEqual(
+            [r["status"] for r in res["results"]], ["success", *["error"] * 5, "success"], msg=res
+        )
+        self.assertEqual(
+            [cid for cid, _data in sdk.recorder.subscriptions_created], ["cst_CREATE01", "cst_CREATE02"]
+        )
+        json.dumps(res, allow_nan=False)
 
     def test_creates_subscription_with_correct_payload(self):
         sdk = FakeSDKClient()

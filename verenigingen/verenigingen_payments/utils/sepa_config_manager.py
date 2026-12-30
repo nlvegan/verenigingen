@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.settings_utils import get_payments_settings
 
@@ -202,8 +203,7 @@ class SEPAConfigManager:
         config = config or self.get_company_sepa_config()
 
         # Parse email addresses
-        email_str = config.get("financial_admin_emails", "") or ""
-        admin_emails = [email.strip() for email in email_str.split(",") if email.strip()]
+        admin_emails = split_email_addresses(config.get("financial_admin_emails"))
 
         return {
             "admin_emails": admin_emails,

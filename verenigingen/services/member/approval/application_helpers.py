@@ -789,14 +789,17 @@ def _reset_application_dues_choice(member, data):
     application would otherwise survive: approval would bill the new amount on the old
     template (or, with no amount, the old fee on the new template). An application that
     picks nothing takes the membership type's default template, as a new one does.
-    A fee override set by staff is not the application's and is left alone.
+    A fee override set by staff is not the application's and is left alone, unless it was for a Lifetime
+    membership and this application is for a type that is billed every period (#4903).
 
     Scope: Rejected, Pending and voluntary-Quit reapplications. A Quit rejoiner's earlier
     dues schedule is reused at approval and takes this choice there (#1737, #1741,
     MembershipCreationService._reactivate_schedule_for_rejoin).
     """
     member.application_dues_schedule = data.get("selected_dues_schedule") or None
-    if _fee_came_from_application(member):
+    from verenigingen.services.billing.agreed_dues import is_left_from_lifetime
+
+    if _fee_came_from_application(member) or is_left_from_lifetime(member, member.selected_membership_type):
         for fieldname in _OVERRIDE_FIELDS:
             member.set(fieldname, None)
     member.application_custom_fee = None
