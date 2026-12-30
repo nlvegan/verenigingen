@@ -755,19 +755,31 @@ class TestRightsAndGoals4914(MemberOwnershipProbeMixin, AnalyticsFigures4914):
                         with self.set_user(user), self.assertRaises(frappe.PermissionError):
                             call()
 
-    def test_without_a_filter_the_figures_are_the_same_for_everyone(self):
+    def test_without_a_filter_the_figures_are_the_same_for_every_role_of_the_page(self):
+        """Until the data methods took the page's own role list, a volunteer and a chapter board seat got
+        these association-wide figures too, and this test said so. The page was never open to them, so
+        they are refused now, with or without a filter; who holds a role of the page still gets the
+        one set of figures."""
         names = ("get_summary_metrics", "get_growth_trend", "get_membership_breakdown", "get_top_insights")
-        users = [
+        outsiders = [
             self._user_linked_to_own_member("RightsNone", "Verenigingen Member", "Verenigingen Volunteer")[0],
             self.create_test_board_member(self._chapter_4914()).user,
+        ]
+        holders = [
+            self._user_linked_to_own_member(f"RightsPage{number}", "Verenigingen Member", profile)[0]
+            for number, profile in enumerate(("Verenigingen Staff", "Verenigingen National Board Member"))
         ]
         no_filters = {"chapter": None, "region": None, "membership_type": "", "age_group": None, "year": 2026}
         for name in names:
             expected = self._calls_4914(None)[name]()
-            for user in users:
-                for filters in (None, no_filters):
+            for filters in (None, no_filters):
+                for user in holders:
                     with self.subTest(user=user, endpoint=name, filters=filters), self.set_user(user):
                         self.assertEqual(self._calls_4914(filters)[name](), expected)
+                for user in outsiders:
+                    with self.subTest(user=user, endpoint=name, filters=filters, refused=True):
+                        with self.set_user(user), self.assertRaises(frappe.PermissionError):
+                            self._calls_4914(filters)[name]()
 
     def test_the_roles_of_the_page_can_use_every_filter(self):
         all_filters = self._filters_4914()
