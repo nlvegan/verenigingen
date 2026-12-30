@@ -71,6 +71,7 @@ from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_xml_generation_service import sepa_xml_service
+from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.financial_error_handler import handle_data_integrity_error
 from verenigingen.verenigingen_payments.utils.sepa_utilities import (
     BatchLoggingUtilities,
@@ -89,6 +90,7 @@ class DirectDebitBatch(Document):
         self.validate_invoices_not_in_another_open_batch()
         self.validate_invoices()
         self.validate_row_mandates_belong_to_row_members()
+        self.validate_row_mandates_are_for_the_invoice()
         self.validate_sequence_types()
         self.calculate_totals()
 
@@ -410,6 +412,25 @@ class DirectDebitBatch(Document):
                         "SEPA mandate. Bank details come from the mandate; do not edit them on the row."
                     ).format(idx, row.invoice)
                 )
+
+    def validate_row_mandates_are_for_the_invoice(self):
+        """A mandate that is only for donations does not collect dues, nor the other way round (#4847).
+
+        Checked for rows that a save adds or changes, and for every row at a submit that makes the first
+        file. When a file already exists the bank may have it, so the batch must go on. An older draft with
+        such a row can still be saved. A file made after the submit leaves the row out
+        (`SEPAXMLAdapter._refuse_a_mandate_for_another_purpose`). A row that is saved on its own does not
+        come here: `DirectDebitBatchInvoice.validate` checks it.
+        """
+        before_save = self.get_doc_before_save()
+        saved = {row.name: row for row in (before_save.invoices if before_save else [])}
+        for idx, row in enumerate(self.invoices or [], start=1):
+            if not (row.invoice and row.mandate_reference):
+                continue  # reported by validate_sequence_types
+            settled = self.docstatus == 0 or (before_save and before_save.sepa_file_generated)
+            if settled and not mandate_candidates.row_needs_purpose_check(saved.get(row.name), row):
+                continue
+            mandate_candidates.refuse_row_for_another_purpose(idx, row)
 
     @staticmethod
     def _invoice_member(invoice):

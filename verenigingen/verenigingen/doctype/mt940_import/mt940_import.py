@@ -4,11 +4,13 @@
 import base64
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import formatdate, getdate, today
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.settings_utils import resolve_company
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class MT940Import(Document):
@@ -73,10 +75,14 @@ class MT940Import(Document):
 
                 # Extract and set date range information
                 self.extract_date_range_from_result(result)
+                if self.import_type != "Mollie Bulk Import":
+                    self._show_every_line(result)
             else:
                 self.import_status = "Failed"
-                self.import_summary = result.get("message", "Import failed")
-                self.error_log = str(result.get("errors", []))
+                errors = result.get("errors") or []
+                # The Mollie bulk importer sends its reasons as "errors", without a message (#4776)
+                self.import_summary = result.get("message") or (str(errors[0]) if errors else "Import failed")
+                self.error_log = str(errors)
 
             self.save()
 
@@ -86,6 +92,21 @@ class MT940Import(Document):
             self.error_log = frappe.get_traceback()
             self.save()
             raise
+
+    def _show_every_line(self, result):
+        """No line is lost without a word (#5011): not one that failed, nor one that the summary only counts."""
+        if result.get("errors"):
+            self.import_status = "Completed With Errors"
+            self.error_log = "\n".join(result["errors"])
+        repeated = [f"{line}: stored already." for line in result.get("repeated_lines") or []]
+        not_shown = [
+            line
+            for line in (result.get("lines_to_check") or []) + repeated
+            if line not in self.import_summary
+        ]
+        if not_shown:
+            self.import_summary += "\nThe comments below list the lines that are only counted here."
+            self.add_comment("Comment", "<br>".join(frappe.utils.escape_html(line) for line in not_shown))
 
     def extract_date_range_from_result(self, result):
         """Extract date range from import result and create descriptive name"""
@@ -114,6 +135,8 @@ class MT940Import(Document):
             self.descriptive_name = self.generate_descriptive_name()
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a fallback name
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error extracting date range: {str(e)}")
             # Fallback naming
             self.statement_from_date = self.import_date
@@ -150,6 +173,8 @@ class MT940Import(Document):
             return None, None
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into "no dates"
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error getting transaction date range: {str(e)}")
             return None, None
 
@@ -191,6 +216,8 @@ class MT940Import(Document):
             return descriptive_name
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a fallback name
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error generating descriptive name: {str(e)}")
             # Fallback to basic naming
             return f"{self.bank_account} - {formatdate(self.import_date or today(), 'dd-MM-yyyy')}"
@@ -220,6 +247,8 @@ class MT940Import(Document):
             return result
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a failed import
+            reraise_if_job_timeout(e)
             frappe.logger().error(f"Error in MT940 import processing: {str(e)}")
             return {"success": False, "message": f"Processing failed: {str(e)}", "errors": [str(e)]}
 
@@ -240,11 +269,11 @@ class MT940Import(Document):
             # Map DocType strategy values back to bulk importer expected values
             doctype_strategy = self.mollie_import_strategy or "hybrid"
             strategy_to_importer = {
-                "payments_only": "payments",
                 "balances_only": "settlements",
                 "hybrid": "hybrid",
             }
-            import_strategy = strategy_to_importer.get(doctype_strategy, "hybrid")
+            # A value with no mapping (a stored "payments_only", #4009) goes on as it is: the importer refuses it.
+            import_strategy = strategy_to_importer.get(doctype_strategy, doctype_strategy)
 
             # Convert date strings to date objects, then to datetime objects
             if mollie_from_date:
@@ -394,17 +423,21 @@ def create_mollie_bulk_import(from_date, to_date, strategy="hybrid", company=Non
         # Map strategy values to DocType field options
         strategy_mapping = {
             # Bulk importer uses these values
-            "payments": "payments_only",
             "settlements": "balances_only",
             "balances": "balances_only",
             "hybrid": "hybrid",
             # DocType field options (already correct)
-            "payments_only": "payments_only",
             "balances_only": "balances_only",
         }
 
-        # Normalize strategy
-        mapped_strategy = strategy_mapping.get(strategy, "hybrid")
+        strategy = strategy or "hybrid"
+        if strategy not in strategy_mapping:
+            frappe.throw(
+                _('Unknown Mollie import strategy "{0}". Use one of: {1}.').format(
+                    strategy, ", ".join(strategy_mapping)
+                )
+            )
+        mapped_strategy = strategy_mapping[strategy]
 
         # Final validation before document creation
         if not bank_account:
@@ -481,6 +514,8 @@ def submit_import(import_name: str):
         }
 
     except Exception as e:
+        # #2235: never turn an RQ job timeout into a failed submit
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Error submitting import {import_name}: {str(e)}", "MT940 Import Submit")
         return {"success": False, "error": str(e)}
 

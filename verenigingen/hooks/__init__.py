@@ -77,7 +77,10 @@ jinja = {
 # =============================================================================
 # DOCTYPE CLASS OVERRIDES
 # =============================================================================
-override_doctype_class = {"Payment Entry": "verenigingen.overrides.payment_entry.PaymentEntry"}
+override_doctype_class = {
+    "Payment Entry": "verenigingen.overrides.payment_entry.PaymentEntry",
+    "File": "verenigingen.overrides.file.File",
+}
 
 # =============================================================================
 # CACHE KEYS THAT SURVIVE frappe.clear_cache()

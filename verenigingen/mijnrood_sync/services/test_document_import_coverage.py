@@ -832,6 +832,7 @@ class TestReclassifyDocuments(EnhancedTestCase):
         }
         doc = frappe.get_doc(data)
         doc.flags.ignore_permissions = True
+        doc.flags.server_metadata = True  # stands in for a row the import wrote
         doc.insert()
         return doc
 

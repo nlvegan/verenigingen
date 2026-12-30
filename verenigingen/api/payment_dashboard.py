@@ -874,8 +874,15 @@ def download_payment_receipt(payment_id: str) -> OperationResult[Dict[str, Any]]
             )
             return OperationResult.fail(_("You don't have permission to download this receipt"))
 
-        # Generate PDF (this would use a print format)
-        pdf = frappe.get_print("Payment Entry", payment_id, "Payment Receipt", as_pdf=True)
+        # Generate PDF (this would use a print format). The caller was just shown to own this payment, so
+        # the print permission check, which a member's own roles do not satisfy, is skipped for this one
+        # render; a board seat used to pass it only through the ERPNext accounting roles.
+        previous = frappe.local.flags.ignore_print_permissions
+        frappe.local.flags.ignore_print_permissions = True
+        try:
+            pdf = frappe.get_print("Payment Entry", payment_id, "Payment Receipt", as_pdf=True)
+        finally:
+            frappe.local.flags.ignore_print_permissions = previous
 
         frappe.local.response.filename = f"payment_receipt_{payment_id}.pdf"
         frappe.local.response.filecontent = pdf

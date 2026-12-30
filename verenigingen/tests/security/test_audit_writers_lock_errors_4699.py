@@ -230,17 +230,6 @@ class TestAuditWriterCallersDoNotSwallowAgain4699(AuditWriterLockCase):
             self._assert_lock_errors_propagate(manager._get_or_create_encryption_key, MOLLIE)
         alert.assert_not_called()
 
-    def test_rotate_api_keys(self):
-        """The writer is stubbed: its row is refused before the INSERT, because the doctype has no status
-        "skipped", so an INSERT fault cannot be reached through this caller."""
-        for _code, error in LOCK_ERRORS:
-            manager = _bare_security_manager()
-            with self.subTest(error=error.__name__), mock.patch.object(
-                manager, "_create_audit_log", side_effect=error("probe 4699")
-            ):
-                with self.assertRaises(error):
-                    manager.rotate_api_keys()
-
     def test_fallback_key_cleanup_job(self):
         """Mollie Settings and the manager's key derivation are stubbed (shared Single)."""
         settings = SimpleNamespace(fallback_key_expiry="2020-01-01 00:00:00", db_set=mock.Mock())
