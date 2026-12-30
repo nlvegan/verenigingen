@@ -3,8 +3,9 @@
  *
  * Administrator roles are never given by an automatic change; the ToDo that administrators get points
  * at this button. It first asks the server what the recalculation would do (a dry run), shows that in
- * the confirmation, and then gives exactly the administrator profiles it showed. The server checks the
- * session again and refuses a profile that is no longer derived. Every value is escaped; what the
+ * the confirmation, and then gives exactly the administrator profiles it showed, for the Member record
+ * it showed. The server checks the session again and refuses a profile that is no longer derived or an
+ * account that now has another Member record. Every value is escaped; what the
  * button reports afterwards is worded by the server.
  */
 (function () {
@@ -52,7 +53,11 @@
 	function grant(frm, preview) {
 		frappe.call({
 			method: METHOD,
-			args: { user: frm.doc.name, grant_profiles: (preview.admin_profiles || []).map((item) => item.profile) },
+			args: {
+				user: frm.doc.name,
+				grant_profiles: (preview.admin_profiles || []).map((item) => item.profile),
+				member: preview.member
+			},
 			freeze: true,
 			callback: (r) => {
 				report((r.message || {}).feedback || FAILED);

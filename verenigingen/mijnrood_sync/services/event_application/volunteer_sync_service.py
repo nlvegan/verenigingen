@@ -208,12 +208,11 @@ class MijnRoodVolunteerSyncService:
         administrators get a ToDo (the same one as when the volunteer is created by the event)."""
         if role not in ADMIN_LEVEL:
             return None
-        report_held_role(
-            member_name,
-            role,
-            _("It came from the MijnRood role mapping."),
-            user=frappe.db.get_value("Member", member_name, "user"),
-        )
+        user = frappe.db.get_value("Member", member_name, "user")
+        # The stored rows, not the cached role list: a role written straight to the table is not in the cache.
+        if user and frappe.db.exists("Has Role", {"parenttype": "User", "parent": user, "role": role}):
+            return None  # nothing is held back from an account that already has the role
+        report_held_role(member_name, role, _("It came from the MijnRood role mapping."), user=user)
         return _("Role '{0}' left for an administrator").format(role)
 
     def _ensure_user_role(self, member_name: str, role: str, event=None) -> Optional[str]:

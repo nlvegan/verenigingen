@@ -120,18 +120,18 @@ class TestMijnRoodAdminAddition(MijnRoodEventBase):
         self.assertLessEqual(ADMIN_ONLY, self._held(person.user))
         self.assertFalse(self._todos(person.user))
 
-    def test_an_administrator_applying_after_the_member_account_link_changed_gives_nobody_the_roles(self):
+    def test_an_event_applied_by_an_administrator_gives_no_account_the_roles(self):
         person = self._person("mrLink")
-        outsider = self._staffadmin_user("linkout", profile="Verenigingen Member")
+        other_account = self._staffadmin_user("otheracc", profile="Verenigingen Member")
 
-        def relink():
+        def set_account():
             member = frappe.get_doc("Member", person.member)
-            member.user = outsider
+            member.user = other_account
             member.save()
 
-        self.assertTrue(self._try(self.personas["staff"], relink))
+        self.assertTrue(self._try(self.personas["staff"], set_account))
         self._apply_as(self.personas["admin"], person.member)
-        self.assertFalse(self._admin_held(outsider))
+        self.assertFalse(self._admin_held(other_account))
         self.assertFalse(self._admin_held(person.user))
 
     def _applied_by_below_administrator(self, persona):
@@ -158,19 +158,19 @@ class TestMijnRoodAdminAddition(MijnRoodEventBase):
         self.assertTrue(self._todos(person.user))
 
     def test_the_account_an_event_resolves_to_is_not_given_the_roles(self):
-        """The member's account link points at another account when the Treasurer applies the event."""
+        """Whichever account the member record names when the event is applied, it is told about, not given."""
         person = self._person("mrChain")
-        outsider = self._staffadmin_user("outsider", profile="Verenigingen Member")
+        other_account = self._staffadmin_user("otheracc2", profile="Verenigingen Member")
 
-        def relink():
+        def set_account():
             member = frappe.get_doc("Member", person.member)
-            member.user = outsider
+            member.user = other_account
             member.save()
 
-        self.assertTrue(self._try(self.personas["staff"], relink))
+        self.assertTrue(self._try(self.personas["staff"], set_account))
         self._apply_as(self.personas["treasurer"], person.member)
-        self.assertFalse(self._admin_held(outsider))
-        self.assertEqual(len([t for t in self._todos(outsider) if t.allocated_to == self.personas["admin"]]), 1)
+        self.assertFalse(self._admin_held(other_account))
+        self.assertEqual(len([t for t in self._todos(other_account) if t.allocated_to == self.personas["admin"]]), 1)
 
     def test_the_todo_names_the_team_for_this_route_too(self):
         person = self._person("mrText")
@@ -281,6 +281,17 @@ class TestExistingVolunteerWithTeamAndDirectAdministratorRole(MijnRoodEventBase)
                 self.assertTrue(todos)
                 self.assertIn("User form", todos[0].description)
                 self.assertIn("MijnRood role mapping", todos[0].description)
+
+    def test_an_account_that_already_holds_the_role_gets_no_todo(self):
+        from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
+
+        self._map_team_and_role("System Manager")
+        person = self._person("mrHolds")
+        ensure_role_survives_profile_resync(person.user, "System Manager")
+        self.assertIn("System Manager", self._held(person.user), "fixture: given by hand before the event")
+        name = self._apply_as(self.personas["admin"], person.member)
+        self.assertEqual(frappe.db.get_value("MijnRood Sync Event", name, "status"), "Applied")
+        self.assertFalse(self._direct_role_todos(person, "System Manager"), "nothing was held back")
 
     def test_control_a_role_that_is_not_an_administrator_role_gets_no_todo(self):
         self._map_team_and_role("Verenigingen Auditor")

@@ -34,6 +34,7 @@ from verenigingen.services.member.account.admin_profile_hold import (
     carried_admin_roles,
     held_admin_profiles,
     held_profile_details,
+    member_facts,
     outcome_feedback,
     report_held_profiles,
     settle_held_todos,
@@ -1413,7 +1414,9 @@ def resync_chapter_seat_holders(chapter_name: str) -> list:
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
-def recalculate_user_role_profile(user: str, dry_run: bool = False, grant_profiles: str | list | None = None):
+def recalculate_user_role_profile(
+    user: str, dry_run: bool = False, grant_profiles: str | list | None = None, member: str | None = None
+):
     """
     API endpoint to manually recalculate and sync a user's role profile.
 
@@ -1430,6 +1433,9 @@ def recalculate_user_role_profile(user: str, dry_run: bool = False, grant_profil
         grant_profiles: The administrator profiles to give: the ones the dry run showed (a list, or a
             JSON list). Without it no administrator profile is given. Refused, changing nothing, when one
             is no longer derived for this account.
+        member: The Member record the dry run showed for this account (``member`` in its answer). Required
+            with ``grant_profiles``: refused, changing nothing, when the account now belongs to another
+            Member record, so what is given is what was shown.
 
     Returns:
         dict: Result with old_profile, new_profile, changed, etc. and ``feedback`` (indicator, message).
@@ -1439,6 +1445,7 @@ def recalculate_user_role_profile(user: str, dry_run: bool = False, grant_profil
     if dry_run:
         return _preview(user, administrator)
     named = _named_profiles(grant_profiles) if administrator else []
+    _refuse_another_member_than_shown(user, named, member)
     _refuse_profiles_no_longer_derived(user, named)
     result = sync_user_role_profile(user, grant_admin_profiles=tuple(named))
     result["feedback"] = outcome_feedback(result)
@@ -1449,6 +1456,16 @@ def _named_profiles(grant_profiles) -> list:
     if isinstance(grant_profiles, str):
         grant_profiles = frappe.parse_json(grant_profiles) if grant_profiles.strip() else []
     return [name for name in dict.fromkeys(grant_profiles or []) if isinstance(name, str)]
+
+
+def _refuse_another_member_than_shown(user: str, named: list, member: str | None) -> None:
+    """Refuse, changing nothing, when profiles are named for another Member record than the account has now."""
+    if named and (member or None) != member_facts(user=user, markup=False)["member"]:
+        frappe.throw(
+            _(
+                "The account {0} now belongs to another member record than the one that was shown, so nothing was given. Open the form again to see what applies."
+            ).format(escape_html(user))
+        )
 
 
 def _dry_run_held(user: str) -> tuple:
@@ -1488,6 +1505,7 @@ def _preview(user: str, administrator: bool) -> dict:
     removed = result.get("profiles_removed") or []
     shown = [name for name in candidates if name in added]
     result["admin_profiles"] = [held_profile_details(user, name) for name in shown]
+    result["member"] = member_facts(user=user, markup=False)["member"]
     result["admin_roles"] = {
         "added": sorted({role for item in result["admin_profiles"] for role in item["roles"]}),
         "removed": sorted(_administrator_roles_of(removed)),

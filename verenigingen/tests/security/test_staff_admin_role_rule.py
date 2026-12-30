@@ -107,7 +107,10 @@ class StaffAdminRoleRuleBase(EnhancedTestCase):
 
         shown = self._call_as_user(actor, lambda: recalculate_user_role_profile(user, dry_run=True))
         named = [item["profile"] for item in shown.get("admin_profiles") or []]
-        return self._call_as_user(actor, lambda: recalculate_user_role_profile(user, grant_profiles=named))
+        return self._call_as_user(
+            actor,
+            lambda: recalculate_user_role_profile(user, grant_profiles=named, member=shown.get("member")),
+        )
 
     def _try(self, actor, route):
         """True when the route went through, False when it was refused as a permission error."""

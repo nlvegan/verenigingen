@@ -1,0 +1,280 @@
+"""The ToDo for a held administrator profile is found again whatever the language or the person's name,
+a profile an account request asked for says where it is given, and a grant is for the member that was shown.
+
+One ToDo per recipient, account and profile is recognised by a fixed reference, not by its wording: it is
+written once, closed by a grant and cancelled when the seat ends, also when the session that wrote it used
+another language than the one that settles it, and also when the person was renamed in between.
+
+Probe shortcuts, stated: the language is set on ``frappe.local.lang`` (what a session's language setting
+does); a rename and a request status are written with ``db.set_value``; the account link of a Member is
+moved with ``db.set_value`` to stand for an edit of that link.
+"""
+
+from contextlib import contextmanager
+
+import frappe
+from frappe.utils import add_days, now_datetime
+
+from verenigingen.services.member.account.admin_profile_hold import report_held_role
+from verenigingen.services.member.account.user_role_profile_calculator import (
+    recalculate_user_role_profile,
+    sync_user_role_profile,
+)
+from verenigingen.tests.security.test_admin_profile_held_at_the_sync import (
+    ADMIN,
+    ADMIN_ONLY,
+    HeldProfileBase,
+)
+
+
+class HeldTodoKeyBase(HeldProfileBase):
+    @contextmanager
+    def _speaking(self, lang):
+        previous = frappe.local.lang
+        # Mock justified: Frappe runtime context (the language a session runs in); the rule under test is not faked.
+        frappe.local.lang = lang
+        try:
+            yield
+        finally:
+            # Mock justified: restoring the Frappe runtime context set above.
+            frappe.local.lang = previous
+
+    def _count_by_status(self, user):
+        return {
+            status: len(self._todos_with_status(user, status)) for status in ("Open", "Closed", "Cancelled")
+        }
+
+    def _rename(self, user):
+        frappe.db.set_value("User", user, {"first_name": "Renamed", "full_name": "Renamed Person"})
+
+
+class TestTheToDoIsFoundAgainInAnyLanguage(HeldTodoKeyBase):
+    LANGUAGES = (("nl", "en"), ("en", "nl"))
+    ENGLISH = "was not given the role profile"
+
+    def _written_in(self, lang, tag):
+        with self._speaking(lang):
+            team, person = self._held_back(tag)
+        texts = [t.description for t in self._todos(person.user)]
+        self.assertTrue(texts, "fixture: a ToDo was written")
+        for text in texts:
+            (self.assertNotIn if lang == "nl" else self.assertIn)(
+                self.ENGLISH, text, f"fixture: written in {lang}"
+            )
+        return team, person, len(texts)
+
+    def test_a_later_run_in_another_language_writes_no_second_todo(self):
+        for written, later in self.LANGUAGES:
+            with self.subTest(written=written, later=later):
+                _team, person, count = self._written_in(written, f"dup{written}")
+                with self._speaking(later):
+                    self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
+                    self._nightly_for(person.user)
+                self.assertEqual(self._count_by_status(person.user)["Open"], count, "one per recipient")
+
+    def test_a_grant_in_another_language_closes_them(self):
+        for written, later in self.LANGUAGES:
+            with self.subTest(written=written, later=later):
+                _team, person, count = self._written_in(written, f"cls{written}")
+                with self._speaking(later):
+                    self._grant_as_admin(person.user)
+                self.assertLessEqual(ADMIN_ONLY, self._held(person.user), "fixture: given")
+                self.assertEqual(
+                    self._count_by_status(person.user), {"Open": 0, "Closed": count, "Cancelled": 0}
+                )
+
+    def test_the_end_of_the_seat_in_another_language_cancels_them(self):
+        for written, later in self.LANGUAGES:
+            with self.subTest(written=written, later=later):
+                team, person, count = self._written_in(written, f"end{written}")
+                self._end_seat(team, person)
+                with self._speaking(later):
+                    self._nightly_for(person.user)
+                self.assertEqual(
+                    self._count_by_status(person.user), {"Open": 0, "Closed": 0, "Cancelled": count}
+                )
+
+    def test_a_directly_named_role_is_reported_once_in_two_languages(self):
+        for written, later in self.LANGUAGES:
+            with self.subTest(written=written, later=later):
+                person = self._person(f"role{written}")
+                for lang in (written, later):
+                    with self._speaking(lang):
+                        report_held_role(person.member, ADMIN, "source", user=person.user)
+                recipients = [t.allocated_to for t in self._todos(person.user)]
+                self.assertTrue(recipients)
+                self.assertEqual(len(recipients), len(set(recipients)), "one per recipient")
+
+
+class TestTheToDoIsFoundAgainAfterARename(HeldTodoKeyBase):
+    def test_a_renamed_person_gets_no_second_todo(self):
+        _team, person = self._held_back("ren1")
+        count = len(self._todos(person.user))
+        self._rename(person.user)
+        self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
+        self._nightly_for(person.user)
+        self.assertEqual(self._count_by_status(person.user)["Open"], count)
+
+    def test_a_grant_after_a_rename_closes_them_and_the_end_of_the_seat_cancels_them(self):
+        team, person = self._held_back("ren2")
+        count = len(self._todos(person.user))
+        self._rename(person.user)
+        self._grant_as_admin(person.user)
+        self.assertEqual(self._count_by_status(person.user), {"Open": 0, "Closed": count, "Cancelled": 0})
+        self._end_seat(team, person)
+        self._nightly_for(person.user)
+        self.assertEqual(self._count_by_status(person.user), {"Open": 0, "Closed": 0, "Cancelled": count})
+
+    def test_a_directly_named_role_is_reported_once_after_a_rename(self):
+        person = self._person("ren3")
+        report_held_role(person.member, ADMIN, "source", user=person.user)
+        count = len(self._todos(person.user))
+        self._rename(person.user)
+        report_held_role(person.member, ADMIN, "source", user=person.user)
+        self.assertTrue(count)
+        self.assertEqual(len(self._todos(person.user)), count)
+
+    def test_control_a_profile_whose_name_starts_with_another_has_its_own_todos(self):
+        longer = frappe.get_doc(
+            {
+                "doctype": "Role Profile",
+                "role_profile": f"{ADMIN} extra {frappe.generate_hash(length=5)}",
+                "roles": [{"role": "System Manager"}],
+            }
+        ).insert().name
+        team, person = self._held_back("prefix")
+        count = len(self._todos(person.user))
+        self._add_to_team(self._team(longer), person)
+        self.assertEqual(len(self._todos(person.user)), 2 * count, "fixture: each profile has its own ToDos")
+        self._end_seat(team, person)
+        self._nightly_for(person.user)
+        left = self._todos_with_status(person.user, "Open")
+        self.assertEqual(len(left), count)
+        self.assertTrue(all(f"role profile {longer}." in t.description for t in left))
+
+    def test_a_team_named_like_the_reference_of_a_profile_does_not_pass_for_its_todo(self):
+        """The ToDo of another profile quotes the team it came from; that name is not a reference."""
+        other = self._sm_only_profile()
+        person = self._person("quoted")
+        self._add_to_team(self._team(other, name=f"[held-profile: {ADMIN}]"), person)
+        texts = [t.description for t in self._todos(person.user)]
+        self.assertTrue(texts and all(f"the team [held-profile: {ADMIN}]" in text for text in texts), "fixture")
+        self._add_to_team(self._team(ADMIN), person)
+        mine = [t for t in self._todos(person.user) if f"role profile {ADMIN}." in t.description]
+        self.assertEqual(len(mine), len(texts), "the administrator profile has its own ToDos")
+
+    def test_control_a_role_and_a_profile_of_the_same_name_are_two_matters(self):
+        _team, person = self._held_back("kinds")
+        count = len(self._todos(person.user))
+        report_held_role(person.member, ADMIN, "source", user=person.user)
+        self.assertEqual(len(self._todos(person.user)), 2 * count)
+
+
+class TestAProfileAnAccountRequestAskedFor(HeldTodoKeyBase):
+    """The button gives derived profiles only, so this ToDo points at the User form, and it lasts only while
+    the request is under way or was completed recently."""
+
+    def _requested(self):
+        # imported here: at module level the class would be collected and run again in this module
+        from verenigingen.tests.security import test_admin_profile_held_at_the_sync as routes
+
+        builder = routes.TestEveryRouteLeavesTheAdministratorProfileOut._account_request_with_mapped_profile
+        user, run, _role = builder(self, ADMIN)
+        run()
+        request = frappe.db.get_value("Account Creation Request", {"email": user, "role_profile": ADMIN}, "name")
+        self.assertTrue(self._todos(user), "fixture: the administrators were told")
+        return user, request
+
+    def _set_request(self, request, status, completed_days_ago=None):
+        values = {"status": status}
+        if completed_days_ago is not None:
+            values["completed_at"] = add_days(now_datetime(), -completed_days_ago)
+        frappe.db.set_value("Account Creation Request", request, values)
+
+    def test_the_text_points_at_the_user_form_and_not_at_the_button(self):
+        user, _request = self._requested()
+        text = self._text_for(user, self.personas["admin"])
+        self.assertIn("on the User form", text)
+        self.assertNotIn("chooses the button", text)
+        self.assertNotIn("Recalculate role profile", text)
+
+    def test_control_a_derived_profile_still_points_at_the_button(self):
+        _team, person = self._held_back("acrctl")
+        self.assertIn("chooses the button", self._text_for(person.user, self.personas["admin"]))
+
+    def test_a_request_under_way_or_completed_recently_keeps_the_todo_open(self):
+        user, request = self._requested()
+        self.assertEqual(frappe.db.get_value("Account Creation Request", request, "status"), "Completed")
+        count = len(self._todos(user))
+        for status, days in (("Completed", 0), ("Completed", 29), ("Requested", None), ("Queued", None), ("Processing", None)):
+            with self.subTest(status=status, days=days):
+                self._set_request(request, status, days)
+                self._nightly_for(user)
+                self.assertEqual(self._count_by_status(user), {"Open": count, "Closed": 0, "Cancelled": 0})
+
+    def test_a_request_that_failed_was_cancelled_or_was_completed_long_ago_does_not_keep_it(self):
+        for status, days in (("Failed", None), ("Cancelled", None), ("Completed", 31)):
+            with self.subTest(status=status, days=days):
+                user, request = self._requested()
+                count = len(self._todos(user))
+                self._set_request(request, status, days)
+                self._nightly_for(user)
+                self.assertEqual(self._count_by_status(user), {"Open": 0, "Closed": 0, "Cancelled": count})
+
+
+class TestTheGrantIsForTheMemberThatWasShown(HeldTodoKeyBase):
+    def _state(self, user):
+        return self._profiles(user), frappe.db.get_value("User", user, "modified")
+
+    def _grant_for_member(self, user, member):
+        return self._call_as_user(
+            self.personas["admin"],
+            lambda: recalculate_user_role_profile(user, grant_profiles=[ADMIN], member=member),
+        )
+
+    def _shown_then_the_account_belongs_to_another_member(self):
+        """Both people derive the administrator profile; after the dry run the account is the other one's."""
+        team, shown_person = self._held_back("bound1")
+        other = self._person("bound2")
+        self._add_to_team(team, other)
+        shown = self._preview(shown_person.user)
+        self.assertEqual(shown["member"], shown_person.member, "the dry run names the member it showed")
+        frappe.db.set_value("Member", shown_person.member, "user", None)
+        frappe.db.set_value("Member", other.member, "user", shown_person.user)
+        again = self._preview(shown_person.user)
+        self.assertEqual(again["member"], other.member, "fixture: the account now belongs to the other member")
+        self.assertEqual(
+            [item["profile"] for item in again["admin_profiles"]], [ADMIN], "fixture: who derives the same profile"
+        )
+        return shown_person, shown["member"]
+
+    def test_a_grant_for_a_member_that_is_no_longer_the_accounts_is_refused_and_nothing_changes(self):
+        person, shown_member = self._shown_then_the_account_belongs_to_another_member()
+        before = self._state(person.user)
+        with self.assertRaises(frappe.ValidationError) as refused:
+            self._grant_for_member(person.user, shown_member)
+        self.assertNotIsInstance(refused.exception, frappe.PermissionError)
+        self.assertIn("another member record", str(refused.exception))
+        self.assertEqual(self._state(person.user), before)
+        self.assertFalse(self._admin_held(person.user))
+
+    def test_a_grant_that_names_profiles_but_no_member_is_refused(self):
+        _team, person = self._held_back("bound3")
+        before = self._state(person.user)
+        with self.assertRaises(frappe.ValidationError):
+            self._call_as_user(
+                self.personas["admin"], lambda: recalculate_user_role_profile(person.user, grant_profiles=[ADMIN])
+            )
+        self.assertEqual(self._state(person.user), before)
+        self.assertFalse(self._admin_held(person.user))
+
+    def test_control_a_grant_for_the_member_that_was_shown_is_given(self):
+        _team, person = self._held_back("bound4")
+        shown = self._preview(person.user)
+        self._grant_for_member(person.user, shown["member"])
+        self.assertLessEqual(ADMIN_ONLY, self._held(person.user))
+
+    def test_the_button_sends_the_member_the_dry_run_showed(self):
+        with open(frappe.get_app_path("verenigingen", "public", "js", "user_role_profile.js")) as handle:
+            script = handle.read()
+        self.assertIn("member: preview.member", script)

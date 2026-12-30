@@ -67,9 +67,11 @@ class HeldProfileBase(AdminProfileForNewHoldersBase):
         return self._confirm_and_grant(actor or self.personas["admin"], user)
 
     def _grant_named(self, user, names, actor=None):
-        """The grant call with the profiles ``names``, whatever a dry run showed."""
+        """The grant call with the profiles ``names``, whatever a dry run showed, for the account's member."""
+        member = frappe.db.get_value("Member", {"user": user}, "name")
         return self._call_as_user(
-            actor or self.personas["admin"], lambda: recalculate_user_role_profile(user, grant_profiles=names)
+            actor or self.personas["admin"],
+            lambda: recalculate_user_role_profile(user, grant_profiles=names, member=member),
         )
 
     def _preview(self, user, actor=None):
@@ -138,11 +140,11 @@ class HeldProfileBase(AdminProfileForNewHoldersBase):
         frappe.db.set_value("Chapter", chapter, "default_board_role_profile", profile)
         invalidate_profile_config_cache("chapter", chapter)
 
-    def _team(self, profile, status="Active", association_wide=0):
+    def _team(self, profile, status="Active", association_wide=0, name="HP team"):
         return frappe.get_doc(
             {
                 "doctype": "Team",
-                "team_name": f"HP team {frappe.generate_hash(length=6)}",
+                "team_name": f"{name} {frappe.generate_hash(length=6)}",
                 "status": status,
                 "team_type": "Project Team",
                 "start_date": today(),
@@ -187,12 +189,12 @@ class TestEveryRouteLeavesTheAdministratorProfileOut(HeldProfileBase):
 
         return target.user, run, HARMLESS_ROLE
 
-    def _volunteer_relinked(self, profile):
+    def _seat_through_the_volunteer_record(self, profile):
         chapter = self.create_test_chapter()
         seat = self.create_test_board_member(chapter.name)
         self._map_chapter(chapter.name, profile)
-        target = self._staffadmin_user("relink", profile="Verenigingen Member")
-        member = self.create_test_member(first_name="Relink", last_name="Held", email=target, user=target)
+        target = self._staffadmin_user("viavol", profile="Verenigingen Member")
+        member = self.create_test_member(first_name="Viavol", last_name="Held", email=target, user=target)
 
         def run():
             def route():
@@ -204,7 +206,7 @@ class TestEveryRouteLeavesTheAdministratorProfileOut(HeldProfileBase):
 
         return target, run, HARMLESS_ROLE
 
-    def _member_user_changed(self, profile):
+    def _seat_through_the_member_record(self, profile):
         chapter = self.create_test_chapter()
         seat = self.create_test_board_member(chapter.name)
         self._map_chapter(chapter.name, profile)
@@ -222,7 +224,7 @@ class TestEveryRouteLeavesTheAdministratorProfileOut(HeldProfileBase):
 
         return target, run, HARMLESS_ROLE
 
-    def _team_member_relinked(self, profile):
+    def _team_place_through_the_volunteer_record(self, profile):
         team = self._team(profile)
         first, second = self._person("tm1"), self._person("tm2")
         team.append("team_members", self._member_row(first.volunteer))
@@ -343,9 +345,9 @@ class TestEveryRouteLeavesTheAdministratorProfileOut(HeldProfileBase):
 
     ROUTES = (
         "_seat_added",
-        "_volunteer_relinked",
-        "_member_user_changed",
-        "_team_member_relinked",
+        "_seat_through_the_volunteer_record",
+        "_seat_through_the_member_record",
+        "_team_place_through_the_volunteer_record",
         "_team_lead_activated",
         "_association_wide_switched",
         "_membership_type_mapped",
@@ -871,11 +873,32 @@ class TestEnablingTakesALeftoverAwayForAnyActor(HeldProfileBase):
             self._call_as_user(self.personas["member"], self._take_staff_profile_off(second))
         self.assertIn("Verenigingen Staff", self._held(second.user))
 
-    def test_a_flags_key_in_a_document_dict_does_not_set_the_mark(self):
-        doc = frappe.get_doc(
-            {"doctype": "User", "email": "mark@example.com", "flags": {"leftover_role_withdrawals": ["Verenigingen Staff"]}}
-        )
-        self.assertFalse(doc.flags.get("leftover_role_withdrawals"))
+    def _take_staff_off_a_document_built_from_values(self, person, marked_by_code):
+        """The save a request body leads to: a document built from a dict of values, here with a ``flags`` key."""
+        from verenigingen.services.member.account.staff_admin_role_rule import allow_withdrawal
+
+        def route():
+            values = frappe.get_doc("User", person.user).as_dict()
+            values["flags"] = {"leftover_role_withdrawals": ["Verenigingen Staff"]}
+            account = frappe.get_doc(values)
+            if marked_by_code:
+                allow_withdrawal(account, ["Verenigingen Staff"])
+            account.role_profiles = []
+            account.roles = [row for row in account.roles if row.role != "Verenigingen Staff"]
+            self._save_as_app_code(account)
+
+        return route
+
+    def test_a_flags_key_in_the_values_of_a_document_is_not_the_mark(self):
+        person = self._leftover_staff_account()
+        with self.assertRaises(frappe.PermissionError):
+            self._call_as_user(
+                self.personas["member"], self._take_staff_off_a_document_built_from_values(person, False)
+            )
+        self.assertIn("Verenigingen Staff", self._held(person.user))
+        # control: the same save goes through once the code itself has marked that document
+        self._call_as_user(self.personas["member"], self._take_staff_off_a_document_built_from_values(person, True))
+        self.assertNotIn("Verenigingen Staff", self._held(person.user))
 
 
 class TestTheGrantShowsWhatItGives(HeldProfileBase):

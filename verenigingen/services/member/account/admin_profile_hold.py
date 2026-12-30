@@ -2,20 +2,22 @@
 
 "Staff can add other staff, but only administrators can set other administrators." The derived role
 profiles (seats, teams, membership types) are turned into roles in one place, `sync_user_role_profile`.
-These links can be edited by others (Member.user, Volunteer.member), so the account an event resolves to
-is not given the roles by the event. A profile that carries System Manager or Verenigingen Administrator
-is applied when
+No automatic change gives these roles to an account, whoever makes the change. A profile that carries
+System Manager or Verenigingen Administrator is applied when
 
 (a) the user already holds every administrator-level role it carries (stored roles, before the sync), or
 (b) an administrator recalculates that one account (`recalculate_user_role_profile`, the button on the
     User form) and names the profile (``grant_admin_profiles``). The button first shows what would be
-    given and why (`held_profile_details`); only the profiles it showed are named.
+    given and why (`held_profile_details`); only the profiles it showed are named, and only for the
+    Member record it showed.
 
 Otherwise it is left out, everything else is applied, nothing is refused, and the administrators the
 button accepts get one open ToDo per recipient, user and profile (`report_held_profiles`). The same
 holds for an administrator role named directly by a MijnRood role mapping (`report_held_role`). A
 failure of the judgment itself leaves the profile out. A ToDo is closed once the account holds the
-profile and cancelled once the profile is no longer derived (`settle_held_todos`).
+profile and cancelled once the profile is no longer derived (`settle_held_todos`). A ToDo is found
+again by a fixed reference in its text (`_todo_key`), never by its wording: the wording depends on the
+language of the session that wrote it and on the person's name.
 
 Who is an administrator for the button: a session user holding System Manager or Verenigingen
 Administrator. Administrator inside a background job (`frappe.local.job`, set by Frappe's job runner for
@@ -24,12 +26,16 @@ every scheduled and queued job) or during install or migration is the system, no
 
 import frappe
 from frappe import _
-from frappe.utils import escape_html
+from frappe.utils import add_days, escape_html, get_datetime, now_datetime, strip_html
 
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 ADMIN_LEVEL = frozenset({Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN})
+# An account creation request keeps its ToDo alive while it is under way, and for this long after it was
+# completed (time for an administrator to act on it; afterwards the request is history, not a wish).
+ACCOUNT_REQUEST_UNDER_WAY = ("Requested", "Queued", "Processing")
+ACCOUNT_REQUEST_KEEPS_DAYS = 30
 
 
 def acting_person_is_administrator() -> bool:
@@ -77,14 +83,15 @@ def _may_apply(user, profile, grant=()) -> bool:
     return carried <= stored or profile in grant
 
 
-def report_held_profiles(user, profiles, sources=None, nightly=False) -> None:
+def report_held_profiles(user, profiles, sources=None, nightly=False, on_user_form=False) -> None:
     """One open ToDo per administrator, user and profile, in the caller's transaction. Never raises.
 
     Only for an enabled account. ``sources`` maps a profile to where it came from, as plain text
     already worded by the caller; when absent the sync looks the source up. The nightly sync writes none
     when a ToDo for the same account and profile is Open or Closed (an administrator who closed it is
     not told again every night; a Cancelled one, whose seat is gone, does not count); a new change by a
-    person only looks at the open ones.
+    person only looks at the open ones. ``on_user_form``: the profile is not derived (an account creation
+    request asked for it), so the button cannot give it and the text points at the User form.
     """
     try:
         if not profiles or not frappe.db.get_value("User", user, "enabled"):
@@ -93,22 +100,23 @@ def report_held_profiles(user, profiles, sources=None, nightly=False) -> None:
         facts = member_facts(user=user)
         for profile in profiles:
             source = (sources or {}).get(profile) or describe_sources(user, profile)
-            first = _first_sentence(user, profile)
+            key = _todo_key("profile", profile)
             text = " ".join(
                 [
-                    first,
+                    _first_sentence(user, profile),
                     _("It carries the administrator roles {0}.").format(
                         _and_list(sorted(carried_admin_roles(profile)))
                     ),
                     _("No automatic change gives administrator roles, whoever made it."),
                     source,
                     *_member_sentences(facts),
-                    _how_to_give_profile(user, fallback),
+                    _how_to_give_profile(user, fallback, on_user_form),
                     _hand_given_stays(),
+                    key,
                 ]
             )
             for recipient in recipients:
-                _create_todo(recipient, "User", user, first, text, closed_counts=nightly)
+                _create_todo(recipient, "User", user, key, text, closed_counts=nightly)
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception:
@@ -128,6 +136,7 @@ def report_held_role(member, role, source, user=None) -> None:
             escape_html(name), escape_html(user or member), escape_html(role)
         )
         recipients, _fallback = _recipients(user or "")
+        key = _todo_key("role", role)
         text = " ".join(
             [
                 first,
@@ -136,10 +145,11 @@ def report_held_role(member, role, source, user=None) -> None:
                 *_member_sentences(member_facts(user=user, member=member)),
                 _("To give it, an administrator adds the role on the User form of this account."),
                 _hand_given_stays(),
+                key,
             ]
         )
         for recipient in recipients:
-            _create_todo(recipient, reference[0], reference[1], first, text)
+            _create_todo(recipient, reference[0], reference[1], key, text)
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception:
@@ -154,8 +164,8 @@ def settle_held_todos(user, derived, account_profiles) -> None:
 
     Closing is a lasting "no" for this seat: the nightly sync does not write the ToDo again while it is
     Open or Closed. A Cancelled one is not counted, so a later new seat gives a new ToDo. A profile an
-    account creation request asked for is not derived, so the derivation does not end its ToDo.
-    Never raises.
+    account creation request asked for is not derived; its ToDo lasts while that request is under way or
+    was completed recently (`_requested_by_account_request`). Never raises.
     """
     try:
         rows = frappe.get_all(
@@ -170,10 +180,10 @@ def settle_held_todos(user, derived, account_profiles) -> None:
         if not rows:
             return
         for profile in _administrator_profiles():
-            first = _first_sentence(user, profile)
+            key = _todo_key("profile", profile)
             kept = profile in derived or _requested_by_account_request(user, profile)
             for row in rows:
-                if (row.description or "").startswith(first):
+                if _carries_key(row.description, key):
                     status = _settled_status(profile in account_profiles, kept, row.status)
                     if status:
                         frappe.db.set_value("ToDo", row.name, "status", status)
@@ -193,7 +203,23 @@ def _settled_status(held_now, still_wanted, status):
 
 
 def _requested_by_account_request(user, profile) -> bool:
-    return bool(frappe.db.exists("Account Creation Request", {"email": user, "role_profile": profile}))
+    """A request for this account and profile that is under way, or was completed recently. A failed or
+    cancelled request asks for nothing any more (a retry sets it back to Requested), and neither does one
+    completed long ago."""
+    rows = frappe.get_all(
+        "Account Creation Request",
+        filters={
+            "email": user,
+            "role_profile": profile,
+            "status": ["in", [*ACCOUNT_REQUEST_UNDER_WAY, "Completed"]],
+        },
+        fields=["status", "completed_at"],
+    )
+    recent = add_days(now_datetime(), -ACCOUNT_REQUEST_KEEPS_DAYS)
+    return any(
+        row.status != "Completed" or (row.completed_at and get_datetime(row.completed_at) >= recent)
+        for row in rows
+    )
 
 
 def _administrator_profiles() -> list:
@@ -210,7 +236,7 @@ def _administrator_profiles() -> list:
 
 def member_facts(user=None, member=None, markup=True) -> dict:
     """The Member record behind an account (or a member name): record, name, e-mail, and a plain warning
-    when the member's e-mail is not the address of the account (an editable link may point elsewhere)."""
+    when the member's e-mail is not the address of the account."""
     filters = {"user": user} if user else {"name": member}
     row = frappe.db.get_value("Member", filters, ["name", "full_name", "email"], as_dict=True)
     if not row:
@@ -290,7 +316,11 @@ def outcome_feedback(result) -> dict:
     return {"indicator": "green", "message": _("The role profile was recalculated.")}
 
 
-def _how_to_give_profile(user, fallback=False) -> str:
+def _how_to_give_profile(user, fallback=False, on_user_form=False) -> str:
+    if on_user_form:
+        return _(
+            "A role profile that an account creation request asked for is not given by the button: an administrator gives it on the User form of this account ({0})."
+        ).format(escape_html(user))
     if fallback:
         return _(
             "None of the administrators can use the button for this: the roles must be given on the User form of this account ({0}) by a System Manager."
@@ -348,8 +378,20 @@ def _endpoint_accepts(user) -> bool:
         return False
 
 
+def _todo_key(kind, name) -> str:
+    """The fixed reference by which a ToDo is found again: ``kind`` is "profile" or "role". It is not
+    translated and names neither the person nor the account (the ToDo's reference does that), so a ToDo
+    written in one language is recognised in another, and after the person was renamed."""
+    return f"[held-{kind}: {escape_html(name)}]"
+
+
+def _carries_key(description, key) -> bool:
+    """The key is the last thing in the text. Looked for there only, so a team or chapter name that is
+    quoted earlier in the text can never pass for it (tags an editor wrapped around the text are ignored)."""
+    return strip_html(description or "").rstrip().endswith(key)
+
+
 def _first_sentence(user, profile) -> str:
-    # The stored spelling of the account name (a caller may pass it in another case): it is the dedup key.
     user, name = frappe.db.get_value("User", user, ["name", "full_name"]) or (user, None)
     name = name or user
     return _("{0} ({1}) was not given the role profile {2}.").format(
@@ -357,13 +399,11 @@ def _first_sentence(user, profile) -> str:
     )
 
 
-def _create_todo(recipient, ref_type, ref_name, first, text, closed_counts=False) -> None:
-    """One ToDo per recipient and first sentence. ``closed_counts``: a Closed one also stops a new one."""
+def _create_todo(recipient, ref_type, ref_name, key, text, closed_counts=False) -> None:
+    """One ToDo per recipient, reference and key. ``closed_counts``: a Closed one also stops a new one."""
     filters = {"reference_type": ref_type, "reference_name": ref_name, "allocated_to": recipient}
     filters["status"] = ["in", ["Open", "Closed"]] if closed_counts else "Open"
-    if any(
-        (old or "").startswith(first) for old in frappe.get_all("ToDo", filters=filters, pluck="description")
-    ):
+    if any(_carries_key(old, key) for old in frappe.get_all("ToDo", filters=filters, pluck="description")):
         return
     todo = frappe.get_doc(
         {

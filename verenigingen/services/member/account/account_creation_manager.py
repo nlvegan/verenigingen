@@ -967,6 +967,7 @@ class AccountCreationManager:
                                 escape_html(self.request_name)
                             )
                         },
+                        on_user_form=True,
                     )
                 frappe.logger().info(
                     f"[ACR PIPELINE] ✓ Role Assignment - SUCCESS | "
