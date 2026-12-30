@@ -916,7 +916,6 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
     def test_only_an_administrator_can_set_such_a_request_to_cancelled(self):
         """The others may run this import too, so the report must not tell them to do it themselves."""
         member = self._known_member(self._file_row("Opgezegd"), "Quit")
-        self.addCleanup(frappe.set_user, frappe.session.user)
         may = {
             "Verenigingen Staff": False,
             "Verenigingen Treasurer": False,
@@ -924,26 +923,26 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
             "Verenigingen Administrator": True,
         }
         for profile, allowed in may.items():
-            user = self.create_test_user(f"cancel-4827-{frappe.generate_hash(length=6)}@example.org", roles=[profile])
+            user = self.create_test_user(
+                f"cancel-4827-{frappe.generate_hash(length=6)}@example.org", roles=[profile]
+            )
             grant_matching_role_profiles(user.name, profile)
             for status in ("Draft", "Pending"):
                 with self.subTest(profile=profile, status=status):
-                    frappe.set_user("Administrator")
                     request = frappe.get_doc(MTR, self._make_stored_request(member.name, "Voluntary", status))
-                    frappe.set_user(user.name)
-                    self.assertTrue(frappe.has_permission("Mijnrood CSV Import", "write"))
                     request.status = "Cancelled"
-                    if allowed:
-                        request.save()
-                    else:
-                        with self.assertRaisesRegex(
-                            frappe.PermissionError, "changes only by approving or rejecting it"
-                        ):
+                    with self.as_user(user.name):
+                        self.assertTrue(frappe.has_permission("Mijnrood CSV Import", "write"))
+                        if allowed:
                             request.save()
+                        else:
+                            with self.assertRaisesRegex(
+                                frappe.PermissionError, "changes only by approving or rejecting it"
+                            ):
+                                request.save()
                     self.assertEqual(
                         frappe.db.get_value(MTR, request.name, "status"), "Cancelled" if allowed else status
                     )
-        frappe.set_user("Administrator")
 
     def test_a_pending_request_of_who_has_left_is_for_an_administrator(self):
         rows = {
