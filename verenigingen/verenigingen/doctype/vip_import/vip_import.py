@@ -1059,7 +1059,7 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
         frappe.flags.bulk_member_operations = True
 
         # Read CSV file
-        parser = SecureCSVParser(encoding=import_doc.encoding)
+        parser = SecureCSVParser(encoding=import_doc.encoding, reads_column=VIPDataValidator.reads_column)
         csv_data = parser.read_csv_file(import_doc.csv_file)
 
         if not csv_data:
@@ -1205,7 +1205,7 @@ def validate_import_file(import_doc_name: str) -> Dict[str, Any]:
         frappe.db.commit()
 
         # Read CSV file
-        parser = SecureCSVParser(encoding=import_doc.encoding)
+        parser = SecureCSVParser(encoding=import_doc.encoding, reads_column=VIPDataValidator.reads_column)
         csv_data = parser.read_csv_file(import_doc.csv_file)
 
         if not csv_data:
