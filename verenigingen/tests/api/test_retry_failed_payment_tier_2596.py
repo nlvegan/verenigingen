@@ -139,10 +139,23 @@ class TestRetryFailedPaymentTier2596(EnhancedTestCase):
         return [v for k, v in self._audit_names_2596().items() if k not in before]
 
     def test_chapter_board_member_cannot_retry_another_members_invoice(self):
-        """Chapter Board Member carries Sales Invoice write (Accounts User); that must not be enough
-        to retry ANY member's invoice. Precondition asserts the write permission is really there,
+        """A board member who HOLDS Sales Invoice write must still not be able to retry ANY member's
+        invoice. The board profile no longer carries Accounts User, so the persona is given the role as
+        a Has Role row (a User save would drop it again, as a profile user's roles come from its profiles):
+        the premise "board profile bundles Sales Invoice write" is gone, the premise this test guards,
+        "write alone is not enough", is not. Precondition asserts the write permission is really there,
         so the role check is what refuses."""
         board = self._user_2596("Verenigingen Chapter Board Member")
+        frappe.get_doc(
+            {
+                "doctype": "Has Role",
+                "parent": board,
+                "parenttype": "User",
+                "parentfield": "roles",
+                "role": "Accounts User",
+            }
+        ).insert()
+        frappe.clear_cache(user=board)
         with self.as_user(board):
             self.assertTrue(frappe.has_permission("Sales Invoice", "write"), "setup: needs has_write")
         result, error, _ = self._dispatch_2596(board, self.invoice.name)
