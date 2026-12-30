@@ -642,7 +642,7 @@ def _keep_deceased(member, in_termination) -> bool:
 
     A member is deceased as soon as they were, become so now, or an executed termination says so,
     whatever an older request, an import or the sync wants. The one way back: Administrator sets the
-    status by hand, after setting a wrong request to Cancelled.
+    status by hand, after setting a wrong request to Cancelled (also as Administrator).
     """
     before = member.get_doc_before_save()
     death = frappe.db.get_value(

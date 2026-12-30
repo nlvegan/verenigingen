@@ -211,7 +211,9 @@ class TestDeceasedIsFinal5051(LeavingBase5051):
         member.save()
         self.assertEqual(member.status, "Deceased", "the executed request still says so")
         request.reload()
+        self.assertEqual(frappe.session.user, "Administrator")  # with #4996 part B nobody else can do this
         request.status = "Cancelled"
+        request.execution_notes = "5051: recorded for the wrong person"
         request.save()
         member.reload()
         member.status = "Active"
