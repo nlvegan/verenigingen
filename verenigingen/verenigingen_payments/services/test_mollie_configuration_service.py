@@ -13,6 +13,7 @@ from verenigingen.tests.fixtures.mollie_account_fixtures import (
     ensure_mollie_gl_accounts,
     provisioned_mollie_settings,
 )
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
     MollieConfigurationService,
     get_mollie_config,
@@ -137,68 +138,78 @@ class TestMollieConfigurationService(FrappeTestCase):
         self.assertIsInstance(result["warnings"], list)
 
     def test_get_clearing_account_with_configuration(self):
-        """Test get_clearing_account() when configured"""
-        # Get the actual settings to check if clearing account is configured
-        settings = frappe.get_single("Mollie Settings")
+        """get_clearing_account() returns the configured account, and refuses when there is none.
 
-        if settings.mollie_clearing_account:
-            config = get_mollie_config()
-            result = config.get_clearing_account()
+        Both halves are set up here. The test used to branch on what the site's Mollie Settings
+        happened to hold, so on any one site only one half ever ran (#5015).
+        """
+        with provisioned_mollie_settings(commits=False) as accounts:
+            self.assertEqual(get_mollie_config().get_clearing_account(), accounts["clearing_account"])
 
-            self.assertIsInstance(result, str)
-            self.assertEqual(result, settings.mollie_clearing_account)
-        else:
-            # If not configured, should raise ValidationError
-            config = get_mollie_config()
-            with self.assertRaises(frappe.ValidationError):
-                config.get_clearing_account()
+        with provisioned_mollie_settings(commits=False, mollie_clearing_account=""):
+            with self.assertRaises(frappe.ValidationError) as context:
+                get_mollie_config().get_clearing_account()
+        self.assertIn("Clearing Account not configured", str(context.exception))
 
     def test_get_bank_account_gl_with_configuration(self):
-        """Test get_bank_account_gl() when configured"""
-        # Get the actual settings to check if bank account is configured
-        settings = frappe.get_single("Mollie Settings")
+        """get_bank_account_gl() returns the configured account, and refuses when there is none."""
+        with provisioned_mollie_settings(commits=False) as accounts:
+            self.assertEqual(get_mollie_config().get_bank_account_gl(), accounts["bank_account"])
+            # Not the clearing account: the fixture provisions two different accounts, so a getter
+            # that reads the wrong field is visible here.
+            self.assertNotEqual(accounts["bank_account"], accounts["clearing_account"])
 
-        if settings.mollie_bank_account:
-            config = get_mollie_config()
-            result = config.get_bank_account_gl()
-
-            self.assertIsInstance(result, str)
-            self.assertEqual(result, settings.mollie_bank_account)
-        else:
-            # If not configured, should raise ValidationError
-            config = get_mollie_config()
-            with self.assertRaises(frappe.ValidationError):
-                config.get_bank_account_gl()
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=""):
+            with self.assertRaises(frappe.ValidationError) as context:
+                get_mollie_config().get_bank_account_gl()
+        self.assertIn("Bank Account not configured", str(context.exception))
 
     def test_get_fees_account_raises_when_not_configured(self):
-        """Test get_fees_account() raises error when not configured"""
-        # Get the actual settings
-        settings = frappe.get_single("Mollie Settings")
+        """get_fees_account() refuses when no fees account is configured, and only then."""
+        with provisioned_mollie_settings(commits=False, payment_processing_fees_account=""):
+            with self.assertRaises(frappe.ValidationError) as context:
+                get_mollie_config().get_fees_account()
+        self.assertIn("Fees Account not configured", str(context.exception))
 
-        if not settings.payment_processing_fees_account:
-            config = get_mollie_config()
-            with self.assertRaises(frappe.ValidationError):
-                config.get_fees_account()
+        # The control: without it, "raises when unset" and "always raises" look the same.
+        with provisioned_mollie_settings(commits=False) as accounts:
+            self.assertEqual(get_mollie_config().get_fees_account(), accounts["fees_account"])
 
     # ===== GL Account Validation Tests (Phase 3.2) =====
 
+    def _own_bank_account_5015(self):
+        """A leaf Bank account of this test's own, next to the fixture's clearing account.
+
+        Removed again when the test ends. The tests below used to look for "a disabled account" or
+        "a group account" on the site and assert nothing when there was none (#5015).
+        """
+        accounts = ensure_mollie_gl_accounts()
+        doc = frappe.new_doc("Account")
+        doc.account_name = f"Own bank account 5015 {frappe.generate_hash(length=8)}"
+        doc.company = accounts["company"]
+        doc.parent_account = frappe.db.get_value("Account", accounts["clearing_account"], "parent_account")
+        doc.account_type = "Bank"
+        doc.insert()
+        self.addCleanup(frappe.delete_doc, "Account", doc.name, force=True)
+        return doc
+
     def test_validate_gl_account_with_valid_account(self):
-        """Test validate_gl_account() with a valid account"""
-        # Get a real account from settings
-        settings = frappe.get_single("Mollie Settings")
+        """validate_gl_account() reports what the Account row holds."""
+        accounts = ensure_mollie_gl_accounts()
 
-        if settings.mollie_clearing_account:
-            config = get_mollie_config()
-            result = config.validate_gl_account(settings.mollie_clearing_account)
+        result = get_mollie_config().validate_gl_account(accounts["clearing_account"])
 
-            # Verify validation result structure
-            self.assertIsInstance(result, dict)
-            self.assertTrue(result.get("valid"))
-            self.assertEqual(result.get("account_name"), settings.mollie_clearing_account)
-            self.assertIn("account_type", result)
-            self.assertIn("company", result)
-            self.assertIn("is_group", result)
-            self.assertIn("frozen", result)
+        self.assertEqual(
+            result,
+            {
+                "valid": True,
+                "account_name": accounts["clearing_account"],
+                "account_type": "Bank",
+                "company": accounts["company"],
+                "is_group": False,
+                "frozen": False,
+            },
+        )
 
     def test_validate_gl_account_with_nonexistent_account(self):
         """Test validate_gl_account() with non-existent account"""
@@ -211,24 +222,27 @@ class TestMollieConfigurationService(FrappeTestCase):
         self.assertIn("does not exist", str(context.exception))
 
     def test_validate_gl_account_type_and_company_mismatch(self):
-        """Test validate_gl_account() catches type and company mismatches"""
-        settings = frappe.get_single("Mollie Settings")
+        """validate_gl_account() refuses an account of another type, and one of another company.
 
-        if settings.mollie_clearing_account:
-            config = get_mollie_config()
+        `test_validate_gl_account_all_parameters` is the control: the same account with its real
+        type and company is accepted.
+        """
+        accounts = ensure_mollie_gl_accounts()
+        clearing = accounts["clearing_account"]
+        config = get_mollie_config()
 
-            # Get actual values
-            actual_type = frappe.db.get_value("Account", settings.mollie_clearing_account, "account_type")
+        with self.assertRaises(frappe.ValidationError) as context:
+            config.validate_gl_account(clearing, account_type="Expense Account")
+        self.assertIn("is type 'Bank' but 'Expense Account' was expected", str(context.exception))
 
-            # Test 1: Wrong account type should fail
-            wrong_type = "Liability" if actual_type != "Liability" else "Asset"
-            with self.assertRaises(frappe.ValidationError) as context:
-                config.validate_gl_account(settings.mollie_clearing_account, account_type=wrong_type)
-            self.assertIn("type", str(context.exception).lower())
-
-            # Test 2: Wrong company should fail
-            with self.assertRaises(frappe.ValidationError):
-                config.validate_gl_account(settings.mollie_clearing_account, company="Wrong Company XYZ")
+        # The name of a company that does not exist: the rule compares names, and the message is
+        # what shows that it is the company comparison that refused.
+        with self.assertRaises(frappe.ValidationError) as context:
+            config.validate_gl_account(clearing, company="Wrong Company XYZ")
+        self.assertIn(
+            f"belongs to company '{accounts['company']}' but 'Wrong Company XYZ' was expected",
+            str(context.exception),
+        )
 
     def test_validate_gl_account_requires_account_name(self):
         """Test validate_gl_account() requires account_name parameter"""
@@ -366,20 +380,17 @@ class TestMollieConfigurationService(FrappeTestCase):
     # ===== Company Validation Tests (Phase 3.3) =====
 
     def test_validate_company_with_valid_company(self):
-        """Test validate_company() with a valid company"""
-        # Get first company from system
-        company_name = frappe.db.get_value("Company", {}, "name")
+        """validate_company() reports the company's own name and abbreviation."""
+        company_name = get_eur_test_company()
+        abbr = frappe.db.get_value("Company", company_name, "abbr")
+        self.assertTrue(abbr)
+        self.assertNotEqual(abbr, company_name)
 
-        if company_name:
-            config = get_mollie_config()
-            result = config.validate_company(company_name)
+        result = get_mollie_config().validate_company(company_name)
 
-            # Verify validation result structure
-            self.assertIsInstance(result, dict)
-            self.assertTrue(result.get("valid"))
-            self.assertEqual(result.get("company_name"), company_name)
-            self.assertIn("abbr", result)
-            self.assertIn("is_group", result)
+        self.assertEqual(
+            result, {"valid": True, "company_name": company_name, "abbr": abbr, "is_group": False}
+        )
 
     def test_validate_company_with_nonexistent_company(self):
         """Test validate_company() with non-existent company"""
@@ -454,40 +465,50 @@ class TestMollieConfigurationService(FrappeTestCase):
     # ===== Additional GL Validation Edge Case Tests (Phase 3.2 Completion) =====
 
     def test_validate_gl_account_with_disabled_account(self):
-        """Test validate_gl_account() detects disabled/frozen accounts"""
-        # Find a disabled account or create test scenario
-        disabled_account = frappe.db.get_value("Account", {"disabled": 1}, "name", order_by="creation desc")
+        """validate_gl_account() refuses a disabled account unless allow_frozen is passed."""
+        config = get_mollie_config()
+        account = self._own_bank_account_5015()
 
-        if disabled_account:
-            config = get_mollie_config()
+        # The control: the same account, before it is disabled, is accepted and not frozen.
+        self.assertFalse(config.validate_gl_account(account.name)["frozen"])
 
-            # Should raise error when allow_frozen=False (default)
-            with self.assertRaises(frappe.ValidationError) as context:
-                config.validate_gl_account(disabled_account, allow_frozen=False)
+        account.disabled = 1
+        account.save()
 
-            error_msg = str(context.exception)
-            self.assertIn("disabled", error_msg.lower())
+        for kwargs in ({}, {"allow_frozen": False}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(frappe.ValidationError) as context:
+                    config.validate_gl_account(account.name, **kwargs)
+                self.assertIn("is disabled and cannot be used", str(context.exception))
 
-            # Should succeed when allow_frozen=True
-            result = config.validate_gl_account(disabled_account, allow_frozen=True)
-            self.assertTrue(result.get("valid"))
-            self.assertTrue(result.get("frozen"))
+        result = config.validate_gl_account(account.name, allow_frozen=True)
+        self.assertTrue(result["valid"])
+        self.assertTrue(result["frozen"])
 
     def test_validate_gl_account_with_group_account(self):
-        """Test validate_gl_account() warns about group accounts"""
-        # Find a group account
-        group_account = frappe.db.get_value("Account", {"is_group": 1}, "name", order_by="creation desc")
+        """validate_gl_account() accepts a group account, flags it and warns the user."""
+        accounts = ensure_mollie_gl_accounts()
+        group_account = frappe.db.get_value("Account", accounts["clearing_account"], "parent_account")
+        self.assertEqual(frappe.db.get_value("Account", group_account, "is_group"), 1)
+        config = get_mollie_config()
 
-        if group_account:
-            config = get_mollie_config()
+        def warnings_from(account_name):
+            before = len(frappe.local.message_log)
+            result = config.validate_gl_account(account_name)
+            shown = [str(m.get("message", "")) for m in frappe.local.message_log[before:]]
+            return result, [m for m in shown if "is a group account" in m]
 
-            # Should still validate but log warning
-            result = config.validate_gl_account(group_account)
+        result, warnings = warnings_from(group_account)
+        self.assertTrue(result["valid"])
+        self.assertTrue(result["is_group"])
+        self.assertEqual(result["account_name"], group_account)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn(group_account, warnings[0])
 
-            # Should return valid result with is_group flag
-            self.assertTrue(result.get("valid"))
-            self.assertTrue(result.get("is_group"))
-            self.assertEqual(result.get("account_name"), group_account)
+        # The control: a leaf account is not flagged and draws no warning.
+        result, warnings = warnings_from(accounts["clearing_account"])
+        self.assertFalse(result["is_group"])
+        self.assertEqual(warnings, [])
 
     def test_validate_gl_account_with_none_account_name(self):
         """Test validate_gl_account() rejects None account_name"""
@@ -500,47 +521,42 @@ class TestMollieConfigurationService(FrappeTestCase):
         self.assertIn("required", error_msg.lower())
 
     def test_validate_gl_account_all_parameters(self):
-        """Test validate_gl_account() with all validation parameters"""
-        settings = frappe.get_single("Mollie Settings")
+        """validate_gl_account() accepts an account whose type and company are the ones asked for."""
+        accounts = ensure_mollie_gl_accounts()
 
-        if settings.mollie_clearing_account:
-            config = get_mollie_config()
+        result = get_mollie_config().validate_gl_account(
+            accounts["clearing_account"],
+            account_type="Bank",
+            company=accounts["company"],
+            allow_frozen=False,
+        )
 
-            # Get actual account details
-            account_details = frappe.db.get_value(
-                "Account",
-                settings.mollie_clearing_account,
-                ["account_type", "company"],
-                as_dict=True,
-            )
-
-            # Validate with all correct parameters
-            result = config.validate_gl_account(
-                settings.mollie_clearing_account,
-                account_type=account_details.get("account_type"),
-                company=account_details.get("company"),
-                allow_frozen=False,
-            )
-
-            # Should pass all validations
-            self.assertTrue(result.get("valid"))
-            self.assertEqual(result.get("account_type"), account_details.get("account_type"))
-            self.assertEqual(result.get("company"), account_details.get("company"))
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["account_type"], "Bank")
+        self.assertEqual(result["company"], accounts["company"])
 
     def test_get_all_mollie_accounts_with_validation_enabled(self):
-        """Test get_all_mollie_accounts() actually validates when requested"""
-        settings = frappe.get_single("Mollie Settings")
+        """get_all_mollie_accounts(validate=True) returns a usable set and refuses an unusable one."""
+        with provisioned_mollie_settings(commits=False) as provisioned:
+            accounts = get_mollie_config().get_all_mollie_accounts(validate=True)
+        self.assertEqual(
+            accounts,
+            {
+                "clearing_account": provisioned["clearing_account"],
+                "bank_account": provisioned["bank_account"],
+                "fees_account": provisioned["fees_account"],
+            },
+        )
 
-        # If both required accounts are configured, validation should pass
-        if settings.mollie_clearing_account and settings.mollie_bank_account:
-            config = get_mollie_config()
-
-            # Should not raise error with valid accounts
-            accounts = config.get_all_mollie_accounts(validate=True)
-
-            self.assertIsInstance(accounts, dict)
-            self.assertEqual(accounts["clearing_account"], settings.mollie_clearing_account)
-            self.assertEqual(accounts["bank_account"], settings.mollie_bank_account)
+        missing = "NonExistent GL Account 5015"
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=missing):
+            with self.assertRaises(frappe.ValidationError) as context:
+                get_mollie_config().get_all_mollie_accounts(validate=True)
+            # The same configuration is handed out unchecked when validation is not asked for.
+            unchecked = get_mollie_config().get_all_mollie_accounts(validate=False)
+        self.assertIn("Mollie Bank Account validation failed", str(context.exception))
+        self.assertIn(f"'{missing}' does not exist", str(context.exception))
+        self.assertEqual(unchecked["bank_account"], missing)
 
     def test_get_all_mollie_accounts_skips_none_values(self):
         """Test get_all_mollie_accounts() handles None values correctly"""
@@ -558,86 +574,37 @@ class TestMollieConfigurationService(FrappeTestCase):
         # (fees_account is optional)
 
     def test_validate_all_mollie_accounts_error_aggregation(self):
-        """Test validate_all_mollie_accounts() aggregates multiple errors"""
-        settings = frappe.get_single("Mollie Settings")
+        """Two missing required accounts give two errors, one for each."""
+        with provisioned_mollie_settings(commits=False, mollie_clearing_account="", mollie_bank_account=""):
+            result = get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
 
-        # If multiple accounts are missing, should report all errors
-        if not settings.mollie_clearing_account or not settings.mollie_bank_account:
-            config = get_mollie_config()
-
-            result = config.validate_all_mollie_accounts(raise_on_error=False)
-
-            # Should have detailed error information
-            self.assertFalse(result.get("valid"))
-            self.assertIsInstance(result.get("errors"), list)
-
-            # Each missing account should have its own error
-            if not settings.mollie_clearing_account:
-                errors_str = " ".join(result.get("errors", []))
-                self.assertIn("clearing", errors_str.lower())
-
-            if not settings.mollie_bank_account:
-                errors_str = " ".join(result.get("errors", []))
-                self.assertIn("bank", errors_str.lower())
+        self.assertFalse(result["valid"])
+        self.assertEqual(
+            sorted(result["errors"]), ["Bank Account not configured", "Clearing Account not configured"]
+        )
 
     def test_validate_all_mollie_accounts_account_details_in_result(self):
-        """Test validate_all_mollie_accounts() includes account details"""
-        settings = frappe.get_single("Mollie Settings")
+        """validate_all_mollie_accounts() hands back each account's own details."""
+        with provisioned_mollie_settings(commits=False) as accounts:
+            result = get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
 
-        if settings.mollie_clearing_account:
-            config = get_mollie_config()
-
-            result = config.validate_all_mollie_accounts(raise_on_error=False)
-
-            # Check clearing_account result structure
-            clearing_result = result["accounts"]["clearing_account"]
-
-            if clearing_result.get("valid"):
-                # Should include full account details
-                self.assertIn("account_name", clearing_result)
-                self.assertIn("account_type", clearing_result)
-                self.assertIn("company", clearing_result)
-                self.assertIn("is_group", clearing_result)
-                self.assertIn("frozen", clearing_result)
-
-    def test_validate_gl_account_performance_single_query(self):
-        """Test validate_gl_account() uses single query for performance"""
-        settings = frappe.get_single("Mollie Settings")
-
-        if settings.mollie_clearing_account:
-            config = get_mollie_config()
-
-            # The method should fetch all account details in one query
-            # We can't easily measure queries in unit tests without mocking,
-            # but we verify the result has all expected fields
-            result = config.validate_gl_account(settings.mollie_clearing_account)
-
-            # All these fields should come from single DB query
-            self.assertIn("account_type", result)
-            self.assertIn("company", result)
-            self.assertIn("is_group", result)
-            self.assertIn("frozen", result)
-
-    def test_validate_all_mollie_accounts_distinguishes_errors_and_warnings(self):
-        """Test validate_all_mollie_accounts() properly categorizes errors vs warnings"""
-        config = get_mollie_config()
-
-        result = config.validate_all_mollie_accounts(raise_on_error=False)
-
-        # Errors should be for required fields only
-        # Warnings should be for optional fields (like fees_account)
-
-        if result.get("warnings"):
-            warnings_str = " ".join(result.get("warnings", []))
-
-            # If fees account is missing, should be warning (not error)
-            settings = frappe.get_single("Mollie Settings")
-            if not settings.payment_processing_fees_account:
-                self.assertIn("fees", warnings_str.lower())
-                # Should NOT be in errors
-                errors_str = " ".join(result.get("errors", []))
-                # Fees account might be mentioned in errors if validation fails,
-                # but not for being unconfigured
+        for purpose, account_type in (
+            ("clearing_account", "Bank"),
+            ("bank_account", "Bank"),
+            ("fees_account", "Expense Account"),
+        ):
+            with self.subTest(purpose=purpose):
+                self.assertEqual(
+                    result["accounts"][purpose],
+                    {
+                        "valid": True,
+                        "account_name": accounts[purpose],
+                        "account_type": account_type,
+                        "company": accounts["company"],
+                        "is_group": False,
+                        "frozen": False,
+                    },
+                )
 
 
 def run_tests():
