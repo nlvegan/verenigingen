@@ -38,8 +38,7 @@
     "response_date",
     "closed_date",
     "column_break_22",
-    "created_by_portal",
-    "organization"
+    "created_by_portal"
   ],
   "fields": [
     {
@@ -226,19 +225,12 @@
       "fieldname": "created_by_portal",
       "fieldtype": "Check",
       "label": "Created by Portal"
-    },
-    {
-      "fieldname": "organization",
-      "fieldtype": "Link",
-      "label": "Organization",
-      "options": "Organization",
-      "read_only": 1
     }
   ],
   "index_web_pages_for_search": 1,
   "is_submittable": 0,
   "links": [],
-  "modified": "2025-01-14 10:30:00.000000",
+  "modified": "2026-12-24 23:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Member Contact Request",

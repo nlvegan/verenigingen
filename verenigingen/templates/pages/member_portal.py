@@ -9,6 +9,7 @@ from frappe.utils import getdate, today
 
 from verenigingen.services.billing.coming_invoices import next_invoice_date
 from verenigingen.services.billing.last_period import last_day_of_membership
+from verenigingen.services.document.document_portal_service import get_document_portal_service
 from verenigingen.utils.member_utils import (
     get_active_membership_for_member,
     get_current_user_member_name,
@@ -112,6 +113,9 @@ def get_context(context):
 
     # Check if user is a board member of any chapter
     context.is_board_member = is_user_board_member()
+    context.can_upload_documents = (
+        context.is_board_member or get_document_portal_service().has_upload_organization(frappe.session.user)
+    )
 
     # Get all chapters for member (includes national chapter + member's chapters)
     # Each chapter includes board members and documents
