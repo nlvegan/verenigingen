@@ -65,9 +65,7 @@ def _erpnext_payment_entry(**invoice_and_amount) -> "PaymentEntry":
     if not follow_on_ignore_permissions() or frappe.has_permission("Payment Entry", "create"):
         return get_payment_entry(**invoice_and_amount)
     with restoring_session_user():
-        frappe.set_user(
-            require_service_user(*WEBHOOK_USER)
-        )
+        frappe.set_user(require_service_user(*WEBHOOK_USER))
         return get_payment_entry(**invoice_and_amount)
 
 

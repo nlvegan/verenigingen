@@ -97,7 +97,7 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
                 "role_profiles": [{"role_profile": profile} for profile in profiles],
             }
         ).insert()
-        if "Verenigingen Staff" in profiles:
+        if profiles == ("Verenigingen Staff",):
             with self.as_user(email):
                 for doctype in BOOKED:
                     self.assertFalse(frappe.has_permission(doctype, "create"), f"setup: may create {doctype}")
@@ -432,7 +432,8 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
             "cancelled": cancelled,
             "draft": draft,
             "not existing": "ACC-SINV-NONE",
-            "a filter": {"invoice_name": {"name": other}},
+            # finds the payer's own open invoice, but it is not a name
+            "a filter": {"invoice_name": {"name": self._open_invoice()}},
         }
         for label, invoice in invoices.items():
             for way, book in self._ways_to_name(invoice).items():
@@ -449,6 +450,7 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
         frappe.db.set_value("Member", child.name, "customer", self.member.customer)
         child.reload()
         invoice = self._open_invoice(child)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "member"), child.name, "setup")
         result = self._process_as(self.staff, invoice)
         self.assertEqual((result["processed"], result["errors"]), (1, 0), result)
         self._assert_booked_and_linked(self.payments[0], invoice)
@@ -514,6 +516,27 @@ class TestMolliePageBooksForStaff(DuesCreationTestBase):
         """May make bank transactions, and has no right on payment entries or invoices."""
         self.invoice = self._open_invoice()
         self._assert_every_way_is_refused(self._profile_user_mp("Verenigingen System Administrator"))
+
+    def test_who_may_not_make_payment_entries_leaves_no_bank_transaction_without_one(self):
+        """A bank transaction alone would be the first half of the booking."""
+        system_administrator = self._profile_user_mp("Verenigingen System Administrator")
+        # reads invoices and the Mollie settings; on the debug page nothing is done on this user's behalf
+        with_staff = self._profile_user_mp("Verenigingen System Administrator", "Verenigingen Staff")
+        ids, one = self._ids(), self.payments[0].id
+        self.invoice = None
+        self._assert_every_way_is_refused(
+            system_administrator, {"no invoice": lambda: page.bulk_process_member_payments(ids, 1)}
+        )
+        self._assert_every_way_is_refused(
+            with_staff, {"debug, no invoice": lambda: debug_page.bulk_process_member_payments(ids, 1)}
+        )
+        self.invoice = self._open_invoice()
+        with self.as_user(with_staff):
+            self.assertTrue(frappe.has_permission("Sales Invoice", "read", self.invoice), "setup")
+        modes = json.dumps({one: {"mode": "bt_pe_reconcile", "matching_invoice": self.invoice}})
+        self._assert_every_way_is_refused(
+            with_staff, {"debug, invoice": lambda: debug_page.bulk_process_member_payments(ids, 1, modes)}
+        )
 
     def test_without_a_usable_webhook_user_nothing_is_booked(self):
         self.invoice = self._open_invoice()

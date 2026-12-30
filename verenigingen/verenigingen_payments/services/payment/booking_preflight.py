@@ -33,9 +33,9 @@ def refuse_unless_payer_invoice(invoice_name, customer: str) -> None:
     )
     if not (invoice and invoice.docstatus == 1 and invoice.customer == customer):
         frappe.throw(
-            _("Invoice {0} cannot be used for this payment: it must be a submitted invoice of the payer").format(
-                invoice_name
-            )
+            _(
+                "Invoice {0} cannot be used for this payment: it must be a submitted invoice of the payer"
+            ).format(invoice_name)
         )
 
 
@@ -61,7 +61,9 @@ def refuse_unless_user_may_book(invoice_name: str | None = None) -> None:
             frappe.has_permission("Payment Entry", "create", user=user)
             and frappe.has_permission("Sales Invoice", "read", invoice_name, user=user)
         ):
-            frappe.throw(_("User {0} may not book on invoice {1}").format(user, invoice_name), frappe.PermissionError)
+            frappe.throw(
+                _("User {0} may not book on invoice {1}").format(user, invoice_name), frappe.PermissionError
+            )
 
 
 def refuse_unless_user_may_read_new_invoice(member_name: str, customer: str, company: str) -> None:
