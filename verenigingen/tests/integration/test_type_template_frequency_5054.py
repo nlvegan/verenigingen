@@ -150,6 +150,14 @@ class TestTypeTemplateFrequency5054(ApprovalCase):
             with self.subTest(**values):
                 self.assertEqual(self._save_and_read(doc.name, **values), [])
 
+    def test_no_message_about_an_old_template_without_a_frequency(self):
+        """It names no period, so there is nothing that differs from the type."""
+        doc = self._type_of(billing_period="Monthly")
+        for blank in ("", None):
+            with self.subTest(blank=blank):
+                frappe.db.set_value(PLAN, doc.dues_schedule_template, "billing_frequency", blank)
+                self.assertEqual(self._save_and_read(doc.name, description=f"changed {blank}"), [])
+
     def test_a_member_keeps_the_schedule_when_the_type_gets_another_period(self):
         doc = self._type_of(billing_period="Annual")
         member = self.create_test_member(birth_date="1990-01-01")

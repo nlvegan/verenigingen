@@ -441,7 +441,9 @@ class MembershipType(Document):
         """
         of_type = frequency_from_membership_type(self.billing_period, self.billing_period_in_months)
         of_template = _billing_terms(template)
-        if not of_type or get_periods_per_year(*of_type) == get_periods_per_year(*of_template):
+        if not of_type or not template.billing_frequency:  # one of the two names no period
+            return
+        if get_periods_per_year(*of_type) == get_periods_per_year(*of_template):
             return
         frappe.msgprint(
             _(
