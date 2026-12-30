@@ -31,7 +31,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.core.doctype.user.user import User
-from frappe.utils import add_days, add_years, flt, getdate, now_datetime, today
+from frappe.utils import add_years, flt, getdate, now_datetime, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.test_data_factory import ensure_membership_type_exists

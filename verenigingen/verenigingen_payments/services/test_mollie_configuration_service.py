@@ -193,6 +193,28 @@ class TestMollieConfigurationService(FrappeTestCase):
         self.addCleanup(frappe.delete_doc, "Account", doc.name, force=True)
         return doc
 
+    def _own_bare_company_5015(self, is_group=0):
+        """A Company row of this test's own, removed again when the test ends.
+
+        A SHORTCUT, said out loud: the row is written with `db_insert`, so it has no chart of
+        accounts and went through no Company hook. The rules under test only read the row (does
+        it exist, its name, abbr and is_group), which is all it has to carry.
+        """
+        suffix = frappe.generate_hash(length=8)
+        doc = frappe.new_doc("Company")
+        doc.update(
+            {
+                "company_name": f"Own bare company 5015 {suffix}",
+                "abbr": f"OBC{suffix}",
+                "default_currency": "EUR",
+                "is_group": is_group,
+            }
+        )
+        doc.name = doc.company_name
+        doc.db_insert()
+        self.addCleanup(frappe.db.delete, "Company", {"name": doc.name})
+        return doc.name
+
     def test_validate_gl_account_with_valid_account(self):
         """validate_gl_account() reports what the Account row holds."""
         accounts = ensure_mollie_gl_accounts()
@@ -235,12 +257,12 @@ class TestMollieConfigurationService(FrappeTestCase):
             config.validate_gl_account(clearing, account_type="Expense Account")
         self.assertIn("is type 'Bank' but 'Expense Account' was expected", str(context.exception))
 
-        # The name of a company that does not exist: the rule compares names, and the message is
-        # what shows that it is the company comparison that refused.
+        # A company that EXISTS: a rule that only asked whether the company is real would accept it.
+        other_company = self._own_bare_company_5015()
         with self.assertRaises(frappe.ValidationError) as context:
-            config.validate_gl_account(clearing, company="Wrong Company XYZ")
+            config.validate_gl_account(clearing, company=other_company)
         self.assertIn(
-            f"belongs to company '{accounts['company']}' but 'Wrong Company XYZ' was expected",
+            f"belongs to company '{accounts['company']}' but '{other_company}' was expected",
             str(context.exception),
         )
 
@@ -391,6 +413,10 @@ class TestMollieConfigurationService(FrappeTestCase):
         self.assertEqual(
             result, {"valid": True, "company_name": company_name, "abbr": abbr, "is_group": False}
         )
+
+        # The control for is_group: a group company is reported as one.
+        group_company = self._own_bare_company_5015(is_group=1)
+        self.assertTrue(get_mollie_config().validate_company(group_company)["is_group"])
 
     def test_validate_company_with_nonexistent_company(self):
         """Test validate_company() with non-existent company"""
@@ -557,6 +583,12 @@ class TestMollieConfigurationService(FrappeTestCase):
         self.assertIn("Mollie Bank Account validation failed", str(context.exception))
         self.assertIn(f"'{missing}' does not exist", str(context.exception))
         self.assertEqual(unchecked["bank_account"], missing)
+
+        # The optional fees account is validated too once it is filled in.
+        with provisioned_mollie_settings(commits=False, payment_processing_fees_account=missing):
+            with self.assertRaises(frappe.ValidationError) as context:
+                get_mollie_config().get_all_mollie_accounts(validate=True)
+        self.assertIn("Mollie Fees Account validation failed", str(context.exception))
 
     def test_get_all_mollie_accounts_skips_none_values(self):
         """Test get_all_mollie_accounts() handles None values correctly"""
@@ -753,6 +785,22 @@ class TestMollieAccountCoherence(FrappeTestCase):
                 raise_on_error=False, skip_settlement_account=True
             )
         self.assertFalse(still_caught["valid"], "a foreign clearing account must still be refused")
+
+    def test_skipping_the_settlement_account_makes_a_missing_bank_account_acceptable(self):
+        """Without a bank account the configuration is valid only when the flag is passed."""
+        with provisioned_mollie_settings(commits=False, mollie_bank_account=""):
+            skipped = get_mollie_config().validate_all_mollie_accounts(
+                raise_on_error=False, skip_settlement_account=True
+            )
+            required = get_mollie_config().validate_all_mollie_accounts(raise_on_error=False)
+        self.assertTrue(skipped["valid"], skipped["errors"])
+        self.assertEqual(required["errors"], ["Bank Account not configured"])
+
+    def test_a_clearing_account_that_is_not_a_bank_account_is_an_error(self):
+        fees_account = ensure_mollie_gl_accounts()["fees_account"]
+        result = self._validate(mollie_clearing_account=fees_account)
+        self.assertFalse(result["valid"])
+        self.assertIn("is type 'Expense Account' but 'Bank' was expected", " ".join(result["errors"]))
 
 
 if __name__ == "__main__":
