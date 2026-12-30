@@ -887,17 +887,30 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         self._import_rows(rows["Quit"])
         self.assertEqual(self._member_status(rows["Quit"]), "Banned")
 
-    def test_a_request_for_who_has_left_cannot_be_finished(self):
-        """Why the import makes none for them."""
+    def test_a_request_for_who_has_left_can_be_closed_but_not_approved(self):
+        """Why the import makes no expulsion request for them, and what its report tells staff to do."""
         member = self._known_member(self._file_row("Geroyeerd"), "Quit")
-        for decision in ("approved", "rejected"):
-            request = frappe.get_doc(
-                MTR, self._make_stored_request(member.name, "Disciplinary Action", "Pending")
-            )
-            request.disciplinary_documentation = "minutes"
-            request.secondary_approver = "Administrator"
-            with self.assertRaisesRegex(frappe.ValidationError, "Cannot terminate member with status: Quit"):
-                request.approve_request(decision)
+        for status in ("Draft", "Pending"):
+            with self.subTest(status):
+                names = [
+                    self._make_stored_request(member.name, "Disciplinary Action", status) for _i in range(2)
+                ]
+                request = frappe.get_doc(MTR, names[0])
+                request.disciplinary_documentation = "minutes"
+                request.secondary_approver = "Administrator"
+                with self.assertRaisesRegex(
+                    frappe.ValidationError, "Cannot terminate member with status: Quit"
+                ):
+                    request.approve_request("approved")
+                request.reload()
+                request.approve_request("rejected", notes="left already")
+                cancelled = frappe.get_doc(MTR, names[1])
+                cancelled.status = "Cancelled"
+                cancelled.save()
+                self.assertEqual(
+                    [frappe.db.get_value(MTR, name, "status") for name in names], ["Rejected", "Cancelled"]
+                )
+        self.assertEqual(frappe.db.get_value("Member", member.name, "status"), "Quit")
 
     def test_a_pending_request_of_who_has_left_is_for_staff(self):
         rows = {
@@ -915,8 +928,8 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
                 self.assertEqual(self._member_status(row), case[0])
                 self.assertEqual([r.name for r in self._termination_requests_of(row)], [names[case]])
                 self.assertIn(
-                    f"Lidnr {row['Lidnr.']}: {names[case]} (Pending) cannot be finished, because the member "
-                    f"is {case[0]}. End these by hand: Membership",
+                    f"Lidnr {row['Lidnr.']}: {names[case]} (Pending) cannot be approved, because the member "
+                    f"is {case[0]}. Reject it or set it to Cancelled, and end these by hand: Membership",
                     doc.error_log,
                 )
                 self.assertNotIn("approve it", doc.error_log)

@@ -1610,13 +1610,14 @@ class MijnroodCSVImport(Document):
         if unfinished:
             if unfinished.status != "Approved":
                 if has_left_here:
-                    # Such a request can be neither approved nor rejected any more
+                    # Such a request can only be closed: nobody can approve it any more
                     return [
                         *to_report,
                         (
                             self.TERMINATION_PROBLEM,
-                            f"{unfinished.name} ({unfinished.status}) cannot be finished, because the member "
-                            f"is {member.status}. End these by hand: {names}",
+                            f"{unfinished.name} ({unfinished.status}) cannot be approved, because the member "
+                            f"is {member.status}. Reject it or set it to Cancelled, and end these by hand: "
+                            f"{names}",
                         ),
                     ]
                 row_data["keep_status"] = True
@@ -1643,7 +1644,7 @@ class MijnroodCSVImport(Document):
                     ),
                 ]
         if waits and has_left_here:
-            # A request for somebody who has left can be neither approved nor rejected, so none is made
+            # A request for somebody who has left cannot be approved, so none is made
             return [
                 *to_report,
                 (
