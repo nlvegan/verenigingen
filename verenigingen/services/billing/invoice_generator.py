@@ -16,9 +16,15 @@ from typing import Any, Dict, Optional, Tuple
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.services.billing.last_period import (
+    amount_for_period,
+    mark_part_of_period,
+    part_of_period,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
     rollback_to_savepoint,
     safe_savepoint_name,
@@ -245,6 +251,8 @@ class InvoiceGenerator(MemberCostCenterResolver):
         self.member_name: str = schedule_doc.member
         self.billing_frequency: str = schedule_doc.billing_frequency
         self.dues_rate: float = schedule_doc.dues_rate
+        # What made generate_invoice fail, for a caller that must pass a lock error on as itself (#4996)
+        self.error: Optional[Exception] = None
         self.schedule_name: str = schedule_doc.name
         self.membership_type: str = getattr(schedule_doc, "membership_type", "Unknown")
         self.member_display_name: str = getattr(schedule_doc, "member_name", "Unknown Member")
@@ -331,6 +339,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
             return self.execute_operation(_generate)
         except Exception as e:
             reraise_if_job_timeout(e)  # #2235: never turn an RQ job timeout into a result
+            self.error = e
             error_msg = f"Invoice generation failed: {str(e)}"
             self.handle_error(
                 e,
@@ -476,7 +485,9 @@ class InvoiceGenerator(MemberCostCenterResolver):
                 expected_end = calculate_coverage_end(
                     self.billing_frequency, getdate(coverage_start), custom_number, custom_unit
                 )
-                if getdate(coverage_end) == expected_end:
+                if getdate(coverage_end) == expected_end or part_of_period(
+                    self.schedule, coverage_start, coverage_end
+                ):
                     return None
                 detail = (
                     f"coverage_start {getdate(coverage_start)} is anchored correctly, but "
@@ -495,6 +506,8 @@ class InvoiceGenerator(MemberCostCenterResolver):
             )
 
             return detail
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # nothing that was written before is left, or only half (#4996)
         except Exception as guard_error:  # swallow-ok: best-effort
             # The guard itself must never block invoice generation - see the
             # non-blocking rationale in this method's docstring. But a silent
@@ -776,6 +789,8 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
             return None  # Validation passed
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             return f"Failed to validate mandate: {str(e)}"
 
@@ -889,19 +904,21 @@ class InvoiceGenerator(MemberCostCenterResolver):
         invoice.use_company_roundoff_cost_center = 1
 
         # Add invoice item
+        description = InvoiceDescriptionBuilder().build_description(
+            member_name=self.member_display_name,
+            membership_type=self.membership_type,
+            billing_frequency=self.billing_frequency,
+            period_start=coverage_start,
+            period_end=coverage_end,
+        )
+        description += mark_part_of_period(invoice, self.schedule, self.dues_rate)
         invoice.append(
             "items",
             {
                 "item_code": item_code,
                 "qty": 1,
-                "rate": self.dues_rate,
-                "description": InvoiceDescriptionBuilder().build_description(
-                    member_name=self.member_display_name,
-                    membership_type=self.membership_type,
-                    billing_frequency=self.billing_frequency,
-                    period_start=coverage_start,
-                    period_end=coverage_end,
-                ),
+                "rate": amount_for_period(self.schedule, coverage_start, coverage_end, self.dues_rate),
+                "description": description,
                 "cost_center": cost_center,
                 "income_account": income_account,
                 "expense_account": expense_account,
@@ -976,6 +993,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
                     break  # Success - exit retry loop
 
                 except frappe.QueryDeadlockError as deadlock_error:
+                    self.error = deadlock_error
                     if not self._undo_failed_submit(invoice, savepoint_name):
                         # A real 1213 rolled the whole transaction back, the draft included:
                         # a retry would submit a row that no longer exists.
@@ -1005,6 +1023,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
 
                 except Exception as submit_error:
                     reraise_if_job_timeout(submit_error)  # #2235: never turn an RQ job timeout into a result
+                    self.error = submit_error
                     self._undo_failed_submit(invoice, savepoint_name)
                     # Non-deadlock submission failure is a critical error - don't retry
                     error_msg = f"Invoice created but submission failed: {str(submit_error)}"

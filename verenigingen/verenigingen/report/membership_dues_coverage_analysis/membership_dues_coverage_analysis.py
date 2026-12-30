@@ -13,7 +13,17 @@ from verenigingen.services.billing.billing_period_calculator import (
     UnknownBillingFrequency,
     require_known_billing_frequency,
 )
+from verenigingen.services.billing.coming_invoices import next_invoice_date
 from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
+from verenigingen.services.billing.last_period import (
+    CANCELLATION_END_SQL,
+    amount_for_period,
+    end_of_period,
+    last_day_of_membership,
+    last_start_of_a_period,
+    whole_period,
+)
+from verenigingen.services.billing.member_lock import lock_member
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -227,7 +237,6 @@ def get_data(filters):
             m.status as membership_status,
             m.customer,
             mb.start_date as membership_start,
-            mb.cancellation_date as membership_end,
             mds.name as dues_schedule,
             mds.billing_frequency,
             mds.dues_rate,
@@ -250,6 +259,10 @@ def get_data(filters):
 
     for member_data in members_data:
         try:
+            if member_data["next_invoice_due"] and last_day_of_membership(member_data["member"]):
+                # nothing is billed after the end (#4996)
+                member_data["next_invoice_due"] = next_invoice_date(member_data["dues_schedule"])
+
             # Calculate coverage analysis for this member
             coverage_analysis = calculate_coverage_timeline(
                 member_data["member"], filters.get("from_date"), filters.get("to_date")
@@ -439,7 +452,7 @@ def get_membership_periods(member_name, from_date=None, to_date=None):
     params = [member_name]
 
     if from_date:
-        conditions.append("(mb.cancellation_date IS NULL OR mb.cancellation_date >= %s)")
+        conditions.append(f"({CANCELLATION_END_SQL} IS NULL OR {CANCELLATION_END_SQL} >= %s)")
         params.append(from_date)
 
     if to_date:
@@ -448,7 +461,7 @@ def get_membership_periods(member_name, from_date=None, to_date=None):
 
     memberships = frappe.db.sql(
         f"""
-        SELECT mb.start_date, mb.cancellation_date as end_date
+        SELECT mb.start_date, {CANCELLATION_END_SQL} as end_date
         FROM `tabMembership` mb
         WHERE {' AND '.join(conditions)}
         ORDER BY mb.start_date
@@ -460,7 +473,8 @@ def get_membership_periods(member_name, from_date=None, to_date=None):
     periods = []
     for membership in memberships:
         start_date = getdate(membership["start_date"])
-        end_date = getdate(membership["end_date"]) if membership["end_date"] else getdate(today())
+        # A pending cancellation ends later; until then the member is billed up to today, like anyone (#4996)
+        end_date = min(getdate(membership["end_date"] or today()), getdate(today()))
 
         # Apply date range filters
         if from_date:
@@ -653,13 +667,13 @@ def get_expected_billing_frequency(member_name, period_start, period_end):
     try:
         # Get membership for this period
         membership = frappe.db.sql(
-            """
-            SELECT mb.name, mb.membership_type, mb.start_date, mb.cancellation_date
+            f"""
+            SELECT mb.name, mb.membership_type, mb.start_date, {CANCELLATION_END_SQL} AS last_day
             FROM `tabMembership` mb
             WHERE mb.member = %s
               AND mb.docstatus = 1
               AND mb.start_date <= %s
-              AND (mb.cancellation_date IS NULL OR mb.cancellation_date >= %s)
+              AND ({CANCELLATION_END_SQL} IS NULL OR {CANCELLATION_END_SQL} >= %s)
             ORDER BY mb.start_date DESC
             LIMIT 1
         """,
@@ -709,7 +723,7 @@ def _get_schedule_frequency(member_name, membership):
     )
     if not schedule:
         return None
-    end = membership["cancellation_date"]
+    end = membership["last_day"]
     is_current = getdate(membership["start_date"]) <= getdate(today()) and (
         not end or getdate(end) >= getdate(today())
     )
@@ -865,7 +879,15 @@ def calculate_catchup_requirements(member_name, gaps):
     dues_schedule = frappe.db.get_value(
         "Membership Dues Schedule",
         {"member": member_name, "status": "Active"},
-        ["billing_frequency", "dues_rate"],
+        [
+            "name",
+            "member",
+            "membership_type",
+            "billing_frequency",
+            "dues_rate",
+            "custom_frequency_number",
+            "custom_frequency_unit",
+        ],
         as_dict=True,
     )
 
@@ -887,7 +909,8 @@ def calculate_catchup_requirements(member_name, gaps):
         }
 
     customer = frappe.db.get_value("Member", member_name, "customer")
-    end_bound = get_billing_end_bound(member_name)
+    # The generator asks the eligibility check, but the catch-up does not pass through it (#4993)
+    member_left = get_billing_end_bound(member_name)
     catchup_periods = []
     conflicts = []
     total_catchup_amount = 0
@@ -900,11 +923,20 @@ def calculate_catchup_requirements(member_name, gaps):
             dues_schedule["billing_frequency"],
             dues_schedule["dues_rate"],
             next_coverage_start=_next_coverage_start_after(customer, gap["gap_end"]),
+            first_period_end=whole_period(dues_schedule, gap["gap_start"]).end,
         )
 
         for period in periods:
+            # Of the membership that the period lies in: that may be one from before the member came back
+            end_bound = _earliest(member_left, last_start_of_a_period(dues_schedule, on=period["start"]))
+            last_day = last_day_of_membership(member_name, on=period["start"])
             if end_bound and getdate(period["start"]) > end_bound:
-                continue  # not owed: it starts after the member left
+                continue  # not owed: it starts after the member left, or just before the end (#4993)
+            if last_day and getdate(period["start"]) <= last_day < getdate(period["end"]):
+                period["end"] = last_day
+                if last_day < getdate(period.get("overlaps_coverage_from") or last_day):
+                    del period["overlaps_coverage_from"]
+            period["amount"] = amount_for_period(dues_schedule, period["start"], period["end"])
             if period.get("overlaps_coverage_from"):
                 conflicts.append(period)
                 continue
@@ -922,6 +954,10 @@ def calculate_catchup_requirements(member_name, gaps):
         "required": len(catchup_periods) > 0,
         "summary": summary,
     }
+
+
+def _earliest(*dates):
+    return min((d for d in dates if d), default=None)
 
 
 def get_billing_end_bound(member_name):
@@ -1171,7 +1207,7 @@ def split_gap_by_book_year(gap_start, gap_end):
 
 
 def calculate_billing_periods_for_gap(
-    gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start=None
+    gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start=None, first_period_end=None
 ):
     """Calculate billing periods needed to fill a specific gap.
 
@@ -1206,7 +1242,7 @@ def calculate_billing_periods_for_gap(
 
     if billing_frequency in ("Annual", "Semi-Annual", "Quarterly", "Monthly", "Weekly"):
         return _calculate_running_periods(
-            gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start
+            gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start, first_period_end
         )
 
     periods = []
@@ -1224,7 +1260,9 @@ def calculate_billing_periods_for_gap(
     return periods
 
 
-def _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start=None):
+def _calculate_running_periods(
+    gap_start, gap_end, billing_frequency, dues_rate, next_coverage_start=None, first_period_end=None
+):
     """Roll full running periods forward from gap_start until gap_end is covered.
 
     Each period runs a full billing_frequency period forward from where the previous one
@@ -1237,6 +1275,8 @@ def _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate,
     The last period is NOT clipped to gap_end. Each period is labelled with the book
     year its OWN start date falls in, purely for the informational ``book_year`` display key
     (not used to compute period boundaries).
+
+    `first_period_end` is given when the gap may begin with the rest of a period that was billed in part (#4996).
     """
     from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
 
@@ -1247,7 +1287,8 @@ def _calculate_running_periods(gap_start, gap_end, billing_frequency, dues_rate,
     current_start = gap_start
 
     while current_start <= gap_end:
-        period_end = calculate_coverage_end(billing_frequency, current_start)
+        period_end = first_period_end or calculate_coverage_end(billing_frequency, current_start)
+        first_period_end = None
 
         period = {
             "start": current_start,
@@ -1386,7 +1427,6 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
     import html
     from datetime import timedelta
 
-    from verenigingen.services.billing.billing_period_calculator import calculate_coverage_end
     from verenigingen.services.billing.invoice_generator import InvoiceGenerator
 
     # Check permissions
@@ -1422,6 +1462,7 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
     for member_data in members:
         try:
             member_name = member_data["member"]
+            lock_member(member_name)
 
             # Get detailed coverage analysis - RESPECT DATE FILTERS
             coverage_analysis = calculate_coverage_timeline(member_name, from_date, to_date)
@@ -1474,18 +1515,13 @@ def generate_catchup_invoices(members: str | list, from_date=None, to_date=None)
                 period_end = period["end"]
 
                 # The current/most recent period (ends close to today, or later) is extended to a
-                # full RUNNING period from period_start (the member's own anchor) - NOT the calendar
-                # period surrounding it. calculate_coverage_end is how the coverage sequence is
+                # full RUNNING period from period_start (the member's own anchor), or up to the end of the
+                # membership (#4996) - NOT the calendar period surrounding it. calculate_coverage_end is how the coverage sequence is
                 # actually built (see its docstring and CLAUDE.md's "running periods" section);
                 # calculate_billing_period returns the calendar period and over/under-bills anyone
                 # not anchored to a calendar boundary (#890).
                 if (getdate(period_end) - getdate(today())).days >= -7:
-                    period_end = calculate_coverage_end(
-                        schedule_doc.billing_frequency,
-                        period_start,
-                        getattr(schedule_doc, "custom_frequency_number", None),
-                        getattr(schedule_doc, "custom_frequency_unit", None),
-                    )
+                    period_end = end_of_period(schedule_doc, period_start)
 
                 # Check if invoice already exists for this period
                 existing_invoice = frappe.db.exists(

@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 import frappe
 from frappe.utils import add_days, getdate, today
 
+from verenigingen.services.billing.last_period import end_of_period, part_of_period
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -77,6 +78,7 @@ class CoverageCalculator(StatelessService):
                          Optional for utility method access (calculate_billing_period, etc.)
         """
         super().__init__(service_name="CoverageCalculator")
+        self.schedule = schedule_doc
         if schedule_doc is not None:
             self.schedule_name = schedule_doc.name
             self.billing_frequency = schedule_doc.billing_frequency
@@ -137,7 +139,7 @@ class CoverageCalculator(StatelessService):
                     coverage_start = add_days(latest_coverage_end, 1)
                     calculation_method = "sequential"
                     # Calculate end date based on billing frequency from this start
-                    coverage_end = self._calculate_coverage_end(coverage_start)
+                    coverage_end = end_of_period(self.schedule, coverage_start)
                 else:
                     # First invoice: run a full billing period from the member's join date.
                     # Membership itself runs from start_date (Membership.set_renewal_date sets
@@ -168,7 +170,7 @@ class CoverageCalculator(StatelessService):
                         coverage_start = period_start
                         metadata["membership_start_used"] = False
 
-                    coverage_end = self._calculate_coverage_end(coverage_start)
+                    coverage_end = end_of_period(self.schedule, coverage_start)
 
                     calculation_method = "first_invoice"
                     metadata["reference_date"] = reference_date
@@ -192,7 +194,8 @@ class CoverageCalculator(StatelessService):
                     **metadata,
                 )
 
-            # For daily billing, start and end can be the same day; otherwise start must be before end
+            # For daily billing, and when the membership ends on the first day of the period, start and end
+            # can be the same day; otherwise start must be before end
             if getdate(coverage_start) > getdate(coverage_end):
                 return OperationResult.fail(
                     f"Invalid coverage period: start date {coverage_start} must not be after end date {coverage_end}",
@@ -200,7 +203,11 @@ class CoverageCalculator(StatelessService):
                     **metadata,
                 )
 
-            if getdate(coverage_start) == getdate(coverage_end) and self.billing_frequency != "Daily":
+            if (
+                getdate(coverage_start) == getdate(coverage_end)
+                and self.billing_frequency != "Daily"
+                and not part_of_period(self.schedule, coverage_start, coverage_end)
+            ):
                 return OperationResult.fail(
                     f"Invalid coverage period: start date {coverage_start} must be before end date {coverage_end} "
                     f"for {self.billing_frequency} billing",

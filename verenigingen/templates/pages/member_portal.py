@@ -7,6 +7,8 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.coming_invoices import next_invoice_date
+from verenigingen.services.billing.last_period import last_day_of_membership
 from verenigingen.services.document.document_portal_service import get_document_portal_service
 from verenigingen.utils.member_utils import (
     get_active_membership_for_member,
@@ -424,7 +426,7 @@ def get_member_billing_frequency(member, membership):
             {
                 "name": membership.get("name"),
                 "start_date": membership.get("start_date"),
-                "cancellation_date": membership.get("cancellation_date"),
+                "last_day": last_day_of_membership(member.name),
             },
         ) or (frappe.db.get_value("Membership Type", membership.get("membership_type"), "billing_period"))
     except Exception as e:
@@ -521,6 +523,15 @@ def get_payment_status(member, membership):
         # Last resort: use membership renewal date (but this should rarely be needed)
         if not next_billing and membership and hasattr(membership, "renewal_date"):
             next_billing = membership.renewal_date
+
+        # Nothing is billed after the end of the membership (#4996)
+        schedule_name = getattr(member, "current_dues_schedule", None)
+        last_day = last_day_of_membership(member.name)
+        if next_billing and last_day:
+            if schedule_name:
+                next_billing = next_invoice_date(schedule_name)
+            elif getdate(next_billing) > last_day:
+                next_billing = None
 
         # Determine current fee amount based on billing frequency
         current_fee_amount = current_fee_info.get("amount", 0)

@@ -2366,7 +2366,9 @@ class MollieDebugService(StatelessService):
            b. Retrieves subscription information
            c. Uses the subscription cancellation date
            d. Updates the Member.member_end_date field (always)
-           e. Also updates Membership.cancellation_date field (if Membership record exists)
+           e. Also updates Membership.cancellation_date field (if Membership record exists), but not on a
+              running membership that was cancelled already, or of a suspended member: there the date would end
+              the membership on another day than was agreed (#4996)
 
         This is particularly useful for imported terminated members who may lack
         Membership records but still need their end date populated from Mollie.
@@ -2541,7 +2543,7 @@ class MollieDebugService(StatelessService):
         membership = frappe.get_all(
             "Membership",
             filters={"member": member.name, "docstatus": 1},
-            fields=["name", "cancellation_date"],
+            fields=["name", "status", "cancellation_date"],
             order_by="creation desc",
             limit=1,
         )
@@ -2553,7 +2555,14 @@ class MollieDebugService(StatelessService):
             )
             member_result["membership"] = membership[0].name
 
-            if not current_cancellation_date or str(current_cancellation_date) != str(canceled_date):
+            running = membership[0].status not in ("Cancelled", "Expired")
+            if running and (current_cancellation_date or member.status == "Suspended"):
+                member_result["membership_note"] = "Membership not changed: it is still running, and " + (
+                    "already has a cancellation"
+                    if current_cancellation_date
+                    else "a suspended member may return"
+                )
+            elif not current_cancellation_date or str(current_cancellation_date) != str(canceled_date):
                 if not dry_run:
                     frappe.db.set_value(
                         "Membership",

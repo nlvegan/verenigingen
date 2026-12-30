@@ -15,8 +15,13 @@ Architecture:
 from typing import Any, Dict, Optional
 
 import frappe
-from frappe.utils import add_days, getdate, today
+from frappe.utils import getdate, today
 
+from verenigingen.services.billing.last_period import (
+    FREE_DAYS_BEFORE_END,
+    last_day_of_membership,
+    last_start_of_a_period,
+)
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -445,33 +450,21 @@ class EligibilityChecker(StatelessService):
 
     def check_pending_end_of_period_cancellation(self) -> EligibilityResult:
         """
-        Refuse a period that would start on or after the end of a pending End-of-Period cancellation (#3598).
+        Refuse a period that would start after the last day of the membership (#3598, #4996), or in the free
+        last days before it (#4993, see free_days_before_end).
 
-        cancel_membership(..., "End of Period") leaves the Membership and this schedule Active; the
-        membership's renewal_date is where it ends (the expiry job finishes the cancellation there) and
-        cancellation_date is only the day it was requested. A period that starts BEFORE renewal_date is still
-        owed, so the current period is billed as usual.
+        The Membership and this schedule stay Active until that day. A period that starts earlier is still
+        owed: in full, or up to the last day when the membership ends in it.
 
         Returns:
-            EligibilityResult refusing a period that starts at or after the cancellation's end
+            EligibilityResult refusing a period that starts in the free last days or later
         """
         if not self.member_name:
             return EligibilityResult(True, "No member to cancel", "valid")
 
-        end_dates = frappe.get_all(
-            "Membership",
-            filters={
-                "member": self.member_name,
-                "status": "Active",
-                "docstatus": 1,
-                "cancellation_type": "End of Period",
-                "cancellation_date": ["is", "set"],
-            },
-            pluck="renewal_date",
-        )
-        end_dates = [getdate(d) for d in end_dates if d]
-        if not end_dates:
-            return EligibilityResult(True, "No pending End of Period cancellation", "valid")
+        last_day = last_day_of_membership(self.member_name)
+        if not last_day:
+            return EligibilityResult(True, "No end of the membership is known", "valid")
 
         try:
             coverage_start = getdate(self._schedule_doc.calculate_next_coverage_period()[0])
@@ -480,17 +473,23 @@ class EligibilityChecker(StatelessService):
             # Fail closed like check_for_duplicates: better to block than bill past a cancellation
             self.logger.error(f"Coverage calculation error for {self.schedule_name}: {str(e)}")
             return EligibilityResult(False, f"Coverage calculation error: {str(e)}", "system")
-        cancellation_end = min(end_dates)
-        if coverage_start >= cancellation_end:
+
+        if coverage_start > last_start_of_a_period(self._schedule_doc):
+            why = (
+                "this period would start after it"
+                if coverage_start > last_day
+                else f"no new period is billed that starts in its last {FREE_DAYS_BEFORE_END} days"
+            )
             return EligibilityResult(
                 False,
-                f"Member {self.member_name} is not eligible for billing: the End of Period cancellation "
-                f"ends the membership on {cancellation_end}, before the period starting {coverage_start}",
+                f"Member {self.member_name} is not eligible for billing: the membership ends on {last_day} "
+                f"(cancellation, End of Period cancellation or approved termination), and {why} "
+                f"(start: {coverage_start})",
                 "membership",
-                pending_cancellation_end=cancellation_end,
+                last_day_of_membership=last_day,
             )
 
-        return EligibilityResult(True, "Period starts before the cancellation ends", "valid")
+        return EligibilityResult(True, "Period starts before the membership ends", "valid")
 
     def check_for_duplicates(self) -> EligibilityResult:
         """

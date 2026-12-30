@@ -5,6 +5,7 @@ Sales Invoice hooks to automatically populate member field and chapter
 import frappe
 from frappe.utils import add_days, getdate
 
+from verenigingen.services.billing.last_period import is_cancelled_or_pending
 from verenigingen.services.chapter.chapter_utils import get_member_primary_chapter
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -148,7 +149,7 @@ def extend_membership_renewal_on_submit(doc, method=None):
     max(renewal_date, custom_coverage_end_date + 1). Cancelling the invoice does not roll it back; no
     rollback rule has been decided.
 
-    A Membership with a pending End-of-Period cancellation keeps its date: that date is where the
+    A Membership with a pending cancellation keeps its date: that date is where the
     cancellation ends, and extending it would let the schedule keep invoicing past it indefinitely.
 
     Written with db_set, like MembershipCreationService._move_renewal_date_to_anchor: renewal_date is a
@@ -166,11 +167,15 @@ def extend_membership_renewal_on_submit(doc, method=None):
     if not membership_name:
         _log_renewal_not_extended(doc, paid_until_next_day)
         return
-    renewal, cancellation_type, cancellation_date = frappe.db.get_value(
-        "Membership", membership_name, ["renewal_date", "cancellation_type", "cancellation_date"]
+    membership = frappe.db.get_value(
+        "Membership",
+        membership_name,
+        ["renewal_date", "cancellation_date", "cancellation_type"],
+        as_dict=True,
     )
-    if cancellation_date and cancellation_type == "End of Period":
+    if is_cancelled_or_pending(membership):
         return
+    renewal = membership.renewal_date
     if renewal and getdate(renewal) >= paid_until_next_day:
         return
     frappe.db.set_value(

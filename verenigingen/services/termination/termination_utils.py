@@ -1,4 +1,5 @@
 import frappe
+from frappe import _
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.utils.constants import Roles
@@ -306,57 +307,53 @@ def get_termination_impact_summary(member_name: str):
 
 
 def process_overdue_termination_requests():
-    """
-    OPTIONAL: Scheduled task to process overdue termination requests
-    Called daily by scheduler if enabled in hooks.py
+    """Daily: tell the administrators which requests wait for somebody, in one message.
+
+    * pending for more than 7 days;
+    * approved, and the last day has passed (#4996): billing stopped on that day, and nothing else happens until
+      somebody executes the request. These are named from the first day on.
     """
     try:
-        # Find requests that have been pending approval for more than 7 days
-        overdue_requests = frappe.get_all(
+        fields = ["name", "member_name", "termination_type", "request_date", "termination_date"]
+        pending = frappe.get_all(
             "Membership Termination Request",
             filters={"status": "Pending", "request_date": ["<", add_days(today(), -7)]},
-            fields=["name", "member_name", "requested_by", "request_date", "termination_type"],
+            fields=fields,
+        )
+        not_executed = frappe.get_all(
+            "Membership Termination Request",
+            filters={"status": "Approved", "termination_date": ["<", today()]},
+            fields=fields,
+            order_by="termination_date asc",
         )
 
-        if overdue_requests:
-            from frappe.utils import escape_html
-
+        if pending or not_executed:
             from verenigingen.utils.notification_helpers import notify_administrators
 
-            frappe.logger().warning(f"Found {len(overdue_requests)} overdue termination requests")
+            count = len(pending) + len(not_executed)
+            frappe.logger().warning(f"Found {count} overdue termination requests")
 
-            # Create notification content
-            notification_content = """
-            <h3>Overdue Termination Requests</h3>
-            <p>The following termination requests have been pending for more than 7 days:</p>
-            <table border="1" style="border-collapse: collapse;">
-                <tr>
-                    <th>Request ID</th>
-                    <th>Member</th>
-                    <th>Type</th>
-                    <th>Request Date</th>
-                    <th>Days Overdue</th>
-                </tr>
-            """
-
-            for request in overdue_requests:
-                days_overdue = (getdate(today()) - getdate(request.request_date)).days
-                # Escape user-controlled data to prevent XSS
-                notification_content += f"""
-                <tr>
-                    <td>{escape_html(request.name or "")}</td>
-                    <td>{escape_html(request.member_name or "")}</td>
-                    <td>{escape_html(request.termination_type or "")}</td>
-                    <td>{request.request_date}</td>
-                    <td>{days_overdue}</td>
-                </tr>
-                """
-
-            notification_content += "</table>"
+            notification_content = f"<h3>{_('Overdue Termination Requests')}</h3>"
+            if not_executed:
+                notification_content += _overdue_table(
+                    _(
+                        "These requests are approved and the last day has passed, but they are not executed. Execute them:"
+                    ),
+                    _("Last Day"),
+                    "termination_date",
+                    not_executed,
+                )
+            if pending:
+                notification_content += _overdue_table(
+                    _("The following termination requests have been pending for more than 7 days:"),
+                    _("Request Date"),
+                    "request_date",
+                    pending,
+                )
 
             # Send in-app notification to administrators
             result = notify_administrators(
-                subject=f"Overdue Termination Requests - {len(overdue_requests)} items",
+                subject=_("Overdue Termination Requests - {0} items").format(count),
                 message=notification_content,
                 setting_field="termination_notification_emails",
                 default_roles=list(Roles.ADMIN_PAIR),
@@ -373,7 +370,7 @@ def process_overdue_termination_requests():
                     f"Sent overdue termination notification to {result.get('notifications_created', 0)} administrators"
                 )
 
-        return {"processed": len(overdue_requests)}
+        return {"processed": len(pending), "not_executed": len(not_executed)}
 
     except NON_RESUMABLE_DB_ERRORS:
         raise
@@ -382,6 +379,36 @@ def process_overdue_termination_requests():
             f"Error processing overdue termination requests: {str(e)}", "Termination Scheduler Error"
         )
         return {"error": str(e)}
+
+
+def _overdue_table(intro, date_label, date_field, requests):
+    from frappe.utils import escape_html
+
+    rows = "".join(
+        f"""
+        <tr>
+            <td>{escape_html(request.name or "")}</td>
+            <td>{escape_html(request.member_name or "")}</td>
+            <td>{escape_html(_(request.termination_type or ""))}</td>
+            <td>{request[date_field]}</td>
+            <td>{(getdate(today()) - getdate(request[date_field])).days}</td>
+        </tr>
+        """
+        for request in requests
+    )
+    return f"""
+        <p>{intro}</p>
+        <table border="1" style="border-collapse: collapse;">
+            <tr>
+                <th>{_("Request ID")}</th>
+                <th>{_("Member")}</th>
+                <th>{_("Type")}</th>
+                <th>{date_label}</th>
+                <th>{_("Days Overdue")}</th>
+            </tr>
+            {rows}
+        </table>
+    """
 
 
 def generate_weekly_termination_report():

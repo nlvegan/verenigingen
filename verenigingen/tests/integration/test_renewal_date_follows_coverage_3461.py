@@ -122,14 +122,15 @@ class TestRenewalDateFollowsCoverage(FixedDateCase):
 
     def test_a_pending_end_of_period_cancellation_still_ends_at_the_old_renewal_date(self):
         """Cancel FIRST, then the schedule invoices year 2 anyway (#3598 is that, separately): the invoice
-        must not push out the date the cancellation ends at, or the membership never ends."""
+        must not push out the date the cancellation ends at, or the membership never ends. Since #4996 the
+        schedule bills up to that date itself; test_last_period_4996 has an invoice that runs past it."""
         member, _anchor, membership = self._member_paid_for_year_one()
         old_renewal = self._renewal_of(membership.name)
         membership_module.cancel_membership(membership.name, today(), "moving", "End of Period")
 
         invoice = self._year_two_invoice(member)
 
-        self.assertGreater(add_days(getdate(invoice.custom_coverage_end_date), 1), old_renewal)
+        self.assertEqual(add_days(getdate(invoice.custom_coverage_end_date), 1), old_renewal)
         self.assertEqual(self._renewal_of(membership.name), old_renewal)
         self._expire_as_of(add_days(old_renewal, 1))
         self.assertEqual(self._membership_status_of(membership.name), "Expired")

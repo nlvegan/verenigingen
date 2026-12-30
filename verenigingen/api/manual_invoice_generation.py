@@ -46,8 +46,9 @@ from typing import Any, Dict
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import flt, formatdate
 
+from verenigingen.services.billing.last_period import last_day_of_membership
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -164,7 +165,7 @@ def generate_manual_invoice(member_name: str) -> OperationResult[Dict[str, Any]]
                 invoice_name = invoice.name
                 data = {
                     "invoice_name": invoice_name,
-                    "amount": flt(dues_schedule.dues_rate, 2),
+                    "amount": flt(invoice.grand_total, 2),
                     "customer": member.customer,
                     "dues_schedule": dues_schedule.name,
                 }
@@ -172,8 +173,13 @@ def generate_manual_invoice(member_name: str) -> OperationResult[Dict[str, Any]]
                     data, message=_("Invoice {0} generated successfully").format(invoice_name)
                 )
             else:
+                last_day = last_day_of_membership(member_name)
                 return OperationResult.fail(
-                    _("Failed to generate invoice - no invoice created"),
+                    _(
+                        "No invoice was made: the membership ends on {0}, and everything up to then is billed"
+                    ).format(formatdate(last_day))
+                    if last_day
+                    else _("Failed to generate invoice - no invoice created"),
                     error_code="INVOICE_GENERATION_FAILED",
                 )
 
