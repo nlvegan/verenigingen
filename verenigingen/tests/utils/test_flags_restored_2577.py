@@ -83,7 +83,7 @@ class TestInvoiceFlagsRestored(FlagRestoreCase):
                 return OperationResult.ok(None)
 
         schedule = SimpleNamespace(
-            name="SCHED-2577", test_mode=False, can_generate_invoice=lambda: (True, "")
+            name="SCHED-2577", member=None, test_mode=False, can_generate_invoice=lambda: (True, "")
         )
         self.assert_restored(["in_invoice_generation"], lambda: Orchestrator(schedule).generate())
         self.assertEqual(seen, [True, True], "the flag must still be raised while generating")
@@ -103,7 +103,7 @@ class TestInvoiceFlagsRestored(FlagRestoreCase):
                 raise Boom()
 
         schedule = SimpleNamespace(
-            name="SCHED-2577", test_mode=False, can_generate_invoice=lambda: (True, "")
+            name="SCHED-2577", member=None, test_mode=False, can_generate_invoice=lambda: (True, "")
         )
 
         def call():
