@@ -22,7 +22,10 @@ from verenigingen.verenigingen_payments.services.sepa_batch_processor import (
     SEPABatchProcessor,
     get_sepa_batch_processor,
 )
-from verenigingen.verenigingen_payments.utils.sepa_config_manager import get_sepa_config_manager
+from verenigingen.verenigingen_payments.utils.sepa_config_manager import (
+    get_sepa_config_manager,
+    report_unusable_batch_creation_days,
+)
 from verenigingen.verenigingen_payments.utils.sepa_error_handler import get_sepa_error_handler
 
 # Backward compatibility alias - existing code uses SEPAProcessor
@@ -80,6 +83,9 @@ def _create_monthly_dues_collection_batch_impl():
     if not timing_config["auto_creation_enabled"]:
         frappe.logger().info("Auto batch creation is disabled in configuration")
         return None
+
+    # Auto creation is on, so a setting that names no day (or only some) is the operator's to know.
+    report_unusable_batch_creation_days(timing_config.get("creation_days_problem"))
 
     # Check if today is a batch creation day
     if not timing_config["is_creation_day"]:

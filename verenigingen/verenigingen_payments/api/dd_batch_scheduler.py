@@ -28,6 +28,11 @@ from verenigingen.verenigingen_payments.api.dd_batch_optimizer import (
     create_optimal_batches,
 )
 from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_financial_admin_emails
+from verenigingen.verenigingen_payments.utils.sepa_config_manager import (
+    batch_creation_days_problem,
+    parse_batch_creation_days,
+    report_unusable_batch_creation_days,
+)
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_is_submitted
 
 
@@ -266,47 +271,17 @@ def report_failed_batch_creation(result, target_date):
 
 
 def is_batch_creation_day():
-    """Check if today is a configured batch creation day"""
-    try:
-        payments_settings = get_payments_settings()
-        batch_creation_days = getattr(payments_settings, "batch_creation_days", "1")
+    """Check if today is a configured batch creation day.
 
-        if not batch_creation_days:
-            # Default to 1st of month if not configured
-            batch_creation_days = "1"
-
-        # Parse comma-separated list of days
-        configured_days = []
-        for day_str in batch_creation_days.split(","):
-            try:
-                day = int(day_str.strip())
-                if 1 <= day <= 31:
-                    configured_days.append(day)
-                else:
-                    frappe.logger().warning(f"Invalid batch creation day configured: {day}")
-            except ValueError:
-                frappe.logger().warning(f"Invalid batch creation day format: {day_str}")
-
-        if not configured_days:
-            frappe.logger().warning("No valid batch creation days configured, defaulting to 1st")
-            configured_days = [1]
-
-        today = getdate()
-        current_day = today.day
-
-        # Check if current day matches any configured day
-        is_creation_day = current_day in configured_days
-
-        frappe.logger().info(
-            f"Batch creation check: Day {current_day}, configured days: {configured_days}, matches: {is_creation_day}"
-        )
-
-        return is_creation_day
-
-    except Exception as e:
-        frappe.log_error(f"Error checking batch creation day: {str(e)}", "Batch Creation Day Check")
-        # Default to 1st of month on error
-        return getdate().day == 1
+    Reads the setting through the one parser both scheduled jobs share (#4689). There is
+    no fallback day: a blank or unreadable value opens the gate on no day, and a failure
+    to read the settings propagates to the job's own handler instead of opening the gate
+    on the 1st.
+    """
+    value = getattr(get_payments_settings(), "batch_creation_days", None)
+    configured_days, _unreadable = parse_batch_creation_days(value)
+    report_unusable_batch_creation_days(batch_creation_days_problem(value))
+    return getdate().day in configured_days
 
 
 def _weekday_number(date):
@@ -537,28 +512,14 @@ def get_batch_creation_schedule():
     """Get the current schedule for automatic batch creation"""
     payments_settings = get_payments_settings()
 
-    # Get configured days
-    batch_creation_days = getattr(payments_settings, "batch_creation_days", "1")
-    if not batch_creation_days:
-        batch_creation_days = "1"
-
-    # Parse and validate days
-    configured_days = []
-    for day_str in batch_creation_days.split(","):
-        try:
-            day_str_clean = day_str.strip()
-            if day_str_clean:  # Skip empty strings
-                day = int(day_str_clean)
-                if 1 <= day <= 31:
-                    configured_days.append(day)
-        except (ValueError, TypeError):
-            pass
-
-    if not configured_days:
-        configured_days = [1]
+    configured_days, _unreadable = parse_batch_creation_days(
+        getattr(payments_settings, "batch_creation_days", None)
+    )
 
     # Create schedule description
-    if len(configured_days) == 1:
+    if not configured_days:
+        schedule_desc = "No batch creation day is configured; no automatic batches are created"
+    elif len(configured_days) == 1:
         schedule_desc = f"Monthly on day {configured_days[0]} (early morning, weekdays only)"
     elif len(configured_days) == 2:
         schedule_desc = (
@@ -569,7 +530,7 @@ def get_batch_creation_schedule():
         schedule_desc = f"Monthly on days {days_str} (early morning, weekdays only)"
 
     # Calculate next run date
-    next_run = get_next_batch_creation_date(configured_days)
+    next_run = get_next_batch_creation_date(configured_days) if configured_days else None
 
     return {
         "enabled": getattr(payments_settings, "enable_auto_batch_creation", False),
@@ -724,23 +685,7 @@ def validate_batch_creation_days(days_string):
         if not days_string or not days_string.strip():
             return {"valid": False, "error": "Batch creation days cannot be empty", "parsed_days": []}
 
-        configured_days = []
-        invalid_days = []
-
-        for day_str in days_string.split(","):
-            day_str = day_str.strip()
-            if not day_str:
-                continue
-
-            try:
-                day = int(day_str)
-                if 1 <= day <= 31:
-                    if day not in configured_days:  # Avoid duplicates
-                        configured_days.append(day)
-                else:
-                    invalid_days.append(day_str)
-            except ValueError:
-                invalid_days.append(day_str)
+        configured_days, invalid_days = parse_batch_creation_days(days_string)
 
         if not configured_days:
             return {
@@ -755,9 +700,6 @@ def validate_batch_creation_days(days_string):
                 "error": f"Invalid days found: {', '.join(invalid_days)}. Days must be between 1-31.",
                 "parsed_days": configured_days,
             }
-
-        # Sort days for display
-        configured_days.sort()
 
         # Check for February 29th and 30th/31st in shorter months
         warnings = []

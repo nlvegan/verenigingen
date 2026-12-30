@@ -1,0 +1,156 @@
+"""Both scheduled batch jobs read `batch_creation_days` the same way (#4689).
+
+`create_monthly_dues_collection_batch` (gate: `get_batch_timing_config`) and
+`daily_batch_optimization` (gate: `is_batch_creation_day`) each parsed the setting
+themselves. A blank value meant the 19th and 20th to the first and the 1st to the
+second, and a value with no usable day ("abc") still fired the second on the 1st.
+
+Only the settings READ is replaced here (an unsaved copy of the real Single with the
+field under test changed); the parsing and both gates are real. Nothing is written to
+the Single, so there is nothing to restore.
+"""
+
+from contextlib import contextmanager
+from unittest.mock import patch
+
+import frappe
+from freezegun import freeze_time
+
+from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.verenigingen_payments.api import dd_batch_scheduler as sched
+from verenigingen.verenigingen_payments.doctype.direct_debit_batch import sepa_processor
+from verenigingen.verenigingen_payments.utils import sepa_config_manager
+
+# July 2027 has 31 days; 06:00 UTC is the same calendar day in every site timezone used here.
+PROBE_DAYS_4689 = (1, 5, 15, 18, 19, 20, 31)
+UNUSABLE_TITLE_4689 = "SEPA batch creation days unusable"
+
+
+@contextmanager
+def payments_settings_with_creation_days_4689(value):
+    settings = frappe.get_single("Verenigingen Payments Settings")
+    settings.batch_creation_days = value
+    settings.enable_auto_batch_creation = 1
+    settings.auto_submit_sepa_batches = 0
+    with (
+        patch.object(sched, "get_payments_settings", return_value=settings),
+        patch.object(sepa_config_manager, "get_payments_settings", return_value=settings),
+    ):
+        yield settings
+
+
+def firing_days_per_job_4689(value):
+    """(days the monthly job's gate opens, days the optimizer's gate opens)."""
+    monthly, optimizer = [], []
+    with payments_settings_with_creation_days_4689(value):
+        for day in PROBE_DAYS_4689:
+            with freeze_time(f"2027-07-{day:02d} 06:00:00"):
+                timing = sepa_config_manager.get_sepa_config_manager().get_batch_timing_config()
+                if timing["is_creation_day"]:
+                    monthly.append(day)
+                if sched.is_batch_creation_day():
+                    optimizer.append(day)
+    return monthly, optimizer
+
+
+def unusable_days_error_logs_4689():
+    return frappe.db.count("Error Log", {"method": UNUSABLE_TITLE_4689})
+
+
+class TestBatchCreationDaysOneReader4689(EnhancedTestCase):
+    def test_both_jobs_open_on_exactly_the_configured_days(self):
+        expected_by_value = {
+            "1": [1],
+            "19,20": [19, 20],
+            " 5 , 15 ": [5, 15],
+            "20,5,5": [5, 20],
+            "31": [31],
+            # a usable day next to an unusable token keeps firing on the usable day
+            "15,x": [15],
+            "15,32": [15],
+        }
+        for value, expected in expected_by_value.items():
+            with self.subTest(value=value):
+                monthly, optimizer = firing_days_per_job_4689(value)
+                self.assertEqual(monthly, expected)
+                self.assertEqual(optimizer, expected)
+
+    def test_a_value_without_a_usable_day_opens_neither_job_on_any_day(self):
+        for value in ("", None, "   ", ",", "abc", "0,32", "1.5"):
+            with self.subTest(value=value):
+                monthly, optimizer = firing_days_per_job_4689(value)
+                self.assertEqual(monthly, [], "the monthly job would create a batch on a day nobody set")
+                self.assertEqual(optimizer, [], "the optimizer would create a batch on a day nobody set")
+
+    def test_the_parser_reports_what_it_could_not_read(self):
+        parse = sepa_config_manager.parse_batch_creation_days
+        self.assertEqual(parse("20,1,1,10"), ([1, 10, 20], []))
+        self.assertEqual(parse("1,32,abc, ,0"), ([1], ["32", "abc", "0"]))
+        self.assertEqual(parse(None), ([], []))
+        self.assertEqual(parse(15), ([15], []))
+
+    def test_the_optimizer_records_an_unusable_value_and_does_not_run(self):
+        for value, logs_expected in (("", 1), ("abc", 1), ("15,x", 1), ("15", 0)):
+            with self.subTest(value=value):
+                before = unusable_days_error_logs_4689()
+                with (
+                    payments_settings_with_creation_days_4689(value),
+                    freeze_time("2027-07-01 06:00:00"),
+                    patch.object(sched, "create_optimal_batches") as create_batches,
+                ):
+                    sched._daily_batch_optimization_impl()
+                create_batches.assert_not_called()
+                self.assertEqual(unusable_days_error_logs_4689() - before, logs_expected)
+
+    def test_the_monthly_job_records_an_unusable_value_and_does_not_run(self):
+        for value, logs_expected in (("", 1), ("abc", 1), ("15,x", 1), ("15", 0)):
+            with self.subTest(value=value):
+                before = unusable_days_error_logs_4689()
+                with (
+                    payments_settings_with_creation_days_4689(value),
+                    freeze_time("2027-07-19 06:00:00"),
+                    patch.object(sepa_processor, "get_sepa_error_handler") as batch_run,
+                ):
+                    self.assertIsNone(sepa_processor._create_monthly_dues_collection_batch_impl())
+                batch_run.assert_not_called()
+                self.assertEqual(unusable_days_error_logs_4689() - before, logs_expected)
+
+    def test_both_jobs_still_run_on_a_configured_day(self):
+        """Control for the two tests above: the stubs are where a run arrives."""
+        with payments_settings_with_creation_days_4689("14"), freeze_time("2027-07-14 06:00:00"):
+            with (
+                patch.object(sched, "create_optimal_batches", return_value={"success": True}) as create_batches,
+                patch.object(sched, "should_skip_batch_creation", return_value=False),
+            ):
+                sched._daily_batch_optimization_impl()
+            create_batches.assert_called_once()
+            with patch.object(sepa_processor, "get_sepa_error_handler") as batch_run:
+                batch_run.return_value.execute_with_retry.return_value = {"success": True, "result": None}
+                sepa_processor._create_monthly_dues_collection_batch_impl()
+            batch_run.assert_called_once()
+
+    def test_a_job_with_auto_creation_off_records_nothing(self):
+        before = unusable_days_error_logs_4689()
+        with payments_settings_with_creation_days_4689("") as settings, freeze_time("2027-07-01 06:00:00"):
+            settings.enable_auto_batch_creation = 0
+            sched._daily_batch_optimization_impl()
+            self.assertIsNone(sepa_processor._create_monthly_dues_collection_batch_impl())
+        self.assertEqual(unusable_days_error_logs_4689(), before)
+
+    def test_a_failed_settings_read_does_not_open_the_optimizer_on_the_first(self):
+        with (
+            freeze_time("2027-07-01 06:00:00"),
+            patch.object(sched, "get_payments_settings", side_effect=RuntimeError("settings unreadable")),
+        ):
+            with self.assertRaises(RuntimeError):
+                sched.is_batch_creation_day()
+
+    def test_the_schedule_shown_for_an_unusable_value_names_no_day(self):
+        with payments_settings_with_creation_days_4689("abc"), freeze_time("2027-07-01 06:00:00"):
+            schedule = sched.get_batch_creation_schedule()
+        self.assertEqual(schedule["configured_days"], [])
+        self.assertIsNone(schedule["next_run"])
+        with payments_settings_with_creation_days_4689("20,5"), freeze_time("2027-07-01 06:00:00"):
+            schedule = sched.get_batch_creation_schedule()
+        self.assertEqual(schedule["configured_days"], [5, 20])
+        self.assertEqual(str(schedule["next_run"]), "2027-07-05")

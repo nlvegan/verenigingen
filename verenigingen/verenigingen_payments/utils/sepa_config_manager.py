@@ -42,6 +42,60 @@ from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.settings_utils import get_payments_settings
 
+UNUSABLE_BATCH_CREATION_DAYS_TITLE = "SEPA batch creation days unusable"
+
+
+def parse_batch_creation_days(value) -> tuple:
+    """The ONE reading of ``Verenigingen Payments Settings.batch_creation_days`` (#4689).
+
+    Returns ``(days, unreadable)``: the days of the month (1-31, sorted, each once) and the
+    tokens that are not one. There is deliberately NO fallback day: the two scheduled jobs
+    each had their own ("19,20" and "1"), so a blank value collected on days nobody had set.
+    A blank value now names no day at all.
+    """
+    days, unreadable = set(), []
+    for token in str(value if value is not None else "").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            day = int(token)
+        except ValueError:
+            day = None
+        if day is not None and 1 <= day <= 31:
+            days.add(day)
+        else:
+            unreadable.append(token)
+    return sorted(days), unreadable
+
+
+def batch_creation_days_problem(value) -> Optional[str]:
+    """What an operator must be told about the setting, or None when every token is a day."""
+    days, unreadable = parse_batch_creation_days(value)
+    if not days:
+        return (
+            f"Verenigingen Payments Settings.batch_creation_days is {value!r}, which names no day "
+            "of the month (1-31). Automatic SEPA batch creation is on but will NOT run on any day "
+            "until a day is set."
+        )
+    if unreadable:
+        return (
+            f"Verenigingen Payments Settings.batch_creation_days is {value!r}: "
+            f"{', '.join(unreadable)} is not a day of the month (1-31) and is ignored. "
+            f"Automatic SEPA batch creation runs only on day(s) {', '.join(map(str, days))}."
+        )
+    return None
+
+
+def report_unusable_batch_creation_days(problem: Optional[str]) -> None:
+    """Called by each scheduled job once auto creation is known to be on.
+
+    Not called from the parser: the same value is read for display while auto creation is
+    off, and a blank value is then nothing to report.
+    """
+    if problem:
+        frappe.log_error(title=UNUSABLE_BATCH_CREATION_DAYS_TITLE, message=problem)
+
 
 class SEPAConfigManager:
     """
@@ -120,7 +174,7 @@ class SEPAConfigManager:
             "company_account_holder": getattr(payment_settings, "company_account_holder", "")
             or (company.company_name if company else ""),
             # Batch processing settings
-            "batch_creation_days": getattr(payment_settings, "batch_creation_days", "19,20"),
+            "batch_creation_days": getattr(payment_settings, "batch_creation_days", None),
             "enable_auto_batch_creation": getattr(payment_settings, "enable_auto_batch_creation", 0),
             "auto_submit_sepa_batches": getattr(payment_settings, "auto_submit_sepa_batches", 0),
             "batch_processing_lead_time": getattr(payment_settings, "batch_processing_lead_time", 7),
@@ -184,12 +238,11 @@ class SEPAConfigManager:
         """Get batch timing and scheduling configuration"""
         config = config or self.get_company_sepa_config()
 
-        # Parse batch creation days
-        creation_days_str = config.get("batch_creation_days", "19,20") or "19,20"
-        creation_days = [int(day.strip()) for day in creation_days_str.split(",") if day.strip().isdigit()]
+        creation_days, _unreadable = parse_batch_creation_days(config.get("batch_creation_days"))
 
         return {
             "creation_days": creation_days,
+            "creation_days_problem": batch_creation_days_problem(config.get("batch_creation_days")),
             "processing_lead_time": config.get("batch_processing_lead_time", 7),
             "auto_creation_enabled": bool(config.get("enable_auto_batch_creation", 0)),
             "auto_submit_enabled": bool(config.get("auto_submit_sepa_batches", 0)),
