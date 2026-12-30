@@ -79,8 +79,10 @@ class MT940Import(Document):
                     self._show_every_line(result)
             else:
                 self.import_status = "Failed"
-                self.import_summary = result.get("message", "Import failed")
-                self.error_log = str(result.get("errors", []))
+                errors = result.get("errors") or []
+                # The Mollie bulk importer sends its reasons as "errors", without a message (#4776)
+                self.import_summary = result.get("message") or (str(errors[0]) if errors else "Import failed")
+                self.error_log = str(errors)
 
             self.save()
 
