@@ -191,9 +191,8 @@ class ReconCoverageBase(EnhancedTestCase):
         batch.batch_type = "CORE"
         batch.status = "Draft"
         total = 0.0
-        for idx, it in enumerate(items):
+        for it in items:
             amount = flt(it["invoice"].grand_total)
-            this_status = row_status[idx] if isinstance(row_status, (list, tuple)) else row_status
             batch.append(
                 "invoices",
                 {
@@ -205,7 +204,6 @@ class ReconCoverageBase(EnhancedTestCase):
                     "currency": "EUR",
                     "iban": it["mandate"].iban,
                     "mandate_reference": it["mandate"].mandate_id,
-                    "status": this_status,
                     "sequence_type": "FRST",
                 },
             )
@@ -213,6 +211,9 @@ class ReconCoverageBase(EnhancedTestCase):
         batch.total_amount = total
         batch.entry_count = len(items)
         batch.insert()
+        for idx, row in enumerate(batch.invoices):
+            # Shortcut: what the bank answered, without a file and a booking.
+            row.db_set("status", row_status[idx] if isinstance(row_status, (list, tuple)) else row_status)
         if submit:
             frappe.db.set_value(
                 "Direct Debit Batch",

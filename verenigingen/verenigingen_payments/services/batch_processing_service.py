@@ -11,9 +11,11 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
 from verenigingen.verenigingen_payments.services.batch_validation_service import batch_validation_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import lock_batch
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
     ROW_RETURNED_CODE,
@@ -83,8 +85,8 @@ class BatchProcessingService:
         # generate_sepa_xml() requires (#1231's Staff-submit path). Marking such
         # a batch's invoices "paid" would record a collection that never
         # happened, so require the file explicitly rather than inferring it
-        # from docstatus/status.
-        if not batch_doc.sepa_file_generated:
+        # from docstatus/status. As stored now: somebody can say at this moment that the file was not sent.
+        if not (lock_batch(batch_doc.name) or batch_doc).sepa_file_generated:
             frappe.throw(_("SEPA file must be generated before marking invoices as paid"))
 
         success_count = 0
@@ -511,7 +513,7 @@ class BatchProcessingService:
             )
             self._calculate_totals_python_fallback(batch_doc)
 
-    def validate_batch_invoices_optimized(self, batch_doc) -> Dict[str, Any]:
+    def validate_batch_invoices_optimized(self, batch_doc, rows=None) -> Dict[str, Any]:
         """
         Validate all invoices in batch for direct debit eligibility using performance optimization.
 
@@ -534,7 +536,8 @@ class BatchProcessingService:
             )
 
             performance_optimizer = get_batch_performance_optimizer()
-            invoice_names = [invoice.invoice for invoice in batch_doc.invoices]
+            rows = batch_doc.invoices if rows is None else rows
+            invoice_names = [invoice.invoice for invoice in rows]
 
             # Get invoice details in bulk to avoid N+1 queries
             invoice_details = performance_optimizer.get_invoices_with_details_bulk(invoice_names)
@@ -550,7 +553,7 @@ class BatchProcessingService:
             error_invoice_names = []
             valid_count = 0
 
-            for invoice_item in batch_doc.invoices:
+            for invoice_item in rows:
                 invoice_name = invoice_item.invoice
                 invoice_data = invoice_details.get(invoice_name)
 
@@ -566,10 +569,9 @@ class BatchProcessingService:
                     for error in validation_result["errors"]:
                         validation_errors.append(f"Invoice {invoice_name}: {error}")
                         error_invoice_names.append(invoice_name)
-                elif self.row_exceeds_remainder(batch_doc, invoice_item, invoice_data):
+                elif problem := self.row_problem(batch_doc, invoice_item, invoice_data):
                     validation_errors.append(
-                        f"Invoice {invoice_name}: the row collects {flt(invoice_item.amount):.2f}, but only "
-                        f"{flt(invoice_data['outstanding_amount']):.2f} is still owed. "
+                        f"Invoice {invoice_name}: {problem}. "
                         + (
                             "Generate the file from the batch itself: it leaves this row out"
                             if self.is_stored_as_submitted(batch_doc)
@@ -676,16 +678,73 @@ class BatchProcessingService:
         )
 
     @staticmethod
-    def row_exceeds_remainder(batch_doc, row, invoice_data) -> bool:
-        """True for a row that would debit an invoice for more than is still owed (#4741).
+    def row_problem(batch_doc, row, invoice_data, already_asked=0) -> str | None:
+        """Why this row cannot be collected, or None: not in EUR, not above zero, or more than is still owed.
+
+        ``already_asked`` is what other rows of the same file ask for this invoice.
 
         The row keeps the amount of the day it was made, so a payment that came in while the batch was a
         draft would be debited again. A row in an existing file is not judged: that file may already be at
         the bank, and the difference is reported when the batch is marked as paid (#4718). A row that file
         left out is judged like a new one, because the bank was never asked for it.
         """
-        in_existing_file = BatchProcessingService.row_in_existing_file(batch_doc, row)
-        return not in_existing_file and flt(row.amount, 2) > flt(invoice_data["outstanding_amount"], 2)
+        if BatchProcessingService.row_in_existing_file(batch_doc, row):
+            return None
+        amount = flt(row.amount, 2)
+        owed = flt(flt(invoice_data["outstanding_amount"]) - flt(already_asked), 2)
+        if row.currency != "EUR":
+            return _("the row is in {0}, and SEPA collects only EUR").format(row.currency or "-")
+        if amount <= 0:
+            return _("the row collects {0}, and the amount must be above zero").format(f"{amount:.2f}")
+        if amount > owed:
+            return _("the row collects {0}, but only {1} is still owed").format(
+                f"{amount:.2f}", f"{owed:.2f}"
+            )
+        return None
+
+    @staticmethod
+    def invoice_member(invoice):
+        """The member an invoice was raised for, or None when it cannot be told.
+
+        `row.member` is a writable field, so the mandate-owner comparison alone passes a
+        row naming member B (with B's mandate) on member A's invoice. The dues schedule
+        is authoritative (the processor writes rows from it); `Sales Invoice.member` is
+        only fetched from the customer, which several members can share, so it is the
+        fallback. Unknown (many invoices have neither) must SKIP, never refuse.
+        """
+        schedule = frappe.db.get_value("Sales Invoice", invoice, "membership_dues_schedule_display")
+        if schedule:
+            return frappe.db.get_value("Membership Dues Schedule", schedule, "member")
+        return frappe.db.get_value("Sales Invoice", invoice, "member")
+
+    @staticmethod
+    def member_who_left(row, for_update=False):
+        """``(member, status)`` when the row's member, or whose invoice it is, has quit, died or been banned.
+
+        Batches skip them (#4648). Both the member of the row and the member of the invoice count.
+        """
+        for member in sorted({row.member, BatchProcessingService.invoice_member(row.invoice)} - {None, ""}):
+            status = frappe.db.get_value("Member", member, "status", for_update=for_update)
+            if is_terminated_member_status(status):
+                return member, status
+        return None
+
+    @staticmethod
+    def invoice_is_for_another_member(batch_doc, row) -> bool:
+        """When the invoice names no member, its customer decides, if that customer belongs to a member.
+
+        The customer of a donor need not belong to a member; then nothing is known, and nothing is refused.
+        """
+        member = BatchProcessingService.invoice_member(row.invoice)
+        if member:
+            return member != row.member
+        if BatchProcessingService.row_in_existing_file(batch_doc, row):
+            return False
+        customer, paying_for = frappe.db.get_value(
+            "Sales Invoice", row.invoice, ["customer", "custom_paying_for_member"]
+        ) or (None, None)
+        members = customer and frappe.get_all("Member", {"customer": customer}, pluck="name")
+        return bool(members) and row.member not in (*members, paying_for)
 
     def _create_payment_entry_for_invoice(
         self, invoice, payment_type: str, mode_of_payment: str, reference_no: str, reference_date

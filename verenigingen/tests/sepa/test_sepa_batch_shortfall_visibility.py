@@ -23,6 +23,7 @@ from frappe.utils import today
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.utils.status_transition_guard import AUTOMATED_BATCH_PROCESSING, server_context
 from verenigingen.verenigingen_payments.services.sepa_batch_processor import SEPABatchProcessor
 from verenigingen.verenigingen_payments.utils.batch_performance_optimizer import (
     get_batch_performance_optimizer,
@@ -263,7 +264,8 @@ class TestSEPABatchShortfallVisibility(EnhancedTestCase):
 
         # Mirrors create_dues_collection_batch's own sequence exactly.
         batch.calculate_totals()
-        batch.insert()  # Must NOT raise frappe.ValidationError from _validate_selects()
+        with server_context(AUTOMATED_BATCH_PROCESSING):
+            batch.insert()  # Must NOT raise frappe.ValidationError from _validate_selects()
         self.addCleanup(lambda: frappe.delete_doc("Direct Debit Batch", batch.name, force=True))
 
         batch.reload()

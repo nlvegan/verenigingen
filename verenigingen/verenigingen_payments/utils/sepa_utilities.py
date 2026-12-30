@@ -199,6 +199,25 @@ class SEPAUtilities:
         return clean_iban.startswith("NL")
 
 
+class LogOfTheApp(str):
+    """A batch log with ``added``: the lines that the app wrote after the document was read.
+
+    A form or an API call can only send plain text, so a save knows which lines are from the app.
+    """
+
+    added = ""
+
+    @staticmethod
+    def after(stored, log):
+        """``stored`` with the lines of the app in ``log`` that are not stored yet."""
+        stored = stored or ""
+        lines = getattr(log, "added", "").splitlines(keepends=True)
+        saved = next(n for n in range(len(lines), -1, -1) if stored.endswith("".join(lines[:n])))
+        text = LogOfTheApp(stored + "".join(lines[saved:]))
+        text.added = "".join(lines)
+        return text
+
+
 class BatchLoggingUtilities:
     """Utility class for batch logging operations"""
 
@@ -282,10 +301,9 @@ class BatchLoggingUtilities:
         timestamp = format_datetime(datetime.now())
         log_message = f"{timestamp}: {message}\n"
 
-        if doc.batch_log:
-            doc.batch_log += log_message
-        else:
-            doc.batch_log = log_message
+        added = getattr(doc.batch_log, "added", "") + log_message
+        doc.batch_log = LogOfTheApp((doc.batch_log or "") + log_message)
+        doc.batch_log.added = added
 
     @staticmethod
     def record_undeterminable_sequence_type(batch, invoice_name, mandate_name=None) -> None:

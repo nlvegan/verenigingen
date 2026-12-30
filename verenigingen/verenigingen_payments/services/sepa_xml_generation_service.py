@@ -24,6 +24,7 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import rerai
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import get_sepa_xml_adapter
+from verenigingen.verenigingen_payments.utils import sepa_batch_file
 from verenigingen.verenigingen_payments.utils.sepa_utilities import FileManagementUtilities, SEPAXMLValidator
 
 # Statuses a batch may be advanced to 'Generated' from. The doctype's status Select has only
@@ -48,7 +49,7 @@ class SEPAXMLGenerationService:
         self.config_service = sepa_config_service
         self.xml_adapter = get_sepa_xml_adapter()
 
-    def generate_sepa_xml_for_batch(self, batch_doc) -> str:
+    def generate_sepa_xml_for_batch(self, batch_doc, collection_date=None) -> str:
         """
         Generate SEPA Direct Debit XML file for Dutch banks.
 
@@ -56,8 +57,12 @@ class SEPAXMLGenerationService:
         correct mandate sign dates (DtOfSgntr) from the batch invoices
         or database lookup fallback.
 
+        The file is made from the batch as it is stored, and the batch stays locked until the
+        transaction ends. ``batch_doc`` is filled with the stored values.
+
         Args:
             batch_doc: Direct Debit Batch document
+            collection_date: Another date than the stored one, for a batch without a file
 
         Returns:
             File URL of generated SEPA XML file
@@ -69,6 +74,17 @@ class SEPAXMLGenerationService:
         # #3074: this ends in db_set("status", "Generated"), which would reopen a Rolled Back batch.
         # Outside the try: a refusal is not a generation failure to log or re-wrap.
         batch_processing_service.refuse_if_rolled_back(batch_doc.name, _("regenerated"))
+        stored = sepa_batch_file.lock_batch(batch_doc.name)
+        if not stored:
+            sepa_batch_file.refuse_an_unsaved_batch()
+        sepa_batch_file.refuse_if_file_is_final(
+            stored, _("So it is not made again: every member in it could be debited twice.")
+        )
+        sepa_batch_file.load_stored(batch_doc)
+        if collection_date:
+            sepa_batch_file.choose_collection_date(batch_doc, collection_date)
+        if not batch_doc.sepa_file_generated:
+            sepa_batch_file.refuse_a_date_in_the_past(batch_doc)
 
         try:
             frappe.logger().info(f"Starting SEPA XML generation for batch {batch_doc.name} (pain.008.001.08)")
@@ -80,7 +96,8 @@ class SEPAXMLGenerationService:
             #
             # INVARIANT (safe against cross-batch MsgId reuse): sepa_message_id is
             # written ONLY here (db_set below) — there is no other setter in the
-            # codebase and no copy_doc path that carries it onto a different batch.
+            # codebase, and a save, also of a copy, cannot fill it in
+            # (`DirectDebitBatch.refuse_a_changed_file_record`).
             # The id is namespaced by batch_doc.name (unique per batch), so reuse
             # can only ever return THIS batch's own previously-minted id, never one
             # a bank already received for a different batch.

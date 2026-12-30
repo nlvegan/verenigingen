@@ -209,7 +209,7 @@ class TestRetryNowOutcome4659(RetryNowBase):
         self.expectErrorLog("Payment retry failed", "Savepoint rollback skipped")
         rec = self._due_record_4659()
 
-        def _create_committed_batch_then_fail(_batch):
+        def _create_committed_batch_then_fail(*_args):
             frappe.db.commit()
             raise RuntimeError("after the commit")
 

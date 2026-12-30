@@ -80,6 +80,7 @@ from verenigingen.utils.transaction_errors import (
 )
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.api.sepa_batch_notifications import get_financial_admin_emails
+from verenigingen.verenigingen_payments.utils import sepa_batch_file
 from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
@@ -731,6 +732,8 @@ def _apply_one_resolution(batch_id, resolution):
 def _resolution_outcome(batch_id, resolution):
     """Dispatch one resolution action; return {"success": bool, "message": str}."""
     action = resolution.get("action")
+    if action in ("update_mandate", "update_iban", "exclude_entry", "consolidate_entries"):
+        sepa_batch_file.refuse_unless_draft_without_file(batch_id)
 
     if action in ("update_mandate", "update_iban"):
         # One branch for both names: `get_batch_conflicts` offers update_iban for
@@ -747,9 +750,8 @@ def _resolution_outcome(batch_id, resolution):
         # this resolution then REFILLS the row from the member's Active mandate.
         entry = _batch_child_row(batch_id, resolution["entry_id"])
         _refill_row_from_active_mandate(entry)
-        entry.status = "Pending"
-        entry.result_message = ""
         entry.save()
+        entry.db_set({"status": "Pending", "result_message": ""})
         return {"success": True, "message": _("Mandate details updated successfully")}
 
     if action == "exclude_entry":

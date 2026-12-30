@@ -309,32 +309,12 @@ class TestRowIsRefused4847(MandatePurposeBase4847):
 
         self._refused_4847(swap_the_mandate, gift, "for donations")
 
-        # A row that is added cannot be in the file that the draft already has.
         added = self._with_donation_mandate_4847(self._chain_4741("Added"))
 
         def add_a_row():
             self._add_row_4847(batch.name, added)
 
         self._refused_4847(add_a_row, added, "Row 2")
-        batch.generate_sepa_xml()
-        self._refused_4847(add_a_row, added, "Row 2")
-
-    def test_a_new_batch_cannot_say_that_it_has_a_file(self):
-        chain = self._with_donation_mandate_4847(self._chain_4741("ClaimsFile"))
-        good = self._draft_4847(self._chain_4741("ClaimsFileSource"))
-        copy = frappe.copy_doc(good)
-        copy.docstatus = 0
-        copy.sepa_file_generated = 1
-        copy.invoices[0].update(
-            {
-                "invoice": chain["invoice"].name,
-                "member": chain["member"].name,
-                "membership": chain["membership"].name,
-                "mandate_reference": chain["mandate"].mandate_id,
-                "iban": chain["mandate"].iban,
-            }
-        )
-        self._refused_4847(copy.insert, chain, "for donations")
 
     def test_the_screen_that_makes_a_batch_gives_the_reason(self):
         """It takes the mandate for memberships, also for a donation invoice."""
@@ -459,9 +439,9 @@ class TestExistingBatch4847(MandatePurposeBase4847):
     def test_an_edit_after_the_submit(self):
         _chain, name = self._old_sent_4847("OldEdit")
         batch = frappe.get_doc("Direct Debit Batch", name)
-        batch.status = "Submitted"
+        batch.approval_notes = "edited"
         batch.save()
-        self.assertEqual(frappe.db.get_value("Direct Debit Batch", name, "status"), "Submitted")
+        self.assertEqual(frappe.db.get_value("Direct Debit Batch", name, "approval_notes"), "edited")
 
     def test_a_file_that_is_made_again_repeats_the_row(self):
         chain, name = self._old_sent_4847("OldRebuild")
@@ -469,7 +449,7 @@ class TestExistingBatch4847(MandatePurposeBase4847):
 
 
 class TestBatchWithAFile4847(MandatePurposeBase4847):
-    """Rows of an existing file are repeated without this check, so a change after the file is checked."""
+    """Rows of an existing file are repeated without this check. A row that changes on its own is checked."""
 
     def _draft_with_a_file_4847(self, chain):
         batch = self._draft_4847(chain)
@@ -482,7 +462,7 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
     def test_a_row_that_is_saved_on_its_own(self):
         good = self._chain_4741("OwnSave")
         gift = self._with_donation_mandate_4847(good)
-        batch = self._draft_with_a_file_4847(good)
+        batch = self._draft_4847(good)
 
         def save_the_row(mandate):
             row = frappe.get_doc("Direct Debit Batch Invoice", batch.invoices[0].name)
@@ -500,7 +480,7 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
     def test_a_field_of_a_row_that_is_set_through_the_api(self):
         good = self._chain_4741("SetValue")
         gift = self._with_donation_mandate_4847(good)
-        batch = self._draft_with_a_file_4847(good)
+        batch = self._draft_4847(good)
         self._refused_4847(
             lambda: frappe.client.set_value(
                 "Direct Debit Batch Invoice",
@@ -519,13 +499,13 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
         """The refill takes the mandate for memberships, which a donation invoice does not need."""
         chain = self._chain_4741("Refill")
         gift = self._with_donation_mandate_4847(self._donation_invoice_4847(chain))
-        batch = self._draft_with_a_file_4847(gift)
+        batch = self._draft_4847(gift)
         result = self._refill_4847(batch.name, batch.invoices[0].name)
         self.assertIs(result["success"], False)
         self.assertIn("this invoice is for donations", result["message"])
         self.assertEqual(self._stored_mandate_4847(batch.name), gift["mandate"].mandate_id)
 
-        dues = self._draft_with_a_file_4847(chain)
+        dues = self._draft_4847(chain)
         self.assertIs(self._refill_4847(dues.name, dues.invoices[0].name)["success"], True)
 
     def _draft_whose_file_left_a_row_out_4847(self):
@@ -540,19 +520,21 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
         return bad, frappe.get_doc("Direct Debit Batch", batch.name)
 
     def test_a_row_that_was_left_out_stays_out(self):
-        bad, batch = self._draft_whose_file_left_a_row_out_4847()
+        _bad, batch = self._draft_whose_file_left_a_row_out_4847()
         self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
 
-        # The refill finds the same mandate again: that does not put the row in the file.
+        # Nothing in a batch with a file changes (#4918), so the refill does not put the row in the file.
         result = self._refill_4847(batch.name, batch.invoices[0].name)
-        self.assertIn("this invoice is for donations", result["message"])
+        self.assertIs(result["success"], False)
+        self.assertIn(f"Batch {batch.name} has a SEPA file", result["message"])
 
         def make_pending():
             doc = frappe.get_doc("Direct Debit Batch", batch.name)
             doc.invoices[0].status = "Pending"
             doc.save()
 
-        self._refused_4847(make_pending, bad, "Row 1")
+        with self.assertRaisesRegex(frappe.ValidationError, "row 1: Status"):
+            make_pending()
         self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
 
     def test_a_row_from_another_batch(self):
@@ -566,13 +548,14 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
             row.save()
 
     def test_a_change_in_the_form_that_is_not_saved(self):
-        """The button sends the form's own copy of the batch, and the file is made from that copy."""
+        """The button sends the form's own copy of the batch, and the file is made from the stored batch."""
         good = self._chain_4741("Unsaved")
         gift = self._with_donation_mandate_4847(good)
         batch = self._draft_with_a_file_4847(good)
         copy = frappe.get_doc("Direct Debit Batch", batch.name)
         self._use_mandate_4847(copy.invoices[0], gift["mandate"])
-        self._refused_4847(copy.generate_sepa_xml, gift, "for donations")
+        with self.assertRaisesRegex(frappe.ValidationError, "Save the batch first"):
+            copy.generate_sepa_xml()
 
         # Nor does that copy decide whether there is a file.
         claims = self._chain_4741("ClaimsAFile")
