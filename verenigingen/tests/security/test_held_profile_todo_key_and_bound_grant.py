@@ -278,3 +278,193 @@ class TestTheGrantIsForTheMemberThatWasShown(HeldTodoKeyBase):
         with open(frappe.get_app_path("verenigingen", "public", "js", "user_role_profile.js")) as handle:
             script = handle.read()
         self.assertIn("member: preview.member", script)
+
+
+class TestOnlyToDosTheSystemWroteCount(HeldTodoKeyBase):
+    """A ToDo counts for "already told" and for closing and cancelling only when the system wrote it: such a
+    row is owned by Administrator, which no ordinary session can be or set. Anything else that looks like
+    one is left alone and changes nothing."""
+
+    PERSONAS = ("staff", "volunteer", "member")
+    REFERENCE = f"[held-profile: {ADMIN}]"
+
+    def _lookalike(self, actor, user, status="Open"):
+        """A ToDo that a person writes themselves, through an ordinary insert, ending in the reference."""
+
+        def route():
+            doc = frappe.get_doc(
+                {
+                    "doctype": "ToDo",
+                    "description": f"Dealt with. {self.REFERENCE}",
+                    "allocated_to": self.personas["admin"],
+                    "reference_type": "User",
+                    "reference_name": user,
+                    "status": status,
+                }
+            )
+            doc.insert()
+            return doc.name
+
+        return self._call_as_user(actor, route)
+
+    def _system_rows(self, user, status="Open", recipient=None):
+        filters = {"reference_type": "User", "reference_name": user, "status": status, "owner": "Administrator"}
+        if recipient:
+            filters["allocated_to"] = recipient
+        return frappe.get_all("ToDo", filters=filters, pluck="name")
+
+    def _change_as_app_code(self, actor, name, delete=False):
+        """What an endpoint running for ``actor`` could do to a row: close it, or delete it."""
+
+        def route():
+            if delete:
+                self._delete_as_app_code("ToDo", name)
+                return
+            doc = frappe.get_doc("ToDo", name)
+            doc.status = "Closed"
+            doc.modified_by = "Administrator"
+            self._save_as_app_code(doc)
+
+        self._call_as_user(actor, route)
+
+    def test_a_lookalike_written_by_a_person_does_not_stand_in_for_the_real_one(self):
+        for persona in self.PERSONAS:
+            for status in ("Open", "Closed"):
+                with self.subTest(persona=persona, status=status):
+                    person = self._person(f"look{persona}")
+                    lookalike = self._lookalike(self.personas[persona], person.user, status)
+                    self.assertEqual(
+                        frappe.db.get_value("ToDo", lookalike, "owner"), self.personas[persona], "fixture: theirs"
+                    )
+                    self._held_back(person=person)
+                    if status == "Closed":
+                        # only the nightly run looks at closed rows: take the real ones away so it has to decide
+                        for name in self._system_rows(person.user):
+                            self._delete_as_app_code("ToDo", name)
+                    self._nightly_for(person.user)
+                    self.assertEqual(len(self._system_rows(person.user, recipient=self.personas["admin"])), 1)
+
+    def test_a_lookalike_is_neither_closed_nor_cancelled_and_the_real_ones_still_are(self):
+        for persona in self.PERSONAS:
+            with self.subTest(persona=persona):
+                person = self._person(f"left{persona}")
+                lookalike = self._lookalike(self.personas[persona], person.user)
+                team, _person = self._held_back(person=person)
+                count = len(self._system_rows(person.user))
+                self.assertTrue(count)
+                self._grant_as_admin(person.user)
+                self.assertEqual(len(self._system_rows(person.user, "Closed")), count, "control: the grant closes them")
+                self.assertEqual(frappe.db.get_value("ToDo", lookalike, "status"), "Open")
+                self._end_seat(team, person)
+                self._nightly_for(person.user)
+                self.assertEqual(len(self._system_rows(person.user, "Cancelled")), count)
+                self.assertEqual(frappe.db.get_value("ToDo", lookalike, "status"), "Open")
+
+    def test_the_real_one_belongs_to_the_system_whoever_caused_it_and_a_person_below_cannot_change_it(self):
+        _team, person = self._held_back("sysown")
+        rows = frappe.get_all(
+            "ToDo", filters={"reference_type": "User", "reference_name": person.user}, fields=["name", "owner"]
+        )
+        self.assertTrue(rows and all(row.owner == "Administrator" for row in rows))
+        for persona in self.PERSONAS:
+            with self.subTest(persona=persona):
+
+                def close():
+                    doc = frappe.get_doc("ToDo", rows[0].name)
+                    doc.status = "Closed"
+                    doc.save()
+
+                with self.assertRaises(frappe.PermissionError):
+                    self._call_as_user(self.personas[persona], close)
+        self.assertEqual(frappe.db.get_value("ToDo", rows[0].name, "status"), "Open")
+
+    def test_a_real_one_closed_or_deleted_by_a_person_below_while_still_held_comes_back(self):
+        for persona in self.PERSONAS:
+            for delete in (False, True):
+                with self.subTest(persona=persona, delete=delete):
+                    _team, person = self._held_back(f"back{persona}")
+                    count = len(self._system_rows(person.user))
+                    self.assertTrue(count, "fixture: the system wrote them")
+                    for name in self._system_rows(person.user):
+                        self._change_as_app_code(self.personas[persona], name, delete)
+                    self.assertFalse(self._system_rows(person.user), "fixture: none is open")
+                    self._nightly_for(person.user)
+                    self.assertEqual(len(self._system_rows(person.user)), count, "still held, so told again")
+                    self.assertFalse(self._admin_held(person.user))
+
+    def test_control_one_per_recipient_and_none_added_by_repeated_syncs(self):
+        _team, person = self._held_back("sysonce")
+        recipients = frappe.get_all(
+            "ToDo", filters={"name": ["in", self._system_rows(person.user)]}, pluck="allocated_to"
+        )
+        self.assertTrue(recipients)
+        self.assertEqual(len(recipients), len(set(recipients)))
+        for _ in range(2):
+            self._nightly_for(person.user)
+            self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
+        self.assertEqual(self._count_by_status(person.user), {"Open": len(recipients), "Closed": 0, "Cancelled": 0})
+
+    def test_control_closed_by_an_administrator_stays_an_answer_at_night(self):
+        _team, person = self._held_back("sysadm")
+        self.assertTrue(self._system_rows(person.user), "fixture: the system wrote them")
+        for name in self._system_rows(person.user):
+            self._change_as_app_code(self.personas["admin"], name)
+        self._nightly_for(person.user)
+        self.assertFalse(self._system_rows(person.user))
+
+
+class TestTheReferenceSurvivesAnEditOfTheText(HeldTodoKeyBase):
+    """An administrator may re-save the text in the editor or add a note; the ToDo is still the same one."""
+
+    def _quoted_profile(self):
+        return frappe.get_doc(
+            {
+                "doctype": "Role Profile",
+                "role_profile": f"HP O'Neil & \"Co\" {frappe.generate_hash(length=5)}",
+                "roles": [{"role": "System Manager"}],
+            }
+        ).insert().name
+
+    def _resave(self, user, shape):
+        def route():
+            for name in frappe.get_all(
+                "ToDo", filters={"reference_name": user, "allocated_to": self.personas["admin"]}, pluck="name"
+            ):
+                doc = frappe.get_doc("ToDo", name)
+                doc.description = shape(doc.description)
+                doc.save()
+
+        self._call_as_user(self.personas["admin"], route)
+
+    SHAPES = {
+        "editor": lambda text: f'<div class="ql-editor read-mode"><p>{text}</p></div>',
+        "trailing space": lambda text: f"<p>{text}&nbsp; </p><p><br></p>",
+        "entities written out": lambda text: "<p>"
+        + text.replace("&apos;", "'").replace("&quot;", '"').replace("&#x27;", "'")
+        + "</p>",
+        "a note on the next line": lambda text: f"<p>{text}</p><p>Asked the board, waiting. [later]</p>",
+    }
+
+    def test_an_edited_text_is_still_recognised(self):
+        for label, shape in self.SHAPES.items():
+            with self.subTest(shape=label):
+                profile = self._quoted_profile()
+                team, person = self._held_back("edit", profile=profile)
+                count = len(self._todos(person.user))
+                self._resave(person.user, shape)
+                self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
+                self._nightly_for(person.user)
+                self.assertEqual(self._count_by_status(person.user)["Open"], count, "no second ToDo")
+                self._end_seat(team, person)
+                self._nightly_for(person.user)
+                self.assertEqual(self._count_by_status(person.user)["Open"], 0, "cancelled with the seat")
+
+
+class TestADirectlyNamedRoleForADisabledAccount(HeldTodoKeyBase):
+    def test_a_disabled_account_gets_no_todo_and_an_enabled_one_does(self):
+        person, other = self._person("roleoff"), self._person("roleon")
+        frappe.db.set_value("User", person.user, "enabled", 0)
+        report_held_role(person.member, ADMIN, "source", user=person.user)
+        report_held_role(other.member, ADMIN, "source", user=other.user)
+        self.assertFalse(self._todos(person.user))
+        self.assertTrue(self._todos(other.user), "control")

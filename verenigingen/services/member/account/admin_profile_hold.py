@@ -17,12 +17,17 @@ holds for an administrator role named directly by a MijnRood role mapping (`repo
 failure of the judgment itself leaves the profile out. A ToDo is closed once the account holds the
 profile and cancelled once the profile is no longer derived (`settle_held_todos`). A ToDo is found
 again by a fixed reference in its text (`_todo_key`), never by its wording: the wording depends on the
-language of the session that wrote it and on the person's name.
+language of the session that wrote it and on the person's name. Only rows the system wrote count
+(``SYSTEM_OWNER``). At night a Closed row is an answer only when an administrator closed it; closed by
+anyone else, or deleted, while the profile is still held, a new ToDo is written.
 
 Who is an administrator for the button: a session user holding System Manager or Verenigingen
 Administrator. Administrator inside a background job (`frappe.local.job`, set by Frappe's job runner for
 every scheduled and queued job) or during install or migration is the system, not someone who decided.
 """
+
+import html
+import re
 
 import frappe
 from frappe import _
@@ -36,6 +41,11 @@ ADMIN_LEVEL = frozenset({Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN})
 # completed (time for an administrator to act on it; afterwards the request is history, not a wish).
 ACCOUNT_REQUEST_UNDER_WAY = ("Requested", "Queued", "Processing")
 ACCOUNT_REQUEST_KEEPS_DAYS = 30
+# The owner of every ToDo this module writes, and the only rows it ever counts, closes or cancels. No
+# session other than Administrator gets this owner: an insert takes the session user, a save refuses to
+# change it. A row somebody else wrote is theirs, whatever its text says.
+SYSTEM_OWNER = "Administrator"
+_LINE_ENDS = re.compile(r"<br\s*/?>|</(?:p|div|li|h[1-6])>", re.IGNORECASE)
 
 
 def acting_person_is_administrator() -> bool:
@@ -101,7 +111,7 @@ def report_held_profiles(user, profiles, sources=None, nightly=False, on_user_fo
         for profile in profiles:
             source = (sources or {}).get(profile) or describe_sources(user, profile)
             key = _todo_key("profile", profile)
-            text = " ".join(
+            text = _with_key(
                 [
                     _first_sentence(user, profile),
                     _("It carries the administrator roles {0}.").format(
@@ -112,8 +122,8 @@ def report_held_profiles(user, profiles, sources=None, nightly=False, on_user_fo
                     *_member_sentences(facts),
                     _how_to_give_profile(user, fallback, on_user_form),
                     _hand_given_stays(),
-                    key,
-                ]
+                ],
+                key,
             )
             for recipient in recipients:
                 _create_todo(recipient, "User", user, key, text, closed_counts=nightly)
@@ -127,8 +137,11 @@ def report_held_profiles(user, profiles, sources=None, nightly=False, on_user_fo
 
 
 def report_held_role(member, role, source, user=None) -> None:
-    """The same ToDo for an administrator role a MijnRood role mapping names directly. Never raises."""
+    """The same ToDo for an administrator role a MijnRood role mapping names directly. Only for an enabled
+    account, as for a profile. Never raises."""
     try:
+        if user and not frappe.db.get_value("User", user, "enabled"):
+            return
         reference = ("User", user) if user else ("Member", member)
         name = frappe.db.get_value("User", user, "full_name") if user else None
         name = name or frappe.db.get_value("Member", member, "full_name") or member
@@ -137,7 +150,7 @@ def report_held_role(member, role, source, user=None) -> None:
         )
         recipients, _fallback = _recipients(user or "")
         key = _todo_key("role", role)
-        text = " ".join(
+        text = _with_key(
             [
                 first,
                 _("It is an administrator role, and no automatic change gives administrator roles."),
@@ -145,8 +158,8 @@ def report_held_role(member, role, source, user=None) -> None:
                 *_member_sentences(member_facts(user=user, member=member)),
                 _("To give it, an administrator adds the role on the User form of this account."),
                 _hand_given_stays(),
-                key,
-            ]
+            ],
+            key,
         )
         for recipient in recipients:
             _create_todo(recipient, reference[0], reference[1], key, text)
@@ -174,6 +187,7 @@ def settle_held_todos(user, derived, account_profiles) -> None:
                 "reference_type": "User",
                 "reference_name": user,
                 "status": ["in", ["Open", "Closed"]],
+                "owner": SYSTEM_OWNER,
             },
             fields=["name", "description", "status"],
         )
@@ -385,10 +399,23 @@ def _todo_key(kind, name) -> str:
     return f"[held-{kind}: {escape_html(name)}]"
 
 
+def _with_key(sentences, key) -> str:
+    """The text of a ToDo: the sentences on one line (a quoted name cannot start a new one), then the key."""
+    return " ".join([*" ".join(sentences).split(), key])
+
+
 def _carries_key(description, key) -> bool:
-    """The key is the last thing in the text. Looked for there only, so a team or chapter name that is
-    quoted earlier in the text can never pass for it (tags an editor wrapped around the text are ignored)."""
-    return strip_html(description or "").rstrip().endswith(key)
+    """A line of the text ends with the key. The text is written as one line that ends with it, so a team
+    or chapter name quoted earlier in that line can never pass for it, while a note an administrator adds
+    on a line of its own does not hide it. Compared as plain text: what an editor does on a re-save (tags
+    around the text, entities written out or not, a non-breaking space at the end, which ``rstrip`` takes off
+    like any other space) makes no difference."""
+    lines = _plain(_LINE_ENDS.sub("\n", description or "")).split("\n")
+    return any(line.rstrip().endswith(_plain(key)) for line in lines)
+
+
+def _plain(text) -> str:
+    return html.unescape(strip_html(text))
 
 
 def _first_sentence(user, profile) -> str:
@@ -400,10 +427,17 @@ def _first_sentence(user, profile) -> str:
 
 
 def _create_todo(recipient, ref_type, ref_name, key, text, closed_counts=False) -> None:
-    """One ToDo per recipient, reference and key. ``closed_counts``: a Closed one also stops a new one."""
-    filters = {"reference_type": ref_type, "reference_name": ref_name, "allocated_to": recipient}
-    filters["status"] = ["in", ["Open", "Closed"]] if closed_counts else "Open"
-    if any(_carries_key(old, key) for old in frappe.get_all("ToDo", filters=filters, pluck="description")):
+    """One ToDo per recipient, reference and key, among the rows the system wrote. ``closed_counts``: a
+    row an administrator closed also stops a new one."""
+    filters = {
+        "reference_type": ref_type,
+        "reference_name": ref_name,
+        "allocated_to": recipient,
+        "owner": SYSTEM_OWNER,
+        "status": ["in", ["Open", "Closed"]] if closed_counts else "Open",
+    }
+    rows = frappe.get_all("ToDo", filters=filters, fields=["description", "status", "modified_by"])
+    if any(_carries_key(row.description, key) and _still_an_answer(row) for row in rows):
         return
     todo = frappe.get_doc(
         {
@@ -418,6 +452,21 @@ def _create_todo(recipient, ref_type, ref_name, key, text, closed_counts=False) 
     )
     # Security: ignore_permissions is safe here: a system-generated note for administrators, its text built from ids and escaped names; the actor may be a person with no ToDo rights.
     todo.insert(ignore_permissions=True)
+    # The insert made the acting person the owner; the row is the system's (see SYSTEM_OWNER).
+    frappe.db.set_value("ToDo", todo.name, "owner", SYSTEM_OWNER, update_modified=False)
+
+
+def _still_an_answer(row) -> bool:
+    """An Open row, or a Closed one that an administrator closed (the last change is theirs)."""
+    return row.status == "Open" or _is_administrator_level(row.modified_by)
+
+
+def _is_administrator_level(user) -> bool:
+    return user == "Administrator" or bool(
+        frappe.db.exists(
+            "Has Role", {"parenttype": "User", "parent": user, "role": ["in", list(ADMIN_LEVEL)]}
+        )
+    )
 
 
 def carried_admin_roles(profile) -> set:
