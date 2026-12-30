@@ -491,7 +491,6 @@ verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::create_dd_batch_do
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::validate_member_eligibility_for_billing::5
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::_daily_batch_optimization_impl::1
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::get_batch_optimization_stats::1
-verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::is_batch_creation_day::1
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::run_batch_creation_now::1
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::send_batch_creation_notification::1
 verenigingen/verenigingen_payments/api/dd_batch_workflow_controller.py::approve_batch::1
