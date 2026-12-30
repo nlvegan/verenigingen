@@ -89,7 +89,7 @@ class TestTheToDoIsFoundAgainInAnyLanguage(HeldTodoKeyBase):
                 team, person, count = self._written_in(written, f"end{written}")
                 self._end_seat(team, person)
                 with self._speaking(later):
-                    self._nightly_for(person.user)
+                    self._call_as_user(self.personas["staff"], lambda: sync_user_role_profile(person.user))
                 self.assertEqual(
                     self._count_by_status(person.user), {"Open": 0, "Closed": 0, "Cancelled": count}
                 )
