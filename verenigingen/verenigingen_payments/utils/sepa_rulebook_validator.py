@@ -23,7 +23,12 @@ from frappe import _
 from frappe.utils import convert_utc_to_system_timezone, getdate, now_datetime
 
 from verenigingen.utils.error_handling import handle_api_error
-from verenigingen.utils.secure_xml import XMLSecurityError, parse_xml_safely
+from verenigingen.utils.secure_xml import (
+    MAX_XML_SIZE_BYTES,
+    XMLSecurityError,
+    XMLSizeError,
+    parse_xml_safely,
+)
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.sepa_constants import SEPA_CHAR_PATTERN
@@ -293,6 +298,8 @@ class SEPARulebookValidator:
             # like any other document that cannot be parsed.
             try:
                 root = parse_xml_safely(xml_content, source_description="SEPA XML to validate")
+            except XMLSizeError as e:
+                return self._too_large_answer(str(e))
             except (XMLSecurityError, ValueError) as e:
                 raise ET.ParseError(str(e)) from e
 
@@ -366,6 +373,27 @@ class SEPARulebookValidator:
                 ],
                 "error": str(e),
             }
+
+    def _too_large_answer(self, error: str) -> Dict[str, Any]:
+        """The answer for a document above the size limit: not a syntax error, so it says so."""
+        return {
+            "is_compliant": False,
+            "compliance_score": 0,
+            "total_issues": 1,
+            "issues": [
+                {
+                    "rule_id": "XML002",
+                    "severity": "critical",
+                    "message": "The XML document is larger than the maximum of {0} MB".format(
+                        MAX_XML_SIZE_BYTES // (1024 * 1024)
+                    ),
+                    "xpath": None,
+                    "element_value": None,
+                    "suggested_fix": "Validate a smaller document",
+                }
+            ],
+            "error": error,
+        }
 
     def _validate_rule(self, rule: SEPARule, root: ET.Element, xml_content: str) -> List[ValidationIssue]:
         """Validate a specific SEPA rule"""

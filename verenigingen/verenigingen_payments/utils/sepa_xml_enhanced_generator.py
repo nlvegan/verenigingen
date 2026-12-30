@@ -21,7 +21,12 @@ from frappe.utils import format_datetime, getdate
 
 from verenigingen.utils.error_handling import SEPAError, ValidationError, handle_api_error
 from verenigingen.utils.performance_utils import performance_monitor
-from verenigingen.utils.secure_xml import XMLSecurityError, parse_xml_safely
+from verenigingen.utils.secure_xml import (
+    MAX_XML_SIZE_BYTES,
+    XMLSecurityError,
+    XMLSizeError,
+    parse_xml_safely,
+)
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.settings_utils import get_payments_settings, payments_settings_unavailable_message
 from verenigingen.utils.validation.iban_validator import (
@@ -765,6 +770,18 @@ def validate_sepa_xml_compliance(xml_content: str) -> Dict[str, Any]:
         # like any other document that cannot be parsed.
         try:
             root = parse_xml_safely(xml_content, source_description="SEPA XML to validate")
+        except XMLSizeError:
+            # not a syntax error, so the answer names the limit
+            return {
+                "is_valid": False,
+                "errors": [
+                    "The XML document is larger than the maximum of {0} MB".format(
+                        MAX_XML_SIZE_BYTES // (1024 * 1024)
+                    )
+                ],
+                "warnings": [],
+                "compliance_score": 0,
+            }
         except (XMLSecurityError, ValueError) as e:
             raise ET.ParseError(str(e)) from e
 

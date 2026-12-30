@@ -15,7 +15,7 @@ import frappe
 
 from verenigingen.e_boekhouden.utils.eboekhouden_api import EBoekhoudenXMLParser
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.secure_xml import MAX_SEPA_RETURN_SIZE_BYTES
+from verenigingen.utils.secure_xml import MAX_SEPA_RETURN_SIZE_BYTES, MAX_XML_SIZE_BYTES
 from verenigingen.verenigingen_payments.utils import bank_transaction_reconciliation as btr
 from verenigingen.verenigingen_payments.utils.sepa_rulebook_validator import validate_sepa_xml_rulebook
 from verenigingen.verenigingen_payments.utils.sepa_xml_enhanced_generator import validate_sepa_xml_compliance
@@ -108,13 +108,26 @@ class TestReturnFileParserLimits(EnhancedTestCase):
         summary = btr.process_sepa_return_file(file_content=content, file_type="pain.002")
         self.assertEqual(summary, {"processed": 1, "total": 1})
 
+    def test_a_document_type_line_without_entities_is_still_accepted(self):
+        content = accepted_only_parser_limits(doctype="<!DOCTYPE Document>")
+        summary = btr.process_sepa_return_file(file_content=content, file_type="pain.002")
+        self.assertEqual(summary, {"processed": 1, "total": 1})
+
+    def test_text_that_declares_another_encoding_is_still_parsed(self):
+        content = status_report_parser_limits().replace("UTF-8", "ISO-8859-1").replace("No mandate", "Café Zoë")
+        self.assertIn('encoding="ISO-8859-1"', content)
+        expected = [dict(line) for line in EXPECTED_LINES]
+        expected[2]["reason_text"] = "Café Zoë"
+        self.assertEqual(btr.parse_pain002_file(content, strict=True), expected)
+
     # --- refusals ------------------------------------------------------------------------------
 
     def test_a_status_report_that_declares_its_own_entities_is_refused(self):
         content = accepted_only_parser_limits(doctype=OWN_ENTITY, first_id="&own;")
         refused = self._refusal_parser_limits(content)
         self.assertEqual(refused[1], NOT_A_STATUS_REPORT)
-        # the same answer, on every channel, as a file that is not XML at all
+        # the same exception type, message and message log as a file that is not XML at all
+        # (the Error Log is not compared: the guarded reader adds a row of its own)
         self.assertEqual(refused, self._refusal_parser_limits("not xml at all"))
 
     def test_a_declared_entity_is_refused_also_when_no_line_uses_it(self):
@@ -158,6 +171,31 @@ class TestOtherOutsideXmlReaders(EnhancedTestCase):
         self.assertEqual([issue["rule_id"] for issue in refused["issues"]], ["XML001"])
         plain = validate_sepa_xml_rulebook(self.SEPA_FILE.format(doctype="", msg_id="PARSERLIMITS-1"))
         self.assertNotIn("XML001", [issue["rule_id"] for issue in plain["issues"]])
+
+    TOO_LARGE = "The XML document is larger than the maximum of 10 MB"
+
+    def _sepa_file_of_parser_limits(self, total_bytes):
+        empty = self.SEPA_FILE.format(doctype="", msg_id="PARSERLIMITS-1") + "<!---->"
+        return empty[:-3] + "x" * (total_bytes - len(empty)) + "-->"
+
+    def test_the_compliance_check_names_the_size_limit_for_a_too_large_document(self):
+        too_large = validate_sepa_xml_compliance(self._sepa_file_of_parser_limits(MAX_XML_SIZE_BYTES + 1))
+        self.assertEqual((too_large["is_valid"], too_large["errors"]), (False, [self.TOO_LARGE]))
+        # control: a document of exactly the limit is read
+        at_limit = validate_sepa_xml_compliance(self._sepa_file_of_parser_limits(MAX_XML_SIZE_BYTES))
+        self.assertNotIn(self.TOO_LARGE, at_limit["errors"])
+        self.assertFalse([e for e in at_limit["errors"] if "XML parsing error" in e], at_limit["errors"])
+
+    def test_the_rulebook_check_names_the_size_limit_for_a_too_large_document(self):
+        too_large = validate_sepa_xml_rulebook(self._sepa_file_of_parser_limits(MAX_XML_SIZE_BYTES + 1))
+        self.assertFalse(too_large["is_compliant"])
+        self.assertEqual(
+            [(i["rule_id"], i["message"], i["suggested_fix"]) for i in too_large["issues"]],
+            [("XML002", self.TOO_LARGE, "Validate a smaller document")],
+        )
+        # control: a document of exactly the limit is read and judged by the rules
+        at_limit = validate_sepa_xml_rulebook(self._sepa_file_of_parser_limits(MAX_XML_SIZE_BYTES))
+        self.assertFalse({"XML001", "XML002"} & {i["rule_id"] for i in at_limit["issues"]})
 
     def test_the_eboekhouden_parsers_return_nothing_for_declared_entities(self):
         answers = {
