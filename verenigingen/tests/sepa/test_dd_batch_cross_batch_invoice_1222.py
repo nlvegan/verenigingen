@@ -28,6 +28,7 @@ from verenigingen.tests.services.payment.test_sepa_upload_integration import (
     _ensure_sepa_settings_for_xml_generation,
 )
 from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     ROW_NOT_IN_FILE_CODE,
     ROW_RETURNED_CODE,
@@ -189,7 +190,7 @@ class TestMustStayBatchable1222(_CrossBatchBase1222):
         row = self._member_mandate_row()
         first = self._insert_batch_1222([row])
         first.submit()
-        first.cancel()
+        cancel_batch_not_collected(first.name)
         first.reload()
         self.assertEqual((first.docstatus, first.status), (2, "Cancelled"))
         self.assertEqual(

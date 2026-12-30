@@ -21,6 +21,7 @@ from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_
 )
 from verenigingen.verenigingen_payments.services.sepa_xml_adapter import SEPAXMLAdapter
 from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 from verenigingen.verenigingen_payments.utils.sepa_conflict_detector import SEPAConflictDetector
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
@@ -108,7 +109,7 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
     def test_two_copies_of_one_cancelled_batch(self):
         chain = self._chain_4741("CopyTwice")
         original = self._sent_4741(chain)
-        original.cancel()
+        cancel_batch_not_collected(original.name)
         first, second = self._copy_4741(original), self._copy_4741(original)
         with self._before_1222_4741():
             first.submit()
@@ -116,7 +117,7 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
         self._assert_no_file_4741(second, chain, first)
 
         # The way out: once the first copy is cancelled, the second one collects.
-        frappe.get_doc("Direct Debit Batch", first.name).cancel()
+        cancel_batch_not_collected(first.name)
         second = frappe.get_doc("Direct Debit Batch", second.name)
         second.submit()
         self.assertEqual(self._file_asks_4741(second, chain), "25.00")
@@ -214,7 +215,7 @@ class TestOneFilePerInvoice4741(SecondDebitBase4741):
             self.assertIs(self._rollback_4741(batch.name)["success"], True)
 
         def cancelled(chain, batch):
-            frappe.get_doc("Direct Debit Batch", batch.name).cancel()
+            cancel_batch_not_collected(batch.name)
 
         for release in (returned, rolled_back, cancelled):
             with self.subTest(release=release.__name__):
@@ -407,7 +408,7 @@ class TestTheTwoChecksAgree4741(SecondDebitBase4741):
             frappe.db.set_value("Direct Debit Batch Invoice", batch.invoices[0].name, values)
 
         def cancelled(chain, batch):
-            batch.cancel()
+            cancel_batch_not_collected(batch.name)
 
         def rolled_back(chain, batch):
             self.assertIs(self._rollback_4741(batch.name)["success"], True)

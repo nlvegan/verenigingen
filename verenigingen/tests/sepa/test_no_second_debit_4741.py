@@ -31,6 +31,7 @@ from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation im
     PaymentReconciliationManager,
 )
 from verenigingen.verenigingen_payments.utils.collection_rows import InvoiceInAnotherOpenBatch
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 from verenigingen.verenigingen_payments.utils.sepa_constants import ROW_NOT_IN_FILE_CODE, row_left_out_of_file
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import build_end_to_end_id
 from verenigingen.verenigingen_payments.utils.sepa_rollback_manager import initiate_sepa_batch_rollback
@@ -238,11 +239,11 @@ class TestRebuiltFile4741(SecondDebitBase4741):
 
     def test_it_returns_when_the_other_batch_let_go_of_the_invoice(self):
         def cancelled(other):
-            other.cancel()
+            cancel_batch_not_collected(other.name)
 
         def cancelled_before_1230(other):
             """Until #1230 a cancel did not store the status."""
-            other.cancel()
+            cancel_batch_not_collected(other.name)
             other.db_set("status", "Generated")
 
         def rolled_back(other):
@@ -389,7 +390,7 @@ class TestACopiedBatchStartsAfresh4741(SecondDebitBase4741):
         name = chain["invoice"].name
         original = self._another_batch_4741(chain, 25, submit=False)
         original.submit()
-        original.cancel()
+        cancel_batch_not_collected(original.name)
         self.assertIn(name, self._offered_4741())
 
         copy = self._duplicate_4741(original.name)

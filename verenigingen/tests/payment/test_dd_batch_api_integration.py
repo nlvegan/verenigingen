@@ -35,6 +35,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestDataFa
 from verenigingen.tests.payment.test_sepa_batch_ui import SepaBatchUITestBase, _next_weekday
 from verenigingen.verenigingen_payments.api.dd_batch_api import get_eligible_invoices
 from verenigingen.verenigingen_payments.api.dd_batch_optimizer import get_eligible_invoices_for_batching
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 
 MEMBERSHIP_IBAN_4204 = "NL91ABNA0417164300"
 FAR_DUE_DATE_4204 = 400  # days; the factory's SEPA payment terms put due_date at +14
@@ -131,10 +132,11 @@ class DDEligibilityFixture4204(SepaBatchUITestBase):
         )
         batch.insert()
         if cancel:
-            batch.sepa_file_generated = 1
+            batch.db_set("sepa_file_generated", 1)
             batch.save()
             batch.submit()
-            batch.cancel()
+            cancel_batch_not_collected(batch.name)
+            batch.reload()
         return batch
 
 
@@ -177,6 +179,19 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
         self._batch_holding4204(released, cancel=True)
         self.assertEqual(self._api_rows4204(held), [], "an invoice in a live batch must not be re-offered")
         self.assertEqual(len(self._api_rows4204(released)), 1, "a cancelled batch releases its invoice")
+
+    def test_an_empty_status_of_a_batch_or_row_still_holds_the_invoice(self):
+        """In SQL an empty (NULL) status compares with nothing, so the row would drop out (#4836)."""
+        held = self._chain4204("ApiEmpty")
+        self.assertEqual(len(self._api_rows4204(held)), 1, "precondition: offered before batching")
+        self._batch_holding4204(held)
+        row = {"invoice": held["invoice"].name}
+        batch = frappe.db.get_value("Direct Debit Batch Invoice", row, "parent")
+        for batch_status, row_status in ((None, "Pending"), ("", "Pending"), ("Draft", None), ("Draft", "")):
+            with self.subTest(batch=batch_status, row=row_status):
+                frappe.db.set_value("Direct Debit Batch", batch, "status", batch_status)
+                frappe.db.set_value("Direct Debit Batch Invoice", row, "status", row_status)
+                self.assertEqual(self._api_rows4204(held), [])
 
     def test_another_members_invoice_is_not_offered_under_this_members_type_filter(self):
         """Generic filter test: member_type must not surface an invoice of a different member."""

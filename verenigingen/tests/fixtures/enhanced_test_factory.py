@@ -201,6 +201,7 @@ from verenigingen.tests.utils.error_log_guard import ErrorLogGuardMixin
 from verenigingen.tests.utils.force_delete import (
     delete_chapter_member_row,
     delete_role_and_grants,
+    forget_batch_file,
     release_single_links_to_chapter,
     vacate_board_rows_naming_3480,
     vacate_board_seats_of_chapters,
@@ -2434,6 +2435,7 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # their parent too, and would be put through a needless cancel/save cycle.
         is_submittable = frappe.get_meta(doctype).is_submittable
         if is_submittable and frappe.db.get_value(doctype, name, "docstatus") == 1:
+            forget_batch_file(doctype, name)
             doc = frappe.get_doc(doctype, name)
             doc.flags.ignore_permissions = True
             doc.flags.ignore_links = True

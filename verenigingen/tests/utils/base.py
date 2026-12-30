@@ -46,6 +46,7 @@ from verenigingen.tests.utils.force_delete import (
     chapters_last,
     delete_role_and_grants,
     delete_side_rows,
+    forget_batch_file,
     release_single_links_to_chapter,
     side_rows_of,
     vacate_board_rows_naming_3480,
@@ -528,6 +529,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         savepoint = f"cleanup_{frappe.generate_hash(length=8)}"
         frappe.db.savepoint(savepoint)
         try:
+            forget_batch_file(doctype, name)
             doc = frappe.get_doc(doctype, name)
             doc.flags.ignore_permissions = True
             doc.flags.ignore_links = True
@@ -1089,6 +1091,7 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                         and not ledger_rows.has_ledger_rows(doctype, name)
                     ):
                         try:
+                            forget_batch_file(doctype, name)
                             doc = frappe.get_doc(doctype, name)
                             doc.flags.ignore_permissions = True
                             doc.flags.ignore_links = True

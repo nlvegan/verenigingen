@@ -214,7 +214,7 @@ def get_open_batch_holders(invoices=None, exclude_batch=None, for_share=False):
         WHERE ddi.docstatus != 2
           AND ddb.docstatus != 2
           AND NOT {non_locking_batch_sql_condition("ddb")}
-          AND NOT (ddi.status = 'Failed' AND ddi.result_code = %(not_in_file)s)
+          AND NOT (IFNULL(ddi.status, '') = 'Failed' AND IFNULL(ddi.result_code, '') = %(not_in_file)s)
           AND {stranded_batch_exclusion("ddb")}
           AND (%(no_filter)s = 1 OR ddi.invoice IN %(invoices)s)
         {"LOCK IN SHARE MODE" if for_share else ""}

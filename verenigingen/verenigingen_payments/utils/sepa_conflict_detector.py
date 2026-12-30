@@ -173,7 +173,7 @@ class SEPAConflictDetector:
                 WHERE ddi.invoice IN %(invoices)s
                 AND ddb.docstatus != 2  -- Not cancelled
                 AND NOT {non_locking_batch_sql_condition("ddb")}
-                AND ddb.status != 'Rejected'
+                AND IFNULL(ddb.status, '') != 'Rejected'
                 ORDER BY ddb.creation DESC
             """,
                 {"invoices": invoice_names},

@@ -19,6 +19,7 @@ from frappe.utils import add_days, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.payment.test_sepa_batch_ui import _next_weekday
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import cancel_batch_not_collected
 
 
 class TestFailedBatchLockState2946(EnhancedTestCase):
@@ -58,7 +59,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
 
     def _submitted_batch2946(self, days):
         batch = self._new_batch2946(days)
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         return batch
@@ -152,7 +153,7 @@ class TestFailedBatchLockState2946(EnhancedTestCase):
             # CONTROL (without it an empty result could just mean the query returns nothing): the
             # invoice of a submitted-then-cancelled batch is released and MUST be offered.
             released_batch = self._submitted_batch2946(11)
-            released_batch.cancel()
+            cancel_batch_not_collected(released_batch.name)
             released = self._invoice2946(released_batch)
             for batch in (self.draft_failed2946, self.submitted_failed2946, self.live2946, released_batch):
                 self._make_eligible2946(batch)

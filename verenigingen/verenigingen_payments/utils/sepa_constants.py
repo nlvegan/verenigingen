@@ -125,6 +125,9 @@ def row_left_out_of_file(status, result_code) -> bool:
 # result_code "RJCT"), so a lock predicate can tell the three apart.
 ROW_RETURNED_CODE = "RETURNED"
 
+# A Failed row whose payment could not be BOOKED here. It says nothing about what the bank did.
+ROW_NOT_BOOKED_CODE = "RJCT"
+
 
 def row_returned_by_bank(status, result_code) -> bool:
     """True for a batch row whose booked collection the bank later returned."""
@@ -235,11 +238,13 @@ def non_locking_batch_sql_condition(alias="ddb") -> str:
     """SQL boolean fragment, TRUE when the batch `alias` no longer holds its invoices.
 
     Use as `AND NOT {fragment}`. SQL twin of `batch_status_locks_invoices`. Constants only.
+    Never NULL: a batch without a status holds its invoices, and `NOT NULL` would drop it (#4836).
     """
+    status_sql = f"IFNULL({alias}.status, '')"
     statuses = ", ".join(f"'{status}'" for status in NON_LOCKING_BATCH_STATUSES)
     return (
-        f"({alias}.status IN ({statuses}) "
-        f"OR ({alias}.status = '{FAILED_BATCH_STATUS}' AND {alias}.docstatus = 2))"
+        f"({status_sql} IN ({statuses}) "
+        f"OR ({status_sql} = '{FAILED_BATCH_STATUS}' AND {alias}.docstatus = 2))"
     )
 
 
