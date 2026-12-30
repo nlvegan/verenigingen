@@ -114,7 +114,7 @@ class PeriodicDonationAgreement(Document):
         Same shape and scope as the activation guard (#1811): a real transition sets
         workflow_state to the matching state in the same save, before validate runs; a plain
         write (REST PUT, frappe.client.set_value/save, the form) leaves workflow_state behind.
-        That matters because Accounts User holds doctype write but no workflow transition,
+        That matters because Staff and Accounts User hold doctype write but no workflow transition,
         so the workflow's role and end_date conditions were bypassable by a plain save.
         Internal Python (jobs, scripts, tests) is trusted, as for activation.
         """

@@ -995,21 +995,21 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
     # retry_failed_payment (Sales Invoice id) -- #1314
     # ------------------------------------------------------------------
 
-    def _national_board_member_user(self):
+    def _retry_probe_user(self):
         """A caller with a CRITICAL-capable Role Profile but no Sales Invoice write access --
         the unauthorized shape retry_failed_payment's own check (frappe.has_permission("Sales
         Invoice", "write") or invoice ownership) cares about.
 
         retry_failed_payment is LOW tier since #2596 (it was @critical_api), so the tier no
-        longer matters to it; this probe is kept because "Verenigingen National Board Member"
-        bundles no Accounts User/Manager, so frappe.has_permission("Sales Invoice", "write")
-        is False for it -- confirmed below -- isolating the OWNERSHIP branch (is_owner, not
-        has_write). It is NOT usable to test validate_member_exists's Roles.ADMIN_ROLES check:
-        its bundle includes "Verenigingen Staff", which would clear that.
+        longer matters to it. The probe must be neither the invoice's owner nor in
+        Roles.PAYMENT_RETRY_ON_BEHALF_ROLES, so only the OWNERSHIP branch can let it through. It was a
+        National Board Member while the endpoint also asked Sales Invoice write; that profile carries the
+        Staff role, and the role now decides, so it may retry for a member. A chapter board member may not.
         """
         from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+        from verenigingen.utils.constants import Roles
 
-        user_email = f"natboard.probe.{self.member.name}@example.com".lower()
+        user_email = f"retry.probe.{self.member.name}@example.com".lower()
         if not frappe.db.exists("User", user_email):
             frappe.get_doc(
                 {
@@ -1021,7 +1021,7 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
                     "roles": [{"role": "Verenigingen Member"}],
                 }
             ).insert()
-        grant_matching_role_profiles(user_email, "Verenigingen National Board Member")
+        grant_matching_role_profiles(user_email, "Verenigingen Chapter Board Member")
 
         attacker_member = self.create_test_member(
             first_name="National", last_name="BoardProbe", status="Active"
@@ -1033,10 +1033,13 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
                 frappe.has_permission("Sales Invoice", "write"),
                 "test setup: probe must NOT have Sales Invoice write access",
             )
+            self.assertFalse(
+                Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles()), "test setup: probe may retry for others"
+            )
         return user_email, attacker_member.name
 
     def test_retry_failed_payment_unauthorized_cannot_distinguish_unknown_from_foreign(self):
-        user_email, _attacker_member = self._national_board_member_user()
+        user_email, _attacker_member = self._retry_probe_user()
         victim_invoice = self.create_test_sales_invoice(self.member.name, grand_total=50.0)
         victim_invoice.db_set("member", self.member.name)
 
@@ -1052,7 +1055,7 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
         """Positive control: the ownership branch (no Sales Invoice write, but
         the invoice IS the caller's own) must still let the caller through --
         the fix must not turn is_owner into unreachable dead code."""
-        user_email, attacker_member = self._national_board_member_user()
+        user_email, attacker_member = self._retry_probe_user()
         own_invoice = self.create_test_sales_invoice(attacker_member, grand_total=50.0)
         own_invoice.db_set("member", attacker_member)
 
@@ -1103,7 +1106,7 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
         the IDENTICAL refusal an unknown id gets -- not a distinguishable
         "not found" that would reopen #1314's oracle for the common
         null-member case."""
-        user_email, _attacker_member = self._national_board_member_user()
+        user_email, _attacker_member = self._retry_probe_user()
         invoice = self.create_test_sales_invoice(self.member.name, grand_total=50.0)
         invoice.db_set("member", None)
 
@@ -1134,8 +1137,9 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
                 }
             ).insert()
         # Deliberately NOT linked to any Member record -- get_member_from_user()
-        # must resolve to None for this user.
-        grant_matching_role_profiles(user_email, "Verenigingen National Board Member")
+        # must resolve to None for this user. The profile must not carry a role that may retry for a
+        # member (a national board member's does), or that role would answer instead of the ownership check.
+        grant_matching_role_profiles(user_email, "Verenigingen Chapter Board Member")
 
         invoice = self.create_test_sales_invoice(self.member.name, grand_total=50.0)
         invoice.db_set("member", None)
@@ -1195,7 +1199,7 @@ class TestPaymentDashboardAPI(EnhancedTestCase):
 
         # create_customer() is itself @critical_api-gated; "Verenigingen Chapter
         # Board Member" only clears HIGH/MEDIUM/LOW (see
-        # _national_board_member_user's docstring), so this setup step runs
+        # _retry_probe_user's docstring), so this setup step runs
         # under the ambient (Administrator) test session, not the probe user.
         attacker_doc = frappe.get_doc("Member", attacker_member)
         attacker_doc.create_customer()

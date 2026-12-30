@@ -122,9 +122,8 @@ def get_recommended_role_profile(user: str) -> str | None:
         return "Verenigingen System Administrator"
 
     # 2. Staff roles. Never "Verenigingen Treasurer": that profile is national only
-    #    (granted by the national board seat or a deliberate assignment), and the
-    #    Staff profile itself carries Accounts User, so no role test can tell a
-    #    treasurer from any other Staff user (#1654).
+    #    (granted by the national board seat or a deliberate assignment), and a treasurer
+    #    also holds the Staff role, so that role cannot tell the two apart (#1654).
     if Roles.VERENIGINGEN_STAFF in user_roles:
         return "Verenigingen Staff"
 

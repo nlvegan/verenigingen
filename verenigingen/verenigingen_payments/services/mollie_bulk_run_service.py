@@ -32,6 +32,7 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
+from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.doctype.mollie_bulk_run.mollie_bulk_run import (
     ACTIVE_STATUSES,
@@ -64,14 +65,21 @@ def enqueue_run(run_name: str) -> str:
 
 
 def execute_bulk_run(run_name: str) -> None:
-    """Worker entry point — executes a run start-to-finish."""
+    """Worker entry point — executes a run start-to-finish.
+
+    Runs belong to the Mollie payments page: the worker (which runs as the user who queued the run) makes the
+    page's check again and books in the page's scope, without the user's own document rights.
+    """
+    from verenigingen.templates.pages.mollie_payment_processing import page_booking
+
     run = frappe.get_doc("Mollie Bulk Run", run_name)
 
     try:
-        if not run.payments:
-            _fetch_and_populate_payments(run)
+        with page_booking():
+            if not run.payments:
+                _fetch_and_populate_payments(run)
 
-        _process_rows(run)
+            _process_rows(run)
 
         if run.cancel_requested:
             _finalize(run, status="Cancelled")
@@ -297,7 +305,9 @@ def _process_rows(run) -> None:
             if frappe.db.get_value("Bank Transaction", existing_bt, "docstatus") == 0:
                 row.bank_transaction = existing_bt
                 row.row_status = "Failed"
-                can_submit = frappe.has_permission("Bank Transaction", "submit", existing_bt)
+                can_submit = follow_on_ignore_permissions() or frappe.has_permission(
+                    "Bank Transaction", "submit", existing_bt
+                )
                 reason = "submit refused: no permission" if not can_submit else "submit failed, see Error Log"
                 row.message = (
                     f"Bank Transaction {existing_bt} for {row.payment_id} is still a draft ({reason}); "

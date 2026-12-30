@@ -13,6 +13,7 @@ from rq.timeouts import BaseTimeoutException
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.error_handling import sanitize_error_for_audit
+from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import OperationType
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, submit_atomically
 from verenigingen.utils.validation.iban_validator import normalize_iban
@@ -2912,16 +2913,24 @@ class MollieDebugService(StatelessService):
         and the request commits, so a throw inside ``on_submit`` would otherwise leave the
         Payment Entry as docstatus 1 with no GL rows instead of the draft staff can retry.
         """
+        # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+        authorised = follow_on_ignore_permissions()
         try:
             if processing_result.bank_transaction:
                 bt_doc = frappe.get_doc("Bank Transaction", processing_result.bank_transaction)
-                if bt_doc.docstatus == 0 and frappe.has_permission("Bank Transaction", "submit", bt_doc):
+                if bt_doc.docstatus == 0 and (
+                    authorised or frappe.has_permission("Bank Transaction", "submit", bt_doc)
+                ):
+                    bt_doc.flags.ignore_permissions = authorised
                     submit_atomically(bt_doc)
                     payment_result["bank_transaction_submitted"] = True
 
             if processing_result.payment_entry:
                 pe_doc = frappe.get_doc("Payment Entry", processing_result.payment_entry)
-                if pe_doc.docstatus == 0 and frappe.has_permission("Payment Entry", "submit", pe_doc):
+                if pe_doc.docstatus == 0 and (
+                    authorised or frappe.has_permission("Payment Entry", "submit", pe_doc)
+                ):
+                    pe_doc.flags.ignore_permissions = authorised
                     submit_atomically(pe_doc)
                     payment_result["payment_entry_submitted"] = True
         except NON_RESUMABLE_DB_ERRORS:

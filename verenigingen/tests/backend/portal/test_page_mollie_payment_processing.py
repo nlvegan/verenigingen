@@ -31,9 +31,9 @@ stubbed are:
     (whose ``__init__`` constructs a real ``MollieClient``), so we patch the
     ``MollieDebugService`` symbol on the page module with a fake exposing only
     the instance methods the controller delegates to; and
-  * the historical-recovery helpers, imported locally inside the recovery
-    endpoints from ``verenigingen.utils.payment_processing_recovery`` - those
-    are patched at that module so the controller's own post-processing logic
+  * the historical-recovery helpers, which the recovery endpoints call on
+    ``verenigingen_payments.utils.payment_processing_recovery`` - those are
+    patched at that module so the controller's own post-processing logic
     is exercised unmodified.
 
 No business logic is mocked; no real network calls are made.
@@ -389,7 +389,7 @@ class TestPageMolliePaymentProcessing(EnhancedTestCase):
         with (
             self.as_role(Roles.VERENIGINGEN_ADMIN),
             patch(
-                "verenigingen.utils.payment_processing_recovery.get_payment_processing_status",
+                "verenigingen.verenigingen_payments.utils.payment_processing_recovery.get_payment_processing_status",
                 return_value=sentinel,
             ),
         ):
@@ -420,7 +420,7 @@ class TestPageMolliePaymentProcessing(EnhancedTestCase):
         with (
             self.as_role(Roles.VERENIGINGEN_ADMIN),
             patch(
-                "verenigingen.utils.payment_processing_recovery.analyze_payment_gaps",
+                "verenigingen.verenigingen_payments.utils.payment_processing_recovery.find_payment_gaps",
                 return_value=gaps,
             ),
         ):
@@ -456,7 +456,7 @@ class TestPageMolliePaymentProcessing(EnhancedTestCase):
         with (
             self.as_role(Roles.VERENIGINGEN_ADMIN),
             patch(
-                "verenigingen.utils.payment_processing_recovery.complete_partial_payments",
+                "verenigingen.verenigingen_payments.utils.payment_processing_recovery.run_payment_recovery",
                 return_value=recovery,
             ) as mock_complete,
         ):
@@ -488,7 +488,7 @@ class TestPageMolliePaymentProcessing(EnhancedTestCase):
         with (
             self.as_role(Roles.VERENIGINGEN_ADMIN),
             patch(
-                "verenigingen.utils.payment_processing_recovery.complete_partial_payments",
+                "verenigingen.verenigingen_payments.utils.payment_processing_recovery.run_payment_recovery",
                 return_value=recovery,
             ) as mock_complete,
         ):

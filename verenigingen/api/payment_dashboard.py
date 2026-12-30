@@ -771,14 +771,13 @@ def _self_retry_limit_exceeded():
 def _retry_failed_payment(invoice_id):
     try:
         member = get_member_from_user()
-        has_write = frappe.has_permission("Sales Invoice", "write")
-        may_act_for_members = has_write and bool(
-            Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles())
-        )
+        # The role decides (#2596). No right on the invoice is asked: a retry writes its own record and does
+        # not change the invoice, and Staff read invoices without write.
+        may_act_for_members = bool(Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles()))
 
         # Resolve ownership from a cheap field lookup, not frappe.get_doc, and
         # decide authorization BEFORE deciding whether invoice_id exists at
-        # all (#1314): an unauthorized caller (no Sales Invoice write, not
+        # all (#1314): an unauthorized caller (none of those roles, not
         # the invoice's own member) then gets the identical refusal whether
         # invoice_id is real or made up.
         #
@@ -787,7 +786,7 @@ def _retry_failed_payment(invoice_id):
         # Sales Invoices have it NULL (1495 of them outstanding). A single
         # `invoice_member is None` check conflated "no such invoice" with "a
         # real invoice whose member happens to be blank", so a staff caller
-        # (has_write=True, who never needs ownership at all) got a false
+        # (who never needs ownership at all) got a false
         # "Invoice not found" on a real invoice.
         invoice_row = frappe.db.get_value("Sales Invoice", invoice_id, ["name", "member"], as_dict=True)
         invoice_exists = invoice_row is not None

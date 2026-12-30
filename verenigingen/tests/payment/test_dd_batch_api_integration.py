@@ -219,11 +219,11 @@ class TestGetEligibleInvoicesApi4204(DDEligibilityFixture4204):
             self._api_rows4204(chain, user=self.outsider4204)
 
     def test_a_tier_cleared_caller_without_accounts_roles_is_refused_by_the_inner_gate(self):
-        """A National Board Member clears the tier decorator but `can_create_dd_batches()` is False
-        for them, so the endpoint's own gate refuses. `handle_api_error` swallows the
+        """A chapter board member clears the tier decorator but `can_create_dd_batches()` is False for
+        them (a National Board Member, used here before, holds the Staff role, which may), so the endpoint's own gate refuses. `handle_api_error` swallows the
         PermissionError, so the caller sees `success: False` and no invoice rows."""
         chain = self._chain4204("ApiBoard")
-        board = self._user_with_profile4204("Verenigingen National Board Member", "ddbd4204")
+        board = self._user_with_profile4204("Verenigingen Chapter Board Member", "ddbd4204")
         self.expectErrorLog("You do not have permission to create direct debit batches")
         original = frappe.session.user
         frappe.set_user(board)

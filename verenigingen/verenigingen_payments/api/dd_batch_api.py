@@ -1058,7 +1058,7 @@ def can_create_dd_batches():
     required_roles = list(Roles.ADMIN_PAIR) + [
         "Accounts Manager",
         "SEPA Administrator",
-        "Accounts User",
+        Roles.VERENIGINGEN_STAFF,
     ]
 
     return any(role in user_roles for role in required_roles)

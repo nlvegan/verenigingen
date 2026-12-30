@@ -17,7 +17,8 @@ the four hand-rolled gateway wrappers are being migrated onto this service so a 
 lands in one place rather than four.
 
 Callers must already hold Payment Entry create/submit and Sales Invoice read; this
-service does NOT bypass those checks for anyone. The Mollie webhook meets that by
+service does NOT bypass those checks for anyone, except inside `authorised_follow_on_steps`
+(#1930), which a caller opens after its own check of the user (the Mollie payments page). The Mollie webhook meets that by
 running as the configured service user (webhook_security.py sets it after signature
 verification). Ponto does NOT - its executed-payment branch runs inline under an
 allow_guest request - so that path must arrange a permitted identity itself rather than
@@ -43,8 +44,30 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 import frappe
 from frappe import _
 
+from verenigingen.utils.secure_operations import follow_on_ignore_permissions
+from verenigingen.utils.service_user import require_service_user, restoring_session_user
+
 if TYPE_CHECKING:
     from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry
+
+
+def _erpnext_payment_entry(**invoice_and_amount) -> "PaymentEntry":
+    """ERPNext's own proposal for the entry: accounts, currencies and references filled in, nothing saved.
+
+    `get_payment_entry()` itself demands the right to create a Payment Entry and takes no `ignore_permissions`.
+    A user without that right gets here only inside `authorised_follow_on_steps` (the caller refuses anybody else),
+    so there the proposal is made as the service user that books the Mollie webhook payments. Only the unsaved
+    proposal: the entry is saved, submitted and owned by the acting user.
+    """
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+    if not follow_on_ignore_permissions() or frappe.has_permission("Payment Entry", "create"):
+        return get_payment_entry(**invoice_and_amount)
+    with restoring_session_user():
+        frappe.set_user(
+            require_service_user("Verenigingen Payments Settings", "webhook_user", "Mollie payments page")
+        )
+        return get_payment_entry(**invoice_and_amount)
 
 
 def _suppress_early_payment_discount(payment_entry, allocated_float: float) -> None:
@@ -246,8 +269,6 @@ class PaymentEntryCreationService:
                 }
             )
         """
-        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
-
         # Validate amount
         if amount <= Decimal("0"):
             frappe.throw(_("Payment amount must be greater than zero. Got: {0}").format(amount))
@@ -272,7 +293,9 @@ class PaymentEntryCreationService:
             frappe.throw(_("Sales Invoice {0} does not exist").format(invoice_name))
 
         # Check permissions BEFORE starting any database operations
-        if not frappe.has_permission("Payment Entry", "create"):
+        # (inside authorised_follow_on_steps, #1930, the caller has already decided)
+        authorised = follow_on_ignore_permissions()
+        if not (authorised or frappe.has_permission("Payment Entry", "create")):
             frappe.throw(
                 _("Insufficient permissions to create payment entry"),
                 frappe.PermissionError,
@@ -282,7 +305,7 @@ class PaymentEntryCreationService:
         if not allow_draft_on_permission_failure:
             # In strict mode, we need submit permission upfront
             # Check on doctype level first (more efficient)
-            if not frappe.has_permission("Payment Entry", "submit"):
+            if not (authorised or frappe.has_permission("Payment Entry", "submit")):
                 frappe.throw(
                     _("Insufficient permissions to submit payment entry"),
                     frappe.PermissionError,
@@ -311,7 +334,7 @@ class PaymentEntryCreationService:
             # eligibility (`reference_date <= term.discount_date`), which was previously
             # evaluated against getdate(None) - today - rather than the caller's date,
             # so a replayed historical payment was judged against the wrong day.
-            payment_entry = get_payment_entry(
+            payment_entry = _erpnext_payment_entry(
                 dt="Sales Invoice",
                 dn=invoice.name,
                 party_amount=amount_float,
@@ -442,12 +465,14 @@ class PaymentEntryCreationService:
             # Try to submit
             # In strict mode, we already checked permission above
             # In graceful mode, we check instance-level permission here
+            # Security: True only inside authorised_follow_on_steps, else None (the normal check)
+            payment_entry.flags.ignore_permissions = authorised
             if allow_draft_on_permission_failure:
                 # Insert first: the instance-level check below is about THIS document.
                 # A draft left behind here is a legitimate outcome, so only the submit
                 # needs to be undoable.
                 payment_entry.insert()
-                if frappe.has_permission("Payment Entry", "submit", payment_entry):
+                if authorised or frappe.has_permission("Payment Entry", "submit", payment_entry):
                     submit_atomically(payment_entry)
                     frappe.logger().info(
                         f"Created and submitted payment entry {payment_entry.name} for invoice {invoice_name}"

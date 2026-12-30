@@ -3,6 +3,8 @@ Mollie Payment Processing Page
 Streamlined interface for processing Mollie payments as membership dues and bank transactions.
 """
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
 
@@ -12,6 +14,7 @@ from frappe import _
 from verenigingen.services.mollie_debug_service import MollieDebugService  # noqa: F401
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import require_login
+from verenigingen.utils.secure_operations import authorised_follow_on_steps
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.settings_utils import populate_mollie_context
 from verenigingen.verenigingen_payments.mollie.services import bulk_payment_admin_service
@@ -19,6 +22,7 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     user_has_any_role,
     validate_mollie_payment_ids,
 )
+from verenigingen.verenigingen_payments.utils import payment_processing_recovery
 
 
 def get_context(context):
@@ -49,6 +53,25 @@ def has_payment_processing_access():
     return user_has_any_role(Roles.PAYMENT_ADMIN_ROLES)
 
 
+BATCH_JOB = "verenigingen.templates.pages.mollie_payment_processing.process_payment_batch_job"
+
+
+@contextmanager
+def page_booking():
+    """Book payments for a user of this page who may not book in ERPNext themselves.
+
+    Staff read the accounts and do not book in them; this page is the exception. The page's own check is made
+    here, on the real user; only then do the steps run without that user's document rights, still as that user
+    (`authorised_follow_on_steps`, #1930). Only this page and its two jobs enter it: large requests
+    (`process_payment_batch_job`) and bulk runs (`execute_bulk_run`). A job starts without the scope of the
+    request that queued it, so it checks again.
+    """
+    if not has_payment_processing_access():
+        frappe.throw(_("Access denied"), frappe.PermissionError)
+    with authorised_follow_on_steps():
+        yield
+
+
 # =============================================================================
 # MEMBERSHIP DUES PAYMENT PROCESSOR API ENDPOINTS
 # =============================================================================
@@ -70,7 +93,7 @@ def retrieve_customer_payments_for_processing(customer_id: str, limit: int = 250
     Security: POST-only to prevent CSRF attacks on financial operations
     """
     return bulk_payment_admin_service.retrieve_customer_payments_for_processing(
-        customer_id, limit, access_check=has_payment_processing_access
+        customer_id, limit, access_check=has_payment_processing_access, booking_scope=page_booking
     )
 
 
@@ -93,7 +116,7 @@ def batch_process_dues_payments(payment_ids: str, customer_id: str = None):
     Security: POST-only to prevent CSRF attacks on financial operations
     """
     return bulk_payment_admin_service.batch_process_dues_payments(
-        payment_ids, customer_id, access_check=has_payment_processing_access
+        payment_ids, customer_id, access_check=has_payment_processing_access, booking_scope=page_booking
     )
 
 
@@ -133,6 +156,7 @@ def bulk_retrieve_all_member_payments(
         payment_status_filter,
         retrieval_mode,
         access_check=has_payment_processing_access,
+        booking_scope=page_booking,
     )
 
 
@@ -162,15 +186,17 @@ def bulk_process_member_payments(
         payment_modes,
         create_bank_transactions,
         access_check=has_payment_processing_access,
+        booking_scope=page_booking,
+        batch_job=BATCH_JOB,
     )
 
 
 def process_payment_batch_job(batch_num, payment_ids, docstatus, payment_modes, tracking_id):
     """
-    Background job worker function for processing payment batches.
+    Background job for one batch of a large request of this page. Not whitelisted.
 
-    Back-compat shim: in-flight jobs queued under this page's old dotted path
-    still resolve here and delegate to the consolidated service.
+    The worker runs it as the user who queued it. The page's check is made again and the booking runs in
+    the page's scope; the work itself is the consolidated service's.
 
     Args:
         batch_num: Batch number for tracking
@@ -182,9 +208,10 @@ def process_payment_batch_job(batch_num, payment_ids, docstatus, payment_modes, 
     Returns:
         Dict with batch processing results
     """
-    return bulk_payment_admin_service.process_payment_batch_job(
-        batch_num, payment_ids, docstatus, payment_modes, tracking_id
-    )
+    with page_booking():
+        return bulk_payment_admin_service.process_payment_batch_job(
+            batch_num, payment_ids, docstatus, payment_modes, tracking_id
+        )
 
 
 # =============================================================================
@@ -210,9 +237,8 @@ def scan_incomplete_payments() -> dict:
         if not has_payment_processing_access():
             frappe.throw(_("Access denied"))
 
-        from verenigingen.utils.payment_processing_recovery import analyze_payment_gaps
-
-        result = analyze_payment_gaps()
+        with page_booking():
+            result = payment_processing_recovery.find_payment_gaps()
 
         # Enhance the result with additional UI-friendly data
         result["has_gaps"] = result["total_bank_transactions"] > result["complete"]
@@ -279,13 +305,12 @@ def preview_payment_recovery(payment_ids: str = None, max_payments: int = 100):
             except (ValueError, TypeError):
                 payment_ids = None
 
-        from verenigingen.utils.payment_processing_recovery import complete_partial_payments
-
-        result = complete_partial_payments(
-            payment_ids=payment_ids,
-            dry_run=True,
-            max_payments=int(max_payments),
-        )
+        with page_booking():
+            result = payment_processing_recovery.run_payment_recovery(
+                payment_ids=payment_ids,
+                dry_run=True,
+                max_payments=int(max_payments),
+            )
 
         # Add summary statistics for UI
         if result.get("results"):
@@ -359,13 +384,12 @@ def execute_payment_recovery(payment_ids: str = None, max_payments: int = 50):
         # Enforce reasonable batch size for live execution
         max_payments = min(int(max_payments), 100)
 
-        from verenigingen.utils.payment_processing_recovery import complete_partial_payments
-
-        result = complete_partial_payments(
-            payment_ids=payment_ids,
-            dry_run=False,
-            max_payments=max_payments,
-        )
+        with page_booking():
+            result = payment_processing_recovery.run_payment_recovery(
+                payment_ids=payment_ids,
+                dry_run=False,
+                max_payments=max_payments,
+            )
 
         # Add execution summary
         result["execution_summary"] = {
@@ -410,9 +434,8 @@ def get_payment_status(payment_id: str):
         except ValueError as e:
             frappe.throw(str(e))
 
-        from verenigingen.utils.payment_processing_recovery import get_payment_processing_status
-
-        return get_payment_processing_status(payment_id)
+        with page_booking():
+            return payment_processing_recovery.get_payment_processing_status(payment_id)
 
     except Exception as e:
         frappe.log_error(message=f"Get payment status error: {str(e)}", title="Get payment status error")

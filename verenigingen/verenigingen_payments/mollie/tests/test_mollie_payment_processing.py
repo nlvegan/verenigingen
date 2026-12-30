@@ -426,11 +426,10 @@ class TestPaymentRecovery(_PageTest):
             captured["dry_run"] = dry_run
             return {"results": []}
 
-        # execute_payment_recovery imports complete_partial_payments from the
-        # re-export module (verenigingen.utils.payment_processing_recovery) at
-        # call time, so that is the binding to patch.
+        # execute_payment_recovery calls run_payment_recovery on the module
+        # itself (after the page's own check), so that is the binding to patch.
         with patch(
-            "verenigingen.utils.payment_processing_recovery.complete_partial_payments",
+            "verenigingen.verenigingen_payments.utils.payment_processing_recovery.run_payment_recovery",
             side_effect=_fake_complete,
         ):
             result = pp.execute_payment_recovery(max_payments=9999)

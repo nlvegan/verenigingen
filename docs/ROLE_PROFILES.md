@@ -29,7 +29,7 @@ Role profiles in Verenigingen provide appropriate access levels for different ty
 ### 4. Verenigingen Chapter Board Member
 
 - **For**: Elected board members of local chapters
-- **Roles**: Verenigingen Member, Verenigingen Chapter Board Member, Verenigingen Volunteer, Employee, Employee Self Service, Projects User, Projects Manager, Expense Approver, Accounts User, Sales User, Purchase User
+- **Roles**: Verenigingen Member, Verenigingen Chapter Board Member, Verenigingen Volunteer, Employee, Employee Self Service, Projects User, Expense Approver
 - **Use Case**: Chapter governance, financial oversight, volunteer coordination at the chapter level
 
 ### 5. Verenigingen National Board Member
@@ -48,8 +48,9 @@ Role profiles in Verenigingen provide appropriate access levels for different ty
 ### 7. Verenigingen Staff
 
 - **For**: National office staff and support team members
-- **Roles**: Verenigingen Staff, Verenigingen Member, Employee, Employee Self Service, Projects User, Support Team, Accounts User, Sales User, Purchase User
+- **Roles**: Verenigingen Staff, Verenigingen Member, Employee, Employee Self Service, Projects User, Support Team, Sales User, Purchase User, Expense Approver
 - **Use Case**: Day-to-day administrative and support operations
+- **Accounts**: read only. The role Verenigingen Staff reads invoices, payment entries and bank transactions and does not create, submit or cancel them. Mollie payments are booked on the Mollie payments page (`/mollie_payment_processing`), which checks who uses it and then books on their behalf. Other booking is for the treasurer or an administrator
 
 ### 8. Verenigingen Administrator
 
@@ -82,7 +83,7 @@ Role profiles in Verenigingen provide appropriate access levels for different ty
 | 1 | Verenigingen Member | 2 |
 | 2 | Verenigingen Volunteer | 5 |
 | 3 | Verenigingen Team Leader | 6 |
-| 4 | Verenigingen Chapter Board Member | 11 |
+| 4 | Verenigingen Chapter Board Member | 7 |
 | 5 | Verenigingen National Board Member | 11 |
 | 6 | Verenigingen Treasurer | 14 |
 | 7 | Verenigingen Staff | 9 |

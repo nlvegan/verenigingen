@@ -3,7 +3,7 @@
 
 A fixture import rewrites the Role Profile, but a user keeps its stored roles until its next save, so the
 patch removes them at deploy time. It must leave a role in place when ANOTHER profile of the same user
-supplies it (the Staff profile carries all three), must not touch users who are not on the board profile,
+supplies it (built here: the Staff profile carried all three), must not touch users who are not on the board profile,
 and must be a no-op the second time.
 """
 
@@ -53,6 +53,9 @@ class TestBoardProfileWithoutErpnextRolesPatch(EnhancedTestCase):
         # The state of a site that has not run the patch: the profile lists the three roles and the users
         # of the profile hold them. A fresh site ships the new profile, so this is built here, not assumed.
         self._give(PROFILE, "Role Profile", ROLES)
+        # The Staff profile stands for "another profile that supplies them". It shipped Accounts User when the
+        # patch was written and no longer does, so that is built here too.
+        self._give("Verenigingen Staff", "Role Profile", ROLES)
         self.board_only = self._user_with_profiles("PatchBoard", PROFILE)
         self.board_and_staff = self._user_with_profiles("PatchBoardStaff", PROFILE, "Verenigingen Staff")
         self.other = self._user_with_profiles("PatchOther", "Verenigingen Staff")

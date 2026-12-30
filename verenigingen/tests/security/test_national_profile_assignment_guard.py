@@ -7,7 +7,8 @@ Administrator, never by a heuristic and never by a holder of another national pr
 
 Before this fix:
   * get_recommended_role_profile() recommended Treasurer for every Staff user holding
-    Accounts User, and the shipped Staff profile itself carries Accounts User.
+    Accounts User, and the shipped Staff profile itself carried Accounts User (it no longer does; a user can
+    still hold both, by hand or by another profile, which is the state built here).
   * the ADMIN-tier endpoints let holders of the Treasurer / National Board Member
     profiles (both CRITICAL in ROLE_PROFILE_SECURITY_MAPPING) assign ANY profile,
     "Verenigingen Administrator" (System Manager) included.
@@ -82,10 +83,10 @@ class TestNationalProfileAssignmentGuard(VereningingenTestCase):
         self.create_test_member(user=email, chapter=False)
         return email
 
-    def test_the_staff_profile_really_carries_accounts_user(self):
-        """Control: the premise of the heuristic bug. If this fails the tests below prove nothing."""
-        roles = frappe.get_all("Has Role", filters={"parent": "Verenigingen Staff"}, pluck="role")
-        self.assertIn("Accounts User", roles)
+    def test_the_staff_member_really_holds_accounts_user(self):
+        """Control: the premise of the heuristic bug. If this fails the tests below prove nothing. It used to
+        ask the Staff profile; that profile no longer carries the role, so the user of the tests is asked."""
+        self.assertIn("Accounts User", frappe.get_roles(self._staff_member_with_accounts_user()))
 
     def test_auto_assign_never_hands_out_the_treasurer_profile(self):
         from verenigingen.setup.role_profile_setup import auto_assign_role_profiles

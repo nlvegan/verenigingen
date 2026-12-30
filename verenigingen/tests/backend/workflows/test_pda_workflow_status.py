@@ -313,7 +313,7 @@ class TestPeriodicDonationAgreementWorkflow(VereningingenTestCase):
         """A user holding `role`, or the roles of Role Profile `profile`.
 
         cancel_agreement sits behind a HIGH security tier that needs a role profile, so the
-        realistic writer for it is Verenigingen Staff (its profile carries Accounts User).
+        realistic writer for it is Verenigingen Staff (the role has write on the agreement).
         """
         name = (profile or role).lower().replace(" ", "-")
         email = f"pda-1850-{name}@example.com"
@@ -436,7 +436,7 @@ class TestPeriodicDonationAgreementWorkflow(VereningingenTestCase):
 
     def test_cancel_agreement_from_draft_needs_system_manager(self):
         """Workflow roles apply per source state: Draft -> Cancelled is System Manager only.
-        Staff holds Accounts User write and passes the security tier, so only the workflow stops it."""
+        Staff holds write and passes the security tier, so only the workflow stops it."""
         self._as_request(self._create_pda_user(profile="Verenigingen Staff"))
         with self.assertRaises(frappe.ValidationError):
             self._cancel_via_dispatcher()

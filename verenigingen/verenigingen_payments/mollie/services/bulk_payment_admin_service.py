@@ -14,7 +14,13 @@ The access check is injected by each page wrapper via the keyword-only
 `access_check` parameter (`has_mollie_debug_access` for the debug page,
 `has_payment_processing_access` for the processing page) so this module
 does not need to know which page invoked it.
+
+`booking_scope` is injected the same way. It is entered after the access check, around the work itself.
+By default it does nothing: the work then asks the document rights of the user. The processing page passes its
+own scope (and its own `batch_job` for large requests); the debug page does not.
 """
+
+from contextlib import nullcontext
 
 import frappe
 from frappe import _
@@ -25,6 +31,10 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.mollie.utils.common_helpers import validate_mollie_payment_ids
 from verenigingen.verenigingen_payments.utils.timezone_utils import mollie_timestamp_to_local_date
 
+DEFAULT_BATCH_JOB = (
+    "verenigingen.verenigingen_payments.mollie.services.bulk_payment_admin_service.process_payment_batch_job"
+)
+
 
 def bulk_retrieve_all_member_payments(
     days_back: int = 30,
@@ -33,6 +43,7 @@ def bulk_retrieve_all_member_payments(
     retrieval_mode: str = "customer",
     *,
     access_check,
+    booking_scope=nullcontext,
 ):
     """
     Bulk retrieve payments for all members with Mollie customer IDs.
@@ -46,6 +57,7 @@ def bulk_retrieve_all_member_payments(
         payment_status_filter: Optional filter ('paid', 'pending', 'all')
         retrieval_mode: 'customer' (iterate members) or 'balance_transactions' (finds orphans)
         access_check: Callable invoked to check caller access; injected by the calling page wrapper.
+        booking_scope: Context manager entered around the work, after the access check (see the module).
 
     Returns:
         Dict with retrieval results including api_calls_made count
@@ -79,13 +91,15 @@ def bulk_retrieve_all_member_payments(
 
         # Use global_payments mode to find all payments including orphans
         if retrieval_mode == "global_payments":
-            return _retrieve_global_payments_with_orphans(days_back, max_payments, payment_status_filter)
+            with booking_scope():
+                return _retrieve_global_payments_with_orphans(days_back, max_payments, payment_status_filter)
 
         # Default: use MollieDebugService for customer-based retrieval
         from verenigingen.services.mollie_debug_service import MollieDebugService
 
         service = MollieDebugService()
-        return service.bulk_retrieve_all_member_payments(days_back, max_payments, payment_status_filter)
+        with booking_scope():
+            return service.bulk_retrieve_all_member_payments(days_back, max_payments, payment_status_filter)
 
     except Exception as e:
         frappe.log_error(
@@ -357,7 +371,14 @@ def _retrieve_global_payments_with_orphans(days_back: int, max_payments: int, pa
 
 
 def bulk_process_member_payments(
-    payment_ids, docstatus=0, payment_modes=None, create_bank_transactions=None, *, access_check
+    payment_ids,
+    docstatus=0,
+    payment_modes=None,
+    create_bank_transactions=None,
+    *,
+    access_check,
+    booking_scope=nullcontext,
+    batch_job=DEFAULT_BATCH_JOB,
 ):
     """
     Bulk process selected payments with intelligent per-payment mode selection.
@@ -369,6 +390,8 @@ def bulk_process_member_payments(
                       Modes: 'bt_pe_reconcile' (BT + PE + reconcile) or 'bt_only' (BT only)
         create_bank_transactions: DEPRECATED - kept for backward compatibility, ignored if payment_modes provided
         access_check: Callable invoked to check caller access; injected by the calling page wrapper.
+        booking_scope: Context manager entered around the work, after the access check (see the module).
+        batch_job: Dotted path of the job that processes one batch of a large request.
 
     Returns:
         Dict with processing results
@@ -458,7 +481,7 @@ def bulk_process_member_payments(
                 # Queue background job
                 # Note: job_id is a reserved parameter in frappe.enqueue, so we use tracking_id instead
                 job_name = frappe.enqueue(
-                    "verenigingen.verenigingen_payments.mollie.services.bulk_payment_admin_service.process_payment_batch_job",
+                    batch_job,
                     queue="long",
                     timeout=3600,  # 1 hour timeout per batch
                     batch_num=i + 1,
@@ -493,7 +516,8 @@ def bulk_process_member_payments(
         from verenigingen.services.mollie_debug_service import MollieDebugService
 
         service = MollieDebugService()
-        return service.bulk_process_member_payments(payment_ids, docstatus, payment_modes)
+        with booking_scope():
+            return service.bulk_process_member_payments(payment_ids, docstatus, payment_modes)
 
     except NON_RESUMABLE_DB_ERRORS:
         # #3059: reach the request/job boundary, which owns the rollback
@@ -535,7 +559,9 @@ def process_payment_batch_job(batch_num, payment_ids, docstatus, payment_modes, 
     )
 
 
-def retrieve_customer_payments_for_processing(customer_id, limit=250, *, access_check):
+def retrieve_customer_payments_for_processing(
+    customer_id, limit=250, *, access_check, booking_scope=nullcontext
+):
     """
     Retrieve all payment transactions for a customer ID with processing status.
 
@@ -550,6 +576,7 @@ def retrieve_customer_payments_for_processing(customer_id, limit=250, *, access_
         customer_id: Mollie customer ID
         limit: Maximum number of payments to retrieve (default: 250)
         access_check: Callable invoked to check caller access; injected by the calling page wrapper.
+        booking_scope: Context manager entered around the work, after the access check (see the module).
 
     Security: POST-only to prevent CSRF attacks on financial operations
     """
@@ -560,7 +587,8 @@ def retrieve_customer_payments_for_processing(customer_id, limit=250, *, access_
         from verenigingen.services.mollie_debug_service import MollieDebugService
 
         service = MollieDebugService()
-        return service.retrieve_customer_payments_for_processing(customer_id, int(limit))
+        with booking_scope():
+            return service.retrieve_customer_payments_for_processing(customer_id, int(limit))
 
     except Exception as e:
         frappe.log_error(
@@ -570,7 +598,7 @@ def retrieve_customer_payments_for_processing(customer_id, limit=250, *, access_
         return {"error": str(e), "customer_id": customer_id}
 
 
-def batch_process_dues_payments(payment_ids, customer_id=None, *, access_check):
+def batch_process_dues_payments(payment_ids, customer_id=None, *, access_check, booking_scope=nullcontext):
     """
     Process selected membership dues payments in batch.
 
@@ -584,6 +612,7 @@ def batch_process_dues_payments(payment_ids, customer_id=None, *, access_check):
         payment_ids: JSON string or list of Mollie payment IDs
         customer_id: Optional customer ID for context
         access_check: Callable invoked to check caller access; injected by the calling page wrapper.
+        booking_scope: Context manager entered around the work, after the access check (see the module).
 
     Security: POST-only to prevent CSRF attacks on financial operations
     """
@@ -630,7 +659,8 @@ def batch_process_dues_payments(payment_ids, customer_id=None, *, access_check):
         from verenigingen.services.mollie_debug_service import MollieDebugService
 
         service = MollieDebugService()
-        return service.batch_process_dues_payments(payment_ids, customer_id)
+        with booking_scope():
+            return service.batch_process_dues_payments(payment_ids, customer_id)
 
     except Exception as e:
         frappe.log_error(

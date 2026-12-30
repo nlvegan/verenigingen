@@ -181,11 +181,9 @@ class TestRoleProfileSetup(VereningingenTestCase):
         self.assertEqual(get_recommended_role_profile(email), "Verenigingen Staff")
 
     def test_staff_with_accounts_user_is_not_recommended_treasurer(self):
-        """Treasurer is national only (maintainer, 2026-10-12, #1654). The shipped Staff
-        profile itself carries Accounts User, so this role test matched every Staff user;
-        the earlier assertion here encoded that false premise. The control that keeps this
-        honest is test_the_staff_profile_really_carries_accounts_user in
-        security/test_national_profile_assignment_guard.py."""
+        """Treasurer is national only (maintainer, 2026-10-12, #1654). A treasurer
+        and a Staff user can hold the same roles, so holding Accounts User next to Staff says
+        nothing (the Staff profile itself carried that role until Staff became read-only)."""
         email = self._make_user(roles=[Roles.VERENIGINGEN_STAFF, "Accounts User"])
         self._make_member_for_user(email)
         self.assertEqual(get_recommended_role_profile(email), "Verenigingen Staff")
