@@ -364,18 +364,19 @@ class TestMovementRights(SingletonSnapshotMixin, EnhancedTestCase):
         self._assert_refused_mv(self._as_mv(s.staff, lambda: frappe.delete_doc("Movement", movement.name)))
         self.assertTrue(frappe.db.exists("Movement", movement.name))
 
-    def test_form_permissions_follow_the_same_rule_and_reading_stays_open_to_members(self):
+    def test_form_permissions_follow_the_same_rule_and_reading_follows_the_reading_rule(self):
         s = self._scenario_mv()
         movement = self._movement_mv("form", chapter=self.chapter_a_mv)
         for ptype in ("write", "share"):
             self.assertTrue(self._may_mv(s.a.user, movement, ptype), ptype)
             self.assertFalse(self._may_mv(s.b.user, movement, ptype), ptype)
             self.assertFalse(self._may_mv(s.natseat.user, movement, ptype), ptype)
-        for user in (s.member, s.a.user, s.b.user, s.staff):
-            self.assertTrue(self._may_mv(user, movement, "read"), user)
-        error, names = self._as_mv(s.member, lambda: frappe.get_list("Movement", pluck="name"))
-        self.assertIsNone(error, names)
-        self.assertIn(movement.name, names)
+        # Reading: whoever may change it and staff; test_movement_read_scope covers the rule in full.
+        for user, reads in ((s.a.user, True), (s.staff, True), (s.member, False), (s.b.user, False)):
+            self.assertEqual(self._may_mv(user, movement, "read"), reads, user)
+            error, names = self._as_mv(user, lambda: frappe.get_list("Movement", pluck="name", limit_page_length=0))
+            self.assertIsNone(error, names)
+            self.assertEqual(movement.name in names, reads, user)
 
     # ------------------------------------------------------------------ rows on their own
 

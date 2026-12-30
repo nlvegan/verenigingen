@@ -276,9 +276,12 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
         rows = self._suggested_rs(s.staff.user, movement)
         self.assertEqual({row["volunteer"] for row in rows} & all_names, all_names, "staff: everyone")
         self.assertTrue(all("email" in row and "activity_count" in row for row in rows), "response shape kept")
-        # A seat with no volunteer visible gets an empty list, not an error.
-        empty_seat = self.create_test_board_member(self.create_test_chapter().name, permissions_level="Admin").user
-        self.assertEqual(self._suggested_rs(empty_seat, movement), [], "nobody visible: an empty list")
+        # A reader who sees none of the tagged volunteers gets an empty list, not an error. A seat on another
+        # board reads this movement only by belonging to it, so it is given an active member row first.
+        empty_seat = self.create_test_board_member(self.create_test_chapter().name, permissions_level="Admin")
+        movement.append("members", {"volunteer": empty_seat.volunteer, "status": "Active"})
+        movement.save()
+        self.assertEqual(self._suggested_rs(empty_seat.user, movement), [], "nobody visible: an empty list")
 
     # ------------------------------------------------------------------ ANBI status
 

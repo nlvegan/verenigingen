@@ -81,6 +81,8 @@ from frappe.tests.utils import FrappeTestCase
 DOC_CHECK_EXEMPTIONS = {
     "Chapter Member": "child table of Chapter; document reads governed by has_chapter_permission",
     "Team Member": "child table of Team; document reads governed by has_team_permission",
+    "Movement Member": "child table of Movement; document reads governed by has_movement_permission",
+    "Movement Tag": "child table of Movement; document reads governed by has_movement_permission",
 }
 
 # Doctypes deliberately doc-checked WITHOUT list scoping.
@@ -101,11 +103,6 @@ LIST_SCOPE_EXEMPTIONS = {
     "Contribution Amendment Request": (
         "has_unforged_owner is a forged-owner guard, not a scope; DocPerm if_owner scopes lists"
     ),
-    # The Movement hook decides who may CHANGE a movement (create, write, delete, share) and answers
-    # True for every read-type permission, so it scopes no list. Members read every movement by DocPerm;
-    # test_movement_rights.test_form_permissions_follow_the_same_rule_and_reading_stays_open_to_members
-    # asserts that a plain member reads and lists them.
-    "Movement": "the hook only refuses changes; reading is open to every member by DocPerm",
 }
 
 # The premise the Donation exemption rests on. Asserted, not trusted: DocPerms are
