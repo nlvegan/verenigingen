@@ -944,6 +944,7 @@ class MembershipDuesSchedule(Document):
         custom_amount=None,
         custom_amount_reason=None,
         custom_amount_approved=0,
+        agreed_rate=None,
     ):
         """
         Create an individual dues schedule from a template.
@@ -960,6 +961,7 @@ class MembershipDuesSchedule(Document):
             custom_amount=custom_amount,
             custom_amount_reason=custom_amount_reason,
             custom_amount_approved=custom_amount_approved,
+            agreed_rate=agreed_rate,
         )
 
     def after_insert(self):
