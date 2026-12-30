@@ -1,0 +1,466 @@
+"""Administrator roles arrive only when an administrator names the account.
+
+"Staff can add other staff, but only administrators can set other administrators." The derived role
+profiles (seats, teams, membership types) are turned into roles in one place, `sync_user_role_profile`.
+These links can be edited by others (Member.user, Volunteer.member), so the account an event resolves to
+is not given the roles by the event. A profile that carries System Manager or Verenigingen Administrator
+is applied when
+
+(a) the user already holds every administrator-level role it carries (stored roles, before the sync), or
+(b) an administrator recalculates that one account (`recalculate_user_role_profile`, the button on the
+    User form) and names the profile (``grant_admin_profiles``). The button first shows what would be
+    given and why (`held_profile_details`); only the profiles it showed are named.
+
+Otherwise it is left out, everything else is applied, nothing is refused, and the administrators the
+button accepts get one open ToDo per recipient, user and profile (`report_held_profiles`). The same
+holds for an administrator role named directly by a MijnRood role mapping (`report_held_role`). A
+failure of the judgment itself leaves the profile out. A ToDo is closed once the account holds the
+profile and cancelled once the profile is no longer derived (`settle_held_todos`).
+
+Who is an administrator for the button: a session user holding System Manager or Verenigingen
+Administrator. Administrator inside a background job (`frappe.local.job`, set by Frappe's job runner for
+every scheduled and queued job) or during install or migration is the system, not someone who decided.
+"""
+
+import frappe
+from frappe import _
+from frappe.utils import escape_html
+
+from verenigingen.utils.constants import Roles
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+
+ADMIN_LEVEL = frozenset({Roles.SYSTEM_MANAGER, Roles.VERENIGINGEN_ADMIN})
+
+
+def acting_person_is_administrator() -> bool:
+    user = frappe.session.user
+    if user == "Administrator":
+        return not _is_system_context()
+    return bool(set(frappe.get_roles(user)) & ADMIN_LEVEL)
+
+
+def _is_system_context() -> bool:
+    flags = frappe.flags
+    return bool(
+        getattr(frappe.local, "job", None)
+        or flags.get("in_migrate")
+        or flags.get("in_install")
+        or flags.get("in_patch")
+    )
+
+
+def held_admin_profiles(user, profiles, grant=()) -> list:
+    """The profiles among ``profiles`` that carry an administrator-level role and may not be applied now.
+
+    ``grant`` are the profile names an administrator named for this one account."""
+    held = []
+    for profile in dict.fromkeys(profiles):
+        try:
+            if not _may_apply(user, profile, grant):
+                held.append(profile)
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
+        except Exception:
+            frappe.log_error(
+                title="Administrator profile judgment failed",
+                message=f"Profile {profile} for {user} was left out.\n{frappe.get_traceback()}",
+            )
+            held.append(profile)
+    return held
+
+
+def _may_apply(user, profile, grant=()) -> bool:
+    carried = carried_admin_roles(profile)
+    if not carried:
+        return True
+    stored = set(frappe.get_all("Has Role", filters={"parenttype": "User", "parent": user}, pluck="role"))
+    return carried <= stored or profile in grant
+
+
+def report_held_profiles(user, profiles, sources=None, nightly=False) -> None:
+    """One open ToDo per administrator, user and profile, in the caller's transaction. Never raises.
+
+    Only for an enabled account. ``sources`` maps a profile to where it came from, as plain text
+    already worded by the caller; when absent the sync looks the source up. The nightly sync writes none
+    when a ToDo for the same account and profile is Open or Closed (an administrator who closed it is
+    not told again every night; a Cancelled one, whose seat is gone, does not count); a new change by a
+    person only looks at the open ones.
+    """
+    try:
+        if not profiles or not frappe.db.get_value("User", user, "enabled"):
+            return
+        recipients, fallback = _recipients(user)
+        facts = member_facts(user=user)
+        for profile in profiles:
+            source = (sources or {}).get(profile) or describe_sources(user, profile)
+            first = _first_sentence(user, profile)
+            text = " ".join(
+                [
+                    first,
+                    _("It carries the administrator roles {0}.").format(
+                        _and_list(sorted(carried_admin_roles(profile)))
+                    ),
+                    _("No automatic change gives administrator roles, whoever made it."),
+                    source,
+                    *_member_sentences(facts),
+                    _how_to_give_profile(user, fallback),
+                    _hand_given_stays(),
+                ]
+            )
+            for recipient in recipients:
+                _create_todo(recipient, "User", user, first, text, closed_counts=nightly)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:
+        frappe.log_error(
+            title="Administrator profile ToDo not created",
+            message=f"User {user}, profiles {profiles}\n{frappe.get_traceback()}",
+        )
+
+
+def report_held_role(member, role, source, user=None) -> None:
+    """The same ToDo for an administrator role a MijnRood role mapping names directly. Never raises."""
+    try:
+        reference = ("User", user) if user else ("Member", member)
+        name = frappe.db.get_value("User", user, "full_name") if user else None
+        name = name or frappe.db.get_value("Member", member, "full_name") or member
+        first = _("{0} ({1}) was not given the role {2}.").format(
+            escape_html(name), escape_html(user or member), escape_html(role)
+        )
+        recipients, _fallback = _recipients(user or "")
+        text = " ".join(
+            [
+                first,
+                _("It is an administrator role, and no automatic change gives administrator roles."),
+                source,
+                *_member_sentences(member_facts(user=user, member=member)),
+                _("To give it, an administrator adds the role on the User form of this account."),
+                _hand_given_stays(),
+            ]
+        )
+        for recipient in recipients:
+            _create_todo(recipient, reference[0], reference[1], first, text)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:
+        frappe.log_error(
+            title="Administrator role ToDo not created", message=f"{member} {role}\n{frappe.get_traceback()}"
+        )
+
+
+def settle_held_todos(user, derived, account_profiles) -> None:
+    """After each sync of ``user``: an Open ToDo for a profile the account now holds is Closed (given by
+    the button or by hand); an Open or Closed one for a profile that is no longer derived is Cancelled.
+
+    Closing is a lasting "no" for this seat: the nightly sync does not write the ToDo again while it is
+    Open or Closed. A Cancelled one is not counted, so a later new seat gives a new ToDo. A profile an
+    account creation request asked for is not derived, so the derivation does not end its ToDo.
+    Never raises.
+    """
+    try:
+        rows = frappe.get_all(
+            "ToDo",
+            filters={
+                "reference_type": "User",
+                "reference_name": user,
+                "status": ["in", ["Open", "Closed"]],
+            },
+            fields=["name", "description", "status"],
+        )
+        if not rows:
+            return
+        for profile in _administrator_profiles():
+            first = _first_sentence(user, profile)
+            kept = profile in derived or _requested_by_account_request(user, profile)
+            for row in rows:
+                if (row.description or "").startswith(first):
+                    status = _settled_status(profile in account_profiles, kept, row.status)
+                    if status:
+                        frappe.db.set_value("ToDo", row.name, "status", status)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:
+        frappe.log_error(
+            title="Administrator profile ToDo not settled", message=f"{user}\n{frappe.get_traceback()}"
+        )
+
+
+def _settled_status(held_now, still_wanted, status):
+    """The status a ToDo moves to, or None. ``still_wanted``: the profile is derived (or was requested)."""
+    if not still_wanted:
+        return "Cancelled"
+    return "Closed" if held_now and status == "Open" else None
+
+
+def _requested_by_account_request(user, profile) -> bool:
+    return bool(frappe.db.exists("Account Creation Request", {"email": user, "role_profile": profile}))
+
+
+def _administrator_profiles() -> list:
+    return sorted(
+        set(
+            frappe.get_all(
+                "Has Role",
+                filters={"parenttype": "Role Profile", "role": ["in", list(ADMIN_LEVEL)]},
+                pluck="parent",
+            )
+        )
+    )
+
+
+def member_facts(user=None, member=None, markup=True) -> dict:
+    """The Member record behind an account (or a member name): record, name, e-mail, and a plain warning
+    when the member's e-mail is not the address of the account (an editable link may point elsewhere)."""
+    filters = {"user": user} if user else {"name": member}
+    row = frappe.db.get_value("Member", filters, ["name", "full_name", "email"], as_dict=True)
+    if not row:
+        return {"member": None, "member_name": None, "member_email": None, "warning": ""}
+    differs = user and (row.email or "").strip().lower() != user.strip().lower()
+    warning = (
+        _(
+            "The e-mail address of the member record ({0}) is not the address of this account ({1}). Check that the account belongs to this person before giving the roles."
+        ).format(_shown(row.email or _("none"), markup), _shown(user, markup))
+        if differs
+        else ""
+    )
+    return {
+        "member": row.name,
+        "member_name": row.full_name,
+        "member_email": row.email,
+        "warning": warning,
+    }
+
+
+def _shown(value, markup) -> str:
+    """Text for a ToDo is escaped (it is rendered as HTML); values for the confirmation are left to the screen."""
+    return escape_html(value) if markup else value
+
+
+def _member_sentences(facts) -> list:
+    if not facts["member"]:
+        return []
+    line = _("Member record {0}: {1}, e-mail address {2}.").format(
+        escape_html(facts["member"]),
+        escape_html(facts["member_name"] or ""),
+        escape_html(facts["member_email"] or _("none")),
+    )
+    return [line, facts["warning"]] if facts["warning"] else [line]
+
+
+def held_profile_details(user, profile) -> dict:
+    """What the confirmation shows for one profile an administrator is about to give: the profile, the
+    administrator roles it carries, where each part of it comes from (a seat, a team, a membership type
+    or the MijnRood sync) and the Member record behind the account. Plain values; the screen escapes them."""
+    parts = source_parts(user, profile, markup=False)
+    facts = member_facts(user=user, markup=False)
+    return {
+        "profile": profile,
+        "roles": sorted(carried_admin_roles(profile)),
+        "sources": parts,
+        "member": facts["member"],
+        "member_name": facts["member_name"],
+        "member_email": facts["member_email"],
+        "warning": facts["warning"],
+    }
+
+
+def outcome_feedback(result) -> dict:
+    """What the button tells the administrator: green only when something was changed and nothing was held."""
+    if not result.get("success"):
+        return {"indicator": "red", "message": _("The role profile could not be recalculated.")}
+    if result.get("skipped") == "user_disabled":
+        return {"indicator": "orange", "message": _("The account is disabled. Nothing was changed.")}
+    held = result.get("held_profiles") or []
+    if held:
+        names = ", ".join(escape_html(name) for name in held)
+        prefix = (
+            _("The role profile was recalculated.") if result.get("changed") else _("Nothing was changed.")
+        )
+        return {
+            "indicator": "orange",
+            "message": prefix
+            + " "
+            + _("Not given, because they were not part of the confirmation: {0}.").format(names),
+        }
+    if not result.get("changed"):
+        return {
+            "indicator": "blue",
+            "message": _("Nothing was changed: the account already has the role profiles it should have."),
+        }
+    return {"indicator": "green", "message": _("The role profile was recalculated.")}
+
+
+def _how_to_give_profile(user, fallback=False) -> str:
+    if fallback:
+        return _(
+            "None of the administrators can use the button for this: the roles must be given on the User form of this account ({0}) by a System Manager."
+        ).format(escape_html(user))
+    return _(
+        'To give them, an administrator opens the User form of this account ({0}), chooses the button "Recalculate role profile", checks what it shows and confirms.'
+    ).format(escape_html(user))
+
+
+def _hand_given_stays() -> str:
+    return _(
+        "A role given by hand on the User form does not go away by itself when the seat or the team membership ends; take it off on the form then."
+    )
+
+
+def _and_list(items) -> str:
+    items = [escape_html(i) for i in items]
+    return items[0] if len(items) < 2 else _("{0} and {1}").format(", ".join(items[:-1]), items[-1])
+
+
+def _recipients(user) -> tuple:
+    """(recipients, fallback): the enabled administrators the button's endpoint accepts. When there are
+    none, the enabled holders of an administrator role (or Administrator) and ``fallback`` is True."""
+    holders = set(
+        frappe.get_all(
+            "Has Role", filters={"role": ["in", list(ADMIN_LEVEL)], "parenttype": "User"}, pluck="parent"
+        )
+    )
+    holders -= {user, "Administrator", "Guest"}
+    found = (
+        frappe.get_all(
+            "User",
+            filters={"name": ["in", list(holders)], "enabled": 1, "user_type": "System User"},
+            pluck="name",
+        )
+        if holders
+        else []
+    )
+    accepted = [name for name in found if _endpoint_accepts(name)]
+    if accepted:
+        return sorted(accepted), False
+    return sorted(found) or ["Administrator"], True
+
+
+def _endpoint_accepts(user) -> bool:
+    """Would the recalculation endpoint let this user in (its own authorization, not a copy of it)?"""
+    from verenigingen.utils.security.authorization_engine import get_authorization_engine
+    from verenigingen.utils.security.types import SecurityLevel
+
+    try:
+        return bool(get_authorization_engine().authorize(user, SecurityLevel.CRITICAL).granted)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception:
+        return False
+
+
+def _first_sentence(user, profile) -> str:
+    # The stored spelling of the account name (a caller may pass it in another case): it is the dedup key.
+    user, name = frappe.db.get_value("User", user, ["name", "full_name"]) or (user, None)
+    name = name or user
+    return _("{0} ({1}) was not given the role profile {2}.").format(
+        escape_html(name), escape_html(user), escape_html(profile)
+    )
+
+
+def _create_todo(recipient, ref_type, ref_name, first, text, closed_counts=False) -> None:
+    """One ToDo per recipient and first sentence. ``closed_counts``: a Closed one also stops a new one."""
+    filters = {"reference_type": ref_type, "reference_name": ref_name, "allocated_to": recipient}
+    filters["status"] = ["in", ["Open", "Closed"]] if closed_counts else "Open"
+    if any(
+        (old or "").startswith(first) for old in frappe.get_all("ToDo", filters=filters, pluck="description")
+    ):
+        return
+    todo = frappe.get_doc(
+        {
+            "doctype": "ToDo",
+            "description": text,
+            "priority": "High",
+            "status": "Open",
+            "allocated_to": recipient,
+            "reference_type": ref_type,
+            "reference_name": ref_name,
+        }
+    )
+    # Security: ignore_permissions is safe here: a system-generated note for administrators, its text built from ids and escaped names; the actor may be a person with no ToDo rights.
+    todo.insert(ignore_permissions=True)
+
+
+def carried_admin_roles(profile) -> set:
+    return (
+        set(
+            frappe.get_all(
+                "Has Role", filters={"parenttype": "Role Profile", "parent": profile}, pluck="role"
+            )
+        )
+        & ADMIN_LEVEL
+    )
+
+
+def describe_sources(user, profile) -> str:
+    """Where the held profile came from: the teams, chapters and membership types that map it for this user."""
+    parts = source_parts(user, profile, markup=True)
+    if not parts:
+        return _("Where it came from could not be determined.")
+    return _("It came from {0}.").format("; ".join(part["text"] for part in parts))
+
+
+def source_parts(user, profile, markup=True) -> list:
+    """[{"kind": "seat" | "team" | "membership type" | "MijnRood", "text": ...}] for this user and profile."""
+    parts = []
+    member = frappe.db.get_value("Member", {"user": user}, ["name", "current_membership_type"], as_dict=True)
+    volunteer = frappe.db.get_value("Volunteer", {"member": member.name}, "name") if member else None
+    if volunteer:
+        parts += _team_sources(user, volunteer, profile, markup) + _chapter_sources(
+            volunteer, profile, markup
+        )
+    if member and member.current_membership_type:
+        if frappe.db.get_value("Membership Type", member.current_membership_type, "role_profile") == profile:
+            text = _("the membership type {0}").format(_shown(member.current_membership_type, markup))
+            parts.append({"kind": "membership type", "text": text})
+    return parts
+
+
+def _team_sources(user, volunteer, profile, markup) -> list:
+    teams = {}
+    rows = frappe.get_all(
+        "Team Member",
+        filters={"volunteer": volunteer, "status": "Active", "parenttype": "Team"},
+        fields=["parent", "team_role", "notes"],
+    )
+    for row in rows:
+        mapped = frappe.get_all(
+            "Team Role Profile Assignment",
+            filters={"parent": row.parent, "team_role": row.team_role, "role_profile": profile},
+            pluck="name",
+        )
+        if mapped or frappe.db.get_value("Team", row.parent, "default_role_profile") == profile:
+            teams[row.parent] = row.notes or ""
+    for lead_team in frappe.get_all(
+        "Team", filters={"team_lead": user, "status": "Active", "default_role_profile": profile}, pluck="name"
+    ):
+        teams.setdefault(lead_team, "")
+    return [_team_part(name, notes, markup) for name, notes in sorted(teams.items())]
+
+
+def _team_part(team, notes, markup) -> dict:
+    if (notes or "").startswith("Added via MijnRood sync"):
+        text = _("the team {0}, where the MijnRood sync added them ({1})").format(
+            _shown(team, markup), _shown(notes, markup)
+        )
+        return {"kind": "MijnRood", "text": text}
+    return {"kind": "team", "text": _("the team {0}").format(_shown(team, markup))}
+
+
+def _chapter_sources(volunteer, profile, markup) -> list:
+    chapters = set()
+    rows = frappe.get_all(
+        "Chapter Board Member",
+        filters={"volunteer": volunteer, "is_active": 1, "parenttype": "Chapter"},
+        fields=["parent", "chapter_role"],
+    )
+    for row in rows:
+        mapped = frappe.get_all(
+            "Chapter Role Profile Mapping",
+            filters={"parent": row.parent, "chapter_role": row.chapter_role, "role_profile": profile},
+            pluck="name",
+        )
+        if mapped or frappe.db.get_value("Chapter", row.parent, "default_board_role_profile") == profile:
+            chapters.add(row.parent)
+    return [
+        {"kind": "seat", "text": _("the chapter {0}").format(_shown(c, markup))} for c in sorted(chapters)
+    ]

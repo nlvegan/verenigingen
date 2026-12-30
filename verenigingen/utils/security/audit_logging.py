@@ -241,6 +241,7 @@ class SEPAAuditLogger:
         details: Dict[str, Any] = None,
         sensitive_data: bool = False,
         check_alerts: bool = True,
+        include_session_id: bool = True,
     ) -> str:
         """
         Log an audit event
@@ -258,6 +259,8 @@ class SEPAAuditLogger:
                 not re-enter alert checking and recurse infinitely (the
                 SUSPICIOUS_ACTIVITY threshold is count=1/window=1, which would
                 otherwise self-trigger on every alert).
+            include_session_id: Store the live session id with the event. An event that is kept for
+                years and read by many people can leave it out.
 
         Returns:
             Event ID for tracking
@@ -286,7 +289,7 @@ class SEPAAuditLogger:
             "ip_address": ip_address,
             "user_agent": self._safe_get_request_header("User-Agent") or "unknown",
             "referer": self._safe_get_request_header("Referer") or "",
-            "session_id": getattr(frappe.session, "sid", "unknown"),
+            "session_id": getattr(frappe.session, "sid", "unknown") if include_session_id else "",
             "site": getattr(frappe.local, "site", "unknown"),
             "details": self._redact_sensitive_details(details or {}),
             "sensitive_data": sensitive_data,

@@ -36,6 +36,7 @@ from verenigingen.mijnrood_sync.services.event_application.mapping_service impor
 from verenigingen.mijnrood_sync.services.event_application.related_records_orchestrator import (
     get_related_records_orchestrator,
 )
+from verenigingen.services.member.account.admin_profile_hold import ADMIN_LEVEL, report_held_role
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.service_logger import get_service_logger
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
@@ -106,7 +107,10 @@ class MijnRoodVolunteerSyncService:
                 acr_msg = get_related_records_orchestrator()._ensure_user_account_for_volunteer(
                     member_name, event=event
                 )
-                return acr_msg  # None if user exists or ACR already queued
+                # A direct administrator role is not dropped silently here: an administrator is told.
+                held_msg = self._hold_direct_admin_role(member_name, config.get("verenigingen_role"))
+                # None if user exists or ACR already queued, and nothing was held
+                return " ".join(msg for msg in (acr_msg, held_msg) if msg) or None
             role = config.get("verenigingen_role")
             if role:
                 role_msg = self._ensure_user_role(member_name, role, event=event)
@@ -122,6 +126,10 @@ class MijnRoodVolunteerSyncService:
         role = config.get("verenigingen_role")
         role_profile = config.get("role_profile")
         needs_team = config.get("add_to_team") and config.get("default_team")
+        held_role = None
+        if role in ADMIN_LEVEL:
+            held_role, role = role, None  # left for an administrator, reported below
+            create_account = True
         if role:
             create_account = True
             roles = [role]
@@ -164,9 +172,17 @@ class MijnRoodVolunteerSyncService:
                 create_account,
             )
             msg = _("Volunteer {0} created").format(volunteer_name)
+            if held_role:
+                report_held_role(
+                    member_name,
+                    held_role,
+                    _("It came from the MijnRood role mapping."),
+                    user=frappe.db.get_value("Member", member_name, "user"),
+                )
+                msg += _("; role '{0}' left for an administrator").format(held_role)
             if role:
                 msg += _("; role '{0}' assigned").format(role)
-            if create_account and not role:
+            if create_account and not role and not held_role:
                 msg += _("; account creation queued for team membership")
             return msg
 
@@ -186,6 +202,19 @@ class MijnRoodVolunteerSyncService:
             )
             get_related_records_orchestrator().alert_step_failed("volunteer", member_name, str(e)[:200])
             return _("Volunteer creation failed: {0}").format(str(e)[:200])
+
+    def _hold_direct_admin_role(self, member_name: str, role: Optional[str]) -> Optional[str]:
+        """An administrator role named directly by a mapping row is never given by the event: the
+        administrators get a ToDo (the same one as when the volunteer is created by the event)."""
+        if role not in ADMIN_LEVEL:
+            return None
+        report_held_role(
+            member_name,
+            role,
+            _("It came from the MijnRood role mapping."),
+            user=frappe.db.get_value("Member", member_name, "user"),
+        )
+        return _("Role '{0}' left for an administrator").format(role)
 
     def _ensure_user_role(self, member_name: str, role: str, event=None) -> Optional[str]:
         """Ensure a member's user account has the specified role.
@@ -208,6 +237,11 @@ class MijnRoodVolunteerSyncService:
             existing_roles = frappe.get_roles(user)
             if role in existing_roles:
                 return None
+
+            if role in ADMIN_LEVEL:
+                # An administrator role is never given by an automatic change, whoever applies the event.
+                report_held_role(member_name, role, _("It came from the MijnRood role mapping."), user=user)
+                return _("Role '{0}' left for an administrator").format(role)
 
             user_doc = frappe.get_doc("User", user)
             # #1195: User.add_roles() is append_roles() + save() -- the exact
