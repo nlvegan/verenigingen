@@ -1906,33 +1906,57 @@ class TestRoleRevocationClosesAccess(EnhancedTestCase):
     def test_revocation_raises_when_the_profile_recalculation_cannot_run(self):
         """The row edit is not the revocation — the recalculation is.
 
-        Nothing between the Team save and this method can report that the
-        recalculation never happened: ``on_team_members_change`` swallows every
-        per-volunteer exception (``except Exception: ... continue``) and
-        ``auto_sync_on_role_change`` is explicitly fire-and-forget. A disabled
-        User is the real trigger — ``sync_user_role_profile`` refuses to touch one
-        (syncing creates an Active Employee, and ERPNext keeps Employee status and
-        User.enabled in lockstep, so it would silently re-enable the account). The
-        Team Member row flips to Completed, "Removed from team" comes back, the
-        event is marked Applied — and ``Verenigingen Staff`` is still attached.
+        A recalculation that fails with an error refuses the Team save (``withdraw_access_sync``):
+        "Removed from team" does not come back, the event is not marked Applied, and the profile
+        that carries the escalation is still attached (the row edit is rolled back by whoever owns
+        the transaction; this test does not run one). The fault is injected at the driver, below
+        every layer that could swallow it.
         """
-        team_name = self._create_staff_team("RevokeDisabled")
-        member_name, user_name, _volunteer_name = self._create_admin_on_team("Disabled", team_name)
-        frappe.db.set_value("User", user_name, "enabled", 0, update_modified=False)
-        frappe.db.commit()
+        import MySQLdb
+
+        from verenigingen.services.member.account.user_role_profile_calculator import (
+            RoleProfileWithdrawalError,
+        )
+        from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+
+        team_name = self._create_staff_team("RevokeFails1")
+        member_name, user_name, _volunteer_name = self._create_admin_on_team("Broken", team_name)
         self.expectErrorLog("MijnRood Sync - Team Removal Failed")
 
         with self.production_validation():
-            with self.assertRaises(frappe.ValidationError) as ctx:
-                get_volunteer_sync_service()._end_team_membership(member_name, team_name)
+            with driver_fault(
+                1064,
+                frames={"sync_user_role_profile"},
+                predicate=lambda text, args: user_name in str(args) and "tabError Log" not in text,
+                persistent=True,
+                error_class=MySQLdb.ProgrammingError,
+            ) as fired:
+                with self.assertRaises(RoleProfileWithdrawalError) as refused:
+                    get_volunteer_sync_service()._end_team_membership(member_name, team_name)
 
-        message = str(ctx.exception)
-        self.assertIn(self.TEAM_PROFILE, message)
-        self.assertIn(user_name, message)
-        # And the escalation really is still in place — which is exactly why
-        # "Removed from team" must not be returned.
+        self.assertTrue(fired, "the driver fault never fired inside the recalculation")
+        self.assertIn(team_name, str(refused.exception))
+        self.assertIn("could not be taken off", str(refused.exception))
         self.assertIn(self.TEAM_PROFILE, self._role_profiles(user_name))
 
+    def test_revocation_withdraws_the_profile_of_a_disabled_user_too(self):
+        """Control for the test above, and the old premise that no longer holds: a disabled account used
+        to be skipped by the recalculation, so the profile stayed. It is recalculated now, so re-enabling
+        the account does not bring the escalation back."""
+        team_name = self._create_staff_team("RevokeDisabled")
+        member_name, user_name, volunteer_name = self._create_admin_on_team("Disabled", team_name)
+        frappe.db.set_value("User", user_name, "enabled", 0, update_modified=False)
+        frappe.db.commit()
+        self.assertIn(self.TEAM_PROFILE, self._role_profiles(user_name))
+
+        with self.production_validation():
+            message = get_volunteer_sync_service()._end_team_membership(member_name, team_name)
+
+        self.assertIn(team_name, message)
+        self.assertNotIn(self.TEAM_PROFILE, self._role_profiles(user_name))
+        self.assertEqual(
+            frappe.db.get_value("Team Member", {"parent": team_name, "volunteer": volunteer_name}, "is_active"), 0
+        )
 
     def test_failed_removal_raises_instead_of_reporting_success(self):
         """A revocation that cannot be persisted must not return a success message.
