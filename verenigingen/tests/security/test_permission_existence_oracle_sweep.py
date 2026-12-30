@@ -224,10 +224,11 @@ class TestFormatMemberAddressExistenceOracle(EnhancedTestCase):
         format_member_address's HIGH security tier also ends up with real
         Address read access (measured: "Verenigingen Staff" bypasses via
         has_address_permission's admin check, and every OTHER HIGH-granting
-        role profile -- Chapter Board Member, Treasurer, National Board
-        Member -- bundles core Frappe's "Sales User"/"Accounts User"/
-        "Purchase User" roles, which carry a blanket Address read=1 DocPerm
-        grant of their own) -- so a REAL "denied but tier-cleared" caller
+        role profile has Address read of its own: Treasurer and National Board
+        Member bundle core Frappe's "Sales User"/"Accounts User"/"Purchase User"
+        roles, which carry a blanket Address read=1 DocPerm grant, and Chapter
+        Board Member holds Address read/write through its own role's Custom
+        DocPerm row (it no longer bundles those three roles)) -- so a REAL "denied but tier-cleared" caller
         cannot be constructed for the FOREIGN-address comparison the way it
         can for Member (test_unknown_and_foreign_member_identical_refusal
         above) or for Chapter (TestChapterEmailGuardsExistenceOracle below).

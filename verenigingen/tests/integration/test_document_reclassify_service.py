@@ -116,6 +116,7 @@ class TestReclassifyDocuments(VereningingenTestCase):
         defaults.update(overrides)
         doc = frappe.get_doc(defaults)
         doc.flags.ignore_permissions = True
+        doc.flags.server_metadata = True  # stands in for a row the import wrote
         doc.insert()
         # Tracked on the class factory (registered after the chapters, so `cleanup(commit=True)`
         # deletes it first): the per-test `addCleanup` delete below is rolled back with the
