@@ -77,8 +77,12 @@ A donation that came in by bank or in cash is recorded in two steps. Neither doe
    - Bank, administrator: the same, or create the Journal Entry from the bank line in the Bank
      Reconciliation Tool. Only administrators can open that tool.
    - Cash: make a Journal Entry (debit the cash account, credit the donation income account) and submit it.
-2. **An administrator marks the donation.** Tick "Paid" on the Donation. For a bank transfer, also fill in
-   "Bank Reference/Transaction ID". This sends the donor the receipt; it books nothing.
+2. **The treasurer or an administrator marks the donation as paid.** This sends the donor the receipt; it
+   books nothing.
+   - Treasurer: open the Donor, choose "Actions > Mark Donation as Paid" and pick the donation. The button
+     is there when the donor has an unpaid donation. The treasurer cannot open or change the donation itself.
+   - Administrator: tick "Paid" on the Donation. For a bank transfer, also fill in
+     "Bank Reference/Transaction ID".
 
 For online payments, the Mollie integration handles the payment flow and webhook callbacks to confirm payment status. See [Dutch Compliance](dutch-compliance.md) for SEPA details.
 

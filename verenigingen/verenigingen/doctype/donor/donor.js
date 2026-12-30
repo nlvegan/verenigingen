@@ -180,8 +180,64 @@ function setup_donation_history(frm) {
 		__('Create')
 	);
 
+	// The treasurer has no right on Donation; an administrator ticks "Paid" on the donation itself
+	const unpaid = (frm.doc.donor_history || []).filter((row) => row.donation_reference && !row.paid);
+	if (unpaid.length && frappe.user.has_role('Verenigingen Treasurer')) {
+		frm.add_custom_button(
+			__('Mark Donation as Paid'),
+			() => {
+				mark_donation_paid(frm, unpaid);
+			},
+			__('Actions')
+		);
+	}
+
 	// Load and display donation summary
 	load_donation_summary(frm);
+}
+
+function mark_donation_paid(frm, unpaid) {
+	const options = unpaid.map((row) => ({
+		value: row.donation_reference,
+		label: frappe.utils.escape_html(
+			[
+				frappe.datetime.str_to_user(row.donation_date),
+				format_currency(row.donation_amount),
+				row.payment_method,
+				row.donation_reference
+			]
+				.filter(Boolean)
+				.join(' - ')
+		)
+	}));
+	frappe.prompt(
+		[
+			{ fieldname: 'donation', fieldtype: 'Select', label: __('Donation'), options, reqd: 1 },
+			{
+				fieldname: 'note',
+				fieldtype: 'HTML',
+				options: `<p>${__('This sends the donor the receipt. It books nothing: book the money yourself.')}</p>`
+			}
+		],
+		({ donation }) => {
+			frappe.call({
+				method: 'verenigingen.verenigingen.doctype.donation.donation.mark_donation_paid_as_treasurer',
+				args: { donation_id: donation },
+				freeze: true,
+				callback(r) {
+					if (r.message) {
+						frappe.show_alert({
+							message: __('Donation {0} is marked as paid.', [r.message.donation]),
+							indicator: 'green'
+						});
+						frm.reload_doc();
+					}
+				}
+			});
+		},
+		__('Mark Donation as Paid'),
+		__('Mark as Paid', null, 'Treasurer marks a donation')
+	);
 }
 
 function sync_donation_history(frm) {

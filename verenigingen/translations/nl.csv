@@ -688,3 +688,11 @@ This amount is too low. The minimum amount is {0}.,Dit bedrag is te laag. Het mi
 "The calculator cannot be used for this payment plan. Please choose another plan, or contact us.","De rekenhulp werkt niet voor deze betaalwijze. Kies een andere betaalwijze, of neem contact met ons op.",
 "The price of this payment plan is below the minimum. Please choose another plan, or contact us.","De prijs van deze betaalwijze is lager dan het minimum. Kies een andere betaalwijze, of neem contact met ons op.",
 This payment plan is no longer offered. Reload the page and choose again.,Deze betaalwijze wordt niet meer aangeboden. Laad de pagina opnieuw en kies nog een keer.,
+Only the treasurer can do this.,Alleen de penningmeester kan dit doen.,
+"Donation {0} is cancelled, so it cannot be marked as paid.","Donatie {0} is geannuleerd en kan dus niet als betaald worden gemarkeerd.",
+Donation {0} is already marked as paid. No new receipt was sent.,Donatie {0} is al als betaald gemarkeerd. Er is geen nieuwe bevestiging verstuurd.,
+"Donation {0} is submitted, so it cannot be changed any more.","Donatie {0} is ingediend en kan niet meer worden gewijzigd.",
+Mark Donation as Paid,Donatie als betaald markeren,
+Mark as Paid,Als betaald markeren,Treasurer marks a donation
+This sends the donor the receipt. It books nothing: book the money yourself.,De donateur krijgt de bevestiging per mail. Er wordt niets geboekt: boek het geld zelf.,
+Donation {0} is marked as paid.,Donatie {0} is als betaald gemarkeerd.,
