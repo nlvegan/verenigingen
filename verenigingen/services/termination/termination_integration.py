@@ -1200,7 +1200,7 @@ def _save_user_keeping_direct_roles(user_doc):
 
     Disabling a user also ends their board seats (#2471). The board role goes with the last seat, so
     it is not put back then. It must be left out here: withdrawing it afterwards saves the user
-    again, which drops the other roles.
+    again, which drops the other roles. The same for "Team Lead" when no team has the person as lead.
     """
     from verenigingen.services.member.account.user_role_profile_calculator import (
         _direct_roles,
@@ -1209,6 +1209,8 @@ def _save_user_keeping_direct_roles(user_doc):
     )
 
     direct_roles = _direct_roles(user_doc.name, get_user_role_profiles(user_doc.name))
+    if "Team Lead" in direct_roles and not frappe.db.exists("Team", {"team_lead": user_doc.name}):
+        direct_roles.remove("Team Lead")  # a stale one: no team has this person as lead
     user_doc.save()
     if Roles.CHAPTER_BOARD_MEMBER in direct_roles and _all_board_seats_ended(user_doc.name):
         direct_roles.remove(Roles.CHAPTER_BOARD_MEMBER)

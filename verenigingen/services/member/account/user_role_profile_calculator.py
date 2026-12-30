@@ -1667,7 +1667,7 @@ def _refuse_enabling_undetermined(user: str, e: Exception) -> None:
             person
         )
         + " "
-        + _("An administrator must repair the account first."),
+        + _("An administrator must repair the account first; the details are in the Error Log."),
         RoleProfileWithdrawalError,
     )
 
@@ -1697,6 +1697,35 @@ def _take_leftovers_off(doc, recorded: list, leftover: list, lead_leftover: bool
     doc.role_profiles = [row for row in doc.role_profiles if row.role_profile not in leftover]
     doc.roles = [row for row in doc.roles if row.role not in drop]
     record_sync_granted_profiles(doc, [name for name in recorded if name not in leftover])
+    if not kept:
+        _queue_member_profile_after_enabling(doc.name)
+
+
+def _queue_member_profile_after_enabling(user: str) -> None:
+    """The take-away left the account with no role profile: queue the existing recalculation (nightly mode,
+    so it only adds the profiles the person derives and withdraws nothing) for after the commit.
+
+    Nothing is granted inside the save. A queue that is not available is written to the Error Log and the
+    enabling goes on: the queue entry is no part of the transaction, so nothing is left half done, and the
+    nightly sync still gives the profile."""
+    try:
+        frappe.enqueue(
+            "verenigingen.services.member.account.user_role_profile_calculator.sync_user_role_profile",
+            queue="short",
+            enqueue_after_commit=True,
+            job_id=f"enabled_account_profile:{user}",
+            deduplicate=True,
+            user=user,
+            nightly=True,
+        )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        frappe.log_error(
+            title="Member profile after enabling not queued",
+            message=f"User {user}: {e}\n{frappe.get_traceback()}",
+        )
 
 
 def keep_direct_roles_after_enabling(doc, method=None):
@@ -1704,7 +1733,9 @@ def keep_direct_roles_after_enabling(doc, method=None):
     controller's rebuild from the remaining profiles dropped. Only after ``withdraw_leftovers_on_enabling``.
     """
     for role in doc.flags.pop(LEFTOVER_DIRECT_ROLES, None) or []:
-        if not any(row.role == role for row in doc.roles):
+        if not any(row.role == role for row in doc.roles) and not frappe.db.get_value(
+            "Role", role, "disabled"
+        ):
             doc.append("roles", {"role": role})
 
 

@@ -17,6 +17,8 @@ import frappe
 import MySQLdb
 
 from verenigingen.services.member.account.user_role_profile_calculator import (
+    PROFILE_BOARD_MEMBER,
+    PROFILE_MEMBER,
     PROFILE_TEAM_LEADER,
     PROFILE_VOLUNTEER,
     RoleProfileWithdrawalError,
@@ -24,6 +26,7 @@ from verenigingen.services.member.account.user_role_profile_calculator import (
     read_sync_granted_profiles,
     record_withdrawal_failure_alert,
     refuse_withdrawal,
+    sync_user_role_profile,
     tolerate_failed_withdrawal,
 )
 from verenigingen.services.termination import TerminationExecutionService
@@ -430,7 +433,6 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
             }
         )
         request.insert()
-        request.submit()
         return request
 
     def _terminate_under_fault(self, user, *extra_faults, termination_type="Voluntary"):
@@ -831,6 +833,42 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertTrue(fired)
         self.assertEqual([user for user, _error, _team in failed], [user_b])
 
+    # ------------------------------------------------ a stale Team Lead role and unsuspension
+
+    def test_unsuspending_without_restoring_the_teams_does_not_bring_a_stale_team_lead_role_back(self):
+        """The lead place ended with the suspension and a Team Lead role was left on the account (a failed
+        removal). Unsuspending without the places must not write that role back from its snapshot."""
+        team, user, volunteer, _profile = self._lead_team()
+        member = self._member_of_seat_user(user)
+        suspend_member_safe(member, "pause")
+        self.assertFalse(frappe.db.exists("Team", {"team_lead": user}), "fixture: the lead place ended")
+        account = frappe.get_doc("User", user)
+        account.set("role_profiles", [])
+        account.save()  # no profile: saving a User keeps the roles it holds
+        ensure_role_survives_profile_resync(user, "Team Lead")
+        result = unsuspend_member_safe(member, "back", restore_teams=False)
+        self.assertEqual(result["errors"], [], result)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertFalse(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+
+    def test_control_a_live_lead_keeps_the_team_lead_role_through_a_suspension_of_the_account_only(self):
+        team, user, _volunteer, _profile = self._lead_team()
+        member = self._member_of_seat_user(user)
+        suspend_member_safe(member, "pause", suspend_teams=False)  # the lead place stays
+        self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user)
+        ensure_role_survives_profile_resync(user, "Team Lead")
+        unsuspend_member_safe(member, "back", restore_teams=False)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+
+    def test_control_unsuspending_with_the_teams_ends_with_the_team_lead_role(self):
+        team, user, _volunteer, _profile = self._lead_team()
+        member = self._member_of_seat_user(user)
+        suspend_member_safe(member, "pause")
+        unsuspend_member_safe(member, "back")
+        self.assertEqual(frappe.db.get_value("Team", team.name, "team_lead"), user)
+        self.assertTrue(frappe.db.exists("Has Role", {"parent": user, "role": "Team Lead"}))
+
     # ------------------------------------------------------------ the final judgment of a termination
 
     def _judge_the_final_state(self, user, team):
@@ -1053,6 +1091,142 @@ class TestTerminationRemovesTheLeadWhateverHappensToTheRights(SeatWithdrawalFixt
         self.assertTrue(set(after_profiles) <= set(before_profiles), f"granted {set(after_profiles) - set(before_profiles)}")
         self.assertTrue(set(after_roles) <= set(before_roles), f"granted {set(after_roles) - set(before_roles)}")
         self.assertEqual(employees_after, employees)
+
+    # ------------------------------------------ the member profile after the last profile was taken away
+
+    MEMBER_PROFILE_JOB = "verenigingen.services.member.account.user_role_profile_calculator.sync_user_role_profile"
+
+    def _profile_jobs(self, queued):
+        return [c for c in queued.call_args_list if c.args and c.args[0] == self.MEMBER_PROFILE_JOB]
+
+    def test_taking_the_last_profile_away_queues_the_existing_recalculation_which_gives_the_member_profile(self):
+        user, _profile, _team = self._leftover_account()
+        with patch("frappe.enqueue") as queued:
+            self._enable_on_the_form(user)
+        self.assertEqual(get_user_role_profiles(user), [], "nothing is granted inside the save")
+        [job] = self._profile_jobs(queued)
+        self.assertTrue(job.kwargs["enqueue_after_commit"], "it must wait for the commit of the enabling")
+        self.assertEqual((job.kwargs["user"], job.kwargs["nightly"]), (user, True))
+        result = sync_user_role_profile(user=job.kwargs["user"], nightly=job.kwargs["nightly"])  # the worker's call
+        self.assertTrue(result["success"], result)
+        self.assertIn(PROFILE_MEMBER, get_user_role_profiles(user))
+
+    def test_nothing_is_queued_while_a_profile_remains(self):
+        user, profile, _team = self._leftover_account()
+        account = frappe.get_doc("User", user)
+        account.append("role_profiles", {"role_profile": PROFILE_TEAM_LEADER})  # given by hand
+        account.save()
+        with patch("frappe.enqueue") as queued:
+            self._enable_on_the_form(user)
+        self.assertNotIn(profile, get_user_role_profiles(user))
+        self.assertIn(PROFILE_TEAM_LEADER, get_user_role_profiles(user))
+        self.assertEqual(self._profile_jobs(queued), [])
+
+    def test_nothing_is_queued_when_nothing_was_taken_away(self):
+        _team, [(user, _volunteer)] = self._team_with_seats(profile=self._seat_profile())
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        with patch("frappe.enqueue") as queued:
+            self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertEqual(self._profile_jobs(queued), [])
+
+    def test_nothing_is_queued_for_an_account_that_never_held_a_profile_and_nothing_was_taken(self):
+        """Control for "no profile is left": an account with none, from which this step takes nothing."""
+        _team, [(user, _volunteer)] = self._team_with_seats()
+        account = frappe.get_doc("User", user)
+        account.set("role_profiles", [])
+        account.save()
+        frappe.db.set_value("User", user, "custom_sync_granted_profiles", "[]", update_modified=False)
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        with patch("frappe.enqueue") as queued:
+            self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertEqual(self._profile_jobs(queued), [])
+
+    def test_nothing_is_queued_when_an_employee_set_to_active_enables_an_account_without_leftovers(self):
+        from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+
+        _team, [(user, _volunteer)] = self._team_with_seats(profile=self._seat_profile())
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        with patch("frappe.enqueue") as queued:
+            employee = frappe.get_doc(
+                {
+                    "doctype": "Employee",
+                    "first_name": f"Ent{frappe.generate_hash(length=5)}",
+                    "gender": "Other",
+                    "date_of_birth": "1990-01-01",
+                    "date_of_joining": "2020-01-01",
+                    "status": "Active",
+                    "company": get_eur_test_company(),
+                    "user_id": user,
+                }
+            )
+            employee.insert()
+        self.track_doc("Employee", employee.name)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertEqual(self._profile_jobs(queued), [])
+
+    def test_a_queue_that_is_down_is_logged_and_the_enabling_goes_through_complete(self):
+        """Choice: the queue entry is no part of the transaction, so a failing queue leaves nothing half done.
+        The leftover is gone, the account is enabled, the failure is in the Error Log (the nightly sync still
+        gives the member profile)."""
+        user, profile, _team = self._leftover_account()
+        before = frappe.db.count("Error Log", {"method": "Member profile after enabling not queued"})
+        with patch("frappe.enqueue", side_effect=RuntimeError("queue is down")):
+            self._enable_on_the_form(user)
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertNotIn(profile, get_user_role_profiles(user))
+        self.assertEqual(frappe.db.count("Error Log", {"method": "Member profile after enabling not queued"}), before + 1)
+
+    # ------------------------------------------------------------------ the two survivors and a disabled role
+
+    def test_a_recorded_second_profile_that_is_still_derived_stays(self):
+        """A staffer with a seat derives TWO profiles (staff + the seat's). Judging against the headline
+        profile alone would call the second one a leftover."""
+        staff_profile = self._seat_profile()
+        user, volunteer = self._person_with_user_account("Stack")
+        team = self._new_team_for_withdrawal(staff_profile)
+        team.is_association_wide = 1
+        team.append("team_members", self._seat_row(volunteer, self._team_role_for_seat()))
+        team.save()
+        chapter = self.create_test_chapter(
+            chapter_name=f"Stack {frappe.generate_hash(length=6)}", postal_codes="4000-4999", published=1
+        )
+        role = self.create_test_chapter_role()
+        self.add_board_member_to_chapter(chapter, volunteer, role, email=user)
+        sync_user_role_profile(user)
+        held = get_user_role_profiles(user)
+        self.assertTrue({staff_profile, PROFILE_BOARD_MEMBER} <= set(held), f"fixture: two derived profiles {held}")
+        self.assertTrue({staff_profile, PROFILE_BOARD_MEMBER} <= set(read_sync_granted_profiles(user) or []))
+        frappe.db.set_value("User", user, "enabled", 0, update_modified=False)
+        self._enable_on_the_form(user)
+        self.assertTrue({staff_profile, PROFILE_BOARD_MEMBER} <= set(get_user_role_profiles(user)))
+
+    def test_an_account_without_a_member_is_not_judged_even_with_a_record_naming_a_held_profile(self):
+        orphan = self.create_test_user(f"nomember.{frappe.generate_hash(length=6)}@test.invalid")
+        self.track_doc("User", orphan.name)
+        profile = self._seat_profile()
+        account = frappe.get_doc("User", orphan.name)
+        account.append("role_profiles", {"role_profile": profile})
+        account.save()
+        frappe.db.set_value(
+            "User", orphan.name, "custom_sync_granted_profiles", json.dumps([profile]), update_modified=False
+        )
+        frappe.db.set_value("User", orphan.name, "enabled", 0, update_modified=False)
+        self._enable_on_the_form(orphan.name)
+        self.assertEqual(frappe.db.get_value("User", orphan.name, "enabled"), 1)
+        self.assertIn(profile, get_user_role_profiles(orphan.name))
+
+    def test_a_directly_given_role_that_has_been_disabled_is_not_put_back(self):
+        user, profile, _team = self._leftover_account()
+        account = frappe.get_doc("User", user)
+        account.append("role_profiles", {"role_profile": PROFILE_TEAM_LEADER})
+        account.save()
+        by_hand = self._hand_given_role(user)
+        frappe.db.set_value("Role", by_hand, "disabled", 1)
+        self._enable_on_the_form(user)
+        self.assertNotIn(profile, get_user_role_profiles(user), "the leftover was not taken away")
+        self.assertFalse(frappe.db.exists("Has Role", {"parent": user, "role": by_hand}))
 
     def test_an_account_that_is_already_enabled_is_not_judged(self):
         user, profile, _team = self._leftover_account()
