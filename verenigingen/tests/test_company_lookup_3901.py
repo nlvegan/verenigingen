@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
+from frappe.cache_manager import clear_defaults_cache
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.services.test_donation_journal_entry_creator_coverage import (
@@ -26,6 +27,7 @@ from verenigingen.tests.services.test_donation_refund_journal_entry_creator_cove
     _RefundFixtureMixin,
 )
 from verenigingen.tests.support.company_sources import (
+    GLOBAL_DEFAULTS_CACHE_KEY,
     MISSING_COMPANY,
     REAL_USER_DEFAULT,
     pinned_company_sources,
@@ -455,6 +457,46 @@ class TestMoneyCallersTakeSettingsFirst3901(EnhancedTestCase):
             with self.subTest(caller=name):
                 with pinned_company_sources(self.company_a, None, self.company_b):
                     self.assertEqual(MONEY_CALLERS[name](self.company_a), self.company_a)
+
+
+class TestPinnedGlobalDefaultIgnoresTheSharedCache5044(EnhancedTestCase):
+    """A pin is an uncommitted row; the defaults cache is one Redis key per site, shared with every
+    other process of the bench. A background worker running a job of this site (a donation webhook
+    enqueues one) reads the COMMITTED default and stores it under that key, and the test then read
+    the worker's value instead of its own pin (#5044, measured on a bench with live workers).
+    The other process is played here by writing the cache key directly, as the worker does."""
+
+    company_a, company_b = "_Test Company", "_Test Company 1"  # the bootstrap's own rows
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(clear_defaults_cache, "__default")
+
+    def _another_process_caches_5044(self, company):
+        frappe.client_cache.set_value(GLOBAL_DEFAULTS_CACHE_KEY, frappe._dict(company=company))
+        # Control: the stale value really is what the shared cache now serves; without it the
+        # assertions below would pass with nothing to ignore.
+        self.assertEqual(
+            frappe.cache.get_value(GLOBAL_DEFAULTS_CACHE_KEY, use_local_cache=False).get("company"), company
+        )
+
+    def test_a_pinned_global_default_wins_over_a_value_another_process_cached(self):
+        with pinned_company_sources(None, self.company_b, None):
+            self._another_process_caches_5044(self.company_a)
+            self.assertEqual(resolve_company(), self.company_b)
+
+    def test_a_blanked_global_default_stays_blank_when_another_process_caches_one(self):
+        with pinned_company_sources(None, None, None):
+            self._another_process_caches_5044(self.company_a)
+            self.assertIsNone(resolve_company(required=False))
+
+    def test_control_outside_a_pin_the_cache_is_read_as_usual(self):
+        """The pin's cache bypass must end with the pin: afterwards the framework's own read
+        serves the cached value again (this is also what proves the played process is heard)."""
+        with pinned_company_sources(None, self.company_b, None):
+            pass
+        self._another_process_caches_5044(self.company_b)
+        self.assertEqual(frappe.defaults.get_global_default("company"), self.company_b)
 
 
 class TestUserDefaultThroughUserPermission3901(EnhancedTestCase):
