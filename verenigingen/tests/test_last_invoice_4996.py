@@ -270,13 +270,12 @@ class TestTheOpenInvoiceIsReplaced4996(LastInvoiceCase4996):
         self.assertIsNone(SEPABatchProcessor().create_dues_invoice(schedule, today()))
         self.assertEqual(self.open_4996(who), before)
 
-    def test_a_date_without_a_cancellation_type_is_no_cancellation(self):
+    def test_a_date_alone_is_no_cancellation(self):
         """The Mollie repair tool writes only the date, of a subscription that ended (stated shortcut)."""
         who = self.member_4996("NoType")
         membership = frappe.db.get_value("Membership", {"member": who.member})
-        frappe.db.set_value(
-            "Membership", membership, {"cancellation_date": add_days(who.start, -30), "cancellation_type": None}
-        )
+        self.assertEqual(frappe.db.get_value("Membership", membership, "cancellation_type"), "Immediate", "a default")
+        frappe.db.set_value("Membership", membership, "cancellation_date", add_days(who.start, -30))
         self.assertIsNone(last_day_of_membership(who.member))
         self.assertTrue(frappe.get_doc("Membership Dues Schedule", who.schedule).generate_invoice(force=True))
         frappe.db.set_value("Membership", membership, "status", "Cancelled")
@@ -519,7 +518,7 @@ class TestAnInvoiceInUseStays4996(LastInvoiceCase4996):
         frappe.db.set_value(
             "Membership",
             {"member": who.member},
-            {"cancellation_date": add_days(who.start, 14), "cancellation_type": "Immediate"},
+            {"cancellation_date": add_days(who.start, 14), "renewal_date": add_days(who.start, 15)},
         )
         return who.member
 

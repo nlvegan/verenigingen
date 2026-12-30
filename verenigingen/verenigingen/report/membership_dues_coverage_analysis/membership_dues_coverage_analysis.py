@@ -14,6 +14,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     require_known_billing_frequency,
 )
 from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
+from verenigingen.services.billing.coming_invoices import next_invoice_date
 from verenigingen.services.billing.last_period import (
     CANCELLATION_END_SQL,
     amount_for_period,
@@ -236,7 +237,6 @@ def get_data(filters):
             m.status as membership_status,
             m.customer,
             mb.start_date as membership_start,
-            {CANCELLATION_END_SQL} as membership_end,
             mds.name as dues_schedule,
             mds.billing_frequency,
             mds.dues_rate,
@@ -259,9 +259,9 @@ def get_data(filters):
 
     for member_data in members_data:
         try:
-            end, due = member_data["membership_end"], member_data["next_invoice_due"]
-            if end and due and getdate(due) > getdate(end):
-                member_data["next_invoice_due"] = None  # nothing is billed after the end (#4996)
+            if member_data["next_invoice_due"] and last_day_of_membership(member_data["member"]):
+                # nothing is billed after the end (#4996)
+                member_data["next_invoice_due"] = next_invoice_date(member_data["dues_schedule"])
 
             # Calculate coverage analysis for this member
             coverage_analysis = calculate_coverage_timeline(
@@ -910,8 +910,7 @@ def calculate_catchup_requirements(member_name, gaps):
 
     customer = frappe.db.get_value("Member", member_name, "customer")
     # The generator asks the eligibility check, but the catch-up does not pass through it (#4993)
-    end_bound = _earliest(get_billing_end_bound(member_name), last_start_of_a_period(dues_schedule))
-    last_day = last_day_of_membership(member_name)
+    member_left = get_billing_end_bound(member_name)
     catchup_periods = []
     conflicts = []
     total_catchup_amount = 0
@@ -928,10 +927,15 @@ def calculate_catchup_requirements(member_name, gaps):
         )
 
         for period in periods:
+            # Of the membership that the period lies in: that may be one from before the member came back
+            end_bound = _earliest(member_left, last_start_of_a_period(dues_schedule, on=period["start"]))
+            last_day = last_day_of_membership(member_name, on=period["start"])
             if end_bound and getdate(period["start"]) > end_bound:
                 continue  # not owed: it starts after the member left, or just before the end (#4993)
             if last_day and getdate(period["start"]) <= last_day < getdate(period["end"]):
                 period["end"] = last_day
+                if last_day < getdate(period.get("overlaps_coverage_from") or last_day):
+                    del period["overlaps_coverage_from"]
             period["amount"] = amount_for_period(dues_schedule, period["start"], period["end"])
             if period.get("overlaps_coverage_from"):
                 conflicts.append(period)

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Optional
 import frappe
 from frappe.utils import today
 
+from verenigingen.services.billing.last_period import is_cancelled_or_pending
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.status_transition_guard import (
     DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
@@ -213,14 +214,13 @@ class DuesScheduleLifecycleService(StatelessService):
         membership = frappe.db.get_value(
             "Membership",
             membership_name,
-            ["docstatus", "status", "cancellation_date", "cancellation_type"],
+            ["docstatus", "status", "renewal_date", "cancellation_date", "cancellation_type"],
             as_dict=True,
         )
         if not membership:
             return False
         # An expiry job may reach a pending cancellation first, and then writes Expired
-        cancelled = bool(membership.cancellation_date and membership.cancellation_type)
-        end_reached = cancelled and membership.status == "Expired"
+        end_reached = membership.status == "Expired" and is_cancelled_or_pending(membership)
         return membership.docstatus == 2 or membership.status == "Cancelled" or end_reached
 
     def find_reusable_cancelled_schedule(self, member_name: str) -> Optional[str]:

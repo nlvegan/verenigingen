@@ -411,8 +411,8 @@ class TestReportAndPages4996(LastPeriodCase4996):
 
     def test_the_pages_show_no_payment_after_the_last_one(self):
         who, start, last_day, amount = self.leaving_4996()
-        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", add_days(start, 12))
-        self.assertEqual([], self.dates_4996(who), "12 days gone, so only 3 left")
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", add_days(last_day, 1))
+        self.assertEqual([], self.dates_4996(who), "the membership is over by then")
         frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", start)
         self.assertEqual(self.dates_4996(who), [start])
         last = add_days(calculate_coverage_end("Monthly", start), 10)
@@ -423,6 +423,59 @@ class TestReportAndPages4996(LastPeriodCase4996):
         self.end_on_4996(who, calculate_coverage_end("Monthly", start))
         frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", today())
         (row,) = payment_dashboard._payment_schedule(who.member).data
+
+    def test_the_pages_and_the_report_say_what_is_billed(self):
+        """The invoice is made on another day than its period starts: only the billing knows that period."""
+        who = self.member_4996()
+        start = self.next_start_4996(who)
+        # Stated shortcut: billed long after the period began, so that one more would fit before the end
+        frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", today())
+        last_day = getdate(add_days(max(start, getdate(today())), 14))
+        self.request_4996(who, last_day)
+        for expected in (1, 0):
+            rows = payment_dashboard._payment_schedule(who.member).data
+            _columns, (row,) = coverage_report.execute({"member": who.member})
+            self.assertEqual(len(rows), expected, rows)
+            self.assertEqual(self.dates_4996(who), [getdate(today())] * expected)
+            self.assertEqual(row["next_invoice_due"], getdate(today()) if expected else None)
+            if expected:
+                invoice = self.schedule_4996(who).generate_invoice()
+                self.assertEqual(rows[0]["amount"], flt(invoice.grand_total, 2))
+                self.assertEqual(getdate(invoice.custom_coverage_end_date), last_day)
+                frappe.db.set_value("Membership Dues Schedule", who.schedule, "next_invoice_date", today())
+
+    def test_a_suspended_member_with_a_date_from_mollie_who_returns_is_billed(self):
+        who = self.member_4996()
+        # Stated shortcut: what MollieDebugService._sync_single_member_end_date writes (it commits); no type
+        ended = add_days(today(), -15)
+        frappe.db.set_value("Member", who.member, {"status": "Suspended", "member_end_date": ended})
+        frappe.db.set_value(
+            "Membership", who.membership, {"cancellation_date": ended, "renewal_date": add_days(today(), 1)}
+        )
+        frappe.db.set_value("Member", who.member, "status", "Active")
+        self.assertEqual(coverage_report.get_membership_periods(who.member)[-1][1], getdate(today()))
+        invoice = self.schedule_4996(who).generate_invoice()
+        self.assertEqual(flt(invoice.grand_total, 2), 10.00)
+        self.assertEqual(
+            frappe.db.get_value("Membership", who.membership, "renewal_date"),
+            getdate(add_days(invoice.custom_coverage_end_date, 1)),
+        )
+        membership_module._process_membership_status(who.membership, today())
+        self.assertEqual(frappe.db.get_value("Membership", who.membership, "status"), "Active")
+
+    def request_4996(self, who, last_day):
+        """Stated shortcut: an approved request, without what the approval does with open invoices."""
+        request = frappe.get_doc(
+            {
+                "doctype": "Membership Termination Request",
+                "member": who.member,
+                "termination_type": "Voluntary",
+                "termination_reason": "Test reason 4996",
+                "termination_date": last_day,
+            }
+        )
+        request.name, request.status = f"TERM-{who.member}", "Approved"
+        request.db_insert()
 
     def dates_4996(self, who):
         schedule = payment_page.get_current_dues_schedule(who.member)

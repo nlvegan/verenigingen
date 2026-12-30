@@ -31,7 +31,8 @@ FREE_DAYS_BEFORE_END = 3
 # `cancellation_end` for a query with `tabMembership` as `mb`
 CANCELLATION_END_SQL = (
     "CASE WHEN mb.cancellation_date IS NULL THEN NULL"
-    " WHEN IFNULL(mb.cancellation_type, '') = '' AND mb.status NOT IN ('Cancelled', 'Expired') THEN NULL"
+    " WHEN mb.status NOT IN ('Cancelled', 'Expired') AND IFNULL(mb.cancellation_type, '') != 'End of Period'"
+    " AND NOT mb.renewal_date <=> DATE_ADD(mb.cancellation_date, INTERVAL 1 DAY) THEN NULL"
     " WHEN mb.cancellation_type = 'End of Period' THEN DATE_SUB(mb.renewal_date, INTERVAL 1 DAY)"
     " ELSE mb.cancellation_date END"
 )
@@ -43,14 +44,15 @@ class Period(NamedTuple):
     dues: Optional[float] = None  # of the whole period, when a part of it was billed before
 
 
-def last_day_of_membership(member_name) -> Optional[date]:
+def last_day_of_membership(member_name, on=None) -> Optional[date]:
     """The last day this member pays for; None when no end is known. With several ends the earliest counts.
 
     * a cancellation "End of Period": the day before `renewal_date`;
     * a cancellation "Immediate": `cancellation_date`;
     * an approved termination request that is not executed yet: its `termination_date`.
 
-    A membership that is over only counts when the member has no running one.
+    A membership that is over only counts when the member has no running one, or when `on` lies in it: the
+    period that starts on that day belonged to a membership from before the member came back.
     """
     if not member_name:
         return None
@@ -63,6 +65,11 @@ def last_day_of_membership(member_name) -> Optional[date]:
     running = [m for m in memberships if m.status not in ("Cancelled", "Expired")]
     if not running:
         return cancellation_end(memberships[0]) if memberships else None
+    if on and getdate(on) < min(getdate(m.start_date) for m in running):
+        for old in (m for m in memberships if m not in running):
+            end = cancellation_end(old)
+            if end and getdate(old.start_date) <= getdate(on) <= end:
+                return end
 
     ends = [cancellation_end(m) for m in running]
     # A request says nothing about a membership that began after its date.
@@ -82,15 +89,27 @@ def last_day_of_membership(member_name) -> Optional[date]:
     return min((end for end in ends if end), default=None)
 
 
-def cancellation_end(membership) -> Optional[date]:
-    """The last day of one cancelled membership, also while the cancellation is still pending.
+def is_cancelled_or_pending(membership) -> bool:
+    """Whether somebody cancelled this running membership; a date alone does not say that.
 
-    A date without a type on a running membership is no cancellation: the cancellation always writes both, and
-    the Mollie repair tool writes only the date, of a subscription that ended.
+    The Mollie repair tool writes the day a subscription was stopped as `cancellation_date`. The type does not
+    tell either: Frappe fills in its first option, "Immediate", on every membership. But a pending cancellation
+    also moves `renewal_date`, to the day after.
     """
     if not membership.cancellation_date:
+        return False
+    if membership.cancellation_type == "End of Period":
+        return True
+    return bool(membership.renewal_date) and getdate(membership.renewal_date) == getdate(
+        add_days(membership.cancellation_date, 1)
+    )
+
+
+def cancellation_end(membership) -> Optional[date]:
+    """The last day of one cancelled membership, also while the cancellation is still pending."""
+    if not membership.cancellation_date:
         return None
-    if not membership.cancellation_type and membership.status not in ("Cancelled", "Expired"):
+    if membership.status not in ("Cancelled", "Expired") and not is_cancelled_or_pending(membership):
         return None
     if membership.cancellation_type == "End of Period":
         return getdate(add_days(membership.renewal_date, -1)) if membership.renewal_date else None
@@ -107,9 +126,9 @@ def free_days_before_end(billing_frequency, custom_frequency_number=None, custom
     return FREE_DAYS_BEFORE_END if length and length[1] in ("Months", "Years") else 0
 
 
-def last_start_of_a_period(schedule) -> Optional[date]:
+def last_start_of_a_period(schedule, on=None) -> Optional[date]:
     """The last day on which a period of this dues schedule may still begin; None when no end is known."""
-    last_day = last_day_of_membership(schedule.member)
+    last_day = last_day_of_membership(schedule.member, on)
     if not last_day:
         return None
     return getdate(add_days(last_day, -_free_days(schedule)))
@@ -160,7 +179,7 @@ def whole_period(schedule, start) -> Period:
 def end_of_period(schedule, start) -> date:
     """The last day to bill of the period that begins on `start`."""
     end = whole_period(schedule, start).end
-    last_day = _last_day_for(schedule)
+    last_day = _last_day_for(schedule, start)
     return last_day if last_day and getdate(start) <= last_day < end else end
 
 
@@ -174,7 +193,7 @@ def part_of_period(schedule, start, end) -> Optional[Period]:
     whole = whole_period(schedule, start)
     if end > whole.end or (start, end) == whole[:2]:
         return None
-    return whole if end in (whole.end, _last_day_for(schedule)) else None
+    return whole if end in (whole.end, _last_day_for(schedule, start)) else None
 
 
 def amount_for_period(schedule, start, end, dues_rate=None):
@@ -218,7 +237,7 @@ def days_in(start, end) -> int:
     return date_diff(end, start) + 1
 
 
-def _last_day_for(schedule) -> Optional[date]:
+def _last_day_for(schedule, start) -> Optional[date]:
     if membership_type_has_no_dues_schedule(getattr(schedule, "membership_type", None)):
         return None  # Lifetime is paid once
-    return last_day_of_membership(schedule.member)
+    return last_day_of_membership(schedule.member, on=start)

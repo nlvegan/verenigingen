@@ -1,12 +1,11 @@
+from itertools import islice
+
 import frappe
 from frappe import _
 from frappe.utils import add_months, flt, getdate, today
 
-from verenigingen.services.billing.billing_period_calculator import (
-    add_billing_periods,
-    get_monthly_equivalent_amount,
-)
-from verenigingen.services.billing.last_period import last_start_of_a_period
+from verenigingen.services.billing.billing_period_calculator import get_monthly_equivalent_amount
+from verenigingen.services.billing.coming_invoices import coming_invoices, next_invoice_date
 from verenigingen.services.payment.sepa_mandate_consent import (
     get_mandate_consent_text,
     hash_consent_text,
@@ -48,15 +47,10 @@ def get_current_dues_schedule(member):
         )
         schedule["monthly_amount"] = None if monthly_amount is None else flt(monthly_amount, 2)
         # Nothing is billed after the end of the membership, so no page may announce it (#4996)
-        schedule["last_start"] = last_start_of_a_period(schedule)
-        if _is_after(schedule.next_invoice_date, schedule.last_start):
-            schedule["next_invoice_date"] = None
+        if schedule.next_invoice_date:
+            schedule["next_invoice_date"] = next_invoice_date(schedule.name)
 
     return schedule
-
-
-def _is_after(payment_date, last_start):
-    return bool(payment_date and last_start and getdate(payment_date) > last_start)
 
 
 def get_upcoming_dates(schedule, count=4):
@@ -71,19 +65,7 @@ def get_upcoming_dates(schedule, count=4):
     """
     if not schedule or not schedule.get("next_invoice_date"):
         return []
-    dates = []
-    for i in range(count):
-        payment_date = add_billing_periods(
-            schedule.next_invoice_date,
-            i,
-            schedule.billing_frequency,
-            schedule.custom_frequency_number,
-            schedule.custom_frequency_unit,
-        )
-        if payment_date is None or _is_after(payment_date, schedule.get("last_start")):
-            break
-        dates.append(payment_date)
-    return dates
+    return [invoice.date for invoice in islice(coming_invoices(schedule.name), count)]
 
 
 def get_financial_overview(member):

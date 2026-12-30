@@ -14,6 +14,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     no_dues_schedule_message,
 )
 from verenigingen.services.billing.last_invoice import bill_only_up_to_the_last_day
+from verenigingen.services.billing.last_period import is_cancelled_or_pending
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
@@ -1044,7 +1045,7 @@ def cancel_dues_schedule_if_end_of_period_cancelled(membership):
     (this module's job and scheduler.process_expired_memberships), because an End-of-Period cancellation
     that is only reached after the renewal date is marked Expired, never Cancelled.
     """
-    if membership.cancellation_date and membership.cancellation_type:
+    if is_cancelled_or_pending(membership):
         _cancel_linked_dues_schedule(membership.name, member=membership.member)
 
 
@@ -1135,7 +1136,7 @@ def _process_membership_status(membership_name, today_date):
         frappe.logger().info(f"Marked membership {membership.name} as Expired")
 
     # Finish a pending cancellation, of either type, the day after the last day of the membership
-    elif membership.cancellation_date and membership.cancellation_type:
+    elif is_cancelled_or_pending(membership):
         if DateRangeValidator.is_date_today_or_before(membership.renewal_date, today_date):
             cancel_dues_schedule_if_end_of_period_cancelled(membership)
             membership.status = "Cancelled"

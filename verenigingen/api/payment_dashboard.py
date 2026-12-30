@@ -5,12 +5,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_months, flt, getdate, today
 
-from verenigingen.services.billing.billing_period_calculator import add_billing_periods, get_period_length
-from verenigingen.services.billing.last_period import (
-    amount_for_period,
-    end_of_period,
-    last_start_of_a_period,
-)
+from verenigingen.services.billing.billing_period_calculator import get_period_length
+from verenigingen.services.billing.coming_invoices import coming_invoices
 from verenigingen.utils.boolean_utils import cbool
 from verenigingen.utils.constants import Limits, Membership, PaymentStatus, Roles
 from verenigingen.utils.csv_safety import neutralise_csv_cell
@@ -627,26 +623,14 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
             # Custom without a usable interval: show nothing rather than guess a cadence.
             return OperationResult.ok([], message=_("No active payment schedule found"))
 
-        # dues_rate is already the amount per billing period (e.g., €45/quarter)
-        payment_amount = flt(dues_schedule.dues_rate, 2)
-
-        # Start from next_invoice_date if set, otherwise use today
-        start_date = (
-            getdate(dues_schedule.next_invoice_date) if dues_schedule.next_invoice_date else getdate(today())
-        )
-
-        # Generate schedule starting from next_invoice_date
-        horizon = add_months(start_date, 12)
-        last_start = last_start_of_a_period(dues_schedule)
-        period_index = 0
-        while True:
-            payment_date = add_billing_periods(start_date, period_index, billing_frequency, *custom_interval)
-            period_index += 1
-            if payment_date >= horizon or (last_start and getdate(payment_date) > last_start):
+        horizon = None
+        for invoice in coming_invoices(dues_schedule.name):
+            horizon = horizon or add_months(invoice.date, 12)
+            if invoice.date >= getdate(horizon):
                 break
 
             # Skip if payment date is in the past
-            if payment_date < getdate(today()):
+            if invoice.date < getdate(today()):
                 continue
 
             # Build user-friendly description
@@ -659,17 +643,11 @@ def _payment_schedule(member: str = None) -> OperationResult[Dict[str, Any]]:
 
             schedule.append(
                 {
-                    "date": str(payment_date),
-                    "amount": payment_amount,
+                    "date": str(invoice.date),
+                    "amount": flt(invoice.amount, 2),
                     "description": _("{0} Dues").format(frequency_label),
                     "status": "Scheduled",
                 }
-            )
-
-        if schedule and last_start:  # the membership may end in the last period that is shown
-            start = schedule[-1]["date"]
-            schedule[-1]["amount"] = flt(
-                amount_for_period(dues_schedule, start, end_of_period(dues_schedule, start)), 2
             )
 
         return OperationResult.ok(schedule, message=_("Payment schedule retrieved successfully"))
