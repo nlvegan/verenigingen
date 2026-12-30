@@ -42,6 +42,7 @@ from verenigingen.utils.csv_import_processor import single_run_per_import_doc
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.service_user import restores_session_user
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -462,6 +463,7 @@ class ProcuriosMembershipImport(BaseCSVImport):
             advice = "Correct this and import the row again, or make the membership by hand."
         raise frappe.ValidationError(f"member {member_name} would not be invoiced: {reason}. {advice}")
 
+    @restores_session_user
     def _create_historical_membership(
         self,
         row: ProcuriosMembershipRow,
@@ -508,7 +510,6 @@ class ProcuriosMembershipImport(BaseCSVImport):
 
         savepoint = f"procurios_membership_historical_{frappe.generate_hash(length=8)}"
         frappe.db.savepoint(savepoint)
-        original_user = frappe.session.user
         original_suppress = frappe.flags.get("suppress_grace_period_message")
         try:
             frappe.set_user("Administrator")
@@ -532,7 +533,6 @@ class ProcuriosMembershipImport(BaseCSVImport):
             caches.existing_membership_ids.add(row.procurios_membership_id)
             return ("created", membership.name)
         finally:
-            frappe.set_user(original_user)
             # Reset the flag we set above so it does not leak True onto the rest
             # of the batch (other rows / callers rely on the default behaviour).
             frappe.flags.suppress_grace_period_message = original_suppress
