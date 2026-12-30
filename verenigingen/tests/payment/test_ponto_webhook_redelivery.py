@@ -15,6 +15,7 @@ fetch keys from the provider). The bank account mapping row is inserted directly
 """
 
 import json
+from threading import Event, Lock, Thread
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -361,3 +362,81 @@ class TestPontoWebhookSameEventAtOnce(PontoRedeliveryCase):
 
         self.assertEqual(handled.call_count, 0, "processed again although it was recorded as done")
         self.assertEqual((answer.http, answer.body, answer.queued), (200, {"status": "ok"}, []))
+
+    def test_two_deliveries_of_one_event_at_the_same_moment_are_handled_once(self):
+        """Two sessions deliver the same event. The first is held between its handler and its log row
+        until the second is through (or two seconds have passed), so the second can only be kept out by
+        a record that is written while the first still holds the event."""
+        event = self._redelivery_event(PontoEventType.ACCOUNT_TRANSACTIONS_CREATED)
+        raw = json.dumps(event).encode()
+        site, sites_path = frappe.local.site, frappe.local.sites_path
+        handled, answers, problems = [], {}, []
+        first_in_handler, second_through, guard = Event(), Event(), Lock()
+        held = []
+        real_log = webhook_module._create_webhook_log
+
+        def handler_spy(event_data):
+            handled.append(1)
+            first_in_handler.set()
+            return {"handled": True, "action": "transaction_import_queued"}
+
+        def log_after_the_other_delivery(**kwargs):
+            with guard:
+                first = not held
+                held.append(1)
+            if first:
+                second_through.wait(2)
+            return real_log(**kwargs)
+
+        def deliver_in_a_session_of_its_own(label):
+            try:
+                frappe.init(site=site, sites_path=sites_path)
+                frappe.connect()
+                frappe.set_user("Guest")
+                builder = EnvironBuilder(
+                    method="POST",
+                    path="/api/method/ponto",
+                    data=raw,
+                    content_type="application/json",
+                    headers={"Signature": SIGNED},
+                )
+                frappe.local.request = Request(builder.get_environ())
+                frappe.local.response = frappe._dict()
+                frappe.local.message_log = []
+                body = webhook_module.handle_ponto_webhook()
+                answers[label] = (frappe.local.response.get("http_status_code") or 200, body)
+            except Exception as error:  # reported on the main thread below
+                problems.append(f"{label}: {type(error).__name__}: {error}")
+            finally:
+                if label == "second":
+                    second_through.set()
+                frappe.destroy()
+
+        limiter = MagicMock()
+        limiter.check_rate_limit.return_value = (True, None)
+        threads = [
+            Thread(target=deliver_in_a_session_of_its_own, args=(label,), daemon=True)
+            for label in ("first", "second")
+        ]
+        # Mock justified: the verifier fetches the provider's keys over the network.
+        with patch.object(webhook_module, "verify_ponto_webhook", MagicMock(return_value={})):
+            # Mock justified: the limiter counts per address in the shared cache.
+            with patch.object(webhook_module, "get_webhook_rate_limiter", return_value=limiter):
+                # Mock justified: call counter in place of the queue; call-through wrapper on the log.
+                with patch.object(
+                    webhook_module, "handle_transactions_created", side_effect=handler_spy
+                ), patch.object(
+                    webhook_module, "_create_webhook_log", side_effect=log_after_the_other_delivery
+                ):
+                    threads[0].start()
+                    self.assertTrue(first_in_handler.wait(20), problems)
+                    threads[1].start()
+                    for thread in threads:
+                        thread.join(30)
+
+        self.assertEqual([thread.is_alive() for thread in threads], [False, False])
+        self.assertEqual(problems, [])
+        self.assertEqual(len(handled), 1, "both deliveries were handled")
+        self.assertEqual(answers, {"first": (200, {"status": "ok"}), "second": (200, {"status": "ok"})})
+        frappe.db.rollback()  # a new read view
+        self.assertEqual([row.status for row in self._redelivery_log_rows(event)], ["success"])
