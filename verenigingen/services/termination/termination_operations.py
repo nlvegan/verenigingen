@@ -582,6 +582,23 @@ class CancelDuesSchedulesOperation(TerminationOperation):
                 results.record_error(f"Failed to cancel dues schedule {dues_data.name}")
 
 
+class CreateRefundTasksOperation(TerminationOperation):
+    """Tell staff about dues that the bank may still collect, whatever the request says about invoices"""
+
+    @property
+    def operation_name(self) -> str:
+        return "Create Refund Tasks"
+
+    def execute(self, results: TerminationResults) -> None:
+        from verenigingen.services.termination.refund_task import create_refund_tasks_safe, task_action
+
+        tasks = create_refund_tasks_safe(self.member_name)
+        for row in tasks["created"]:
+            results.record_action(task_action(row))
+        for error in tasks["errors"]:
+            results.record_error(error)
+
+
 class UpdateMemberStatusOperation(TerminationOperation):
     """Update member status to Terminated - FINAL COMMIT POINT"""
 

@@ -257,6 +257,7 @@ class TerminationExecutionService(StatelessService):
         - Update customer records
         - Cancel outstanding and future invoices
         - Cancel dues schedules
+        - Create a task for staff about dues that the bank may still collect
         - Update member status (final commit point)
 
         Order matters: preparatory operations first, member status update last.
@@ -283,6 +284,7 @@ class TerminationExecutionService(StatelessService):
             CancelMembershipsOperation,
             CancelOutstandingInvoicesOperation,
             CancelSEPAMandatesOperation,
+            CreateRefundTasksOperation,
             DeactivateUserAccountOperation,
             DisableChapterMembershipsOperation,
             EndBoardPositionsOperation,
@@ -344,6 +346,7 @@ class TerminationExecutionService(StatelessService):
             CancelOutstandingInvoicesOperation(member, termination_request),
             CancelFutureInvoicesOperation(member, termination_request),
             CancelDuesSchedulesOperation(member, termination_request),
+            CreateRefundTasksOperation(member, termination_request),
             # Phase 2: Final commit point (member status change)
             UpdateMemberStatusOperation(member, termination_request),
         ]
