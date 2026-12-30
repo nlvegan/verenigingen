@@ -20,6 +20,7 @@ row, all of which require a live Mollie subscription dataset.
 
 import frappe
 
+from verenigingen.tests.support.mollie_client_test_isolation import mollie_refuses_the_key
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen.report.mollie_subscription_audit import (
     mollie_subscription_audit as report,
@@ -58,7 +59,7 @@ class TestMollieSubscriptionAuditReport(VereningingenTestCase):
         # The audit must fail fast rather than returning silently wrong data when
         # Mollie credentials are absent/invalid. Depending on the environment this
         # is either a ValidationError ("Mollie Live API Key not configured") or an
-        # HTTP error surfaced from the live subscriptions endpoint -- both are
+        # HTTP error surfaced from the (stubbed) subscriptions endpoint -- both are
         # frappe exceptions and both legitimately log to the Error Log, which we
         # mark expected so the tearDown guard does not flag them.
         self.expectErrorLog(
@@ -67,8 +68,10 @@ class TestMollieSubscriptionAuditReport(VereningingenTestCase):
             "HTTP Request Failed",
             "Mollie Live API Key not configured",
         )
+        request = mollie_refuses_the_key(self)
         with self.assertRaises(Exception):
             report.get_data({})
+        self.assertTrue(request.called)
 
     def test_execute_without_valid_mollie_credentials_raises(self):
         self.expectErrorLog(
@@ -77,5 +80,7 @@ class TestMollieSubscriptionAuditReport(VereningingenTestCase):
             "HTTP Request Failed",
             "Mollie Live API Key not configured",
         )
+        request = mollie_refuses_the_key(self)
         with self.assertRaises(Exception):
             report.execute({})
+        self.assertTrue(request.called)

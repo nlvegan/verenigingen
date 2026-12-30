@@ -17,7 +17,7 @@ import frappe
 from frappe.utils import add_days, today
 
 
-def receive_against_invoice(test_case, invoice_name, paid, mode_of_payment=None):
+def receive_against_invoice(test_case, invoice_name, paid, mode_of_payment=None, **fields):
     """Receive `paid` against `invoice_name`.
 
     `paid` below the outstanding leaves the invoice Partly Paid; `paid` equal to it
@@ -28,6 +28,8 @@ def receive_against_invoice(test_case, invoice_name, paid, mode_of_payment=None)
     cancels a Payment Entry whose `mode_of_payment == "SEPA Direct Debit"`, so a
     fixture that omits it produces a payment the reversal cannot see -- and a test
     asserting "nothing was reversed" then passes for the wrong reason. Pass it.
+
+    `fields` replace fields of the Payment Entry before it is inserted.
 
     Returns `(invoice, payment_entry)`. The Payment Entry comes back because a
     caller whose code-under-test commits (the Mollie subscription path does) has
@@ -96,6 +98,7 @@ def receive_against_invoice(test_case, invoice_name, paid, mode_of_payment=None)
             ],
         }
     )
+    payment_entry.update(fields)
     payment_entry.insert()
     payment_entry.submit()
 

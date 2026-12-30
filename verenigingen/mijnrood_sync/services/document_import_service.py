@@ -701,6 +701,7 @@ class DocumentImportService:
         # Runs as Administrator; OrganizationDocument.validate checks board membership
         # which doesn't apply to system-level data migration.
         org_doc.flags.ignore_permissions = True
+        org_doc.flags.server_metadata = True  # file_hash and source_folder_id come from the import
         org_doc.insert()
 
         logger.info(

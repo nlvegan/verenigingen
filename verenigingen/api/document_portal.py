@@ -24,8 +24,15 @@ MAX_NAME_LENGTH = 255
 MAX_DESCRIPTION_LENGTH = 1000
 
 
+def _admits_caller_with_an_upload_organization(**_ignored) -> bool:
+    """Tier bypass for ``get_upload_context``: ONLY a caller who can upload to at least one organization."""
+    return get_document_portal_service().has_upload_organization(frappe.session.user)
+
+
 @frappe.whitelist()
-@standard_api(operation_type=OperationType.MEMBER_DATA)
+@standard_api(
+    operation_type=OperationType.MEMBER_DATA, alternative_admission=_admits_caller_with_an_upload_organization
+)
 def get_upload_context():
     """
     Get organizations where current user can upload documents.
@@ -46,10 +53,25 @@ def get_upload_context():
     return service.get_upload_context(user)
 
 
+def _admits_uploader_of_named_organization(
+    organization_type=None, organization_name=None, **_ignored
+) -> bool:
+    """Tier bypass for ``upload_document``: ONLY a caller who passes the one upload rule
+    (``can_upload_to``) for the organization this call names. Unknown and forbidden organizations
+    answer the same (False) and fall through to the ordinary tier check."""
+    if organization_type not in ("Chapter", "Team", "Movement") or not isinstance(organization_name, str):
+        return False
+    return get_document_portal_service().can_upload_to(
+        frappe.session.user, organization_type, organization_name
+    )
+
+
 @frappe.whitelist()
 @standard_api(
-    operation_type=OperationType.MEMBER_DATA, max_request_size=15 * 1024 * 1024
-)  # 15MB for 10MB file + base64 overhead
+    operation_type=OperationType.MEMBER_DATA,
+    max_request_size=15 * 1024 * 1024,  # 15MB for 10MB file + base64 overhead
+    alternative_admission=_admits_uploader_of_named_organization,
+)
 def upload_document(
     organization_type,
     organization_name: str,
@@ -150,7 +172,9 @@ def upload_document(
 
 
 @frappe.whitelist()
-@standard_api(operation_type=OperationType.MEMBER_DATA)
+@standard_api(
+    operation_type=OperationType.MEMBER_DATA, alternative_admission=_admits_uploader_of_named_organization
+)
 def get_organization_documents(organization_type, organization_name: str):
     """
     Get documents for an organization.
