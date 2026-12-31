@@ -15,6 +15,7 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.member_ownership_probe_mixin import MemberOwnershipProbeMixin
 from verenigingen.tests.fixtures.posted_form_mixin import PostedFormMixin
 from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_profiles
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.project_permissions import (
     PROJECT_FULL_ACCESS_ROLES,
     get_project_permission_query_conditions,
@@ -100,11 +101,106 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
         self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "project"), result.name)
         self.assertEqual(frappe.db.get_value("Project", result.name, "owner"), user)
 
-    def test_a_staff_user_outside_the_project_roles_is_told_it_is_a_permission(self):
-        self._assert_refused_for_permission_4866(self._staff_profile_user_4866())
+    def test_a_staff_user_creates_the_project_of_a_campaign_they_may_write(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        with self.assertNoErrorLog():
+            result, exc, messages = self._post_create_project_4866(user, campaign)
+        self.assertIsNone(exc, f"{exc!r} {messages}")
+        self.track_doc("Project", result.name)
+        self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "project"), result.name)
+        stored = frappe.db.get_value(
+            "Project", result.name, ["owner", "expected_start_date", "company"], as_dict=True
+        )
+        self.assertEqual(stored.owner, user)
+        self.assertEqual(stored.expected_start_date, frappe.db.get_value(CAMPAIGN, campaign, "start_date"))
+        self.assertTrue(stored.company)
+        self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "modified_by"), user)
 
-    def test_an_all_project_role_does_not_replace_the_project_create_right(self):
-        self._assert_refused_for_permission_4866(self._system_administrator_profile_user_4866())
+    def test_the_campaign_action_gives_staff_no_other_project_right(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        result, exc, _messages = self._post_create_project_4866(user, campaign)
+        self.assertIsNone(exc, repr(exc))
+        self.track_doc("Project", result.name)
+        with self.set_user(user):
+            self.assertFalse(frappe.has_permission("Project", "write", result.name))
+            self.assertFalse(frappe.has_permission("Project", "create", frappe.new_doc("Project")))
+
+    def _assert_direct_call_refused_4866(self, user, campaign):
+        """The method called in the user's name, past the form handler's own document check, so the
+        action's own rule is what answers."""
+        projects = frappe.db.count("Project")
+        with self.set_user(user):
+            with self.assertRaises(frappe.PermissionError):
+                frappe.get_doc(CAMPAIGN, campaign).create_project(f"P4866 {frappe.generate_hash()[:8]}")
+        frappe.clear_messages()
+        self.assertEqual(frappe.db.count("Project"), projects)
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+    def _assert_posted_call_refused_4866(self, user, campaign):
+        projects = frappe.db.count("Project")
+        result, exc, _messages = self._post_create_project_4866(user, campaign)
+        self.assertIsNone(result)
+        self.assertIsInstance(exc, frappe.PermissionError, repr(exc))
+        self.assertEqual(frappe.db.count("Project"), projects)
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+    def test_a_treasurer_without_campaign_write_is_refused(self):
+        """Holds the Verenigingen Staff role through the Treasurer profile, but may not write a campaign."""
+        user = self._staff_user("Tre4866", role="Verenigingen Treasurer")
+        self.assertIn("Verenigingen Staff", frappe.get_roles(user))
+        campaign = self._campaign_4866()
+        with self.set_user(user):
+            self.assertFalse(frappe.has_permission(CAMPAIGN, "write", campaign))
+        self._assert_posted_call_refused_4866(user, campaign)
+        with self._bypass_tier_gate():  # Mock justified: isolates the action's own rule from the tier gate
+            self._assert_direct_call_refused_4866(user, campaign)
+
+    def test_a_chapter_board_member_is_refused_also_on_a_campaign_they_can_read(self):
+        """PROBE SHORTCUT: the campaign's owner is set by hand, which gives the board member the
+        if_owner READ row (not write), so "may read the campaign" has a real row to be wrong about."""
+        user, _member = self._board_member_linked_user("Brd4866")
+        campaign = self._campaign_4866()
+        self._assert_posted_call_refused_4866(user, campaign)
+        frappe.db.set_value(CAMPAIGN, campaign, "owner", user)
+        frappe.clear_document_cache(CAMPAIGN, campaign)
+        with self.set_user(user):
+            self.assertTrue(frappe.has_permission(CAMPAIGN, "read", campaign))
+            self.assertFalse(frappe.has_permission(CAMPAIGN, "write", campaign))
+        self._assert_posted_call_refused_4866(user, campaign)
+        with self._bypass_tier_gate():  # Mock justified: isolates the action's own rule from the tier gate
+            self._assert_direct_call_refused_4866(user, campaign)
+
+    def test_a_volunteer_is_refused(self):
+        user, _member = self._user_linked_to_own_member("Vol4866", "Verenigingen Volunteer", "Verenigingen Volunteer")
+        campaign = self._campaign_4866()
+        self._assert_posted_call_refused_4866(user, campaign)
+        with self._bypass_tier_gate():  # Mock justified: isolates the action's own rule from the tier gate
+            self._assert_direct_call_refused_4866(user, campaign)
+
+    def test_an_administrator_without_a_project_role_creates_it_as_staff(self):
+        """Verenigingen Administrator is one of the staff roles, so the campaign action covers a
+        caller whose own roles carry no Project create right."""
+        user = self._system_administrator_profile_user_4866()
+        campaign = self._campaign_4866()
+        result, exc, messages = self._post_create_project_4866(user, campaign)
+        self.assertIsNone(exc, f"{exc!r} {messages}")
+        self.track_doc("Project", result.name)
+        self.assertEqual(frappe.db.get_value("Project", result.name, "owner"), user)
+
+    def test_a_campaign_writer_who_is_not_staff_is_told_it_is_a_permission(self):
+        """The Webhook User profile: Accounts User gives campaign write, no staff role, no Project role."""
+        user = f"wh4866.{frappe.generate_hash(length=8)}@example.com"
+        frappe.get_doc(
+            {"doctype": "User", "email": user, "first_name": "Wh4866", "send_welcome_email": 0}
+        ).insert()
+        grant_matching_role_profiles(user, "Verenigingen Webhook User")
+        roles = set(frappe.get_roles(user))
+        self.assertIn("Accounts User", roles)
+        self.assertFalse(roles & Roles.ADMIN_ROLES, roles)
+        with self._bypass_tier_gate():  # Mock justified: isolates the action's own rule from the tier gate
+            self._assert_refused_for_permission_4866(user)
 
     def test_a_failure_that_is_no_permission_keeps_its_error_log_row(self):
         """Control: only a permission refusal lost its Error Log row. Here the insert fails on a

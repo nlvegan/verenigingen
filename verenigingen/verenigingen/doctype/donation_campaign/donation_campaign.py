@@ -6,6 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, getdate
 
+from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -186,6 +187,9 @@ class DonationCampaign(Document):
     def create_project(self, project_name: str = None):
         """Create a project for the stored campaign"""
         reload_from_stored_row(self)
+        # The project is written into the campaign: whoever may not write the campaign is refused
+        # before anything is created, also when the method is not reached through the form.
+        self.check_permission("write")
         if self.project:
             frappe.throw(_("Campaign already has a project linked"))
 
@@ -220,7 +224,11 @@ class DonationCampaign(Document):
                 }
             )
 
-            project.insert()
+            # Security: staff who may write the campaign (checked above) may create ITS project (maintainer
+            # ruling 2026-12-30, #4866). The Project permission hook refuses them every other
+            # project, and that stays so: the exemption is this one insert. The project's owner
+            # is still the caller. Everyone else is judged by the Project permissions.
+            project.insert(ignore_permissions=bool(Roles.ADMIN_ROLES & set(frappe.get_roles())))
 
             # Link back to campaign
             self.project = project.name
