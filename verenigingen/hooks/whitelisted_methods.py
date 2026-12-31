@@ -9,6 +9,11 @@ for the pattern this follows.
 """
 
 override_whitelisted_methods = {
+    # #5083: "Cancel All" cancels the linked invoices before the Membership, so the refusal for a
+    # billed Membership has to come before core starts.
+    "frappe.desk.form.linked_with.cancel_all_linked_docs": [
+        "verenigingen.verenigingen.doctype.membership.cancel_guard.cancel_all_linked_docs"
+    ],
     # #1411: both frappe.client.has_permission and frappe.client.
     # get_doc_permissions load the caller-supplied docname before deciding
     # permission, raising frappe.DoesNotExistError for an unknown one while

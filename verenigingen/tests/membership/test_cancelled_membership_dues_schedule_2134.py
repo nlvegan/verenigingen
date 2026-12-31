@@ -24,6 +24,7 @@ from verenigingen.patches.v2_2 import cancel_schedules_paused_by_membership_canc
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.verenigingen.doctype.membership import membership as membership_module
+from verenigingen.utils.status_transition_guard import MEMBERSHIP_CANCEL_FOR_DELETION, server_context
 
 
 class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
@@ -59,10 +60,11 @@ class TestCancelledMembershipDuesSchedule(ScheduleFrequencyFixtureMixin, Verenin
     def _staff_cancel(self, membership):
         membership.reload()
         membership.flags.ignore_validate_update_after_submit = True
-        # PROBE SHORTCUT: ignore_links, because a Membership that already has its dues invoice is
-        # otherwise refused by Frappe's link check (staff cancel the invoice first or force it).
+        # PROBE SHORTCUT: a Membership that already has its dues invoice is refused (#5083), and by
+        # Frappe's link check. The server context and ignore_links make the state that older data holds.
         membership.flags.ignore_links = True
-        membership.cancel()
+        with server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=membership.name):
+            membership.cancel()
 
     # ------------------------------------------------------ on_cancel (rule 1)
 

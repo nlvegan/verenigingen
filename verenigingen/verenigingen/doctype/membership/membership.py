@@ -40,6 +40,7 @@ from verenigingen.utils.transaction_errors import (
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen.doctype.membership.cancel_guard import refuse_cancel_of_billed_membership
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # How often, and how many seconds apart, a membership row that another session holds is tried.
@@ -138,7 +139,10 @@ class Membership(Document):
         """Record what cancel_membership records: much code looks at the status only (#4855).
 
         A cancellation that was entered before stays as it is, unless it was planned for later: it ends now.
+        A membership with invoices is refused (#5083).
         """
+        # The stored row: client.save and run_doc_method cancel the document as the request sent it.
+        refuse_cancel_of_billed_membership(self.get_doc_before_save() or self)
         self.status = "Cancelled"
         if not self.cancellation_date or DateRangeValidator.is_date_in_future(self.cancellation_date):
             self.cancellation_date = today()
