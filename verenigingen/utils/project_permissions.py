@@ -261,7 +261,19 @@ def has_project_permission_via_team(doc, ptype=None, user=None, debug=False):
     )
 
 
+_CAMPAIGN_PROJECTS_KEY = "verenigingen_campaign_projects_readable"
+
+
 def get_campaign_projects_readable_by(user):
+    """``_query_campaign_projects_readable_by``, once per request and user: every Project
+    permission check asks, and the answer costs a permission check per campaign."""
+    memo = frappe.local.cache.setdefault(_CAMPAIGN_PROJECTS_KEY, {})
+    if user not in memo:
+        memo[user] = _query_campaign_projects_readable_by(user)
+    return memo[user]
+
+
+def _query_campaign_projects_readable_by(user):
     """Projects a user may READ because they may write the Donation Campaign that holds it (#4866).
 
     Read from the stored ``project`` link of stored campaigns only, so a campaign document a caller
@@ -277,6 +289,12 @@ def get_campaign_projects_readable_by(user):
         for c in campaigns
         if frappe.has_permission("Donation Campaign", "write", doc=c.name, user=user)
     ]
+
+
+def invalidate_campaign_projects_memo():
+    """Drop this request's campaign-project lookups. Call wherever a campaign's project link is
+    written or a campaign is deleted."""
+    frappe.local.cache.pop(_CAMPAIGN_PROJECTS_KEY, None)
 
 
 def user_has_any_team_projects(user):

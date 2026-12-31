@@ -1,13 +1,18 @@
 # Copyright (c) 2025, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, getdate
 
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.project_permissions import PROJECT_FULL_ACCESS_ROLES
+from verenigingen.utils.project_permissions import (
+    PROJECT_FULL_ACCESS_ROLES,
+    invalidate_campaign_projects_memo,
+)
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -50,7 +55,10 @@ class DonationCampaign(Document):
         so a writer who could point the campaign at any project could read any project (#4866).
         """
         changed = bool(self.project) if self.is_new() else self.has_value_changed("project")
-        if not changed or frappe.flags.campaign_project_being_linked == (self.name, self.project):
+        # Emptying the link only takes the read away again, so any writer of the campaign may.
+        if not changed or not self.project:
+            return
+        if frappe.flags.campaign_project_being_linked == (self.name, self.project):
             return
         if not set(PROJECT_FULL_ACCESS_ROLES) & set(frappe.get_roles()):
             frappe.throw(
@@ -104,7 +112,10 @@ class DonationCampaign(Document):
         """Update progress after save - progress updates are handled by donation hooks"""
         # Removed direct SQL update - progress is now updated via background job
         # when donations are created/updated to avoid recursion and maintain data integrity
-        pass
+        invalidate_campaign_projects_memo()  # the project link may have changed in this save
+
+    def on_trash(self):
+        invalidate_campaign_projects_memo()
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
@@ -260,11 +271,8 @@ class DonationCampaign(Document):
 
             # Link back to campaign
             self.project = project.name
-            frappe.flags.campaign_project_being_linked = (self.name, project.name)
-            try:
+            with linking_campaign_project(self.name, project.name):
                 self.save()
-            finally:
-                frappe.flags.campaign_project_being_linked = None
 
             return project
 
@@ -460,6 +468,17 @@ class DonationCampaign(Document):
             results.append({"test": "Campaign Creation", "status": "FAIL", "details": str(e)})
 
         return results
+
+
+@contextmanager
+def linking_campaign_project(campaign_name, project_name):
+    """For the block inside, ``validate_project_link`` lets exactly this campaign take exactly this
+    project. Request-local (``frappe.flags``), so no posted document can claim it."""
+    frappe.flags.campaign_project_being_linked = (campaign_name, project_name)
+    try:
+        yield
+    finally:
+        frappe.flags.campaign_project_being_linked = None
 
 
 def apply_campaign_totals(campaign):

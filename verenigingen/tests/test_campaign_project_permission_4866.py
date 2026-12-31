@@ -18,9 +18,12 @@ from verenigingen.tests.fixtures.role_profile_helper import grant_matching_role_
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.project_permissions import (
     PROJECT_FULL_ACCESS_ROLES,
+    get_campaign_projects_readable_by,
     get_project_permission_query_conditions,
     has_project_permission_via_team,
+    invalidate_campaign_projects_memo,
 )
+from verenigingen.verenigingen.doctype.donation_campaign.donation_campaign import linking_campaign_project
 
 CAMPAIGN = "Donation Campaign"
 BLAMES_CONFIGURATION = "properly configured"
@@ -197,6 +200,90 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
         self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
         with self.set_user(user):
             self.assertFalse(frappe.has_permission("Project", "read", other))
+
+    def _campaign_with_project_4866(self):
+        """A campaign whose project came from the create action, run as Administrator."""
+        campaign = self._campaign_4866()
+        project = frappe.get_doc(CAMPAIGN, campaign).create_project(f"P4866 {frappe.generate_hash()[:8]}")
+        self.track_doc("Project", project.name)
+        return campaign, project.name
+
+    def test_a_campaign_writer_may_clear_the_link_and_then_reads_the_project_no_more(self):
+        user = self._staff_profile_user_4866()
+        campaign, project = self._campaign_with_project_4866()
+        other = self._other_project_4866()
+        with self.set_user(user):
+            self.assertTrue(frappe.has_permission("Project", "read", project))
+            doc = frappe.get_doc(CAMPAIGN, campaign)
+            doc.project = other
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+            doc = frappe.get_doc(CAMPAIGN, campaign)
+            doc.project = None
+            doc.save()
+            self.assertFalse(frappe.has_permission("Project", "read", project))
+        frappe.clear_messages()
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+    def test_a_writer_limited_to_one_campaign_does_not_read_another_campaigns_project(self):
+        user = self._staff_profile_user_4866()
+        campaign_a, project_a = self._campaign_with_project_4866()
+        campaign_b, project_b = self._campaign_with_project_4866()
+        frappe.permissions.add_user_permission(CAMPAIGN, campaign_a, user)
+        invalidate_campaign_projects_memo()  # a User Permission written mid-request is not a campaign write
+        with self.set_user(user):
+            self.assertTrue(frappe.has_permission(CAMPAIGN, "write", campaign_a))
+            self.assertFalse(frappe.has_permission(CAMPAIGN, "write", campaign_b))
+            self.assertTrue(frappe.has_permission("Project", "read", project_a))
+            self.assertFalse(frappe.has_permission("Project", "read", project_b))
+            listed = frappe.get_list("Project", pluck="name", limit=0)
+            self.assertIn(project_a, listed)
+            self.assertNotIn(project_b, listed)
+
+    def test_the_link_marker_is_gone_after_the_create_action(self):
+        campaign, _project = self._campaign_with_project_4866()
+        self.assertIsNone(frappe.flags.campaign_project_being_linked)
+        self.assertIsNotNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+    def test_the_link_marker_is_gone_after_a_failing_campaign_save(self):
+        """PROBE SHORTCUT: the stored goal is made negative by hand, so the campaign's own save
+        fails after the project was inserted."""
+        campaign = self._campaign_4866()
+        frappe.db.set_value(CAMPAIGN, campaign, "monetary_goal", -1)
+        frappe.clear_document_cache(CAMPAIGN, campaign)
+        self.expectErrorLog("Failed to create project")
+        with self.assertRaises(frappe.ValidationError):
+            frappe.get_doc(CAMPAIGN, campaign).create_project(f"P4866 {frappe.generate_hash()[:8]}")
+        frappe.clear_messages()
+        self.assertIsNone(frappe.flags.campaign_project_being_linked)
+
+    def test_a_marker_for_another_campaign_and_project_does_not_open_the_guard(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        other = self._other_project_4866()
+        other_campaign, other_campaign_project = self._campaign_with_project_4866()
+        with linking_campaign_project(other_campaign, other_campaign_project):
+            with self.set_user(user):
+                doc = frappe.get_doc(CAMPAIGN, campaign)
+                doc.project = other
+                with self.assertRaises(frappe.PermissionError):
+                    doc.save()
+        frappe.clear_messages()
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+    def test_the_readable_campaign_projects_are_looked_up_once_per_request(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        invalidate_campaign_projects_memo()
+        first = get_campaign_projects_readable_by(user)
+        with self.assertQueryCount(0):
+            self.assertIs(get_campaign_projects_readable_by(user), first)
+        result, exc, _messages = self._post_create_project_4866(user, campaign, unnamed=True)
+        self.assertIsNone(exc, repr(exc))
+        self.track_doc("Project", result.name)
+        self.assertNotIn(result.name, first)
+        with self.set_user(user):  # created after the lookup above, in the same request
+            self.assertTrue(frappe.has_permission("Project", "read", result.name))
 
     def test_a_full_access_role_may_set_the_campaigns_project_by_hand(self):
         user = self._administrator_profile_user_4866()
