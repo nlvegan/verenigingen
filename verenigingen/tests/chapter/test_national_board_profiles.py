@@ -12,8 +12,11 @@ The profiles are asserted, never the literal roles of the same name (#1512: the
 National Board Member profile does not grant its namesake role).
 """
 
+from unittest import mock
+
 import frappe
 
+from verenigingen.services.member.account import user_role_profile_calculator as calculator
 from verenigingen.services.member.account.user_role_profile_calculator import (
     PROFILE_BOARD_MEMBER,
     get_user_role_profiles,
@@ -36,6 +39,7 @@ class TestNationalBoardProfiles(VereningingenTestCase):
             chapter_name=f"Other {frappe.generate_hash(length=6)}", postal_codes="2000-2999", published=1
         )
         old = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+        self.configured_national_chapter = old
         self.addCleanup(frappe.db.set_single_value, "Verenigingen Settings", "national_board_chapter", old)
         frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", self.national.name)
 
@@ -607,11 +611,103 @@ class TestNationalBoardProfiles(VereningingenTestCase):
             frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter"), self.other.name
         )
 
+    # ---- #3834: the change and the recalculation are one unit of work
+
+    def test_a_save_of_a_seat_holder_in_between_aborts_the_national_chapter_change(self):
+        self._assert_concurrent_user_save_aborts_the_change(0, frappe.TimestampMismatchError)
+
+    def test_the_same_save_under_snapshot_isolation_aborts_the_whole_change_too(self):
+        self._assert_concurrent_user_save_aborts_the_change(1, frappe.QueryDeadlockError)
+
+    def _set_snapshot_isolation(self, value):
+        rows = frappe.db.sql("SHOW SESSION VARIABLES LIKE 'innodb_snapshot_isolation'")
+        if not rows:
+            if value:
+                self.skipTest("this MariaDB has no innodb_snapshot_isolation")
+            return
+        previous = 1 if rows[0][1] == "ON" else 0
+        frappe.db.sql(f"SET SESSION innodb_snapshot_isolation = {value}")
+        self.addCleanup(frappe.db.sql, f"SET SESSION innodb_snapshot_isolation = {previous}")
+
+    def _save_user_on_another_connection(self, user):
+        conf = frappe.conf
+        other = frappe.database.get_db(
+            socket=conf.db_socket,
+            host=conf.db_host,
+            port=conf.db_port,
+            user=conf.db_user or conf.db_name,
+            password=conf.db_password,
+            cur_db_name=conf.db_name,
+        )
+        try:
+            other.sql("update `tabUser` set modified = now(6) where name = %s", user)
+            other.commit()
+        finally:
+            other.close()
+
+    def _access(self, users):
+        for user in users:
+            frappe.clear_cache(user=user)
+        return {u: (sorted(get_user_role_profiles(u)), sorted(frappe.get_roles(u))) for u in users}
+
+    def _commit_two_seat_holders(self):
+        """Committed, so that a second connection sees them; no board jobs for a live worker."""
+
+        def restore():
+            frappe.db.set_single_value(
+                "Verenigingen Settings", "national_board_chapter", self.configured_national_chapter
+            )
+            frappe.db.commit()
+
+        self.addCleanup(restore)
+        frappe.flags.bulk_chapter_operations = True
+        try:
+            holders = [
+                self._hold_a_board_seat(self.national, "Secretary"),
+                self._hold_a_board_seat(self.other, "Secretary"),
+            ]
+        finally:
+            frappe.flags.bulk_chapter_operations = False
+        frappe.db.commit()
+        return [holder.user for holder in holders]
+
+    def _assert_concurrent_user_save_aborts_the_change(self, snapshot_isolation, error):
+        users = self._commit_two_seat_holders()
+        before = self._access(users)
+        self._set_snapshot_isolation(snapshot_isolation)
+        calculate = calculator.calculate_user_role_profile
+        synced = []
+
+        def calculate_while_the_second_user_is_saved_elsewhere(user):
+            profile = calculate(user)
+            if user not in synced:
+                synced.append(user)
+                if len(synced) == 2:
+                    # a permission check in the same request caches the first user's new roles
+                    frappe.get_roles(synced[0])
+                    self._save_user_on_another_connection(user)
+            return profile
+
+        self.expectErrorLog()
+        # Mock justified: timing injection; the real calculation runs, then a real second connection writes
+        with mock.patch.object(
+            calculator,
+            "calculate_user_role_profile",
+            side_effect=calculate_while_the_second_user_is_saved_elsewhere,
+        ):
+            with self.assertRaises(error):
+                self._change_national_chapter(self.other.name)
+        frappe.db.rollback()  # what the request handler does with the error
+
+        self.assertEqual(len(synced), 2, "the second writer must have run")
+        self.assertEqual(
+            frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter"), self.national.name
+        )
+        self.assertEqual({u: (sorted(get_user_role_profiles(u)), sorted(frappe.get_roles(u))) for u in users}, before)
+
     # ---- MEDIUM-4: a failed resync is not silent
 
     def test_a_failed_resync_after_a_national_chapter_change_is_logged_and_shown(self):
-        from unittest import mock
-
         holder = self._hold_a_board_seat(self.national, "Secretary")
         before = frappe.db.count("Error Log", {"method": "National board chapter change: role profile resync failed"})
 
