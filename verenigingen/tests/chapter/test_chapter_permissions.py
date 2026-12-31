@@ -34,12 +34,14 @@ class TestChapterPermissions(EnhancedTestCase):
         self.member1.save()
         self.volunteer1 = self.create_test_volunteer(self.member1.name)
 
-        # Add as board member
+        # Add as board member. The seat is Admin-level: only such a seat may change the board table
+        # or add to the roster directly (maintainer rulings of 2026-12-22 and 2026-12-26). The board
+        # member of chapter 2 keeps a Basic seat and is the control for that.
         self.chapter1.append(
             "board_members",
             {
                 "volunteer": self.volunteer1.name,
-                "chapter_role": self._get_test_chapter_role(),
+                "chapter_role": self._get_test_chapter_role("Admin"),
                 "from_date": frappe.utils.today(),
                 "is_active": 1,
             },
@@ -92,15 +94,16 @@ class TestChapterPermissions(EnhancedTestCase):
         # (run under frappe.set_user(user_name)) see the freshly-added role.
         frappe.clear_cache(user=user_name)
 
-    def _get_test_chapter_role(self):
-        """Get or create a test chapter role"""
-        role_name = "Test Board Role"
+    def _get_test_chapter_role(self, level="Basic"):
+        """Get or create a test chapter role of the given permissions level"""
+        role_name = "Test Board Role" if level == "Basic" else f"Test Board Role {level}"
         if not frappe.db.exists("Chapter Role", role_name):
             frappe.set_user("Administrator")
             role = frappe.get_doc(
                 {
                     "doctype": "Chapter Role",
                     "role_name": role_name,
+                    "permissions_level": level,
                     "is_active": 1,
                 }
             )
@@ -168,7 +171,7 @@ class TestChapterPermissions(EnhancedTestCase):
             doc.save()
 
     def test_child_table_board_members_accessible(self):
-        """Board members can view and edit board_members child table"""
+        """Board members with an Admin-level seat can view and edit board_members child table"""
         frappe.set_user(self.user1.name)
 
         doc = frappe.get_doc("Chapter", self.chapter1.name)
@@ -202,7 +205,7 @@ class TestChapterPermissions(EnhancedTestCase):
         self.assertEqual(len(doc.board_members), 2)
 
     def test_child_table_members_accessible(self):
-        """Board members can view and edit members child table"""
+        """Board members with an Admin-level seat can view and edit members child table"""
         frappe.set_user("Administrator")
 
         # Add a member to the chapter
@@ -231,6 +234,50 @@ class TestChapterPermissions(EnhancedTestCase):
         # Check that our member is in the list
         member_names = [m.member for m in doc.members]
         self.assertIn(test_member.name, member_names)
+
+    def test_control_basic_seat_cannot_edit_the_child_tables(self):
+        """Control for the two tests above: the same appends by a Basic seat on its own chapter are refused."""
+        self.assertNotEqual(
+            frappe.db.get_value("Chapter Role", self._get_test_chapter_role(), "permissions_level"), "Admin"
+        )
+        new_member = self.create_test_member(first_name="Refused", last_name="Board")
+        new_volunteer = self.create_test_volunteer(new_member.name)
+        roster_member = self.create_test_member(first_name="Refused", last_name="Roster")
+
+        frappe.set_user(self.user2.name)
+        doc = frappe.get_doc("Chapter", self.chapter2.name)
+        doc.append(
+            "board_members",
+            {
+                "volunteer": new_volunteer.name,
+                "chapter_role": self._get_test_chapter_role(),
+                "from_date": frappe.utils.today(),
+                "is_active": 1,
+            },
+        )
+        with self.assertRaises(frappe.PermissionError) as board_refusal:
+            doc.save()
+        self.assertIn("Admin-level seat", str(board_refusal.exception))
+
+        doc = frappe.get_doc("Chapter", self.chapter2.name)
+        doc.append(
+            "members",
+            {
+                "member": roster_member.name,
+                "chapter_join_date": frappe.utils.today(),
+                "enabled": 1,
+                "status": "Active",
+            },
+        )
+        with self.assertRaises(frappe.PermissionError) as roster_refusal:
+            doc.save()
+        self.assertIn("Admin-level seat", str(roster_refusal.exception))
+
+        self.assertEqual(
+            frappe.db.get_all("Chapter Board Member", filters={"parent": self.chapter2.name}, pluck="volunteer"),
+            [self.volunteer2.name],
+        )
+        self.assertFalse(frappe.db.exists("Chapter Member", {"member": roster_member.name}))
 
     def test_administrator_has_full_access(self):
         """Administrators can access all chapters"""

@@ -143,11 +143,11 @@ class Chapter(Document):
 
     def validate(self) -> None:
         """Main validation - streamlined workflow with centralized error handling"""
+        self._enforce_board_table_rule()
         # Basic validations
         self._ensure_route()
         self._auto_fix_required_fields()
         self.validate_role_profile_configuration()
-        self.validate_chapter_access()  # Moved from hooks.py
 
         # Comprehensive validation using validator - streamlined approach
         validation_result = self.validator.validate_before_save()
@@ -155,6 +155,12 @@ class Chapter(Document):
 
         # Handle board member changes (delegation to managers)
         self._handle_document_changes()
+
+    def _enforce_board_table_rule(self) -> None:
+        """Only an Admin seat on this chapter, or staff, changes the board table (see the service)."""
+        from verenigingen.services.chapter.board_table_write_rule import enforce_chapter_save
+
+        enforce_chapter_save(self, self.get_doc_before_save())
 
     def _process_validation_result(self, validation_result):
         """Process validation results with proper error handling"""
@@ -246,6 +252,9 @@ class Chapter(Document):
 
     def on_update(self):
         """On update hook with event emission for background processing"""
+        from verenigingen.services.chapter.board_table_write_rule import record_chapter_save
+
+        record_chapter_save(self, self.get_doc_before_save())
         self._clear_manager_caches()
 
         # Board rows saved through this parent never run Chapter Board Member's own hooks
@@ -300,9 +309,12 @@ class Chapter(Document):
         """
         from frappe.model.delete_doc import check_if_doc_is_dynamically_linked, check_if_doc_is_linked
 
+        from verenigingen.services.chapter.board_table_write_rule import record_chapter_delete
+
         check_if_doc_is_linked(self)
         self._forget_cached_dynamic_link_doctypes_3116()
         check_if_doc_is_dynamically_linked(self)
+        record_chapter_delete(self)
         self.flags.board_volunteers_2147 = list(
             dict.fromkeys(row.volunteer for row in self.get("board_members") or [] if row.volunteer)
         )
@@ -598,17 +610,6 @@ class Chapter(Document):
             national_allowed=bool(national) and national == self.name,
             system_mapping=bool(self.flags.get("system_profile_mapping")),
         )
-
-    def validate_chapter_access(self):
-        """
-        Validate chapter access permissions to prevent unauthorized edits.
-
-        EXTRACTED: Moved to ChapterValidationService.validate_chapter_access()
-        for service layer separation (Chapter Phase 2).
-        """
-        from verenigingen.services.chapter.chapter_validation_service import get_chapter_validation_service
-
-        get_chapter_validation_service().validate_chapter_access(self)
 
     def is_board_member(self, member_name=None, user=None, volunteer_name=None):
         """Check if user is board member - delegates to BoardManager"""

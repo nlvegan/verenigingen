@@ -688,45 +688,6 @@ class TestChapterValidationService(EnhancedTestCase):
 
         return get_chapter_validation_service()
 
-    def test_validate_chapter_access_admin(self):
-        """validate_chapter_access does not raise for Administrator."""
-        svc = self._get_service()
-        chapter_doc = frappe.get_doc("Chapter", self.chapter.name)
-        # Should not raise
-        svc.validate_chapter_access(chapter_doc)
-
-    def test_verenigingen_admin_blocked_from_national_board(self):
-        """A Verenigingen Administrator (not System Manager) must be DENIED when
-        editing the configured national board chapter.
-
-        Regression guard: the deliberate ``frappe.throw`` sits inside a broad
-        ``try/except Exception`` in ``validate_chapter_access``. The except must
-        re-raise the intentional security denial (``frappe.PermissionError``)
-        instead of swallowing it — otherwise the guard never actually blocks and
-        silently fails open, contradicting its own docstring.
-        """
-        svc = self._get_service()
-        chapter_doc = frappe.get_doc("Chapter", self.chapter.name)
-
-        # Designate this chapter as the national board chapter. Non-committed:
-        # rolls back with the test, read in-transaction by prod (no shard race).
-        frappe.db.set_single_value(
-            "Verenigingen Settings", "national_board_chapter", self.chapter.name
-        )
-
-        admin_user = self.create_test_user(
-            email=f"ver-admin-{frappe.generate_hash(length=6)}@test.com",
-            roles=[Roles.VERENIGINGEN_ADMIN],
-        )
-
-        original_user = frappe.session.user
-        try:
-            frappe.set_user(admin_user.name)
-            with self.assertRaises(frappe.PermissionError):
-                svc.validate_chapter_access(chapter_doc)
-        finally:
-            frappe.set_user(original_user)
-
     def test_auto_fix_required_fields_leaves_missing_region_for_the_mandatory_check(self):
         """No region placeholder (#4356): auto-fix leaves an empty region empty.
 

@@ -54,7 +54,7 @@ class TestNationalBoardProfiles(VereningingenTestCase):
 
     # ------------------------------------------------------------------ helpers
 
-    def _chapter_role_labelled(self, label):
+    def _chapter_role_labelled(self, label, level="Basic"):
         # The treasurer seat is recognised by its exact name, so those two are not suffixed.
         if label in ("Treasurer", "Penningmeester"):
             if not frappe.db.exists("Chapter Role", label):
@@ -65,20 +65,24 @@ class TestNationalBoardProfiles(VereningingenTestCase):
             return label
         name = f"{label} {frappe.generate_hash(length=6)}"
         frappe.get_doc(
-            {"doctype": "Chapter Role", "role_name": name, "permissions_level": "Basic", "is_active": 1}
+            {"doctype": "Chapter Role", "role_name": name, "permissions_level": level, "is_active": 1}
         ).insert()
         self.track_doc("Chapter Role", name)
         return name
 
-    def _hold_a_board_seat(self, chapter, role_label):
-        """Seat a fresh volunteer (with a real User) through a Chapter save."""
+    def _hold_a_board_seat(self, chapter, role_label, level="Basic"):
+        """Seat a fresh volunteer (with a real User) through a Chapter save.
+
+        ``level`` is the seat's Chapter Role permissions level. A seat holder who changes the board
+        table in a test needs "Admin": only an Admin-level seat may (maintainer rulings of 2026-12-22
+        and 2026-12-26, services/chapter/board_table_write_rule.py)."""
         email = f"natboard.{frappe.generate_hash(length=8)}@test.invalid"
         user = self.create_test_user(email)
         self.track_doc("User", user.name)
         member = self.create_test_member(first_name="Nat", last_name="Board", email=email, status="Active")
         member.db_set("user", user.name, update_modified=False)
         volunteer = self.create_test_volunteer(member=member.name)
-        role = self._chapter_role_labelled(role_label)
+        role = self._chapter_role_labelled(role_label, level)
         self.add_board_member_to_chapter(frappe.get_doc("Chapter", chapter.name), volunteer, role, email=email)
         return frappe._dict(user=user.name, volunteer=volunteer.name, role=role)
 
@@ -370,10 +374,31 @@ class TestNationalBoardProfiles(VereningingenTestCase):
         volunteer = self.create_test_volunteer(member=member.name)
         return frappe._dict(user=user.name, volunteer=volunteer.name, email=email)
 
-    def _an_existing_national_board_member(self):
-        nbm = self._hold_a_board_seat(self.national, "Chair")
+    def _an_existing_national_board_member(self, level="Admin"):
+        nbm = self._hold_a_board_seat(self.national, "Chair", level)
         self.assertIn(NATIONAL_MEMBER, get_user_role_profiles(nbm.user), "fixture: a real NBM")
         return nbm
+
+    def test_control_an_nbm_below_admin_level_cannot_seat_a_new_volunteer(self):
+        """Control for the Admin-level seats used by the tests below: the same save by a national
+        board member with a Basic seat is refused, and no seat or profile results."""
+        nbm = self._an_existing_national_board_member(level="Basic")
+        new = self._new_volunteer()
+        role = self._chapter_role_labelled("Secretary")
+
+        frappe.set_user(nbm.user)
+        self.addCleanup(frappe.set_user, "Administrator")
+        chapter = frappe.get_doc("Chapter", self.national.name)
+        chapter.append(
+            "board_members",
+            {"volunteer": new.volunteer, "chapter_role": role, "from_date": frappe.utils.today(), "is_active": 1, "email": new.email},
+        )
+        with self.assertRaises(frappe.PermissionError) as refusal:
+            chapter.save()
+
+        self.assertIn("Admin-level seat", str(refusal.exception))
+        self.assertFalse(frappe.db.exists("Chapter Board Member", {"parent": self.national.name, "volunteer": new.volunteer}))
+        self.assertNotIn(NATIONAL_MEMBER, get_user_role_profiles(new.user))
 
     def test_an_nbm_seats_a_new_volunteer_through_the_chapter_endpoint(self):
         import json
@@ -436,7 +461,7 @@ class TestNationalBoardProfiles(VereningingenTestCase):
 
     def test_a_board_member_seating_an_admin_user_changes_nothing_but_the_seat_derived_profiles(self):
         """CRITICAL-1: a plain chapter board member's Chapter save must not rewrite another user's profiles."""
-        actor = self._hold_a_board_seat(self.other, "Secretary")
+        actor = self._hold_a_board_seat(self.other, "Secretary", level="Admin")
         victim = self._new_volunteer()
         manual = ["HR", "Verenigingen System Administrator"]
         self._assign_profiles_directly(victim.user, manual)
@@ -636,7 +661,7 @@ class TestNationalBoardProfiles(VereningingenTestCase):
         from a user who is in neither team."""
         self._staff_team(self.ADMINISTRATOR)
         self._staff_team(self.STAFF)
-        actor = self._hold_a_board_seat(self.other, "Secretary")
+        actor = self._hold_a_board_seat(self.other, "Secretary", level="Admin")
         victim = self._new_volunteer()
         manual = ["HR", self.ADMINISTRATOR, self.STAFF]
         self._assign_profiles_directly(victim.user, manual)

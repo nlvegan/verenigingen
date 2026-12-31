@@ -307,9 +307,9 @@ A: The chapter name referenced does not match any existing Chapter record. Verif
 
 A: The system could not update the chapter display information on the member record. This is usually a temporary issue. Try saving again, or check the error log for details.
 
-**Q: I get "Verenigingen Administrators cannot edit the National Board chapter."**
+**Q: I cannot change the board table of the National Board chapter.**
 
-A: The National Board chapter has special protections. Only System Managers can modify it. If you need to make changes, ask a System Manager.
+A: Only a board member with an Admin-level seat on that chapter, a Verenigingen Administrator or a System Manager may change its board table. Staff alone may not. Ask one of them.
 
 **Q: How are members assigned to chapters automatically?**
 

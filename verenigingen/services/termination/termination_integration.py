@@ -23,6 +23,7 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import flt, now, strip_html_tags, today
 
+from verenigingen.services.chapter.board_table_write_rule import board_seat_service_scope
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
@@ -899,7 +900,9 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None, ignor
                     # Ended rows stay, and the delete is forced, so an earlier leaver's row can point
                     # at a Volunteer/Role that is gone. Ending THIS seat must not be refused over it.
                     chapter_doc.flags.ignore_links = True
-                chapter_doc.save()
+                # The termination has authorised ending the leaver's seats; the actor need not hold an Admin seat.
+                with board_seat_service_scope():
+                    chapter_doc.save()
                 frappe.db.release_savepoint(savepoint_name)
                 frappe.logger().info(f"Saved Chapter {chapter_name} with ended board positions")
                 positions_ended += positions_marked_by_chapter.get(chapter_name, 0)
