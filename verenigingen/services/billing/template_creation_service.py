@@ -33,11 +33,12 @@ Dependencies:
 from typing import TYPE_CHECKING, Optional
 
 import frappe
-from frappe.utils import today
+from frappe.utils import flt, today
 
 from verenigingen.services.billing.agreed_dues import billing_period, refuse_rate_of_another_period
 from verenigingen.services.billing.billing_period_calculator import (
     NOMINAL_PERIOD_DAYS,
+    frequency_from_membership_type,
     get_nominal_period_days,
 )
 from verenigingen.services.infrastructure.base_service import StatelessService
@@ -71,6 +72,23 @@ def default_invoice_lead_days(billing_frequency: str) -> int:
     return min(30, max(1, period_days // 3))
 
 
+def starting_billing_terms(membership_type_doc) -> dict:
+    """The billing fields a new template of this Membership Type starts with (#5054).
+
+    They follow the billing period of the type. A type that names none (blank, Lifetime, or Custom
+    without its number of months) keeps the default of the field, Annual.
+    """
+    frequency, number, unit = frequency_from_membership_type(
+        membership_type_doc.billing_period, membership_type_doc.billing_period_in_months
+    ) or ("Annual", None, None)
+    return {
+        "billing_frequency": frequency,
+        "custom_frequency_number": number,
+        "custom_frequency_unit": unit,
+        "invoice_days_before": default_invoice_lead_days(frequency),
+    }
+
+
 class TemplateCreationService(StatelessService):
     """
     Service for managing membership dues schedule templates.
@@ -102,11 +120,11 @@ class TemplateCreationService(StatelessService):
             frappe.ValidationError: If template creation fails
 
         Template Configuration:
-            - Billing Frequency: Annual
+            - Billing Frequency: the billing period of the type, else Annual
             - Contribution Mode: Calculator
             - Minimum Amount: 0
             - Suggested Amount: 15.0
-            - Invoice Days Before: 30
+            - Invoice Days Before: fits the frequency (30 for Annual)
             - Billing Day: 1
             - Auto Generate: Yes
 
@@ -124,11 +142,10 @@ class TemplateCreationService(StatelessService):
             template.schedule_name = f"Default-Template-{membership_type}"
             template.membership_type = membership_type
             template.status = "Active"
-            template.billing_frequency = "Annual"
+            template.update(starting_billing_terms(membership_type_doc))
             template.contribution_mode = "Income-Based"
             template.minimum_amount = 0
             template.suggested_amount = 15.0  # Default template value
-            template.invoice_days_before = default_invoice_lead_days(template.billing_frequency)
             template.billing_day = 1  # Default template billing day
             template.auto_generate = 1
 
@@ -146,6 +163,27 @@ class TemplateCreationService(StatelessService):
             self.logger.error(f"Error creating default template for {membership_type}: {str(e)}")
             raise frappe.ValidationError(f"Could not create default template for {membership_type}: {str(e)}")
 
+    def _refuse_blank_amount_under_a_minimum(self, template, rate) -> None:
+        """A template with no amount must not give a free membership by omission (#4728).
+
+        With "Allow dues of €0" ticked a schedule of 0 is valid, so a blank template amount would no longer be
+        stopped by the minimum. A 0 here is a chosen 0 only on a type whose minimum is already 0.
+        """
+        if rate:
+            return
+        minimum = max(
+            flt(getattr(template, "minimum_amount", 0)), self._type_minimum(template.membership_type)
+        )
+        if minimum > 0:
+            frappe.throw(
+                f"Template {template.name} has no amount, so no schedule is made from it: "
+                f"an empty amount is not the same as dues of 0."
+            )
+
+    @staticmethod
+    def _type_minimum(membership_type) -> float:
+        return flt(frappe.db.get_value("Membership Type", membership_type, "minimum_amount"))
+
     def create_from_template(
         self,
         member_name: str,
@@ -155,6 +193,7 @@ class TemplateCreationService(StatelessService):
         custom_amount: Optional[float] = None,
         custom_amount_reason: Optional[str] = None,
         custom_amount_approved: int = 0,
+        agreed_rate: Optional[float] = None,
     ) -> str:
         """
         Create an individual dues schedule from a template.
@@ -170,6 +209,7 @@ class TemplateCreationService(StatelessService):
             custom_amount: Custom dues amount for CSV imports (optional)
             custom_amount_reason: Reason for custom amount (optional)
             custom_amount_approved: Whether custom amount is pre-approved (optional)
+            agreed_rate: The amount a new application settled, also when it is 0; nothing else is read (#4908)
 
         Returns:
             Name of the created schedule document
@@ -294,7 +334,7 @@ class TemplateCreationService(StatelessService):
 
         # SOPHISTICATED DUES RATE LOGIC: Preserve user's selected amount when available
         member_doc = frappe.get_doc("Member", member_name)
-        user_selected_rate = getattr(member_doc, "dues_rate", None)
+        user_selected_rate = getattr(member_doc, "dues_rate", None) if agreed_rate is None else agreed_rate
 
         # Check for CSV import custom fee stored on member record
         # This is the primary source for CSV imports (persisted to DB)
@@ -311,17 +351,18 @@ class TemplateCreationService(StatelessService):
 
         # Priority 1: User-selected rate from application (MOST AUTHORITATIVE)
         # User's explicit selection represents an active choice and should always win
-        if user_selected_rate and user_selected_rate > 0:
+        if agreed_rate is not None or (user_selected_rate and user_selected_rate > 0):
             # User has selected a specific dues rate during application - preserve it
             # The contribution_mode (Income-Based/Flexible) already implies user selection
             schedule.dues_rate = user_selected_rate
             # Of a member who had a schedule before, this can be the amount of another period (#4903)
-            refuse_rate_of_another_period(
-                member_doc,
-                membership_type or template.membership_type,
-                billing_period(schedule),
-                standard_rate=template.dues_rate or template.suggested_amount,
-            )
+            if agreed_rate is None:
+                refuse_rate_of_another_period(
+                    member_doc,
+                    membership_type or template.membership_type,
+                    billing_period(schedule),
+                    standard_rate=template.dues_rate or template.suggested_amount,
+                )
 
             # Validate user's selection against template minimum
             template_minimum = getattr(template, "minimum_amount", 0)
@@ -347,6 +388,7 @@ class TemplateCreationService(StatelessService):
             else:
                 # Final fallback to suggested_amount if template has no dues_rate
                 schedule.dues_rate = getattr(template, "suggested_amount", 0)
+                self._refuse_blank_amount_under_a_minimum(template, schedule.dues_rate)
 
         # CRITICAL: Set the membership field if available
         if membership_id:

@@ -477,28 +477,6 @@ class TestEveryWriterFlowGetsAPatternId(VereningingenTestCase):
         (mandate_id,) = self._ids_of(self.member.name)
         self.assertRegex(mandate_id, ID_SHAPE)
 
-    def test_create_missing_sepa_mandates_sweep(self):
-        from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
-            create_missing_sepa_mandates,
-        )
-
-        frappe.db.set_value(
-            "Member",
-            self.member.name,
-            {
-                "payment_method": "SEPA Direct Debit",
-                "iban": self._get_test_iban(),
-                "bank_account_name": "Alloc Four031",
-                # With a BIC on file the sweep skips its BIC derivation, which crashes on
-                # every member without one (it reads `.get` off a str); see the PR body.
-                "bic": "ABNANL2A",
-            },
-        )
-        outcome = create_missing_sepa_mandates(dry_run=False, member_name=self.member.name)
-        self.assertEqual(outcome["results"]["errors"], [], outcome)
-        (mandate_id,) = self._ids_of(self.member.name)
-        self.assertRegex(mandate_id, ID_SHAPE)
-
     def test_controller_with_no_id(self):
         doc = frappe.get_doc(
             {

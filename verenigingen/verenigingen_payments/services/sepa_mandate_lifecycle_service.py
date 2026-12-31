@@ -24,6 +24,7 @@ from frappe.utils import getdate, today
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, standard_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # =============================================================================
 # Operational Metrics
@@ -347,6 +348,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Lifecycle", message=f"Error in handle_status_transition: {str(e)}"
             )
@@ -498,6 +500,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["errors"].append(f"Cancellation error: {str(e)}")
             result["success"] = False
 
@@ -575,6 +578,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             metrics.record_error("member_mandate_update", str(e), mandate_doc.mandate_id)
             errors = [str(e)]
             self._log_member_sync_failure(mandate_doc, status, errors)
@@ -629,6 +633,7 @@ class SEPAMandateLifecycleService:
                     # would let the caller claim success (#2869, rule from #2700).
                     raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     event_result["errors"].append(f"Notification failed: {str(e)}")
 
             return event_result
@@ -638,6 +643,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Lifecycle", message=f"Error handling mandate creation: {str(e)}"
             )
@@ -696,6 +702,7 @@ class SEPAMandateLifecycleService:
                     # would let the caller claim success (#2869, rule from #2700).
                     raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     event_result["errors"].append(f"Notification failed: {str(e)}")
 
             # Always update member's SEPA mandates child table when mandate is updated
@@ -721,6 +728,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Lifecycle", message=f"Error handling mandate update: {str(e)}"
             )

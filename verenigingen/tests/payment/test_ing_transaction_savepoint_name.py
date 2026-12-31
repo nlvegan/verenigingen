@@ -84,14 +84,20 @@ class TestINGTransactionSavepointName(EnhancedTestCase):
         self.assertEqual(flt(invoice.outstanding_amount), 0.0)
 
     def test_paid_webhook_without_reference_does_not_raise(self):
-        """No reference doc: the service returns an error dict; the savepoint must still be valid."""
+        """No reference doc: the service returns an error dict; the savepoint must still be valid.
+
+        The money came in and nothing was booked, so the transaction says so (#4712); it no longer
+        stays on a plain "Paid" that nobody looks at.
+        """
+        self.expectErrorLog("Payment Entry creation failed")
         txn = self._insert_transaction()
         opened, spy = self._spy_savepoints()
         with spy:
             txn.update_from_webhook(self._paid_webhook())
         self.assertTrue(opened)
         txn.reload()
-        self.assertEqual(txn.status, "Paid")
+        self.assertEqual(txn.status, "Paid - Payment Entry Failed")
+        self.assertFalse(txn.payment_entry)
 
     def test_failed_payment_entry_rolls_back_to_a_valid_savepoint(self):
         """The except branch: ``rollback_to_savepoint`` must also get the sanitized name.

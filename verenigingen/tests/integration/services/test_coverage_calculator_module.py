@@ -177,6 +177,22 @@ class TestCoverageCalculatorCoverageEnd(EnhancedTestCase):
         self.assertEqual(result.data.start_date, getdate(add_days(prev_end, 1)))
         return result.data
 
+    def test_next_period_follows_the_latest_coverage_not_the_newest_invoice(self):
+        """A back-dated invoice is the newest one, but it does not move the end of the coverage (#5014)."""
+        self._make_prev_invoice(date(2025, 4, 1), date(2025, 4, 30))
+        self._make_prev_invoice(date(2025, 1, 1), date(2025, 1, 31))
+        in_creation_order = frappe.get_all(
+            "Sales Invoice",
+            {"customer": self.member.customer, "docstatus": 1},
+            order_by="creation",
+            pluck="custom_coverage_end_date",
+        )
+        self.assertEqual(in_creation_order, [date(2025, 4, 30), date(2025, 1, 31)], "fixture")
+
+        period = self._next_period_for_frequency("Monthly", date(2025, 4, 30))
+
+        self.assertEqual(period.end_date, date(2025, 5, 31))
+
     def test_weekly_coverage_end_is_six_days_after_start(self):
         prev_end = date(2025, 1, 31)
         self._make_prev_invoice(date(2025, 1, 1), prev_end)

@@ -280,8 +280,7 @@ class TestProcuriosMandateImportProcessRow(EnhancedTestCase):
         member who pays dues by direct debit and also donates by direct debit had
         their imported MEMBERSHIP mandate skipped as a duplicate of their donation
         mandate -- leaving them with no membership mandate, which since #597 means
-        their dues are never collected by direct debit (#605). Same defect, and
-        same fix, as `create_missing_sepa_mandates`; `test_skips_conflict_when_
+        their dues are never collected by direct debit (#605). `test_skips_conflict_when_
         member_has_other_active` is the control that a real membership mandate
         still conflicts.
         """

@@ -67,6 +67,7 @@ has_permission = {
     "Chapter": "verenigingen.verenigingen.doctype.chapter.chapter.has_chapter_permission",
     "Membership Dues Schedule": "verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule.has_permission",
     "Project": "verenigingen.utils.project_permissions.has_project_permission_via_team",
+    "Movement": "verenigingen.services.movement.movement_rights.has_movement_permission",
     "Expense Claim": "verenigingen.permissions.has_expense_claim_permission",
     "Event Contact Campaign": "verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.has_permission",
     "Membership Application Submission": "verenigingen.permissions.has_application_permission",

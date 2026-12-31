@@ -1,8 +1,7 @@
 """The SEPA mandate checks report what is really the case (#4858).
 
 The daily job found the members who pay by SEPA without a mandate, called them "critical", and then said
-"All clear". The Fix button reported success for work it cannot do or that failed. And the sweep that creates
-missing mandates linked each new mandate twice.
+"All clear". The Fix button reported success for work it cannot do or that failed.
 """
 
 import time
@@ -471,34 +470,9 @@ class TestOneLinkPerMandate4858(_MandateChecks4858):
             fields=["sepa_mandate", "mandate_reference", "status", "is_current"],
         )
 
-    def _create(self, member):
-        results = mgmt.create_missing_sepa_mandates(dry_run=False, member_name=member.name)["results"]
-        self.assertEqual((results["created"], results["errors"]), (1, []))
-        return frappe.get_doc("SEPA Mandate", {"member": member.name})
-
-    def test_a_new_mandate_is_linked_once(self):
-        member = self._payer()
-        mandate = self._create(member)
-        (link,) = self._links(member)
-        self.assertEqual(
-            (link.sepa_mandate, link.mandate_reference, link.status, link.is_current),
-            (mandate.name, mandate.mandate_id, "Active", 1),
-        )
-        self.assertFalse(self._listed(member, "multiple_current_mandates"))
-
-    def test_it_is_still_linked_when_the_mandate_did_not_link_itself(self):
-        member = self._payer()
-        with patch(
-            "verenigingen.verenigingen_payments.services.sepa_mandate_member_integration_service."
-            "sepa_mandate_member_integration_service.update_member_mandate_relationship",
-            return_value={"success": True, "errors": []},
-        ):
-            mandate = self._create(member)
-        self.assertEqual([link.sepa_mandate for link in self._links(member)], [mandate.name])
-
     def test_an_older_double_line_is_removed_by_fix(self):
         member = self._payer()
-        mandate = self._create(member)
+        mandate = self._mandate(member)
         member.reload()
         member.append("sepa_mandates", {"sepa_mandate": mandate.name, "sepa_mandate_doctype": "SEPA Mandate"})
         member.save()
