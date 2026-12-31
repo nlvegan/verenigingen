@@ -314,6 +314,23 @@ describe('sepa_reconciliation_dashboard.html', () => {
 		expect(document.getElementById('pending-review-items').textContent).toContain(PAYLOAD.slice(0, 20));
 	});
 
+	test('a deposit that is refused because of the SEPA file is an Error with the reason (#4900)', () => {
+		load();
+		const message = {
+			success: false,
+			error: `Nothing was booked for batch B-1. Invoice INV-1 was not booked ${PAYLOAD}`,
+			processing_result: { type: 'validation_failed', reason: 'rows_not_in_file' }
+		};
+		window.processSepaBatch('BT-1', 'B-1');
+		const before = window.frappe.calls.length;
+		window.frappe.calls[before - 1].callback({ message });
+		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+		const [shown] = window.frappe.msgprint.mock.calls[0];
+		expect(shown).toMatch(/^Error: Nothing was booked/);
+		expect(shown).toContain('INV-1');
+		expectNoInjection(shown);
+	});
+
 	test('return file with dunning_failed is a PARTIAL result: orange warning, escaped, dashboard refreshed (#3347)', () => {
 		load();
 		document.body.insertAdjacentHTML(
@@ -360,6 +377,67 @@ describe('sepa_reconciliation_dashboard.html', () => {
 		call.callback({ message: { success: false, error: 'Unsupported file type' } });
 		expect(window.frappe.msgprint.mock.calls[0][0]).toMatch(/^Error: Unsupported file type/);
 		expect(window.frappe.calls.length).toBe(before);
+	});
+
+	/** Upload a file through the real page and let the server answer. Returns what the user sees. */
+	function answerReturnUpload4789(answer) {
+		load();
+		document.body.insertAdjacentHTML(
+			'beforeend',
+			'<div id="returnFileModal"></div><input id="returnFile" type="file">'
+		);
+		Object.defineProperty(document.getElementById('returnFile'), 'files', { value: [{ name: 'r.csv' }] });
+		window.FileReader = class {
+			readAsText() {
+				this.onload({ target: { result: 'x' } });
+			}
+		};
+		window.processReturnFile();
+		const call = window.frappe.calls.find((c) => /process_sepa_return_file$/.test(c.method));
+		window.frappe.calls.length = 0;
+		call.callback({ message: answer });
+		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+		return {
+			shown: window.frappe.msgprint.mock.calls[0][0],
+			refreshed: window.frappe.calls.some((c) => /get_sepa_reconciliation_dashboard$/.test(c.method)),
+			closed: document.getElementById('returnFileModal').classList.contains('hidden')
+		};
+	}
+
+	test.each([
+		['one reversed, one not found', { processed: 1, not_found: 1 }],
+		['only not found', { not_found: 2 }],
+		['one reversed, one refused', { processed: 1, not_reversed: 1 }]
+	])('return file, %s: the whole message is shown, escaped, and the page refreshes (#4789)', (_name, counts) => {
+		const text = `Returns in the file: 2. Not found: line 3 (${PAYLOAD}). End of the message.`;
+		const { shown, refreshed, closed } = answerReturnUpload4789({
+			success: false,
+			message: text,
+			dunning_failed: 0,
+			row_update_failed: 0,
+			processed_returns: [],
+			total_processed: 2,
+			status_counts: counts
+		});
+		expect(shown.indicator).toBe('orange');
+		expectNoInjection(shown.message);
+		const holder = document.createElement('div');
+		holder.innerHTML = shown.message;
+		expect(holder.textContent).toBe(text);
+		expect(refreshed).toBe(true);
+		expect(closed).toBe(true);
+	});
+
+	test('return file that was reversed completely: the counts are shown in green (#4789)', () => {
+		const { shown, refreshed, closed } = answerReturnUpload4789({
+			success: true,
+			message: 'Returns in the file: 1. Reversed: 1.',
+			total_processed: 1,
+			status_counts: { processed: 1 }
+		});
+		expect(shown).toEqual({ message: 'Returns in the file: 1. Reversed: 1.', indicator: 'green' });
+		expect(refreshed).toBe(true);
+		expect(closed).toBe(true);
 	});
 
 	test('View Task button: a task name with a quote cannot run script', () => {
@@ -616,7 +694,7 @@ describe('mollie_payment_processing.html', () => {
 describe('www/email-group-admin.html', () => {
 	const REL = 'verenigingen/www/email-group-admin.html';
 
-	function load(statsGroups, syncMessage) {
+	function load(statsGroups, syncMessage, setItem = () => {}) {
 		const script = pageScript(REL, 'updateGroupsTable');
 		const jq = makeJquery();
 		baseFrappe({
@@ -633,7 +711,7 @@ describe('www/email-group-admin.html', () => {
 			window.frappe,
 			document,
 			window.__,
-			{ getItem: () => null, setItem() {} }
+			{ getItem: () => null, setItem }
 		);
 		return jq;
 	}
@@ -674,6 +752,31 @@ describe('www/email-group-admin.html', () => {
 		const log = ok.sinks.filter((h) => h.includes('Added')).join('');
 		expect(log).toContain('Added');
 		expectNoInjection(log);
+	});
+
+	test('a sync with errors says what was saved and refreshes the page like a success (#4731)', () => {
+		const setItem = jest.fn();
+		const message = `Added 3 members, removed 2 members${PAYLOAD}`;
+		const jq = load([group()], { success: false, message, added: 3, removed: 2, errors: ['G1: refused'] }, setItem);
+		const tablesBefore = jq.sinks.filter((h) => /<tr>/.test(h)).length;
+
+		jq.handlers['#btn-sync-groups']();
+
+		const shown = window.frappe.msgprint.mock.calls[0][0].message;
+		expect(shown).toContain('Added 3 members, removed 2 members');
+		expect(shown).toContain('These changes were saved');
+		expect(shown).toContain('G1: refused');
+		expectNoInjection(shown);
+		expect(window.frappe.show_alert).not.toHaveBeenCalled();
+		expect(setItem).toHaveBeenCalledWith('email_group_last_sync', expect.any(String));
+		expect(jq.sinks.filter((h) => /<tr>/.test(h)).length).toBe(tablesBefore + 1);
+		expect(jq.sinks.filter((h) => h.includes('Added: 3 members')).length).toBe(1);
+	});
+
+	test('the message of a successful sync is escaped', () => {
+		const jq = load([group()], { success: true, message: PAYLOAD, added: 0, removed: 0, errors: [] });
+		jq.handlers['#btn-sync-groups']();
+		expectNoInjection(window.frappe.show_alert.mock.calls[0][0].message);
 	});
 });
 

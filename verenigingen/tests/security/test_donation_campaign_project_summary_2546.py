@@ -22,10 +22,21 @@ class TestCampaignProjectSummaryClaimLeak(StaffExpenseBase):
         super().setUp()
         self.project = self._project_2546()
         self.campaign = self._campaign_2546(self.project)
-        self.board_a = self.create_test_board_member(self.chapter_a.name, permissions_level="Financial")
+        self.accounts_seats = set()
+        self.board_a = self._seat_with_accounts_user(self.chapter_a, "Financial")
         self.claim_b = self._submitted_claim_2546(self.volunteer_emp, self.chapter_b)
 
     # ---------------------------------------------------------------- fixtures
+    def _seat_with_accounts_user(self, chapter, level):
+        """A board seat that ALSO holds Accounts User. The board profile used to carry that role and it
+        is what let a seat past the campaign check; it no longer does (a seat without it is refused, which
+        is narrower). What this module guards is the holder of that role who is also a seat of one chapter,
+        so the persona keeps the role, as a Has Role row (a User save would drop it, the profile not
+        supplying it), added when the summary is requested."""
+        board = self.create_test_board_member(chapter.name, permissions_level=level)
+        self.accounts_seats.add(board.user)
+        return board
+
     def _project_2546(self):
         doc = frappe.get_doc(
             {
@@ -86,6 +97,17 @@ class TestCampaignProjectSummaryClaimLeak(StaffExpenseBase):
             frappe.get_doc("User", caller).add_roles("Projects Manager")
             for project_name in {frappe.db.get_value("Donation Campaign", (campaign or self.campaign).name, "project")}:
                 frappe.share.add("Project", project_name, caller, read=1, flags={"ignore_share_permission": True})
+        if caller in self.accounts_seats and "Accounts User" not in frappe.get_roles(caller):
+            frappe.get_doc(
+                {
+                    "doctype": "Has Role",
+                    "parent": caller,
+                    "parenttype": "User",
+                    "parentfield": "roles",
+                    "role": "Accounts User",
+                }
+            ).insert()
+            frappe.clear_cache(user=caller)
         doc = frappe.get_doc("Donation Campaign", (campaign or self.campaign).name).as_dict()
         request = SimpleNamespace(  # Mock justified: Infrastructure (security decorator reads it)
             method="POST", path="/api/method/run_doc_method", headers={}, remote_addr="127.0.0.1",
@@ -121,6 +143,14 @@ class TestCampaignProjectSummaryClaimLeak(StaffExpenseBase):
         self.assertNotIn(self.claim_b.name, json.dumps(summary, default=str))
         self.assertEqual(flt(summary["total_expenses"]), 0)
 
+    def test_a_seat_without_accounts_user_is_refused_the_summary(self):
+        """The board profile no longer carries Accounts User, which is what let a seat open a campaign's
+        project summary. Now the campaign check refuses it, so it sees nothing at all."""
+        board = self.create_test_board_member(self.chapter_a.name, permissions_level="Financial")
+        self.assertNotIn("Accounts User", frappe.get_roles(board.user), "setup: seat still holds the role")
+        with self.assertRaises(frappe.PermissionError):
+            self._summary_as_2546(board.user)
+
     def test_a_caller_with_read_on_the_claim_still_sees_it(self):
         # control: Verenigingen Administrator (reads every claim and the campaign) must still list it
         summary = self._summary_as_2546(self.admin)
@@ -129,7 +159,7 @@ class TestCampaignProjectSummaryClaimLeak(StaffExpenseBase):
 
     def test_a_board_member_of_b_sees_the_claim_of_b(self):
         # control with a real row for the wrong fix (hide-everything) to find
-        board_b = self.create_test_board_member(self.chapter_b.name, permissions_level="Financial")
+        board_b = self._seat_with_accounts_user(self.chapter_b, "Financial")
         self.assertTrue(
             frappe.has_permission("Expense Claim", "read", doc=self.claim_b.name, user=board_b.user),
             "precondition",

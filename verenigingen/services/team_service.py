@@ -436,7 +436,11 @@ class TeamValidationService(StatelessService):
         """A team lead edits this mapping, and it decides their own roles (#1616).
         The national board profiles never belong on a team."""
         from verenigingen.services.member.account.role_profile_mapping_guard import validate_mapped_profiles
+        from verenigingen.services.member.account.role_profile_mapping_row_guard import (
+            refuse_rows_of_other_parents,
+        )
 
+        refuse_rows_of_other_parents(team_doc, "role_specific_profiles")
         mapped = {("default", team_doc.default_role_profile)} | {
             (row.team_role, row.role_profile) for row in team_doc.role_specific_profiles or []
         }
@@ -476,6 +480,8 @@ class TeamValidationService(StatelessService):
         nor anything else, checked a per-row date range or is_active/status
         consistency, so this is what's left to port.
         """
+        from verenigingen.services.termination.termination_integration import note_active_team_place
+
         stored_rows = self._stored_rows(team_doc, "team_members")
         for member in team_doc.team_members or []:
             # getdate(), not a raw `<`: Frappe Date fields are not reliably typed --
@@ -490,6 +496,7 @@ class TeamValidationService(StatelessService):
 
             stored = stored_rows.get(member.name)
             self._settle_active_flag_and_status(member, stored)
+            note_active_team_place(member)
             self._hint_active_after_end_date(member, stored)
 
         return True
@@ -538,6 +545,50 @@ class TeamValidationService(StatelessService):
                 member.idx, frappe.format(member.to_date, "Date")
             )
         )
+
+    def release_assignments_to_gone_rows(self, team_doc):
+        """Clear stored assignments to a member row that this save removes, or that was already
+        gone (#4833). Otherwise Frappe refuses every later save of the team.
+
+        A row of another team stays (#4812), and a new assignment to a row that does not exist is
+        left for the link check to refuse. When a client sends the member rows without names, the
+        same membership gets a new row; its assignments are returned as (responsibility, new row)
+        for the caller to set after the link check.
+        """
+        stored_team = team_doc.get_doc_before_save()
+        if not stored_team:
+            return []
+        own_rows = {member.name for member in team_doc.team_members or []}
+        gone = {row.assigned_to for row in stored_team.key_responsibilities or [] if row.assigned_to}
+        gone -= own_rows
+        if gone:
+            gone -= set(
+                frappe.get_all(
+                    "Team Member",
+                    filters={"name": ["in", list(gone)], "parent": ["!=", team_doc.name]},
+                    pluck="name",
+                )
+            )
+        if not gone:
+            return []
+
+        new_row_of = {old.name: new.name for old, new in team_doc._pair_member_rows(stored_team)[0]}
+        moved, released = [], []
+        for row in team_doc.key_responsibilities or []:
+            if row.assigned_to not in gone:
+                continue
+            if row.assigned_to in new_row_of:
+                moved.append((row, new_row_of[row.assigned_to]))
+            else:
+                released.append(row.responsibility or str(row.idx))
+            row.assigned_to = None
+        if released:
+            team_doc.flags.released_responsibilities = released
+            # Nobody sees the message in a sync. Lines below error level are not written by default.
+            self.logger.error(
+                f"Team {team_doc.name}: cleared assignments to removed member rows: {', '.join(released)}"
+            )
+        return moved
 
     def validate_responsibility_assignments(self, team_doc):
         """A responsibility can only be assigned to a member row of this team (#4812).

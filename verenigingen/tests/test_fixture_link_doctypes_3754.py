@@ -50,13 +50,6 @@ KNOWN_DANGLING = {
     ("property_setter.json", "Donation Agreement-naming_series-options", "doc_type", "Donation Agreement"),
 }
 
-# Keys no field stands behind, still shipped: (file, DocType, key). Exact set, as above: it can only shrink.
-KNOWN_DEAD_KEYS_4655 = {
-    ("periodic_donation_agreement_workflow.json", "Workflow Document State", "style"),
-    ("role_profile.json", "Role Profile", "module_profile"),
-    ("user.json", "User", "list_sidebar"),
-}
-
 
 def _dead_keys_4655(row, doctype):
     """Yield (DocType, key) for every key of a fixture row or child row that is not a field."""
@@ -136,7 +129,7 @@ class TestFixtureLinkDoctypes3754(EnhancedTestCase):
             self.assertFalse(frappe.db.exists("DocType", doctype))
 
     def test_every_fixture_key_is_a_field_of_its_doctype(self):
-        self.assertEqual(_dead_fixture_keys_4655(), KNOWN_DEAD_KEYS_4655)
+        self.assertEqual(_dead_fixture_keys_4655(), set())
 
     def test_the_key_sweep_tells_a_dead_key_from_a_field(self):
         """Control: a made-up key is reported on the row and on a child row; real and standard keys are not."""

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 
@@ -58,6 +59,7 @@ class TestWebhookReceivedLogging(VereningingenTestCase):
 
     def test_ing_webhook_logs_received(self):
         """The live ING (Pay.nl) payment webhook entry (handle_payment) logs receipt."""
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
         import json
 
         from verenigingen.verenigingen_payments.ing_checkout.api import webhook as ing_webhook

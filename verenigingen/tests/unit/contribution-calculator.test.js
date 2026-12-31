@@ -20,6 +20,21 @@ describe('contribution calculator', () => {
 		expect(at('annually')).toBeCloseTo(180);
 	});
 
+	// The same cases as in test_progressive_dues_service.py: page and server must give the same amount.
+	test.each([
+		[2500, 0.285, 'monthly', 7.13],
+		[2500, 0.285, 'quarterly', 21.38],
+		[100, 0.285, 'monthly', 0.29],
+		[100, 0.285, 'quarterly', 0.86],
+		[57, 0.5, 'monthly', 0.29],
+		[57, 0.5, 'quarterly', 0.86],
+		[1, 0.5, 'quarterly', 0.02],
+		[2500, 0.28, 'monthly', 7]
+	])('%d at %d%% %s: exactly half a cent goes up (#5008)', (income, percentage, interval, expected) => {
+		const settings = { calculation_type: 'Percentage', percentage };
+		expect(calculator.compute(settings, 'Income-Based', income, interval).amount).toBe(expected);
+	});
+
 	test('progressive mode runs from 0.5% at the lower threshold to 1% at the reference income', () => {
 		const pct = (income) => calculator.compute(PROGRESSIVE, 'Income-Based', income, 'monthly').percentage;
 		expect(pct(2000)).toBeCloseTo(0.5);

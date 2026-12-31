@@ -48,7 +48,7 @@ class TestValidateDonationPaymentData(EnhancedTestCase):
         form = {
             "amount": "25.00",
             "currency": "EUR",
-            "return_url": "https://example.com/return",
+            "return_url": f"{frappe.utils.get_url()}/return",
         }
         form.update(overrides)
         return form
@@ -56,7 +56,7 @@ class TestValidateDonationPaymentData(EnhancedTestCase):
     def test_valid_data_passes(self):
         svc = _bare_service()
         # Should not raise; donation_doc only needs to be truthy here.
-        svc._validate_donation_payment_data(SimpleNamespace(name="DON-1"), self._form())
+        svc._validate_donation_payment_data(SimpleNamespace(name="DON-1", amount=25.0), self._form())
 
     def test_missing_donation_doc_raises(self):
         svc = _bare_service()
@@ -66,26 +66,26 @@ class TestValidateDonationPaymentData(EnhancedTestCase):
     def test_missing_amount_raises(self):
         svc = _bare_service()
         with self.assertRaises(MollieValidationError):
-            svc._validate_donation_payment_data(SimpleNamespace(name="D"), self._form(amount=None))
+            svc._validate_donation_payment_data(SimpleNamespace(name="D", amount=25.0), self._form(amount=None))
 
     def test_invalid_amount_raises(self):
         svc = _bare_service()
         with self.assertRaises(MollieValidationError):
-            svc._validate_donation_payment_data(SimpleNamespace(name="D"), self._form(amount="-5"))
+            svc._validate_donation_payment_data(SimpleNamespace(name="D", amount=25.0), self._form(amount="-5"))
 
     def test_missing_currency_raises(self):
         svc = _bare_service()
         form = self._form()
         form.pop("currency")
         with self.assertRaises(MollieValidationError):
-            svc._validate_donation_payment_data(SimpleNamespace(name="D"), form)
+            svc._validate_donation_payment_data(SimpleNamespace(name="D", amount=25.0), form)
 
     def test_missing_return_url_raises(self):
         svc = _bare_service()
         form = self._form()
         form.pop("return_url")
         with self.assertRaises(MollieValidationError):
-            svc._validate_donation_payment_data(SimpleNamespace(name="D"), form)
+            svc._validate_donation_payment_data(SimpleNamespace(name="D", amount=25.0), form)
 
 
 class TestValidateSubscriptionData(EnhancedTestCase):
@@ -148,7 +148,7 @@ class TestPreparePaymentData(EnhancedTestCase):
         svc = _bare_service()
         # get_webhook_url is the only client touch in this method.
         svc.client = SimpleNamespace(get_webhook_url=lambda: "https://example.com/webhook")
-        donation = SimpleNamespace(name="DON-77", donation_type="general")
+        donation = SimpleNamespace(name="DON-77", donation_type="general", amount=30.0)
         form = {
             "amount": "30.00",
             "currency": "EUR",
@@ -164,7 +164,8 @@ class TestPreparePaymentData(EnhancedTestCase):
         self.assertEqual(data["redirectUrl"], "https://example.com/return")
         self.assertEqual(data["webhookUrl"], "https://example.com/webhook")
         self.assertEqual(data["method"], "ideal")
-        self.assertEqual(data["sequenceType"], "first")
+        # sequenceType is the service's own to set (the recurring path), never the caller's.
+        self.assertNotIn("sequenceType", data)
         # Metadata carries the webhook-handler reference fields.
         self.assertEqual(data["metadata"]["reference_doctype"], "Donation")
         self.assertEqual(data["metadata"]["reference_docname"], "DON-77")
@@ -173,7 +174,7 @@ class TestPreparePaymentData(EnhancedTestCase):
     def test_optional_fields_omitted(self):
         svc = _bare_service()
         svc.client = SimpleNamespace(get_webhook_url=lambda: "https://example.com/webhook")
-        donation = SimpleNamespace(name="DON-78", donation_type="general")
+        donation = SimpleNamespace(name="DON-78", donation_type="general", amount=5.0)
         data = svc._prepare_payment_data(
             donation,
             {"amount": "5.00", "currency": "EUR", "return_url": "https://example.com/r"},

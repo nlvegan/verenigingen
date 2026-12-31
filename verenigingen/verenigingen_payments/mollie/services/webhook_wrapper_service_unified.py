@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
 
 import frappe
-from frappe.utils import flt
+from frappe.utils import cint, flt
 
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -2844,6 +2844,21 @@ class UnifiedWebhookWrapperService:
                 "message": str(e),
             }
 
+    @staticmethod
+    def _active_subscription_charge(donation, payment_data):
+        """(amount, interval) charged by the subscription on this donation, or None."""
+        metadata = payment_data.get("metadata") or {}
+        if not (
+            donation.mollie_subscription_id
+            or payment_data.get("subscription_id")
+            or metadata.get("subscription_id")
+        ):
+            return None
+        return (
+            flt(metadata.get("subscription_amount")) or flt(donation.amount),
+            metadata.get("subscription_interval") or "period",
+        )
+
     def _update_donation_status(self, donation, payment_data):
         """Update donation status based on payment data.
 
@@ -2871,10 +2886,31 @@ class UnifiedWebhookWrapperService:
             # journal_entry (None), clobbering the just-created JE link.
             donation.reload()
 
-            # Mark donation as paid
-            donation.paid = 1
-            if hasattr(donation, "payment_status"):
-                donation.payment_status = "Completed"
+            # The money was booked at the amount Mollie received. Only a payment that matches the
+            # donation settles it: otherwise the donation stays unpaid (no receipt, no retry for the
+            # full amount on top) and staff get a ToDo.
+            # An amount that cannot be read raises here and reaches the caller as a status failure
+            # (the delivery is retried), never as a paid donation.
+            received_amount = get_payment_data_extractor().extract_amount(payment_data, allow_zero=True)
+            cents_apart = abs(round(flt(received_amount) * 100) - round(flt(donation.amount) * 100))
+            if cents_apart <= 1:  # one cent is no difference
+                donation.paid = 1
+                if hasattr(donation, "payment_status"):
+                    donation.payment_status = "Completed"
+            else:
+                self.logger.error(
+                    f"Payment {payment_data.get('id')} of {received_amount} differs from donation "
+                    f"{donation.name} of {donation.amount}; not marking it paid"
+                )
+                from ..utils.held_reversals import alert_donation_paid_amount_differs
+
+                alert_donation_paid_amount_differs(
+                    donation.name,
+                    donation.amount,
+                    received_amount,
+                    payment_data.get("id"),
+                    self._active_subscription_charge(donation, payment_data),
+                )
 
             # Determine if this is recurring (simple check for now)
             metadata = payment_data.get("metadata") or {}
@@ -3281,7 +3317,8 @@ class UnifiedWebhookWrapperService:
                             "One-time" if not payment_data.get("subscription_id") else "Recurring"
                         ),
                         "payment_method": "Mollie",
-                        "paid": 1,
+                        # follows the donation: a payment that differs leaves it unpaid
+                        "paid": cint(frappe.db.get_value("Donation", donation.name, "paid")),
                     }
 
                 success = history_manager.add_or_update_entry(

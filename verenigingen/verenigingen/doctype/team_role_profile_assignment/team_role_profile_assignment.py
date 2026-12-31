@@ -18,3 +18,10 @@ class TeamRoleProfileAssignment(Document):
     both insert() and save(), for parent AND children, before any validate() runs)
     already rejects a Link value that does not exist -- this was always redundant.
     """
+
+    def validate(self):  # child-validate-ok: runs when the row is saved or inserted on its own
+        """Runs when the row is saved or inserted on its own (never in the parent's save, #596):
+        the same mapping guard the parent applies, see role_profile_mapping_row_guard."""
+        from verenigingen.services.member.account.role_profile_mapping_row_guard import validate_mapping_row
+
+        validate_mapping_row(self)

@@ -22,6 +22,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import Incomplete
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     mysql_error_code,
     release_savepoint_if_present,
     rollback_to_savepoint,
@@ -980,11 +981,13 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
                     f"Force mode: deleting existing opening balance Journal Entry {existing_opening_balance}"
                 )
                 try:
-                    je_doc = frappe.get_doc("Journal Entry", existing_opening_balance)
-                    if je_doc.docstatus == 1:
-                        je_doc.cancel()
-                        debug_info.append(f"Cancelled Journal Entry {existing_opening_balance}")
-                    frappe.delete_doc("Journal Entry", existing_opening_balance, force=True)
+                    # A cancel that fails has already written docstatus 2, and the caller commits (#4887).
+                    with atomic_status_transition("eb_opening_force"):
+                        je_doc = frappe.get_doc("Journal Entry", existing_opening_balance)
+                        if je_doc.docstatus == 1:
+                            je_doc.cancel()
+                            debug_info.append(f"Cancelled Journal Entry {existing_opening_balance}")
+                        frappe.delete_doc("Journal Entry", existing_opening_balance, force=True)
                     debug_info.append(f"Deleted Journal Entry {existing_opening_balance}")
                     frappe.db.commit()
                 except NON_RESUMABLE_DB_ERRORS:

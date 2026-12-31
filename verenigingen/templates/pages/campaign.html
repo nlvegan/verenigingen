@@ -108,7 +108,8 @@
                         <div class="input-group">
                             <span class="input-group-text">€</span>
                             <input type="number" class="form-control" id="custom_amount"
-                                   name="amount" min="{{ (campaign.minimum_donation_amount or 1)|e }}"
+                                   name="amount" min="{{ ([campaign.minimum_donation_amount or 0, online_donation_minimum_amount or 0]|max or 0.01)|e }}"
+                                   {% if online_donation_maximum_amount %}max="{{ online_donation_maximum_amount|e }}"{% endif %}
                                    step="0.01">
                         </div>
                     </div>

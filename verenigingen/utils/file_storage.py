@@ -114,7 +114,12 @@ class FileRecordCreationError(Exception):
 
 
 def _create_file_record(
-    content, filename: str, is_private: int, attached_to_doctype: str, attached_to_name: str
+    content,
+    filename: str,
+    is_private: int,
+    attached_to_doctype: str,
+    attached_to_name: str,
+    ignore_permissions: bool = False,
 ):
     """
     Create a File DocType record (and store its bytes) via the framework.
@@ -141,6 +146,8 @@ def _create_file_record(
         is_private: Whether file is private
         attached_to_doctype: Parent DocType (e.g., "Chapter", "Organization Document")
         attached_to_name: Parent document name
+        ignore_permissions: Only for a caller that has already authorised the upload for the
+            organization named in ``attached_to_*`` (the portal upload does, through can_upload_to)
 
     Returns:
         The inserted File document (its ``file_url`` is the real, served URL).
@@ -164,7 +171,8 @@ def _create_file_record(
     )
 
     try:
-        file_doc.insert()
+        # Security: ignore_permissions is True only for a caller that authorised the upload itself
+        file_doc.insert(ignore_permissions=ignore_permissions)
         frappe.logger().info(f"Created File record for document: {file_doc.file_url}")
         return file_doc
     except frappe.PermissionError:
@@ -355,6 +363,7 @@ def save_organization_document(
     year: str,
     is_private: int = 1,
     document_name: str = None,
+    ignore_permissions: bool = False,
 ) -> dict:
     """
     Save an organization document to hierarchical storage.
@@ -368,6 +377,7 @@ def save_organization_document(
         year: Document year
         is_private: Whether file is private (default: 1)
         document_name: Optional Organization Document name for attachment
+        ignore_permissions: see ``_create_file_record``
 
     Returns:
         dict with file_url (the real, served URL), file_name and the File record name
@@ -394,6 +404,8 @@ def save_organization_document(
         is_private=is_private,
         attached_to_doctype=attached_to_doctype,
         attached_to_name=attached_to_name,
+        # Security: passed through unchanged; the caller owns the authorisation
+        ignore_permissions=ignore_permissions,
     )
 
     return {"file_name": file_doc.file_name, "file_url": file_doc.file_url, "name": file_doc.name}

@@ -464,7 +464,7 @@ class TestUpdateDonationStatus(FrappeTestCase):
         donation = _persist_donation("tr_status_recur")
         self.assertIsNone(
             self.svc._update_donation_status(
-                donation, {"id": "tr_status_recur", "metadata": {"subscription_id": "sub_1"}}
+                donation, {"id": "tr_status_recur", "amount": {"value": "10.00", "currency": "EUR"}, "metadata": {"subscription_id": "sub_1"}}
             ),
             "a successful status update must report no failure reason",
         )
@@ -474,7 +474,7 @@ class TestUpdateDonationStatus(FrappeTestCase):
 
     def test_no_subscription_marks_one_time(self):
         donation = _persist_donation("tr_status_one")
-        self.svc._update_donation_status(donation, {"id": "tr_status_one", "metadata": {}})
+        self.svc._update_donation_status(donation, {"id": "tr_status_one", "amount": {"value": "10.00", "currency": "EUR"}, "metadata": {}})
         donation.reload()
         self.assertEqual(donation.status, "One-time")
         self.assertEqual(donation.paid, 1)
@@ -495,7 +495,7 @@ class TestUpdateDonationStatus(FrappeTestCase):
 
         donation.save = boom  # type: ignore[method-assign]
         # Should not raise...
-        result = self.svc._update_donation_status(donation, {"id": "tr_status_boom", "metadata": {}})
+        result = self.svc._update_donation_status(donation, {"id": "tr_status_boom", "amount": {"value": "10.00", "currency": "EUR"}, "metadata": {}})
         # ...and must hand the caller the cause rather than silence.
         self.assertIsNotNone(result, "a failed status update must not answer None -- that is the bug")
         self.assertIn("save failed", result, "the failure reason must reach the caller")
