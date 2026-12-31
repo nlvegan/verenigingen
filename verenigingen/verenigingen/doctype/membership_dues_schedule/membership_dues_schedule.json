@@ -7,6 +7,7 @@
  "field_order": [
   "schedule_name",
   "is_template",
+  "allow_zero_dues",
   "section_membership",
   "member_name",
   "member",
@@ -90,6 +91,14 @@
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "Is Template"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_template",
+   "description": "Memberships made from this template may have dues of exactly 0 although the minimum amount is above 0. An amount between 0 and the minimum stays refused. The membership type can allow this too.",
+   "fieldname": "allow_zero_dues",
+   "fieldtype": "Check",
+   "label": "Allow dues of \u20ac0"
   },
   {
    "fieldname": "section_membership",

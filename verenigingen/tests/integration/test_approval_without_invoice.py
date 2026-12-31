@@ -20,7 +20,6 @@ from frappe.utils import add_days, add_months, getdate, now_datetime, today
 
 from verenigingen.services.communication.email_service import EmailService
 from verenigingen.tests.integration.test_application_record_approval import SUBMISSION, ApprovalCase
-from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 
 NOTIFICATION_KEY = "member_application_approved"
@@ -30,7 +29,6 @@ APPROVAL_ERRORS = ["Approval Email Exception", "Approval Email Failed", "Approva
 class TestApprovalWithoutInvoice(ApprovalCase):
     def setUp(self):
         super().setUp()
-        hold_account_creation_jobs(self)  # every approval path of the module (#3809)
         # CI's fresh site has no outgoing Email Account, so every approval mail was refused and
         # 12 tests went red in the PR census job (#1879 class).
         ensure_outgoing_email_account(self)
@@ -1062,9 +1060,13 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         plan = frappe.db.get_value("Member", member, "current_membership_plan")
         schedule = frappe.db.get_value("Membership Dues Schedule", {"member": member, "is_template": 0}, "name")
         written = frappe.db.get_value("Membership Dues Schedule", schedule, "next_invoice_date")
-        start = add_months(frappe.db.get_value("Membership", plan, "start_date"), -1)
+        approved_start = frappe.db.get_value("Membership", plan, "start_date")
+        self.assertEqual(getdate(written), getdate(add_months(approved_start, 1)), "precondition")
+        start = add_months(approved_start, -1)
+        # One month after the moved start; add_months(written, -1) is a day off on the 31st after a shorter month
+        next_invoice_date = add_months(start, 1)
         frappe.db.set_value("Membership", plan, "start_date", start)
-        frappe.db.set_value("Membership Dues Schedule", schedule, "next_invoice_date", add_months(written, -1))
+        frappe.db.set_value("Membership Dues Schedule", schedule, "next_invoice_date", next_invoice_date)
 
         response, _mails = self._retry(application)
 
@@ -1072,6 +1074,6 @@ class TestRetryApplicationInvoice(TestApprovalWithoutInvoice):
         self.assertEqual(getdate(invoice.custom_coverage_start_date), getdate(start))
         self.assertEqual(
             add_days(getdate(invoice.custom_coverage_end_date), 1),
-            getdate(add_months(written, -1)),
+            getdate(next_invoice_date),
             "the next period starts the day after this one ends: no overlap, no gap",
         )

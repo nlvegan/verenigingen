@@ -30,6 +30,7 @@ Dependencies:
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import frappe
+from frappe.utils import flt
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 
@@ -66,6 +67,73 @@ def load_template_for_membership_type(
         return None
 
     return frappe.get_doc("Membership Dues Schedule", membership_type.dues_schedule_template)
+
+
+def zero_dues_allowed(membership_type, template_reference=None) -> bool:
+    """Whether a dues rate of exactly 0 is allowed under a minimum above 0 (#4728).
+
+    True when the Membership Type ticks "Allow dues of €0", or the dues schedule template does: the one the
+    schedule was made from when that template belongs to the SAME membership type, else the type's default
+    template. Only the type and a TEMPLATE are read, never the member's own schedule, and never a template
+    of another type.
+    """
+    if not membership_type:
+        return False
+    type_tick, default_template = frappe.db.get_value(
+        "Membership Type", membership_type, ["allow_zero_dues", "dues_schedule_template"]
+    ) or (0, None)
+    if type_tick:
+        return True
+    template = default_template
+    if template_reference and _is_template_of(template_reference, membership_type):
+        template = template_reference
+    return bool(template) and bool(
+        frappe.db.get_value(
+            "Membership Dues Schedule", {"name": template, "is_template": 1}, "allow_zero_dues"
+        )
+    )
+
+
+def _is_template_of(template, membership_type) -> bool:
+    return bool(
+        frappe.db.exists(
+            "Membership Dues Schedule",
+            {"name": template, "is_template": 1, "membership_type": membership_type},
+        )
+    )
+
+
+def rate_is_below_minimum(schedule_doc, minimum) -> bool:
+    """True when the schedule's rate is under ``minimum`` and not an allowed 0.
+
+    A missing rate (None) is never an allowed 0. An existing schedule that is already free keeps saving
+    while its rate and membership type stay as stored, so un-ticking later does not break termination,
+    pausing or the scheduler; newly setting 0, or moving a free schedule to another type, needs the tick.
+    """
+    if schedule_doc.dues_rate is None:
+        return True
+    rate = flt(schedule_doc.dues_rate)
+    if rate >= flt(minimum):
+        return False
+    if rate != 0:
+        return True
+    return not (
+        _stays_free(schedule_doc)
+        or zero_dues_allowed(schedule_doc.membership_type, schedule_doc.get("template_reference"))
+    )
+
+
+def _stays_free(schedule_doc) -> bool:
+    """The stored row already has a rate of 0 and the same membership type as this save."""
+    is_new = getattr(schedule_doc, "is_new", None)
+    if not callable(is_new) or is_new() or not schedule_doc.name:
+        return False
+    stored = frappe.db.get_value(
+        "Membership Dues Schedule", schedule_doc.name, ["dues_rate", "membership_type"], as_dict=True
+    )
+    return (
+        bool(stored) and flt(stored.dues_rate) == 0 and stored.membership_type == schedule_doc.membership_type
+    )
 
 
 class TemplateConfigurationService(StatelessService):

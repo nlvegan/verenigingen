@@ -98,12 +98,16 @@ def create_mandate_for_member(
     from verenigingen.verenigingen_payments.ing_checkout.services.mandate_service import get_mandate_service
 
     service = get_mandate_service()
-    return service.create_mandate_for_member(
+    result = service.create_mandate_for_member(
         member_name=member_name,
         mandate_type=mandate_type,
         amount=float(amount) if amount else None,
         description=description,
     )
+    if result.get("success"):
+        # Pay.nl has the mandate and collects its first amount: a later error must not undo our record (#4846)
+        frappe.db.commit()
+    return result
 
 
 @frappe.whitelist()
@@ -141,11 +145,15 @@ def execute_debit_for_invoice(
     from verenigingen.verenigingen_payments.ing_checkout.services.mandate_service import get_mandate_service
 
     service = get_mandate_service()
-    return service.execute_debit_for_invoice(
+    result = service.execute_debit_for_invoice(
         mandate_name=mandate_name,
         sales_invoice=sales_invoice,
         process_date=process_date,
     )
+    if result.get("success"):
+        # The bank has the debit: a later error must not undo our record of it (#4846)
+        frappe.db.commit()
+    return result
 
 
 @frappe.whitelist()

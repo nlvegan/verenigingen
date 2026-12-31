@@ -16,8 +16,6 @@
 # `# failed-write-ok: <reason>`. The one legitimate reason it may GROW is a
 # change to the validator's own detection rules, which must land in the same
 # commit as the regeneration.
-#
-# Totals at generation: 97 sites across 84 functions -- LOOP_CONTINUES 3, RETURNS_TRUTHY 11, FALLS_THROUGH 83
 
 scripts/debug/board/debug_board_addition.py::debug_board_addition_flow::1
 scripts/debug/chapter/bench_debug_chapter.py::debug_parko_issue::1
@@ -77,7 +75,7 @@ verenigingen/services/member/lifecycle/member_cleanup_service.py::MemberCleanupS
 verenigingen/services/member_merge_service.py::MemberMergeService._delete_source_member_and_dependencies::2
 verenigingen/services/termination/termination_integration.py::end_board_positions_safe::1
 verenigingen/services/termination/termination_integration.py::restore_team_memberships_safe::1
-verenigingen/services/termination/termination_integration.py::suspend_team_memberships_safe::2
+verenigingen/services/termination/termination_integration.py::suspend_team_memberships_safe::1
 verenigingen/setup/add_settings_fields.py::add_missing_email_settings_fields::1
 verenigingen/setup/role_profile_setup.py::setup_role_profiles::1
 verenigingen/setup/role_profile_setup.py::setup_role_profiles_cli::1
@@ -92,7 +90,6 @@ verenigingen/verenigingen/doctype/member/scheduler.py::refresh_all_member_financ
 verenigingen/verenigingen/doctype/member_contact_request/contact_request_automation.py::send_follow_up_reminders::1
 verenigingen/verenigingen/doctype/member_import/member_import.py::MemberImport._create_addresses::1
 verenigingen/verenigingen/doctype/membership/membership.py::Membership.create_or_update_dues_schedule::1
-verenigingen/verenigingen/doctype/membership/scheduler.py::_process_expired_memberships_impl::1
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::process_import_background::1
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::create_dd_batch_document::1
 verenigingen/verenigingen_payments/doctype/direct_debit_batch/sepa_processor.py::_create_monthly_dues_collection_batch_impl::1
