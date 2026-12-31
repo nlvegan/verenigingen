@@ -12,6 +12,8 @@ import frappe
 from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+from verenigingen.tests.support.mollie_settings import pin_verenigingen_settings
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor_creation_unit import (
     DuesCreationTestBase,
     FakeMolliePayment,
@@ -23,14 +25,14 @@ AMOUNT = 22.5
 LOST_CONNECTION = 2006
 
 
-class TestMollieRecoveryHalfInvoice5016(DuesCreationTestBase):
+class TestMollieRecoveryHalfInvoice5016(NoWorkerDispatch, DuesCreationTestBase):
     def setUp(self):
         super().setUp()
         self.member = self._member_with_customer()
         mollie_customer = f"cst_{frappe.generate_hash(length=10)}"
         frappe.db.set_value("Member", self.member.name, "mollie_customer_id", mollie_customer)
         membership_type = self.create_test_membership_type(amount=AMOUNT)
-        frappe.db.set_single_value("Verenigingen Settings", "default_membership_type", membership_type.name)
+        pin_verenigingen_settings(self, default_membership_type=membership_type.name)
 
         self.payment = FakeMolliePayment(
             id=f"tr_{frappe.generate_hash(length=20)}", value=f"{AMOUNT:.2f}", customer_id=mollie_customer
@@ -194,7 +196,7 @@ class TestMollieRecoveryHalfInvoice5016(DuesCreationTestBase):
         outcome, row = self._recover()
 
         self.assertEqual((outcome["completed"], row["status"]), (1, "completed"), row)
-        self.assertEqual(row["sales_invoice"], repaired["results"][0]["new_invoice"])
+        self.assertEqual(row["sales_invoice"], half_done)
 
     def test_control_a_payment_refused_for_another_reason_keeps_its_own_message(self):
         """An invoice that has its ledger rows is not sent to the repair."""

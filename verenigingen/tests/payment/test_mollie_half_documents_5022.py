@@ -6,6 +6,7 @@ webhook in test_mollie_gap_donation_financial_chain.
 """
 
 from datetime import date
+from functools import partial
 
 import frappe
 from frappe.utils import getdate
@@ -19,6 +20,7 @@ from verenigingen.tests.support.mollie_settings import (
     pin_payments_settings,
     pin_verenigingen_settings,
 )
+from verenigingen.tests.support.no_worker_dispatch import NoWorkerDispatch
 from verenigingen.verenigingen_payments.mollie.services.webhook_wrapper_service_unified import (
     UnifiedWebhookWrapperService,
 )
@@ -30,6 +32,7 @@ from verenigingen.verenigingen_payments.mollie.tests.test_dues_payment_processor
 )
 from verenigingen.verenigingen_payments.services import mollie_payment_orchestrator as orch_mod
 from verenigingen.verenigingen_payments.utils import payment_processing_recovery as recovery
+from verenigingen.verenigingen_payments.utils.payment_allocation import submitted_without_ledger_rows
 
 AMOUNT = 22.5
 LOST_CONNECTION = 2006
@@ -40,7 +43,27 @@ def set_account_disabled(account, disabled):
     frappe.clear_document_cache("Account", account)
 
 
-def assert_lock_errors_and_a_lost_connection_pass(test, call):
+def use_own_income_account(test):
+    """An income account for one test to disable: a repair commits, so a shared one would stay disabled."""
+    parent = frappe.db.get_value("Account", test.income_account, "parent_account")
+    account = frappe.new_doc("Account")
+    account.update(
+        {
+            "account_name": f"Dues {frappe.generate_hash(length=8)}",
+            "company": test.company,
+            "parent_account": parent,
+        }
+    )
+    account.insert()
+    pin_payments_settings(test, dues_income_account=account.name)
+    return account.name
+
+
+def repair_invoices(*names):
+    return recovery.repair_invoices_missing_gl_entries(list(names), dry_run=False)
+
+
+def assert_lock_errors_and_a_lost_connection_pass(test, call, undo=None):
     """``call`` writes ledger rows; a 1213, 1205 or 2006 there must reach its caller."""
     cases = (
         (1213, frappe.QueryDeadlockError),
@@ -57,10 +80,10 @@ def assert_lock_errors_and_a_lost_connection_pass(test, call):
             if code == LOST_CONNECTION:
                 test.assertEqual(raised.exception.args[0], LOST_CONNECTION)
             # The fault is injected, so the server itself undid nothing
-            frappe.db.rollback(save_point="before_case_5022")
+            (undo or partial(frappe.db.rollback, save_point="before_case_5022"))()
 
 
-class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
+class TestRepairIsAllOrNothing5022(NoWorkerDispatch, DuesCreationTestBase):
     def setUp(self):
         super().setUp()
         self.other_income = frappe.db.get_value(
@@ -75,6 +98,7 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
             "name",
         )
         self.assertTrue(self.other_income, "fixture: the company needs a second income account")
+        self.income_account = use_own_income_account(self)
 
     def _half_done_invoice(self, income_account):
         """Submitted, open, without ledger rows."""
@@ -88,50 +112,47 @@ class TestRepairIsAllOrNothing5022(DuesCreationTestBase):
             frappe.db.delete(ledger, {"voucher_type": "Sales Invoice", "voucher_no": name})
         return name
 
-    def _repair(self, *names):
-        return recovery.repair_invoices_missing_gl_entries(list(names), dry_run=False)
-
-    def _amended(self, name):
-        return frappe.get_all("Sales Invoice", {"amended_from": name}, ["name", "docstatus"])
-
     def test_a_repair_that_fails_changes_nothing_and_the_next_invoice_goes_on(self):
         self.expectErrorLog("Invoice Repair Error")
         broken = self._half_done_invoice(self.income_account)
         healthy = self._half_done_invoice(self.other_income)
         set_account_disabled(self.income_account, True)
 
-        outcome = self._repair(broken, healthy)
+        outcome = repair_invoices(broken, healthy)
 
         self.assertEqual((outcome["errors"], outcome["repaired"]), (1, 1), outcome)
         failed, repaired = outcome["results"]
         self.assertEqual(
             frappe.db.get_value("Sales Invoice", broken, ["docstatus", "outstanding_amount"]), (1, AMOUNT)
         )
-        self.assertEqual(self._amended(broken), [])
+        self.assertTrue(submitted_without_ledger_rows(broken))
         self.assertIn(self.income_account, failed["error"])
         self.assertNotIn("<", failed["error"])
         self.assertFalse(
-            [a for a in failed["actions"] if "Cancelled" in a], "an undone step must not be reported as done"
+            [a for a in failed["actions"] if "Wrote" in a], "an undone step must not be reported as done"
         )
-        self.assertEqual(self._amended(healthy), [{"name": repaired["new_invoice"], "docstatus": 1}])
+        self.assertEqual((repaired["invoice"], repaired["status"]), (healthy, "repaired"))
+        self.assertFalse(submitted_without_ledger_rows(healthy))
 
     def test_the_repair_works_once_the_cause_is_gone(self):
         self.expectErrorLog("Invoice Repair Error")
         name = self._half_done_invoice(self.income_account)
         set_account_disabled(self.income_account, True)
-        self._repair(name)
+        repair_invoices(name)
         set_account_disabled(self.income_account, False)
 
-        outcome = self._repair(name)
+        outcome = repair_invoices(name)
 
         self.assertEqual(outcome["repaired"], 1, outcome)
-        new = outcome["results"][0]["new_invoice"]
-        self.assertTrue(frappe.db.count("GL Entry", {"voucher_type": "Sales Invoice", "voucher_no": new}))
-        self.assertEqual(frappe.db.get_value("Sales Invoice", name, "docstatus"), 2)
+        self.assertFalse(submitted_without_ledger_rows(name))
+        self.assertEqual(frappe.db.get_value("Sales Invoice", name, "docstatus"), 1)
 
     def test_lock_errors_and_a_lost_connection_stop_the_repair(self):
         name = self._half_done_invoice(self.income_account)
-        assert_lock_errors_and_a_lost_connection_pass(self, lambda: self._repair(name))
+        # The repair commits before it starts, which ends the savepoint: a full rollback goes back to there
+        assert_lock_errors_and_a_lost_connection_pass(
+            self, lambda: repair_invoices(name), undo=frappe.db.rollback
+        )
 
 
 class TestOrphanInvoice5022(OrchestratorBase):
