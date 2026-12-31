@@ -235,7 +235,9 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         doc = self._import_4934(
             {"Lidmaatschapstype": mtype, "Contributiebedrag": "12,50", "Betaalperiode": "Maandelijks"}
         )
-        self.assert_success_4934(doc)
+        self.assert_attention_4934(doc, "=== 1 member(s) active again after leaving ===")
+        self.assertEqual(doc.error_log.count("==="), 2, doc.error_log)  # that one heading only
+        self.assertNotIn("no invoices", doc.error_log)
         self.assertEqual(invoice_next_period(self, only_dues_schedule(self._member_4934())), (12.5, 1))
 
     def test_an_amount_of_zero_is_not_replaced_by_the_standard_amount(self):
@@ -291,11 +293,13 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             "Betaalperiode": "Maandelijks",
         }
         doc = self._import_4934(row, {**row, "Contributiebedrag": "12"})
-        self.assert_attention_4934(doc, "Row 3", "12.00 (Monthly)", "10.00 (Monthly)")
+        self.assert_attention_4934(doc, "1 row(s) not imported", "only row 2 counts")
         self.assertNotIn("no invoices", doc.error_log + doc.import_summary)
-        self.assertIn("nothing was changed in the dues", doc.error_log)
-        self.assertNotIn("Row 2", doc.error_log)
         self.assertEqual(self._active_memberships_4934(), 1)
+        doc = self._import_4934({**row, "Contributiebedrag": "12"})
+        self.assert_attention_4934(doc, "Row 2", "12.00 (Monthly)", "10.00 (Monthly)")
+        self.assertIn("nothing was changed in the dues", doc.error_log)
+        self.assertNotIn("no invoices", doc.error_log + doc.import_summary)
         doc = self._import_4934({**row, "Betaalperiode": "Jaarlijks"})
         self.assert_attention_4934(doc, "10.00 (Annual)", "10.00 (Monthly)")
         self.assert_success_4934(self._import_4934({**row, "Contributiebedrag": ""}))
@@ -353,7 +357,39 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
             doc = self._import_4934(
                 {**row, "Contributiebedrag": "1"}, {**row, **other, "Contributiebedrag": "10"}
             )
-        self.assert_attention_4934(doc, "minimum", "another error")
+        self.assert_attention_4934(doc, "minimum", "another error", count=2)
         self.assertLess(
             doc.error_log.index("minimum"), doc.error_log.index("another error"), "the log is cut"
+        )
+
+    def test_a_row_that_is_not_imported_is_not_a_success(self):
+        doc = self._import_4934({"Lidmaatschapstype": "onbekend"})
+        self.assert_attention_4934(doc, "1 row(s) not imported")
+
+    def test_a_row_that_fails_is_not_a_success(self):
+        for outcome in (frappe.ValidationError("another error"), ("failed: another reason", None)):
+            with self.subTest(outcome=outcome):
+                # Mock justified: why the row fails does not matter
+                with patch.object(
+                    MemberImportService,
+                    "create_or_update_member",
+                    side_effect=[outcome],
+                ):
+                    doc = self._import_4934({})
+                self.assertNotIn("successfully", doc.import_summary)
+                self.assertIn("1 need attention", doc.import_summary)
+
+    def test_who_is_not_invoiced_is_named_in_the_summary(self):
+        doc = self._import_4934({"Lidmaatschapstype": self._type_4934("A")})
+        self.assertIn(
+            f"1 member(s) for whom no invoices will be made: Lidnr {self.number}", doc.import_summary
+        )
+
+    def test_who_comes_back_and_is_not_invoiced_is_counted_once(self):
+        mtype = self._type_4934("A")
+        self._import_4934({})
+        frappe.db.set_value("Member", self._member_4934(), "status", "Quit")
+        doc = self._import_4934({"Lidmaatschapstype": mtype})
+        self.assert_attention_4934(
+            doc, "active again after leaving", "no invoices will be made", "Contributiebedrag"
         )
