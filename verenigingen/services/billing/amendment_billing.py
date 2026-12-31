@@ -167,8 +167,9 @@ def require_approved_period(request, period):
         frequency, number, unit = (*approved.split(" "), None, None)[:3]
         frappe.throw(
             _(
-                "This amount was approved {0}, but it would now be billed {1}. Correct the dues schedule or the "
-                "membership type, or ask a System Manager to delete this amendment and make a new one."
+                "This amount was approved {0}, but it would now be billed {1}. Correct what changed (the dues "
+                "schedule, the membership type or the frequency on this request), or set the status to Rejected, save, "
+                "and enter a new request."
             ).format(per_period((frequency, number, unit)), per_period(period))
         )
     return period
