@@ -48,6 +48,13 @@ def reraise_if_job_timeout(exc):
         raise exc
 
 
+def reraise_lock_error_or_job_timeout(exc: Exception) -> None:
+    """MollieClient turns every error into a MolliePaymentError, so these are only in its context (#4824)."""
+    for cause in exception_chain(exc):
+        if isinstance(cause, (*NON_RESUMABLE_DB_ERRORS, BaseTimeoutException)):
+            raise cause
+
+
 def reraise_if_run_must_stop(exc):
     """Re-raise ``exc`` unchanged when it is, or wraps, a job timeout or a lock error (#4816).
 

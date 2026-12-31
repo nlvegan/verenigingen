@@ -34,6 +34,7 @@ else:
 from frappe import _
 from frappe.utils import flt
 
+from ...core.resilience.job_timeout import reraise_lock_error_or_job_timeout
 from ..exceptions import MollieIntegrationError
 from ..utils.amount_helpers import extract_amount_currency, extract_amount_float
 
@@ -81,6 +82,7 @@ class PaymentService:
 
             self.gateway = PaymentGatewayFactory.get_gateway("Mollie", "Default")
         except Exception as e:
+            reraise_lock_error_or_job_timeout(e)
             frappe.log_error(
                 title="Payment Service Init", message=f"Failed to initialize payment gateway: {e}"
             )
