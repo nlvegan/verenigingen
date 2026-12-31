@@ -50,7 +50,8 @@ class TestRenewalDateFollowsCoverage(FixedDateCase):
         return frappe.get_doc("Sales Invoice", invoice.name)
 
     def _expire_as_of(self, day):
-        with patch(SCHEDULER_TODAY, return_value=str(day)):
+        # The job commits; suppressed, as a future "today" would expire every membership on the site.
+        with patch(SCHEDULER_TODAY, return_value=str(day)), patch.object(frappe.db, "commit"):
             return scheduler._process_expired_memberships_impl()
 
     # -- the defect ----------------------------------------------------------------------------------

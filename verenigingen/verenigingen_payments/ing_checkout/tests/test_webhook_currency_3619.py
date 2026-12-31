@@ -16,6 +16,7 @@ amount. Not established: that a live Pay.nl exchange can reach this branch row-l
 import frappe
 from frappe.utils import flt
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.verenigingen_payments.doctype.ing_checkout_transaction.ing_checkout_transaction import (
     get_or_create_transaction,
@@ -25,6 +26,10 @@ from verenigingen.verenigingen_payments.ing_checkout.utils.webhook_security impo
 
 
 class TestPaymentWebhookCurrency3619(VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
+
     def _order_id(self):
         return f"EX-3619-{frappe.generate_hash(length=8)}"
 

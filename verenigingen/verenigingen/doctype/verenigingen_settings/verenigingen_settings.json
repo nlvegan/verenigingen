@@ -117,6 +117,8 @@
   "auto_create_donors",
   "donor_customer_groups",
   "minimum_donation_amount",
+  "online_donation_minimum_amount",
+  "online_donation_maximum_amount",
   "unrestricted_donation_account",
   "campaign_donation_account",
   "restricted_donation_account"
@@ -193,6 +195,20 @@
    "fieldname": "minimum_donation_amount",
    "fieldtype": "Currency",
    "label": "Minimum Donation Amount"
+  },
+  {
+   "default": "1",
+   "description": "Smallest amount (EUR) accepted on the public donation form, per payment. Leave empty to accept any amount above 0.",
+   "fieldname": "online_donation_minimum_amount",
+   "fieldtype": "Currency",
+   "label": "Online Donation Minimum Amount"
+  },
+  {
+   "default": "10000",
+   "description": "Largest amount (EUR) accepted on the public donation form, per payment. Leave empty or 0 for no maximum.",
+   "fieldname": "online_donation_maximum_amount",
+   "fieldtype": "Currency",
+   "label": "Online Donation Maximum Amount"
   },
   {
    "description": "This company will be set for the Memberships created via webhook.",

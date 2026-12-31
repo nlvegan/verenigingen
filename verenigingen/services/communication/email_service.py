@@ -321,6 +321,7 @@ class EmailService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             handle_service_error(
                 e,
                 "EmailService",
