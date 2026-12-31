@@ -361,7 +361,7 @@ class TestPageMollieSubscriptionRecreation(EnhancedTestCase):
         fake = make_fake(
             admin_cancel_return={"status": "success"},
             debug_subscription_return={"error": "not found"},
-            create_subscription_return={"subscription_id": "sub_new"},
+            create_subscription_return={"status": "success", "subscription_id": "sub_new"},
         )
         payload = self._encode(
             [

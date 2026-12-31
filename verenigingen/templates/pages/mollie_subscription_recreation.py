@@ -681,8 +681,9 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         mandate_id=mandate_id,  # Use the validated mandate from the subscription
                         start_date=start_date,
                     )
-                    if result.get("error"):
-                        raise RuntimeError(result["error"])
+                    # the service answers a failure with status and message, without an "error" key
+                    if result.get("status") != "success":
+                        raise RuntimeError(result.get("message") or result.get("error"))
                     return result
 
                 # Once: a create that got no answer may have arrived, and another try would make a second one
