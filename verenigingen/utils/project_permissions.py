@@ -33,6 +33,13 @@ from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_DB_ERRORS
 
+# The roles the list filter below gives every project
+PROJECT_FULL_ACCESS_ROLES = (Roles.SYSTEM_MANAGER, "Projects Manager", Roles.VERENIGINGEN_ADMIN)
+
+
+# What the writer of a Donation Campaign may do with the campaign's own project: read it, no more
+CAMPAIGN_PROJECT_READ_TYPES = ("read", "select")
+
 
 # Custom Exceptions
 # -----------------
@@ -236,6 +243,14 @@ def has_project_permission_via_team(doc, ptype=None, user=None, debug=False):
     if ptype is None:
         ptype = "read"
 
+    # A has_permission hook can only refuse. The list filter gives these roles every project, so
+    # the document check leaves them to their role permissions instead of refusing them (#4866).
+    if set(PROJECT_FULL_ACCESS_ROLES) & set(frappe.get_roles(user)):
+        return True
+
+    if doc and ptype in CAMPAIGN_PROJECT_READ_TYPES and doc.name in get_campaign_projects_readable_by(user):
+        return True
+
     if not doc:
         # For list view, check if user is a volunteer on any team or chapter board
         return user_has_any_team_projects(user) or user_has_any_chapter_projects(user)
@@ -244,6 +259,42 @@ def has_project_permission_via_team(doc, ptype=None, user=None, debug=False):
     return user_has_project_team_access(user, doc.name, ptype) or user_has_project_chapter_access(
         user, doc.name, ptype
     )
+
+
+_CAMPAIGN_PROJECTS_KEY = "verenigingen_campaign_projects_readable"
+
+
+def get_campaign_projects_readable_by(user):
+    """``_query_campaign_projects_readable_by``, once per request and user: every Project
+    permission check asks, and the answer costs a permission check per campaign."""
+    memo = frappe.local.cache.setdefault(_CAMPAIGN_PROJECTS_KEY, {})
+    if user not in memo:
+        memo[user] = _query_campaign_projects_readable_by(user)
+    return memo[user]
+
+
+def _query_campaign_projects_readable_by(user):
+    """Projects a user may READ because they may write the Donation Campaign that holds it (#4866).
+
+    Read from the stored ``project`` link of stored campaigns only, so a campaign document a caller
+    sends proves nothing. The document check and the list filter both use this one list.
+    """
+    if not frappe.has_permission("Donation Campaign", "write", user=user):
+        return []
+    campaigns = frappe.get_all(
+        "Donation Campaign", filters={"project": ["is", "set"]}, fields=["name", "project"], limit=0
+    )
+    return [
+        c.project
+        for c in campaigns
+        if frappe.has_permission("Donation Campaign", "write", doc=c.name, user=user)
+    ]
+
+
+def invalidate_campaign_projects_memo():
+    """Drop this request's campaign-project lookups. Call wherever a campaign's project link is
+    written or a campaign is deleted."""
+    frappe.local.cache.pop(_CAMPAIGN_PROJECTS_KEY, None)
 
 
 def user_has_any_team_projects(user):
@@ -772,6 +823,19 @@ def setup_project_team_permissions():
 
 
 def get_project_permission_query_conditions(user):
+    """The team and chapter projects below, plus the projects of campaigns the user may write."""
+    conditions = _get_team_and_chapter_project_conditions(user)
+    if conditions == "":
+        return ""
+    campaign_projects = get_campaign_projects_readable_by(user) if user and user != "Guest" else []
+    if not campaign_projects:
+        return conditions
+    names = ", ".join(frappe.db.escape(name) for name in campaign_projects)
+    campaign_condition = f"`tabProject`.name IN ({names})"
+    return campaign_condition if conditions == "1=0" else f"({conditions} OR {campaign_condition})"
+
+
+def _get_team_and_chapter_project_conditions(user):
     """
     Generate query conditions for project list based on team and chapter membership
 
@@ -791,8 +855,7 @@ def get_project_permission_query_conditions(user):
 
     # Admin users get full access
     user_roles = frappe.get_roles(user)
-    admin_roles = [Roles.SYSTEM_MANAGER, "Projects Manager", Roles.VERENIGINGEN_ADMIN]
-    if any(role in user_roles for role in admin_roles):
+    if any(role in user_roles for role in PROJECT_FULL_ACCESS_ROLES):
         return ""  # Full access
 
     # Check if user is a volunteer with team or chapter access

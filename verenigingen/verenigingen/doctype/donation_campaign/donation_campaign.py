@@ -1,11 +1,18 @@
 # Copyright (c) 2025, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, getdate
 
+from verenigingen.utils.constants import Roles
+from verenigingen.utils.project_permissions import (
+    PROJECT_FULL_ACCESS_ROLES,
+    invalidate_campaign_projects_memo,
+)
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -23,6 +30,7 @@ class DonationCampaign(Document):
     def validate(self):
         self.validate_dates()
         self.validate_goals()
+        self.validate_project_link()
         self.set_accounting_dimension_value()
         self.update_progress()
 
@@ -39,6 +47,24 @@ class DonationCampaign(Document):
 
         if self.donor_goal and self.donor_goal < 0:
             frappe.throw(_("Donor goal must be positive"))
+
+    def validate_project_link(self):
+        """Only the create action and the roles that may open every project set ``project``.
+
+        Whoever may write a campaign may read its project (``get_campaign_projects_readable_by``),
+        so a writer who could point the campaign at any project could read any project (#4866).
+        """
+        changed = bool(self.project) if self.is_new() else self.has_value_changed("project")
+        # Emptying the link only takes the read away again, so any writer of the campaign may.
+        if not changed or not self.project:
+            return
+        if frappe.flags.campaign_project_being_linked == (self.name, self.project):
+            return
+        if not set(PROJECT_FULL_ACCESS_ROLES) & set(frappe.get_roles()):
+            frappe.throw(
+                _("The project of a campaign is set by creating it from the campaign."),
+                frappe.PermissionError,
+            )
 
     def set_accounting_dimension_value(self):
         """Auto-generate accounting dimension value if not provided"""
@@ -86,7 +112,10 @@ class DonationCampaign(Document):
         """Update progress after save - progress updates are handled by donation hooks"""
         # Removed direct SQL update - progress is now updated via background job
         # when donations are created/updated to avoid recursion and maintain data integrity
-        pass
+        invalidate_campaign_projects_memo()  # the project link may have changed in this save
+
+    def on_trash(self):
+        invalidate_campaign_projects_memo()
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
@@ -186,8 +215,22 @@ class DonationCampaign(Document):
     def create_project(self, project_name: str = None):
         """Create a project for the stored campaign"""
         reload_from_stored_row(self)
+        # The project is written into the campaign: whoever may not write the campaign is refused
+        # before anything is created, also when the method is not reached through the form.
+        self.check_permission("write")
         if self.project:
             frappe.throw(_("Campaign already has a project linked"))
+
+        # A caller without a Project create right of their own gets the project through the staff
+        # rule below, and then does not choose its name: the Project rules give a team or a chapter
+        # board every project whose name contains theirs.
+        staff_action = not frappe.new_doc("Project").has_permission("create") and bool(
+            Roles.ADMIN_ROLES & set(frappe.get_roles())
+        )
+        if staff_action:
+            if project_name:
+                frappe.throw(_("The project is named after the campaign; leave the project name empty."))
+            project_name = self._get_unused_campaign_project_name()
 
         if not project_name:
             project_name = f"Campaign: {self.campaign_name}"
@@ -220,19 +263,39 @@ class DonationCampaign(Document):
                 }
             )
 
-            project.insert()
+            # Security: staff who may write the campaign (checked above) may create ITS project (maintainer
+            # ruling 2026-12-30, #4866). The Project permission hook refuses them every other
+            # project, and that stays so: the exemption is this one insert. The project's owner
+            # is still the caller. Everyone else is judged by the Project permissions.
+            project.insert(ignore_permissions=staff_action)
 
             # Link back to campaign
             self.project = project.name
-            self.save()
+            with linking_campaign_project(self.name, project.name):
+                self.save()
 
             return project
 
+        except frappe.PermissionError:
+            # A refusal is the caller's rights, not a fault: say so and write no Error Log row.
+            # The text used to blame the Project DocType's configuration (#4866).
+            frappe.throw(
+                _("You are not permitted to create a project for this campaign. No project was created."),
+                frappe.PermissionError,
+            )
         except Exception as e:
             frappe.log_error(f"Failed to create project for campaign {self.name}: {str(e)}")
             frappe.throw(
                 _("Failed to create project. Please check if Project DocType is properly configured.")
             )
+
+    def _get_unused_campaign_project_name(self):
+        base = f"Campaign: {self.campaign_name}"
+        name, counter = base, 1
+        while frappe.db.exists("Project", {"project_name": name}):
+            counter += 1
+            name = f"{base} ({counter})"
+        return name
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.REPORTING)
@@ -405,6 +468,17 @@ class DonationCampaign(Document):
             results.append({"test": "Campaign Creation", "status": "FAIL", "details": str(e)})
 
         return results
+
+
+@contextmanager
+def linking_campaign_project(campaign_name, project_name):
+    """For the block inside, ``validate_project_link`` lets exactly this campaign take exactly this
+    project. Request-local (``frappe.flags``), so no posted document can claim it."""
+    frappe.flags.campaign_project_being_linked = (campaign_name, project_name)
+    try:
+        yield
+    finally:
+        frappe.flags.campaign_project_being_linked = None
 
 
 def apply_campaign_totals(campaign):
