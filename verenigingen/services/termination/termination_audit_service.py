@@ -231,7 +231,7 @@ class TerminationAuditService(StatelessService):
         Now captures full exception traceback for debugging production failures.
         Previously only logged error message, losing valuable stack trace context.
 
-        Called when termination execution fails, before status is reverted.
+        Called when termination execution fails.
 
         Args:
             doc: MembershipTerminationRequest document

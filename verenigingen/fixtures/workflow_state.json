@@ -17,7 +17,7 @@
     "docstatus": 0,
     "doctype": "Workflow State",
     "name": "Pending Verification",
-    "style": "",
+    "style": "Warning",
     "workflow_state_name": "Pending Verification"
   },
   {

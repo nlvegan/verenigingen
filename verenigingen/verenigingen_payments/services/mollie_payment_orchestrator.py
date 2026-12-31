@@ -24,7 +24,7 @@ from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, fi
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import resolve_company
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -127,6 +127,7 @@ class PaymentProcessingResult:
         failed_step: Which processing step failed (for diagnostics)
         exception_type: Type of exception that caused failure
         link_error: Specific error if BT-PE linking failed
+        invoice_error: Why a missing invoice could not be created (recovery mode)
     """
 
     payment_id: str
@@ -142,6 +143,7 @@ class PaymentProcessingResult:
     failed_step: Optional[str] = None
     exception_type: Optional[str] = None
     link_error: Optional[str] = None
+    invoice_error: Optional[str] = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for API responses."""
@@ -159,6 +161,7 @@ class PaymentProcessingResult:
             "failed_step": self.failed_step,
             "exception_type": self.exception_type,
             "link_error": self.link_error,
+            "invoice_error": self.invoice_error,
         }
 
 
@@ -511,7 +514,8 @@ class MolliePaymentOrchestrator:
                     member_name,
                     payment,
                     invoice_name=invoice_name,
-                    allow_invoice_creation=create_missing_invoice,
+                    # Step 1 already matched or created: None is its answer, not a reason to try again
+                    allow_invoice_creation=False,
                     # In recovery mode, require invoice - don't create orphaned PEs
                     require_invoice=create_missing_invoice,
                 )
@@ -524,8 +528,11 @@ class MolliePaymentOrchestrator:
                     # Recovery mode but no invoice - this is a failure, not a success
                     result.actions_taken.append(
                         f"FAILED: Cannot create Payment Entry - no valid invoice for payment {payment_id}. "
-                        f"Invoice creation may have failed due to coverage overlap, missing membership type, "
-                        f"or other validation issue."
+                        + (
+                            f"Reason: {result.invoice_error}"
+                            if result.invoice_error
+                            else "The steps above say why no invoice was used."
+                        )
                     )
                     result.failed_step = "create_payment_entry"
             else:
@@ -562,6 +569,7 @@ class MolliePaymentOrchestrator:
             # reporting it as a normal result lets the caller carry on and count work that is gone.
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
             result.status = "error"
             result.error = str(e)
             result.exception_type = type(e).__name__
@@ -630,6 +638,8 @@ class MolliePaymentOrchestrator:
         if result.failed_step:
             result.status = "partial"
             result.error = f"Processing incomplete: failed at step '{result.failed_step}'"
+            if result.invoice_error:
+                result.error += f": {result.invoice_error}"
         elif result.bank_transaction and result.payment_entry:
             result.status = "success"
         elif result.bank_transaction or result.payment_entry:
@@ -889,9 +899,13 @@ class MolliePaymentOrchestrator:
             return None
 
         # Safe to create
-        return self.dues_processor._get_or_create_historical_invoice(
-            member_name, payment_date, payment_amount
+        problems = []
+        invoice_name = self.dues_processor._get_or_create_historical_invoice(
+            member_name, payment_date, payment_amount, problems=problems
         )
+        if problems:
+            result.invoice_error = "; ".join(problems)
+        return invoice_name
 
     def _link_bt_to_pe(self, bt_name: str, pe_name: str) -> bool:
         """

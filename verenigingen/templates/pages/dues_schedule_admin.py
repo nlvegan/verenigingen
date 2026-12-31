@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 
+from verenigingen.services.billing.billing_period_calculator import NO_DUES_SCHEDULE_TYPES_SQL
 from verenigingen.services.billing.dues_schedule_auto_creator import (
     preview_missing_dues_schedules,
     run_auto_creation_manually,
@@ -54,12 +55,13 @@ def get_dues_schedule_stats():
 
     # Members without schedules
     stats["members_without_schedules"] = frappe.db.sql(
-        """
+        f"""
         SELECT COUNT(DISTINCT m.member)
         FROM `tabMembership` m
         WHERE m.status = 'Active'
         AND m.docstatus = 1
         AND m.membership_type IS NOT NULL
+        AND m.membership_type NOT IN {NO_DUES_SCHEDULE_TYPES_SQL}
         AND NOT EXISTS (
             SELECT 1
             FROM `tabMembership Dues Schedule` mds

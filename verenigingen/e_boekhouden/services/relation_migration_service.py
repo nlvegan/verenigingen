@@ -39,6 +39,7 @@ import frappe
 
 from verenigingen.e_boekhouden.utils.security_helper import validate_and_insert
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class RelationMigrationService:
@@ -348,6 +349,8 @@ class RelationMigrationService:
             # A 1213 rolled the caller's batch back; returning False lets it carry on (#3008).
             raise
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a skipped party
+            reraise_if_job_timeout(e)
             self._log_error(f"Failed to create {party_type.lower()} {display_name}: {str(e)}")
             return False
 
@@ -513,6 +516,8 @@ class RelationMigrationService:
             return territories[0].name if territories else "All Territories"
 
         except Exception as e:
+            # #2235: never turn an RQ job timeout into a default territory
+            reraise_if_job_timeout(e)
             self._log_error(f"Error determining territory: {str(e)}")
             return "All Territories"
 
