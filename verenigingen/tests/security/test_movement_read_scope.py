@@ -275,6 +275,30 @@ class TestMovementReadScope(SingletonSnapshotMixin, EnhancedTestCase):
         with self.set_user(self.joined.user):
             self.assertTrue(frappe.has_permission("Movement", "read"), "fixture: members hold the read right")
 
+    def test_a_movement_that_is_not_stored_yet_is_read_by_whoever_may_create_it(self):
+        draft = frappe.get_doc(
+            {
+                "doctype": "Movement",
+                "movement_name": f"Mrs draft {self.suffix_mrs}",
+                "status": "Active",
+                "chapter": self.chapter_a_mrs.name,
+            }
+        )
+        self.assertFalse(frappe.db.exists("Movement", draft.movement_name), "fixture: not stored")
+        for user, reads in (
+            (self.seat_a.user, True),
+            (self.staff, True),
+            (self.seat_b.user, False),
+            (self.joined.user, False),
+            (self.outsider.user, False),
+        ):
+            with self.set_user(user):
+                self.assertEqual(bool(frappe.has_permission("Movement", "read", doc=draft)), reads, user)
+                # A name that is stored nowhere is no way around it either.
+                draft.name = draft.movement_name
+                self.assertEqual(bool(frappe.has_permission("Movement", "read", doc=draft)), reads, user)
+                draft.name = None
+
     def test_a_document_method_runs_only_for_a_movement_the_user_may_read(self):
         def run(user, movement):
             return self._call_mrs(

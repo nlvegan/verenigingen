@@ -34,10 +34,8 @@ permission_query_conditions = {
     "Membership Application Submission": "verenigingen.permissions.get_application_permission_query",
     "Organization Document": "verenigingen.verenigingen.doctype.organization_document.organization_document.get_permission_query_conditions",
     "File": "verenigingen.verenigingen.doctype.organization_document.organization_document.get_file_permission_query_conditions",
-    # Movement and its two row tables: one reading rule (services/movement/movement_rights.py).
+    # Movement: the reading rule of services/movement/movement_rights.py; its member and tag rows follow it.
     "Movement": "verenigingen.services.movement.movement_rights.get_movement_permission_query_conditions",
-    "Movement Member": "verenigingen.services.movement.movement_rights.get_movement_row_permission_query_conditions",
-    "Movement Tag": "verenigingen.services.movement.movement_rights.get_movement_row_permission_query_conditions",
 }
 
 # Document-level permission checkers

@@ -81,8 +81,6 @@ from frappe.tests.utils import FrappeTestCase
 DOC_CHECK_EXEMPTIONS = {
     "Chapter Member": "child table of Chapter; document reads governed by has_chapter_permission",
     "Team Member": "child table of Team; document reads governed by has_team_permission",
-    "Movement Member": "child table of Movement; document reads governed by has_movement_permission",
-    "Movement Tag": "child table of Movement; document reads governed by has_movement_permission",
 }
 
 # Doctypes deliberately doc-checked WITHOUT list scoping.

@@ -7,8 +7,9 @@
 * A movement that is neither national nor attached to a chapter is for staff and administrators only.
 * Reading: staff and administrators read every movement, whoever may change a movement reads it, and
   anyone else reads only the movements they belong to (an Active member row for their own Volunteer).
-  ``_readable_movements_sql`` is that rule, once: the list conditions of Movement and of its two row
-  tables embed it, and the document check runs it for the one stored movement.
+  ``_readable_movements_sql`` is that rule, once: the list condition of Movement embeds it (Frappe
+  applies it to lists of the member and tag rows too), and the document check runs it for the one
+  stored movement.
 
 The check judges the stored row and the sent row: moving a movement to another chapter, or to or
 from national, needs the right on both sides. A row of the member or tag table that is saved on its
@@ -58,22 +59,15 @@ def _may_read(doc, user):
 
 
 def get_movement_permission_query_conditions(user=None):
-    """permission_query_conditions for Movement."""
-    return _list_condition(user, "`tabMovement`.name")
+    """permission_query_conditions for Movement.
 
-
-def get_movement_row_permission_query_conditions(user=None, doctype=None):
-    """permission_query_conditions for Movement Member and Movement Tag: the rows of readable movements."""
-    table = f"`tab{doctype}`"
-    condition = _list_condition(user, f"{table}.parent")
-    return condition and f"({table}.parenttype = 'Movement' and {condition})"
-
-
-def _list_condition(user, column):
+    Frappe applies the parent's conditions to a list of its child rows, so the member and tag rows read
+    on their own follow this too; test_movement_read_scope asserts that on those routes.
+    """
     user = user or frappe.session.user
     if set(frappe.get_roles(user)) & Roles.ADMIN_ROLES:
         return ""
-    return _readable_movements_sql(user, column)
+    return _readable_movements_sql(user, "`tabMovement`.name")
 
 
 def _readable_movements_sql(user, column):
