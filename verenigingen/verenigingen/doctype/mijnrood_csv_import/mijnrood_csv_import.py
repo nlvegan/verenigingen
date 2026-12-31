@@ -104,7 +104,8 @@ class ImportRun:
     """
 
     def __init__(self):
-        self.need_attention: List[str] = []  # lines about members who are not invoiced as their row says
+        # Rows because of which the result is not a success: reported, or failed and so in the error list
+        self.rows_to_look_at: set = set()
         self.problems: Dict[str, List[Tuple[str, str]]] = {}  # per kind of problem: (member, text)
         self.joined_again: List[Tuple[Dict, str]] = []  # (row, member) of who was Quit
         # Rows of members who left, for whom no request ends the chapter membership and employee record
@@ -114,6 +115,7 @@ class ImportRun:
 
     def report(self, problem: str, row_data: Dict, text: str) -> None:
         """Remember a problem of one row for the result of the import."""
+        self.rows_to_look_at.add(row_data.get("row_number"))
         self.problems.setdefault(problem, []).append((staff_name_of(row_data), text))
 
 
@@ -398,6 +400,7 @@ class MijnroodCSVImport(Document):
                         f"{', '.join(related_failures)}"
                     )
             elif result.startswith("failed"):
+                run.rows_to_look_at.add(row.get("row_number"))
                 # The service returns "failed: <reason>", but the batch processor
                 # only buckets non-created/updated statuses into skipped_count and
                 # discards the string — so without this the reason dies one frame
@@ -416,6 +419,7 @@ class MijnroodCSVImport(Document):
         except frappe.ValidationError as ve:
             reraise_if_job_timeout(ve)
             # Enhanced error message with row number and field values for debugging
+            run.rows_to_look_at.add(row.get("row_number"))
             row_num = row.get("row_number", "?")
             member_id = row.get("member_id", "N/A")
             first_name = row.get("first_name", "N/A")
@@ -451,6 +455,7 @@ class MijnroodCSVImport(Document):
             return "skipped", f"Lidnr {member_id}: {first_name} {last_name} - {str(ve)[:100]}"
         except frappe.DuplicateEntryError as de:
             reraise_if_job_timeout(de)
+            run.rows_to_look_at.add(row.get("row_number"))
             member_id = row.get("member_id", "N/A")
             skip_msg = f"Row {row.get('row_number', '?')}: Duplicate entry - {str(de)}"
             error_log.append(skip_msg)
@@ -458,6 +463,7 @@ class MijnroodCSVImport(Document):
             return "skipped", f"Lidnr {member_id}: Duplicate - {str(de)[:100]}"
         except Exception as e:
             reraise_if_job_timeout(e)
+            run.rows_to_look_at.add(row.get("row_number"))
             member_id = row.get("member_id", "N/A")
             skip_msg = f"Row {row.get('row_number', '?')}: Unexpected error - {str(e)}"
             error_log.append(skip_msg)
@@ -591,13 +597,14 @@ class MijnroodCSVImport(Document):
             self.error_log += "\n".join(validation_warnings[:50])  # Limit to 50
 
         self.import_status = "Completed"
+        # Before the first line: this adds what is only read at the end of the run
+        report_summary, report_details = self._staff_report_texts(run)
         result = "Import completed successfully"
-        if run.need_attention:
-            result = f"Import completed, but {len(run.need_attention)} need attention, see Error Log"
+        if run.rows_to_look_at:
+            result = f"Import completed, but {len(run.rows_to_look_at)} need attention, see Error Log"
         base_summary = (
             f"{result}. Created: {created_count}, Updated: {updated_count}, Skipped: {skipped_count}"
         )
-        error_log = run.need_attention + error_log
 
         self.import_summary = f"{base_summary}{user_account_summary}{volunteer_summary}{mollie_validation_summary}{validation_warnings_summary}"
 
@@ -614,10 +621,10 @@ class MijnroodCSVImport(Document):
                 error_log, max_lines=50, full_log_filename=filename
             )
 
-        report_summary, report_details = self._staff_report_texts(run)
         if report_details:
             self.import_summary += report_summary
-            self.error_log = f"{self.error_log}\n\n{report_details}" if self.error_log else report_details
+            # First, so that the errors of other rows do not push it out of sight
+            self.error_log = f"{report_details}\n\n{self.error_log}" if self.error_log else report_details
 
         # Update account creation tracking from Bulk Operation Tracker
         if self.create_user_accounts and processed_members:
@@ -1404,43 +1411,41 @@ class MijnroodCSVImport(Document):
             except Exception as e:
                 reraise_if_job_timeout(e)
                 failed_operations.append("membership")
-                self._record_attention(run, row_data, member_name, _("no invoices will be made"), str(e))
+                self._report_dues(run, self.NOT_INVOICED, row_data, member_name, str(e))
                 frappe.log_error(
                     f"Membership creation failed for {member_name}: {e}",
                     "CSV Import - Membership Error",
                 )
 
-        elif member_doc.status == "Active" and {"dues_rate", "membership_type"} & row_data.keys():
+        # Who has left by the file, but stays Active until the termination is done, needs no membership
+        elif (
+            member_doc.status == "Active"
+            and not row_data.get("has_left")
+            and {"dues_rate", "membership_type"} & row_data.keys()
+        ):
             reason = why_not_invoiced(member_name)
             if reason and "dues_rate" not in row_data:
                 reason = _("{0}, and the file has no column Contributiebedrag").format(reason)
             if reason:
-                self._record_attention(run, row_data, member_name, _("no invoices will be made"), reason)
+                self._report_dues(run, self.NOT_INVOICED, row_data, member_name, reason)
             elif difference := billed_otherwise(member_name, row_data):
                 advice = _("Check what was agreed, and correct the dues schedule by hand if needed")
-                self._record_attention(
-                    run,
-                    row_data,
-                    member_name,
-                    _("nothing was changed in the dues"),
-                    f"{difference}. {advice}",
+                self._report_dues(
+                    run, self.BILLED_OTHERWISE, row_data, member_name, f"{difference}. {advice}"
                 )
 
         return failed_operations
 
     @staticmethod
-    def _record_attention(
-        run: Optional[ImportRun], row_data: Dict, member_name: str, result: str, reason: str
+    def _report_dues(
+        run: Optional[ImportRun], problem: str, row_data: Dict, member_name: str, reason: str
     ) -> None:
-        """The member was imported, but is not invoiced as the row says: it is not a success (#4934)."""
+        """The member was imported, but is not invoiced as the row says (#4934)."""
         if run is None:
             return
-        label = row_data.get("member_id") or member_name
-        run.need_attention.append(
-            _("Row {0} ({1}) needs attention, {2}: {3}").format(
-                row_data.get("row_number", "?"), label, result, sanitize_error_for_audit(reason)
-            )
-        )
+        # Without a member number the report names the row, so name the member here
+        where = f"Row {row_data.get('row_number', '?')}" if row_data.get("member_id") else member_name
+        run.report(problem, row_data, f"{where}: {sanitize_error_for_audit(reason)}")
 
     def _has_address_data(self, row_data: Dict) -> bool:
         """Check if row_data has meaningful address data."""
@@ -1788,6 +1793,8 @@ class MijnroodCSVImport(Document):
     LEFT_SOMETHING = "{0} member(s) who left with a chapter membership or employee record"
     JOINED_AGAIN = "{0} member(s) active again after leaving"
     PHONE_PROBLEM = "{0} phone number(s) to check"
+    NOT_INVOICED = "{0} member(s) for whom no invoices will be made"
+    BILLED_OTHERWISE = "{0} member(s) billed otherwise than the file says, nothing was changed in the dues"
 
     @staticmethod
     def _what_to_check_after_joining_again(member_name: str) -> str:
