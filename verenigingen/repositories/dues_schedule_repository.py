@@ -57,6 +57,7 @@ from verenigingen.utils.status_transition_guard import (
     DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
     server_context,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 
 class ScheduleStatus(Enum):
@@ -549,6 +550,8 @@ class DuesScheduleRepository:
                     method_used="standard_save",
                 )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as save_error:
                 frappe.logger().warning(
                     f"Standard save failed for {schedule_name}: {str(save_error)}, trying fallback"
@@ -594,6 +597,8 @@ class DuesScheduleRepository:
                     method_used="fallback_db_update",
                 )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as fallback_error:
                 error_msg = str(fallback_error)
                 frappe.logger().error(f"Fallback cancellation failed for {schedule_name}: {error_msg}")
@@ -605,6 +610,8 @@ class DuesScheduleRepository:
                     errors=[f"Fallback error: {error_msg}"],
                 )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             error_msg = str(e)
             frappe.logger().error(f"Failed to cancel schedule {schedule_name}: {error_msg}")
@@ -901,7 +908,12 @@ class DuesScheduleRepository:
                 schedule.billing_frequency = new_billing_frequency
             old_freq = old_billing_frequency or "unchanged"
             new_freq = new_billing_frequency or old_freq
-            schedule.notes = f"{schedule.notes or ''}\n[{today()}] Type change: {old_membership_type} -> {new_membership_type}. Rate: {old_dues_rate} -> {new_dues_rate}. Freq: {old_freq} -> {new_freq}. Reason: {reason}".strip()
+            what = (
+                "Fee change"
+                if old_membership_type == new_membership_type
+                else f"Type change: {old_membership_type} -> {new_membership_type}"
+            )
+            schedule.notes = f"{schedule.notes or ''}\n[{today()}] {what}. Rate: {old_dues_rate} -> {new_dues_rate}. Freq: {old_freq} -> {new_freq}. Reason: {reason}".strip()
 
             schedule.save()
 
@@ -919,6 +931,8 @@ class DuesScheduleRepository:
                 errors=[],
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.logger().error(f"Failed to update schedule {schedule_name} for type change: {str(e)}")
             return CancellationResult(

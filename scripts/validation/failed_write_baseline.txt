@@ -85,7 +85,6 @@ verenigingen/utils/account_group_project_framework.py::setup_nvv_default_mapping
 verenigingen/utils/document_save_retry.py::save_with_rollback::1
 verenigingen/utils/orphaned_child_table_cleanup.py::_batch_delete_orphans::1
 verenigingen/verenigingen/doctype/account_group_project_mapping/account_group_project_mapping.py::setup_default_mappings::1
-verenigingen/verenigingen/doctype/contribution_amendment_request/contribution_amendment_request.py::process_pending_amendments::1
 verenigingen/verenigingen/doctype/member/scheduler.py::refresh_all_member_financial_histories::1
 verenigingen/verenigingen/doctype/member_contact_request/contact_request_automation.py::send_follow_up_reminders::1
 verenigingen/verenigingen/doctype/member_import/member_import.py::MemberImport._create_addresses::1

@@ -21,8 +21,15 @@ from frappe import _
 from frappe.utils import now_datetime, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.agreed_dues import billing_period
+from verenigingen.services.billing.amendment_billing import (
+    LIFETIME,
+    amendment_billing,
+    amount_to_bill,
+    period_to_bill,
+    require_approved_period,
+)
 from verenigingen.services.billing.billing_period_calculator import (
-    BILLING_PERIOD_TO_FREQUENCY,
     membership_type_has_no_dues_schedule,
     no_dues_schedule_message,
 )
@@ -53,6 +60,7 @@ if TYPE_CHECKING:
 # Configuration Constants
 MINIMUM_FEE_PERCENTAGE = 0.3  # 30% of base amount
 ABSOLUTE_MINIMUM_FEE = 5.0  # EUR 5 absolute minimum
+_DUNNING_STATUSES = ("Grace Period", "Suspended", "Payment Plan Active")
 
 
 class ContributionAmendmentApprovalService(StatefulService):
@@ -218,7 +226,7 @@ class ContributionAmendmentApprovalService(StatefulService):
 
     def apply_amendment(self) -> Dict[str, str]:
         """
-        Apply the approved amendment to the membership and dues schedule.
+        Apply the approved amendment to the membership and dues schedule: all of it, or nothing.
 
         Returns:
             dict: Operation result with status ("success", "error", "warning", "cancelled") and message
@@ -284,6 +292,7 @@ class ContributionAmendmentApprovalService(StatefulService):
             return {"status": "success", "message": "Amendment applied successfully"}
 
         except NON_RESUMABLE_DB_ERRORS:
+            rollback_to_savepoint(savepoint)
             raise
         except Exception as e:
             rollback_to_savepoint(savepoint)
@@ -363,6 +372,11 @@ class ContributionAmendmentApprovalService(StatefulService):
                             "Please create a dues schedule first."
                         ).format(self.request.member)
                     )
+            elif in_dunning := self._schedule_in_dunning():
+                # Never a new one here: the arrears, the failure count and the payment plan belong to this
+                # schedule, and only through them it is billed again. The type of the membership stays.
+                self._change_schedule(in_dunning, membership.membership_type, self.request.requested_amount)
+                self.request.processing_notes = f"Dues schedule {in_dunning} updated for amendment."
             else:
                 # For membership type changes or other complex changes, create new schedule
                 dues_schedule_name = self.create_dues_schedule_for_amendment()
@@ -372,12 +386,35 @@ class ContributionAmendmentApprovalService(StatefulService):
             # Update member record
             self._update_member_fee_fields(member_doc, current_rate)
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.throw(_("Error applying fee change: {0}").format(str(e)))
+
+    def _schedule_in_dunning(self) -> Optional[str]:
+        """The live schedule of the member, if it is not billed now because the member is behind with paying."""
+        live = DuesScheduleRepository().get_live_schedule(self.request.member, fields=["name", "status"])
+        return live.name if live and live.status in _DUNNING_STATUSES else None
+
+    def _change_schedule(self, schedule_name: str, membership_type: str, dues_rate: float) -> None:
+        """Give the schedule itself the approved amount and frequency; everything else of it stays."""
+        self._replacement_billing_period()  # refuses if it is not the approved one
+        result = DuesScheduleRepository().update_schedule_for_type_change(
+            schedule_name=schedule_name,
+            new_membership_type=membership_type,
+            new_dues_rate=dues_rate,
+            # None keeps the schedule's own frequency (#1937)
+            new_billing_frequency=self.request.replacement_billing_frequency or None,
+            reason=f"Amendment {self.request.name}: {self.request.reason}",
+        )
+        if not result.success:
+            frappe.throw(_("Failed to update dues schedule: {0}").format("; ".join(result.errors)))
+        self.request.new_dues_schedule = schedule_name
 
     def _update_existing_schedule(self) -> None:
         """Update the existing dues schedule with new fee amount."""
         schedule_doc = frappe.get_doc("Membership Dues Schedule", self.request.current_dues_schedule)
+        require_approved_period(self.request, billing_period(schedule_doc))
         schedule_doc.dues_rate = self.request.requested_amount
         # Keep existing contribution_mode (Fixed/Income-Based/Flexible)
         # uses_custom_amount tracks that the amount was amended
@@ -467,18 +504,15 @@ class ContributionAmendmentApprovalService(StatefulService):
             membership.membership_type = self.request.requested_membership_type
             membership.save()
 
-            # Get new membership type details for billing info
-            new_type_doc = frappe.get_doc("Membership Type", self.request.requested_membership_type)
-            new_dues_rate = self.request.requested_amount or new_type_doc.minimum_amount
+            new_dues_rate = amount_to_bill(self.request)
 
             # Update existing dues schedule instead of cancel/recreate
             repo = DuesScheduleRepository()
-            existing_schedule_info = repo.get_active_or_paused_schedule(
-                self.request.member, fields=["name", "dues_rate", "billing_frequency", "membership_type"]
-            )
+            existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name"])
 
             if membership_type_has_no_dues_schedule(self.request.requested_membership_type):
                 # Annual -> Lifetime: the running schedule ends, its invoices stay as they are (#4450).
+                require_approved_period(self.request, LIFETIME)
                 cancel_result = repo.end_live_schedule_for_lifetime_membership(
                     self.request.member,
                     membership.name,
@@ -493,19 +527,9 @@ class ContributionAmendmentApprovalService(StatefulService):
                     )
                 self.request.new_dues_schedule = ""
             elif existing_schedule_info:
-                update_result = repo.update_schedule_for_type_change(
-                    schedule_name=existing_schedule_info.name,
-                    new_membership_type=self.request.requested_membership_type,
-                    new_dues_rate=new_dues_rate,
-                    # None keeps the schedule's own frequency (#1937)
-                    new_billing_frequency=self.request.replacement_billing_frequency or None,
-                    reason=f"Amendment {self.request.name}: {self.request.reason}",
+                self._change_schedule(
+                    existing_schedule_info.name, self.request.requested_membership_type, new_dues_rate
                 )
-                if not update_result.success:
-                    frappe.throw(
-                        _("Failed to update dues schedule: {0}").format("; ".join(update_result.errors))
-                    )
-                self.request.new_dues_schedule = existing_schedule_info.name
             else:
                 # No existing schedule - create new one
                 dues_schedule_name = self.create_dues_schedule_for_amendment()
@@ -575,6 +599,8 @@ class ContributionAmendmentApprovalService(StatefulService):
                 )
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.throw(_("Error applying membership type change: {0}").format(str(e)))
 
@@ -602,11 +628,11 @@ class ContributionAmendmentApprovalService(StatefulService):
                 # Before the existing schedule is cancelled: a Lifetime membership has none (#4450).
                 frappe.throw(no_dues_schedule_message(target_type))
 
-            # Deactivate existing active or paused dues schedule
+            period = self._replacement_billing_period()  # the schedule that is cancelled below decides
+
+            # Deactivate the existing live dues schedule
             repo = DuesScheduleRepository()
-            existing_schedule_info = repo.get_active_or_paused_schedule(
-                self.request.member, fields=["name", "billing_frequency"]
-            )
+            existing_schedule_info = repo.get_live_schedule(self.request.member, fields=["name"])
 
             if existing_schedule_info:
                 cancel_result = repo.cancel_schedule(
@@ -639,9 +665,11 @@ class ContributionAmendmentApprovalService(StatefulService):
             dues_schedule.contribution_mode = "Fixed"
             dues_schedule.dues_rate = self.request.requested_amount
 
-            dues_schedule.billing_frequency = self._replacement_billing_frequency(
-                existing_schedule_info, dues_schedule.membership_type
-            )
+            (
+                dues_schedule.billing_frequency,
+                dues_schedule.custom_frequency_number,
+                dues_schedule.custom_frequency_unit,
+            ) = period
             dues_schedule.status = "Active"
             dues_schedule.auto_generate = 1
             dues_schedule.test_mode = 0
@@ -668,43 +696,22 @@ class ContributionAmendmentApprovalService(StatefulService):
 
             return dues_schedule.name
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error creating dues schedule for amendment: {str(e)}", "Amendment Dues Schedule Error"
             )
             frappe.throw(_("Error creating dues schedule: {0}").format(str(e)))
 
-    def _replacement_billing_frequency(self, replaced_schedule, membership_type_name: str) -> str:
-        """Frequency for a schedule that replaces `replaced_schedule` (#1937).
+    def _replacement_billing_period(self) -> tuple:
+        """(frequency, custom number, custom unit) for the schedule that the amendment bills on (#1937).
 
-        The amendment's explicit request wins, then the member's own cadence. The Membership
-        Type's template only decides when there is no schedule being replaced.
+        The amendment's explicit request wins, then the member's own cadence. The Membership Type only decides
+        when there is no schedule. Never a guess, and never another one than was approved (#4933), also if
+        somebody filled in another one after the approval.
         """
-        return (
-            self.request.replacement_billing_frequency
-            or (replaced_schedule and replaced_schedule.billing_frequency)
-            or self._get_billing_frequency(membership_type_name)
-        )
-
-    def _get_billing_frequency(self, membership_type_name: str) -> str:
-        """Get billing frequency for a membership type."""
-        if not membership_type_name:
-            return "Monthly"
-
-        try:
-            membership_type_doc = frappe.get_doc("Membership Type", membership_type_name)
-            if membership_type_doc.dues_schedule_template:
-                template = frappe.get_doc(
-                    "Membership Dues Schedule", membership_type_doc.dues_schedule_template
-                )
-                return template.billing_frequency or "Monthly"
-            else:
-                billing_period = getattr(membership_type_doc, "billing_period", None)
-                if not billing_period:
-                    return "Monthly"
-                return BILLING_PERIOD_TO_FREQUENCY.get(billing_period, "Monthly")
-        except Exception:
-            return "Monthly"
+        return require_approved_period(self.request, period_to_bill(self.request))
 
     # ====== Conflict Handling ======
 
@@ -789,11 +796,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                     "member_name": member.full_name,
                     "amendment_id": self.request.name,
                     "amendment_type": self.request.amendment_type or "N/A",
-                    "new_amount": (
-                        frappe.format_value(self.request.requested_amount, "Currency")
-                        if self.request.requested_amount
-                        else None
-                    ),
+                    "new_amount": self._amount_and_frequency(),
                     "effective_date": (
                         frappe.utils.formatdate(self.request.effective_date)
                         if self.request.effective_date
@@ -838,11 +841,7 @@ class ContributionAmendmentApprovalService(StatefulService):
                     "member_name": member.full_name,
                     "amendment_id": self.request.name,
                     "amendment_type": self.request.amendment_type or "N/A",
-                    "requested_amount": (
-                        frappe.format_value(self.request.requested_amount, "Currency")
-                        if self.request.requested_amount
-                        else None
-                    ),
+                    "requested_amount": self._amount_and_frequency(),
                     "rejection_reason": self.request.rejection_reason or "No reason provided",
                     "portal_link": frappe.utils.get_url()
                     + "/app/contribution-amendment-request/"
@@ -862,6 +861,10 @@ class ContributionAmendmentApprovalService(StatefulService):
             raise
         except Exception as e:
             frappe.log_error(f"Error sending rejection notification: {str(e)}")
+
+    def _amount_and_frequency(self) -> Optional[str]:
+        billing = amendment_billing(self.request)
+        return billing["billed"] if billing else None
 
     def _log_send_result(self, result, kind: str, error_title: str) -> None:
         """Log a notification send outcome; a skip (cooldown, disabled key, opt-out) is not a send (#2096)."""
@@ -932,6 +935,8 @@ class ContributionAmendmentApprovalService(StatefulService):
                 self.logger.warning(
                     f"[Amendment {self.request.name}] Failed to update role profile: {result.get('message')}"
                 )
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
             frappe.log_error(
                 f"Error updating role profile for amendment {self.request.name}: {str(e)}",

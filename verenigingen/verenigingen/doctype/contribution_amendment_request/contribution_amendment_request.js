@@ -55,9 +55,28 @@ frappe.ui.form.on('Contribution Amendment Request', {
 
 		// Set field visibility
 		set_field_visibility(frm);
+
+		if (frm.is_new()) {
+			update_billing(frm);
+		} else {
+			show_billing(frm, frm.doc.__onload && frm.doc.__onload.billing);
+		}
+	},
+
+	before_save(frm) {
+		return ask_billing_frequency(frm);
+	},
+
+	requested_membership_type(frm) {
+		update_billing(frm);
+	},
+
+	replacement_billing_frequency(frm) {
+		update_billing(frm);
 	},
 
 	membership(frm) {
+		update_billing(frm);
 		if (frm.doc.membership) {
 			// Load current membership details
 			load_membership_details(frm);
@@ -66,12 +85,14 @@ frappe.ui.form.on('Contribution Amendment Request', {
 
 	amendment_type(frm) {
 		set_field_visibility(frm);
+		update_billing(frm);
 		if (frm.doc.amendment_type === 'Fee Change') {
 			load_impact_preview(frm);
 		}
 	},
 
 	requested_amount(frm) {
+		update_billing(frm);
 		if (frm.doc.amendment_type === 'Fee Change' && frm.doc.requested_amount) {
 			load_impact_preview(frm);
 		}
@@ -83,6 +104,108 @@ frappe.ui.form.on('Contribution Amendment Request', {
 		}
 	}
 });
+
+/** What this amendment, as it is in the form now, would bill and how often (#4933). */
+async function get_billing(frm) {
+	if (!frm.doc.membership || !frm.doc.amendment_type) {
+		return null;
+	}
+	const r = await frappe.call({
+		method: 'verenigingen.verenigingen.doctype.contribution_amendment_request.contribution_amendment_request.get_amendment_billing',
+		args: { doc: JSON.stringify(frm.doc) }
+	});
+	return (r && r.message) || null;
+}
+
+async function update_billing(frm) {
+	if (!['Draft', 'Pending Approval', 'Approved'].includes(frm.doc.status || 'Draft')) {
+		return;
+	}
+	const asked = (frm.billing_request = (frm.billing_request || 0) + 1);
+	const billing = await get_billing(frm);
+	if (asked === frm.billing_request) {
+		// not an older answer that came in later
+		show_billing(frm, billing);
+	}
+}
+
+function billing_question(billing) {
+	return __('{0} is normally billed {1}, but this member is billed {2} now.', [
+		billing.type,
+		billing.usual,
+		billing.present
+	]);
+}
+
+/** For staff: what the type normally has, if this amendment bills at another frequency, and what it bills. */
+function billing_text(billing) {
+	const billed = __('Will be billed: {0}', [billing.billed]);
+	if (billing.ask) {
+		return `${billing_question(billing)} ${billed}`;
+	}
+	return billing.unusual ? `${__('{0} is normally billed {1}.', [billing.type, billing.usual])} ${billed}` : billed;
+}
+
+function show_billing(frm, billing) {
+	frm.billing = billing;
+	frm.set_df_property('requested_amount', 'description', billing ? __('Will be billed: {0}', [billing.billed]) : '');
+	frm.set_intro('');
+	if (billing && (billing.ask || billing.unusual)) {
+		frm.set_intro(frappe.utils.escape_html(billing_text(billing)), 'orange');
+	}
+}
+
+/** Ask how often the amount is billed if the new type is normally billed at another frequency. */
+async function ask_billing_frequency(frm) {
+	if (!['Draft', 'Pending Approval'].includes(frm.doc.status || 'Draft')) {
+		return;
+	}
+	const billing = await get_billing(frm);
+	if (!billing || !billing.ask) {
+		return;
+	}
+	const answer = await choose_frequency(billing);
+	if (!answer) {
+		frappe.validated = false;
+		return;
+	}
+	// "Custom" is not in the field: empty keeps the frequency that the member has
+	await frm.set_value('replacement_billing_frequency', answer === 'Custom' ? '' : answer);
+}
+
+function choose_frequency(billing) {
+	return new Promise((resolve) => {
+		const dialog = new frappe.ui.Dialog({
+			title: __('How often is this amount billed?'),
+			fields: [
+				{
+					fieldname: 'question',
+					fieldtype: 'HTML',
+					options: `<p>${frappe.utils.escape_html(billing_question(billing))}</p>`
+				},
+				{
+					fieldname: 'frequency',
+					fieldtype: 'Select',
+					reqd: 1,
+					label: __('Bill {0}', [billing.amount]),
+					options: [{ value: '', label: '' }].concat(
+						billing.options.map((option) => ({
+							value: option.value,
+							label: `${billing.amount} ${option.label}`
+						}))
+					)
+				}
+			],
+			primary_action_label: __('Save'),
+			primary_action({ frequency }) {
+				resolve(frequency);
+				dialog.hide();
+			}
+		});
+		dialog.onhide = () => resolve(null); // no effect after an answer
+		dialog.show();
+	});
+}
 
 function add_amendment_buttons(frm) {
 	if (frm.doc.status === 'Pending Approval') {
@@ -207,8 +330,14 @@ function load_impact_preview(frm) {
 }
 
 function approve_amendment(frm) {
+	const what = frm.billing ? billing_text(frm.billing) : '';
 	frappe.prompt(
 		[
+			{
+				fieldname: 'billing',
+				fieldtype: 'HTML',
+				options: `<p>${frappe.utils.escape_html(what)}</p>`
+			},
 			{
 				label: __('Approval Notes'),
 				fieldname: 'approval_notes',

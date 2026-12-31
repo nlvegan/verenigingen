@@ -82,9 +82,15 @@ class TestAmendmentKeepsBillingFrequency(ScheduleFrequencyFixtureMixin, Verening
             "effective_date": today(),
         }
         data.update(overrides)
+        # A new amendment has to name the frequency (#4933). Empty is still what older ones have.
+        left_empty = data.get("requested_membership_type") and not data.get("replacement_billing_frequency")
+        if left_empty:
+            data["replacement_billing_frequency"] = self.old_schedule.billing_frequency
         amendment = frappe.get_doc(data)
         amendment.insert()
         self.track_doc("Contribution Amendment Request", amendment.name)
+        if left_empty:
+            amendment.db_set("replacement_billing_frequency", None)
         if amendment.status == "Pending Approval":
             amendment.approve_amendment("approved in test")
             amendment.reload()

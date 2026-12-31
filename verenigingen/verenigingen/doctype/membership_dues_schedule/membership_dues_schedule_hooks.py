@@ -176,6 +176,8 @@ def update_member_current_dues_schedule(doc, method=None):
 
             frappe.logger().info(f"Updated Member {doc.member} current_dues_schedule to {doc.name}")
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
         frappe.log_error(f"Error updating member current_dues_schedule: {str(e)}", "Dues Schedule Hook Error")
 
