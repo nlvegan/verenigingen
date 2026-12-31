@@ -7,6 +7,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, flt, getdate
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.project_permissions import PROJECT_FULL_ACCESS_ROLES
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -24,6 +25,7 @@ class DonationCampaign(Document):
     def validate(self):
         self.validate_dates()
         self.validate_goals()
+        self.validate_project_link()
         self.set_accounting_dimension_value()
         self.update_progress()
 
@@ -40,6 +42,21 @@ class DonationCampaign(Document):
 
         if self.donor_goal and self.donor_goal < 0:
             frappe.throw(_("Donor goal must be positive"))
+
+    def validate_project_link(self):
+        """Only the create action and the roles that may open every project set ``project``.
+
+        Whoever may write a campaign may read its project (``get_campaign_projects_readable_by``),
+        so a writer who could point the campaign at any project could read any project (#4866).
+        """
+        changed = bool(self.project) if self.is_new() else self.has_value_changed("project")
+        if not changed or frappe.flags.campaign_project_being_linked == (self.name, self.project):
+            return
+        if not set(PROJECT_FULL_ACCESS_ROLES) & set(frappe.get_roles()):
+            frappe.throw(
+                _("The project of a campaign is set by creating it from the campaign."),
+                frappe.PermissionError,
+            )
 
     def set_accounting_dimension_value(self):
         """Auto-generate accounting dimension value if not provided"""
@@ -193,6 +210,17 @@ class DonationCampaign(Document):
         if self.project:
             frappe.throw(_("Campaign already has a project linked"))
 
+        # A caller without a Project create right of their own gets the project through the staff
+        # rule below, and then does not choose its name: the Project rules give a team or a chapter
+        # board every project whose name contains theirs.
+        staff_action = not frappe.new_doc("Project").has_permission("create") and bool(
+            Roles.ADMIN_ROLES & set(frappe.get_roles())
+        )
+        if staff_action:
+            if project_name:
+                frappe.throw(_("The project is named after the campaign; leave the project name empty."))
+            project_name = self._get_unused_campaign_project_name()
+
         if not project_name:
             project_name = f"Campaign: {self.campaign_name}"
 
@@ -228,11 +256,15 @@ class DonationCampaign(Document):
             # ruling 2026-12-30, #4866). The Project permission hook refuses them every other
             # project, and that stays so: the exemption is this one insert. The project's owner
             # is still the caller. Everyone else is judged by the Project permissions.
-            project.insert(ignore_permissions=bool(Roles.ADMIN_ROLES & set(frappe.get_roles())))
+            project.insert(ignore_permissions=staff_action)
 
             # Link back to campaign
             self.project = project.name
-            self.save()
+            frappe.flags.campaign_project_being_linked = (self.name, project.name)
+            try:
+                self.save()
+            finally:
+                frappe.flags.campaign_project_being_linked = None
 
             return project
 
@@ -248,6 +280,14 @@ class DonationCampaign(Document):
             frappe.throw(
                 _("Failed to create project. Please check if Project DocType is properly configured.")
             )
+
+    def _get_unused_campaign_project_name(self):
+        base = f"Campaign: {self.campaign_name}"
+        name, counter = base, 1
+        while frappe.db.exists("Project", {"project_name": name}):
+            counter += 1
+            name = f"{base} ({counter})"
+        return name
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.REPORTING)

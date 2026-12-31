@@ -37,6 +37,10 @@ from verenigingen.utils.transaction_errors import DATABASE_ERROR, NON_RESUMABLE_
 PROJECT_FULL_ACCESS_ROLES = (Roles.SYSTEM_MANAGER, "Projects Manager", Roles.VERENIGINGEN_ADMIN)
 
 
+# What the writer of a Donation Campaign may do with the campaign's own project: read it, no more
+CAMPAIGN_PROJECT_READ_TYPES = ("read", "select")
+
+
 # Custom Exceptions
 # -----------------
 class PermissionCheckError(Exception):
@@ -244,6 +248,9 @@ def has_project_permission_via_team(doc, ptype=None, user=None, debug=False):
     if set(PROJECT_FULL_ACCESS_ROLES) & set(frappe.get_roles(user)):
         return True
 
+    if doc and ptype in CAMPAIGN_PROJECT_READ_TYPES and doc.name in get_campaign_projects_readable_by(user):
+        return True
+
     if not doc:
         # For list view, check if user is a volunteer on any team or chapter board
         return user_has_any_team_projects(user) or user_has_any_chapter_projects(user)
@@ -252,6 +259,24 @@ def has_project_permission_via_team(doc, ptype=None, user=None, debug=False):
     return user_has_project_team_access(user, doc.name, ptype) or user_has_project_chapter_access(
         user, doc.name, ptype
     )
+
+
+def get_campaign_projects_readable_by(user):
+    """Projects a user may READ because they may write the Donation Campaign that holds it (#4866).
+
+    Read from the stored ``project`` link of stored campaigns only, so a campaign document a caller
+    sends proves nothing. The document check and the list filter both use this one list.
+    """
+    if not frappe.has_permission("Donation Campaign", "write", user=user):
+        return []
+    campaigns = frappe.get_all(
+        "Donation Campaign", filters={"project": ["is", "set"]}, fields=["name", "project"], limit=0
+    )
+    return [
+        c.project
+        for c in campaigns
+        if frappe.has_permission("Donation Campaign", "write", doc=c.name, user=user)
+    ]
 
 
 def user_has_any_team_projects(user):
@@ -780,6 +805,19 @@ def setup_project_team_permissions():
 
 
 def get_project_permission_query_conditions(user):
+    """The team and chapter projects below, plus the projects of campaigns the user may write."""
+    conditions = _get_team_and_chapter_project_conditions(user)
+    if conditions == "":
+        return ""
+    campaign_projects = get_campaign_projects_readable_by(user) if user and user != "Guest" else []
+    if not campaign_projects:
+        return conditions
+    names = ", ".join(frappe.db.escape(name) for name in campaign_projects)
+    campaign_condition = f"`tabProject`.name IN ({names})"
+    return campaign_condition if conditions == "1=0" else f"({conditions} OR {campaign_condition})"
+
+
+def _get_team_and_chapter_project_conditions(user):
     """
     Generate query conditions for project list based on team and chapter membership
 

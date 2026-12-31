@@ -40,17 +40,26 @@ class _CampaignProject4866Base(PostedFormMixin, MemberOwnershipProbeMixin, Enhan
         self.track_doc(CAMPAIGN, campaign.name)
         return campaign.name
 
-    def _post_create_project_4866(self, user, campaign, project_name=None):
+    def _post_create_project_4866(self, user, campaign, project_name=None, unnamed=False):
+        """``unnamed``: send no project name, as a caller without a Project create right must."""
         frappe.clear_messages()
         result, exc = self._post(
             user,
             "create_project",
             self._payload(campaign),
-            args={"project_name": project_name or f"P4866 {frappe.generate_hash()[:8]}"},
+            args={} if unnamed else {"project_name": project_name or f"P4866 {frappe.generate_hash()[:8]}"},
         )
         messages = " | ".join(str(m.get("message")) for m in frappe.get_message_log())
         frappe.clear_messages()
         return result, exc, messages
+
+    def _other_project_4866(self, project_name=None):
+        project = frappe.get_doc(
+            {"doctype": "Project", "project_name": project_name or f"O4866 {frappe.generate_hash()[:8]}"}
+        )
+        project.insert()
+        self.track_doc("Project", project.name)
+        return project.name
 
     def _administrator_profile_user_4866(self):
         """System Manager + Verenigingen Administrator + Projects User, from the shipped profile."""
@@ -100,12 +109,13 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
         self.track_doc("Project", result.name)
         self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "project"), result.name)
         self.assertEqual(frappe.db.get_value("Project", result.name, "owner"), user)
+        self.assertTrue(frappe.db.get_value("Project", result.name, "project_name").startswith("P4866 "))
 
     def test_a_staff_user_creates_the_project_of_a_campaign_they_may_write(self):
         user = self._staff_profile_user_4866()
         campaign = self._campaign_4866()
         with self.assertNoErrorLog():
-            result, exc, messages = self._post_create_project_4866(user, campaign)
+            result, exc, messages = self._post_create_project_4866(user, campaign, unnamed=True)
         self.assertIsNone(exc, f"{exc!r} {messages}")
         self.track_doc("Project", result.name)
         self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "project"), result.name)
@@ -113,6 +123,10 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
             "Project", result.name, ["owner", "expected_start_date", "company"], as_dict=True
         )
         self.assertEqual(stored.owner, user)
+        self.assertEqual(
+            frappe.db.get_value("Project", result.name, "project_name"),
+            f"Campaign: {frappe.db.get_value(CAMPAIGN, campaign, 'campaign_name')}",
+        )
         self.assertEqual(stored.expected_start_date, frappe.db.get_value(CAMPAIGN, campaign, "start_date"))
         self.assertTrue(stored.company)
         self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "modified_by"), user)
@@ -120,12 +134,79 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
     def test_the_campaign_action_gives_staff_no_other_project_right(self):
         user = self._staff_profile_user_4866()
         campaign = self._campaign_4866()
-        result, exc, _messages = self._post_create_project_4866(user, campaign)
+        result, exc, _messages = self._post_create_project_4866(user, campaign, unnamed=True)
         self.assertIsNone(exc, repr(exc))
         self.track_doc("Project", result.name)
+        other = self._other_project_4866()
         with self.set_user(user):
             self.assertFalse(frappe.has_permission("Project", "write", result.name))
+            self.assertFalse(frappe.has_permission("Project", "delete", result.name))
             self.assertFalse(frappe.has_permission("Project", "create", frappe.new_doc("Project")))
+            self.assertFalse(frappe.has_permission("Project", "read", other))
+
+    def test_a_campaign_writer_reads_the_campaigns_project_in_document_and_list(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        result, exc, _messages = self._post_create_project_4866(user, campaign, unnamed=True)
+        self.assertIsNone(exc, repr(exc))
+        self.track_doc("Project", result.name)
+        other = self._other_project_4866()
+        with self.set_user(user):
+            self.assertTrue(frappe.has_permission("Project", "read", result.name))
+            self.assertTrue(frappe.has_permission("Project", "select", result.name))
+            listed = frappe.get_list("Project", pluck="name", limit=0)
+            self.assertIn(result.name, listed)
+            self.assertNotIn(other, listed)
+            self.assertEqual(frappe.get_doc("Project", result.name, check_permission="read").name, result.name)
+        board_user, _member = self._board_member_linked_user("Rd4866")
+        with self.set_user(board_user):  # Projects User without campaign write: the link gives nothing
+            self.assertFalse(frappe.has_permission("Project", "read", result.name))
+            self.assertNotIn(result.name, frappe.get_list("Project", pluck="name", limit=0))
+
+    def test_staff_cannot_choose_the_name_of_the_project(self):
+        """A name holding a team or chapter name would hand that team or board the project."""
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        projects = frappe.db.count("Project")
+        _result, exc, _messages = self._post_create_project_4866(user, campaign, project_name="Any Team Name 4866")
+        self.assertIsInstance(exc, frappe.ValidationError, repr(exc))
+        self.assertEqual(frappe.db.count("Project"), projects)
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+
+    def test_the_derived_project_name_steps_aside_for_an_existing_project(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        base = f"Campaign: {frappe.db.get_value(CAMPAIGN, campaign, 'campaign_name')}"
+        self._other_project_4866(base)
+        result, exc, messages = self._post_create_project_4866(user, campaign, unnamed=True)
+        self.assertIsNone(exc, f"{exc!r} {messages}")
+        self.track_doc("Project", result.name)
+        name = frappe.db.get_value("Project", result.name, "project_name")
+        self.assertTrue(name.startswith(base) and name != base, name)
+
+    def test_a_campaign_writer_cannot_point_the_campaign_at_another_project(self):
+        user = self._staff_profile_user_4866()
+        campaign = self._campaign_4866()
+        other = self._other_project_4866()
+        with self.set_user(user):
+            doc = frappe.get_doc(CAMPAIGN, campaign)
+            doc.project = other
+            with self.assertRaises(frappe.PermissionError):
+                doc.save()
+        frappe.clear_messages()
+        self.assertIsNone(frappe.db.get_value(CAMPAIGN, campaign, "project"))
+        with self.set_user(user):
+            self.assertFalse(frappe.has_permission("Project", "read", other))
+
+    def test_a_full_access_role_may_set_the_campaigns_project_by_hand(self):
+        user = self._administrator_profile_user_4866()
+        campaign = self._campaign_4866()
+        other = self._other_project_4866()
+        with self.set_user(user):
+            doc = frappe.get_doc(CAMPAIGN, campaign)
+            doc.project = other
+            doc.save()
+        self.assertEqual(frappe.db.get_value(CAMPAIGN, campaign, "project"), other)
 
     def _assert_direct_call_refused_4866(self, user, campaign):
         """The method called in the user's name, past the form handler's own document check, so the
@@ -150,8 +231,11 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
         """Holds the Verenigingen Staff role through the Treasurer profile, but may not write a campaign."""
         user = self._staff_user("Tre4866", role="Verenigingen Treasurer")
         campaign = self._campaign_4866()
+        frappe.db.set_value(CAMPAIGN, campaign, "owner", user)  # PROBE SHORTCUT: gives the if_owner READ row
+        frappe.clear_document_cache(CAMPAIGN, campaign)
         with self.set_user(user):
             self.assertIn("Verenigingen Staff", frappe.get_roles())
+            self.assertTrue(frappe.has_permission(CAMPAIGN, "read", campaign))
             self.assertFalse(frappe.has_permission(CAMPAIGN, "write", campaign))
         self._assert_posted_call_refused_4866(user, campaign)
         with self._bypass_tier_gate():  # Mock justified: isolates the action's own rule from the tier gate
@@ -184,7 +268,7 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
         caller whose own roles carry no Project create right."""
         user = self._system_administrator_profile_user_4866()
         campaign = self._campaign_4866()
-        result, exc, messages = self._post_create_project_4866(user, campaign)
+        result, exc, messages = self._post_create_project_4866(user, campaign, unnamed=True)
         self.assertIsNone(exc, f"{exc!r} {messages}")
         self.track_doc("Project", result.name)
         self.assertEqual(frappe.db.get_value("Project", result.name, "owner"), user)
@@ -235,12 +319,20 @@ class TestProjectHookFollowsTheListFilter(_CampaignProject4866Base):
             self.assertTrue(frappe.has_permission("Project", "read", project.name))
             self.assertTrue(frappe.has_permission("Project", "write", project.name))
 
+    def test_projects_manager_alone_opens_and_writes_a_project(self):
+        user = self._staff_user("Pm4866", role="Verenigingen Treasurer")
+        project = self._project_4866()
+        with self.set_user(user):
+            self.assertEqual(set(frappe.get_roles()) & set(PROJECT_FULL_ACCESS_ROLES), {"Projects Manager"})
+            self.assertTrue(frappe.has_permission("Project", "read", project.name))
+            self.assertTrue(frappe.has_permission("Project", "write", project.name))
+
     def test_a_user_the_list_shows_no_project_is_still_refused_the_document(self):
         user = self._staff_profile_user_4866()
         project = self._project_4866()
-        self.assertEqual(get_project_permission_query_conditions(user), "1=0")
         self.assertFalse(has_project_permission_via_team(project, "read", user))
         with self.set_user(user):
+            self.assertNotIn(project.name, frappe.get_list("Project", pluck="name", limit=0))
             self.assertFalse(frappe.has_permission("Project", "read", project.name))
             self.assertFalse(frappe.has_permission("Project", "create", frappe.new_doc("Project")))
 
