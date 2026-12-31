@@ -19,7 +19,14 @@ const CAN_APPROVE =
 	'verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request.can_current_user_approve';
 
 /** Drive the shipped form's refresh; `answer` is what the server says (undefined = never answers). */
-function refreshWith({ status = 'Pending', answer, roles = [], secondary_approver = null, user = 'u@example.com' }) {
+function refreshWith({
+	status = 'Pending',
+	answer,
+	deferred = false,
+	roles = [],
+	secondary_approver = null,
+	user = 'u@example.com'
+}) {
 	const handlers = {};
 	const calls = [];
 	const ctx = {
@@ -30,7 +37,8 @@ function refreshWith({ status = 'Pending', answer, roles = [], secondary_approve
 			datetime: { get_today: () => '2026-12-31' },
 			call: (opts) => {
 				calls.push(opts);
-				if (opts.method === CAN_APPROVE && answer !== undefined) opts.callback({ message: answer });
+				if (opts.method === CAN_APPROVE && answer !== undefined && !deferred)
+					opts.callback({ message: answer });
 			}
 		},
 		__: (t) => t,
@@ -60,7 +68,7 @@ function refreshWith({ status = 'Pending', answer, roles = [], secondary_approve
 		}
 	};
 	handlers.refresh(frm);
-	return { labels, calls, readOnly };
+	return { labels, calls, readOnly, frm, handlers };
 }
 
 describe('Approve / Reject buttons on a pending termination request', () => {
@@ -104,5 +112,21 @@ describe('Approve / Reject buttons on a pending termination request', () => {
 	test('the role that may override the secondary approval requirement is unchanged', () => {
 		expect(refreshWith({ answer: false, roles: ['Verenigingen Staff'] }).readOnly.value).toBe(true);
 		expect(refreshWith({ answer: false, roles: ['Verenigingen Administrator'] }).readOnly.value).toBe(false);
+	});
+
+	test('an answer that arrives after the form moved to another state adds no buttons', () => {
+		const { labels, calls, frm, handlers } = refreshWith({ answer: true, deferred: true });
+		// the request is decided before the (slow) answer comes back, and the form refreshes
+		frm.doc.status = 'Approved';
+		handlers.refresh(frm);
+		calls.filter((c) => c.method === CAN_APPROVE).forEach((c) => c.callback({ message: true }));
+		expect(labels).not.toContain('Approve');
+		expect(labels).not.toContain('Reject');
+	});
+
+	test('an answer that arrives while the form is still in the asked state adds the buttons', () => {
+		const { labels, calls } = refreshWith({ answer: true, deferred: true });
+		calls.filter((c) => c.method === CAN_APPROVE).forEach((c) => c.callback({ message: true }));
+		expect(labels).toEqual(expect.arrayContaining(['Approve', 'Reject']));
 	});
 });

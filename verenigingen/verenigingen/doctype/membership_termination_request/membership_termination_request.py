@@ -641,10 +641,15 @@ def can_current_user_approve(name: str) -> bool:
     judged on the stored request, and leaves no message, log row or write behind. A request the
     caller may not read, or that does not exist, answers False (the same for both)."""
     from verenigingen.services.approval import TerminationApprovalService
+    from verenigingen.utils.security.authorization_engine import get_authorization_engine
+    from verenigingen.utils.security.types import SecurityLevel
 
     if not isinstance(name, str) or not frappe.db.exists("Membership Termination Request", name):
         return False
     if not frappe.has_permission("Membership Termination Request", "read", name):
+        return False
+    # approve_request is HIGH tier: a caller the tier gate would refuse is not offered the buttons.
+    if not get_authorization_engine().authorize(frappe.session.user, SecurityLevel.HIGH).granted:
         return False
     member = frappe.db.get_value("Membership Termination Request", name, "member")
     # frappe.throw() appends to the message log before raising: take that back, nothing is shown.

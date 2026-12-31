@@ -438,6 +438,31 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
             with self.subTest(label):
                 self.assertIs(self._answer_and_outcome(user, label), True)
 
+    def _bare_role_user_4290(self, label, role):
+        """A user holding only the role, no Role Profile (so no HIGH tier through Rule 4)."""
+        email = f"bare.{label}.{frappe.generate_hash(length=8)}@example.com"
+        user = frappe.get_doc(
+            {"doctype": "User", "email": email, "first_name": label, "send_welcome_email": 0}
+        )
+        user.append("roles", {"role": role})
+        user.insert()
+        self.factory.track_document("User", user.name, priority=3)
+        return user.name
+
+    def test_a_user_without_a_role_profile_gets_the_answer_approve_request_gives(self):
+        """approve_request is HIGH tier; a bare role clears at most MEDIUM, so the answer must be False."""
+        for role in ("System Manager", Roles.VERENIGINGEN_STAFF):
+            with self.subTest(role):
+                user = self._bare_role_user_4290("Bare", role)
+                self.assertIs(self._answer_and_outcome(user, f"bare {role}"), False)
+
+    def test_the_question_has_a_rate_limit_above_the_generic_bucket(self):
+        from verenigingen.utils.security.rate_limit_engine import get_rate_limit_engine
+
+        key = CAN_APPROVE_CMD_4290
+        cor = get_rate_limit_engine()._get_cor_config(key)
+        self.assertGreater(cor.get("rate_limit_calls"), 100)
+
     def test_the_answer_is_false_for_everyone_else_and_equals_what_approving_does(self):
         for user, label in [
             (self.other_board, "other chapter board"),
