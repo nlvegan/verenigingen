@@ -10,6 +10,7 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime, today
 
+from verenigingen.services.billing.template_configuration_service import zero_dues_allowed
 from verenigingen.utils.boolean_utils import cbool, is_dry_run
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.operation_result import OperationResult
@@ -351,7 +352,7 @@ def prevent_orphaned_schedules() -> OperationResult[Dict[str, Any]]:
         zero_rate_schedules = frappe.get_all(
             "Membership Dues Schedule",
             filters={"status": "Active", "is_template": 0, "dues_rate": 0},
-            fields=["name", "schedule_name", "member", "membership_type"],
+            fields=["name", "schedule_name", "member", "membership_type", "template_reference"],
         )
 
         inappropriate_zero_count = 0
@@ -364,7 +365,11 @@ def prevent_orphaned_schedules() -> OperationResult[Dict[str, Any]]:
                     "Membership Type", schedule.membership_type, ["minimum_amount"], as_dict=True
                 )
 
-                if membership_type_data and membership_type_data.minimum_amount > 0:
+                if (
+                    membership_type_data
+                    and membership_type_data.minimum_amount > 0
+                    and not zero_dues_allowed(schedule.membership_type, schedule.template_reference)
+                ):
                     inappropriate_zero_count += 1
                     if len(inappropriate_zero_samples) < 10:
                         inappropriate_zero_samples.append(
@@ -435,6 +440,7 @@ def _categorize_active_schedules():
             "is_template",
             "creation",
             "dues_rate",
+            "template_reference",
         ],
     )
 
@@ -471,10 +477,15 @@ def _categorize_active_schedules():
             membership_type_data = frappe.db.get_value(
                 "Membership Type", schedule.membership_type, ["minimum_amount"], as_dict=True
             )
-            if membership_type_data and membership_type_data.minimum_amount > 0:
+            if (
+                membership_type_data
+                and membership_type_data.minimum_amount > 0
+                and not zero_dues_allowed(schedule.membership_type, schedule.get("template_reference"))
+            ):
                 # Zero rate but membership type requires payment - this is problematic
                 issues.append("inappropriate_zero_rate")
-            # If minimum_amount is 0, then zero rate is expected (free membership)
+            # If minimum_amount is 0, or the type or template allows dues of 0 (#4728), a zero rate is
+            # expected (free membership)
 
         # Categorize based on issues (precedence via the elif chain)
         if not issues:

@@ -35,6 +35,7 @@ from ..utils.common_helpers import (
     create_success_response,
     format_mollie_amount,
     format_mollie_amount_string,
+    get_mollie_currency,
     is_valid_mollie_interval,
     merge_metadata_safely,
     mollie_signature_date,
@@ -56,6 +57,41 @@ class ReplacementOutcomeUnknown(MolliePaymentError):
 _TERMINAL_SUBSCRIPTION_STATUSES_4011 = frozenset({"canceled", "completed"})
 _LOOKUP_UNAVAILABLE_TITLE = "Mollie Subscription Lookup Unavailable"
 _ORPHAN_ALERT_KEY = "mollie_orphan_subscription"
+
+# One cent: the Donation amount is not rounded to cents on save, the payment amount is.
+_AMOUNT_TOLERANCE = Decimal("0.01")
+
+
+def _amounts_agree(first: Any, second: Any) -> bool:
+    """The one rule for "these two amounts are the amount of this donation"."""
+    try:
+        return abs(Decimal(str(first)) - Decimal(str(second))) <= _AMOUNT_TOLERANCE
+    except ArithmeticError:
+        return False
+
+
+def _is_own_site_url(url: Any) -> bool:
+    """True when ``url`` is on this site (same scheme and host[:port] as ``frappe.utils.get_url()``)."""
+    from urllib.parse import urlparse
+
+    try:
+        candidate, own = urlparse(str(url)), urlparse(frappe.utils.get_url())
+    except ValueError:
+        return False
+    return bool(candidate.scheme and candidate.netloc) and (
+        candidate.scheme.lower(),
+        candidate.netloc.lower(),
+    ) == (own.scheme.lower(), own.netloc.lower())
+
+
+def _mollie_payment_methods() -> frozenset:
+    """The method ids the Mollie SDK knows; a restriction outside this set is not a Mollie method.
+
+    The ids come from the installed SDK, so a method Mollie adds becomes usable here only
+    with an SDK upgrade."""
+    from mollie.api.objects.method import Method
+
+    return frozenset(v for k, v in vars(Method).items() if k.isupper() and isinstance(v, str))
 
 
 class CompletePaymentService:
@@ -983,6 +1019,24 @@ class CompletePaymentService:
         if not form_data.get("return_url"):
             raise MollieValidationError("Return URL is required")
 
+        # The payment is built from the Donation, so what the caller passes must agree with it.
+        # A mismatch is refused, not replaced: a caller that disagrees with the document is
+        # wrong about something, and charging the document's amount would hide that.
+        if not _amounts_agree(form_data["amount"], donation_doc.amount):
+            raise MollieValidationError(
+                f"Payment amount {form_data['amount']} does not match donation {donation_doc.name} "
+                f"({donation_doc.amount})"
+            )
+        if str(form_data["currency"]).upper() != get_mollie_currency():
+            raise MollieValidationError(
+                f"Payment currency {form_data['currency']} is not the donation currency "
+                f"{get_mollie_currency()}"
+            )
+        if not _is_own_site_url(form_data["return_url"]):
+            raise MollieValidationError("Return URL must point to this site")
+        if form_data.get("method") and form_data["method"] not in _mollie_payment_methods():
+            raise MollieValidationError(f"Unsupported payment method: {form_data['method']}")
+
     def _validate_subscription_data(
         self, customer_data: Dict[str, Any], subscription_data: Dict[str, Any]
     ) -> None:
@@ -1038,12 +1092,16 @@ class CompletePaymentService:
             "donation_type": getattr(donation_doc, "donation_type", "general"),
         }
 
-        # Safely merge any additional metadata from form_data
-        # This applies key whitelisting and PII filtering
-        sanitized_metadata = merge_metadata_safely(base_metadata, form_data.get("metadata"))
+        # The metadata of a donation payment is built here; a ``metadata`` passed in form_data
+        # is not merged (no caller passes one, and it would reach Mollie, which the webhook
+        # reads back).
+        sanitized_metadata = merge_metadata_safely(base_metadata, None)
 
+        # Amount and currency come from the Donation (_validate_donation_payment_data has
+        # already refused a caller value that disagrees); sequenceType is never read from the
+        # caller -- the recurring path sets it itself.
         payment_data = {
-            "amount": format_mollie_amount(form_data["amount"], form_data["currency"]),
+            "amount": format_mollie_amount(donation_doc.amount, get_mollie_currency()),
             "description": f"Donation {donation_doc.name}",
             "redirectUrl": form_data["return_url"],
             "webhookUrl": self.client.get_webhook_url(),
@@ -1053,10 +1111,6 @@ class CompletePaymentService:
         # Add optional payment method restrictions
         if form_data.get("method"):
             payment_data["method"] = form_data["method"]
-
-        # Add sequence type for recurring payments (mandate creation)
-        if form_data.get("sequenceType"):
-            payment_data["sequenceType"] = form_data["sequenceType"]
 
         return payment_data
 
@@ -1226,9 +1280,7 @@ class CompletePaymentService:
         extractor = get_payment_data_extractor()
         payment_amount = extractor.extract_amount(mollie_payment, allow_zero=False)
         # Use Decimal for precise comparison to avoid floating-point issues
-        payment_decimal = Decimal(str(payment_amount))
-        donation_decimal = Decimal(str(donation_doc.amount))
-        if abs(payment_decimal - donation_decimal) > Decimal("0.01"):
+        if not _amounts_agree(payment_amount, donation_doc.amount):
             frappe.logger().warning(
                 f"Payment amount {payment_amount} differs from donation amount {donation_doc.amount}"
             )

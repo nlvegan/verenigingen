@@ -1,7 +1,7 @@
 """A seat on an INACTIVE Chapter Role is not board membership in the four seat-only readers (#3135 slice A).
 
-Readers: ChapterQueryService.get_user_permissions_optimized, DocumentPortalService,
-OrganizationDocument and event_contact_campaign ``_is_chapter_board_member``. Each filtered only
+Readers: ChapterQueryService.get_user_permissions_optimized, DocumentPortalService
+(also the Organization Document controller's rule) and event_contact_campaign ``_is_chapter_board_member``. Each filtered only
 ``Chapter Board Member.is_active``. Seats are real rows from ``create_test_board_member``; the role is
 deactivated through a real Chapter Role save (the Desk path, #2958), not a ``db.set_value`` shortcut.
 The "inactive seat" control flips the child row's flag directly (the reader reads that column).
@@ -46,11 +46,11 @@ class TestSeatReadersInactiveRole3135(EnhancedTestCase):
         )
 
     def _readers(self):
-        org_doc = frappe.new_doc("Organization Document")
+        # The Organization Document controller no longer carries its own reader: it calls the
+        # portal's can_upload_to, so the portal reader stands for both.
         portal = DocumentPortalService()
         return {
             "portal": portal._is_chapter_board_member,
-            "organization_document": org_doc._is_chapter_board_member,
             "event_contact_campaign": campaign_module._is_chapter_board_member,
         }
 

@@ -1353,7 +1353,20 @@ def api_security_framework(
                 if admitted_via_alternative:
                     audit_context["admitted_via"] = "alternative_admission"
 
-                framework.log_audit_event(profile, func, True, execution_time, **audit_context)
+                try:
+                    framework.log_audit_event(profile, func, True, execution_time, **audit_context)
+                except frappe.QueryDeadlockError:
+                    # The server undid what the endpoint just reported as done (#4846)
+                    frappe.clear_messages()
+                    frappe.msgprint(
+                        _(
+                            "This was not saved completely: another user or process was changing the "
+                            "same records. Check the result before you try it again."
+                        ),
+                        title=_("Not saved"),
+                        indicator="red",
+                    )
+                    raise
 
                 # Add security headers to response. They go on `response_headers`, the werkzeug
                 # Headers object Frappe applies to the wire (app.py `response.headers.update`);
@@ -1569,6 +1582,7 @@ def standard_api(
     self_service_only: bool = False,
     self_service_implicit_allowed: bool = False,
     max_request_size: int = None,
+    alternative_admission: Callable = None,
 ):
     """
     Decorator for standard authenticated APIs without audit overhead.
@@ -1613,6 +1627,8 @@ def standard_api(
             endpoints like `submit_expense` that derive the member from
             `frappe.session.user` rather than accepting a `member` argument.
         max_request_size: Override default 2MB limit
+        alternative_admission: see ``api_security_framework``: lets one more kind of caller past the
+            tier for a call that names a record they own; everyone else is judged exactly as before
     """
     # Handle both @standard_api and @standard_api() usage patterns
     if func_or_operation_type is None:
@@ -1624,6 +1640,7 @@ def standard_api(
             self_service_only=self_service_only,
             self_service_implicit_allowed=self_service_implicit_allowed,
             max_request_size=max_request_size,
+            alternative_admission=alternative_admission,
         )
     elif callable(func_or_operation_type):
         # Called as @standard_api (without parentheses)
@@ -1634,6 +1651,7 @@ def standard_api(
             self_service_only=self_service_only,
             self_service_implicit_allowed=self_service_implicit_allowed,
             max_request_size=max_request_size,
+            alternative_admission=alternative_admission,
         )(func_or_operation_type)
     else:
         # Called as @standard_api(operation_type=...) - func_or_operation_type is the operation_type
@@ -1644,6 +1662,7 @@ def standard_api(
             self_service_only=self_service_only,
             self_service_implicit_allowed=self_service_implicit_allowed,
             max_request_size=max_request_size,
+            alternative_admission=alternative_admission,
         )
 
 

@@ -249,6 +249,8 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
                 "doctype": "Movement",
                 "movement_name": f"Rs Movement {self.suffix_rs}",
                 "status": "Active",
+                "is_national": 0,
+                "chapter": self.chapter_rs.name,  # the seat holder below changes their own chapter's movement
                 "related_tags": [{"tag": tag}],
             }
         )
@@ -406,6 +408,19 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
         finally:
             frappe.set_user(original)
 
+    def _panel_computed_for_rs(self, user, movement, panel_before):
+        """The panel ``user``'s save would compute over ``panel_before`` (a seatless user may no longer save a
+        Movement; the panel is not stored, so the earlier version is put on the loaded document)."""
+        original = frappe.session.user
+        frappe.set_user(user)
+        try:
+            doc = frappe.get_doc("Movement", movement.name)
+            doc.tag_discovery_info = panel_before
+            doc.update_tag_discovery()
+            return doc.get("tag_discovery_info") or ""
+        finally:
+            frappe.set_user(original)
+
     def test_tag_discovery_panel_lists_only_volunteers_the_saving_user_may_read(self):
         s = self._scenario_rs()
         movement = self._movement_rs(s)
@@ -423,7 +438,7 @@ class TestDirectoryReadScopes(SingletonSnapshotMixin, EnhancedTestCase):
             f"boardonly-rs-{self.suffix_rs}@example.org", roles=["Verenigingen Chapter Board Member"]
         ).name
         self.assertEqual(self._shown_rs(clerk), set(), "fixture: this user reads no volunteer")
-        stale = self._discovery_html_rs(clerk, movement)
+        stale = self._panel_computed_for_rs(clerk, movement, manager_html)
         self.assertIn("No additional volunteers found", stale)
         self.assertNotIn(s.mate.volunteer, stale)
 
