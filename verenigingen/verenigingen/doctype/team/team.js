@@ -356,7 +356,7 @@ function generate_role_profile_summary_html(frm) {
 	// Default role profile
 	html += `<h5>${__('Default Role Profile')}</h5>`;
 	if (frm.doc.default_role_profile) {
-		html += `<p class="text-success"><i class="fa fa-check"></i> ${frm.doc.default_role_profile}</p>`;
+		html += `<p class="text-success"><i class="fa fa-check"></i> ${frappe.utils.escape_html(frm.doc.default_role_profile)}</p>`;
 	} else {
 		html += `<p class="text-muted"><i class="fa fa-info-circle"></i> ${__('No default role profile configured')}</p>`;
 	}
@@ -366,7 +366,7 @@ function generate_role_profile_summary_html(frm) {
 	if (frm.doc.enable_role_specific_profiles && frm.doc.role_specific_profiles?.length > 0) {
 		html += '<ul class="list-unstyled">';
 		frm.doc.role_specific_profiles.forEach((assignment) => {
-			html += `<li class="text-info"><i class="fa fa-user"></i> ${assignment.team_role}: ${assignment.role_profile}</li>`;
+			html += `<li class="text-info"><i class="fa fa-user"></i> ${frappe.utils.escape_html(assignment.team_role)}: ${frappe.utils.escape_html(assignment.role_profile)}</li>`;
 		});
 		html += '</ul>';
 	} else {
@@ -413,7 +413,7 @@ function apply_role_profiles_to_team_members(frm) {
 					}
 				},
 				error(r) {
-					frappe.msgprint(__('Error applying role profiles: {0}', [r.message]));
+					frappe.msgprint(__('Error applying role profiles: {0}', [frappe.utils.escape_html(r.message)]));
 				}
 			});
 		}

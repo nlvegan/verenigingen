@@ -164,6 +164,10 @@ class SubscriptionService:
 
         Returns:
             List of subscription information
+
+        Raises:
+            The client's error when Mollie does not give the subscription: an empty list means that the
+            member has none (#4824).
         """
         member = get_member_values(member_id, ["mollie_customer_id", "mollie_subscription_id"])  # #1748
 
@@ -175,21 +179,18 @@ class SubscriptionService:
         subscriptions = []
 
         if member.mollie_subscription_id:
-            try:
-                subscription = self.client.get_subscription(
-                    member.mollie_customer_id, member.mollie_subscription_id
-                )
-                subscriptions.append(
-                    {
-                        "id": subscription.id,
-                        "type": "membership_dues",
-                        "status": subscription.status,
-                        "amount": extract_amount_float(subscription.amount),
-                        "next_payment_date": subscription.next_payment_date,
-                    }
-                )
-            except Exception as e:
-                frappe.log_error(f"Failed to get subscription {member.mollie_subscription_id}: {e}")
+            subscription = self.client.get_subscription(
+                member.mollie_customer_id, member.mollie_subscription_id
+            )
+            subscriptions.append(
+                {
+                    "id": subscription.id,
+                    "type": "membership_dues",
+                    "status": subscription.status,
+                    "amount": extract_amount_float(subscription.amount),
+                    "next_payment_date": subscription.next_payment_date,
+                }
+            )
 
         return subscriptions
 
