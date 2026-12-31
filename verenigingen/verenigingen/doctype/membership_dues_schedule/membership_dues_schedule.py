@@ -24,7 +24,9 @@ from verenigingen.utils.status_transition_guard import (
     DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,
     in_server_context,
 )
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.validation_utilities import DocumentExistenceValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class MembershipDuesSchedule(Document):
@@ -816,13 +818,19 @@ class MembershipDuesSchedule(Document):
                     manager = DuesScheduleHealthManager()
                     manager.reconstruct_missing_membership(self.member)
                     manager.sync_member_fields(self.member)
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as reconstruction_error:
+                    reraise_if_job_timeout(reconstruction_error)
                     frappe.log_error(
                         f"Immediate reconstruction failed for {self.member}: {str(reconstruction_error)}",
                         "Immediate Reconstruction Error",
                     )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise  # 1213 has undone the invoice run's work too: whoever owns the transaction decides
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Failed to trigger health reconstruction for {self.member}: {str(e)}", "Health Trigger Error"
             )

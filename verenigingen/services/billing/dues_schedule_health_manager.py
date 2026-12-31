@@ -22,6 +22,8 @@ from verenigingen.utils.security.api_security_framework import (
 )
 from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen.doctype.membership.membership import status_if_submitted_today
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class DuesScheduleHealthManager:
@@ -41,6 +43,8 @@ class DuesScheduleHealthManager:
             "fields_synchronized": 0,
             "errors": [],
             "actions_taken": [],
+            "draft_memberships_waiting": [],
+            "memberships_not_made": [],
             "transaction_failures": 0,
             "batch_info": {},
         }
@@ -126,32 +130,22 @@ class DuesScheduleHealthManager:
             "error": "No dues rate found in any priority source",
         }
 
-    @staticmethod
-    def _active_membership_to_bill(member_name):
-        """The member's Active membership a schedule is built from: a billable one first (#4450).
-
-        A Lifetime membership has no schedule, so when it sits next to a billable one it must not be
-        the one picked.
-        """
-        active = frappe.get_all(
-            "Membership",
-            filters={"member": member_name, "status": "Active"},
-            fields=["name", "membership_type"],
-            order_by="creation asc",
-        )
-        for membership in active:
-            if not membership_type_has_no_dues_schedule(membership.membership_type):
-                return membership.name
-        return active[0].name if active else None
-
     def reconstruct_missing_membership(self, member_name):
         """
-        Reconstruct missing membership record from available data
+        Make a draft membership for an Active member without an active one, at most one per member (#4828).
+
+        Returns the active membership, or else the draft that waits to be submitted, or None. Staff decide
+        about the draft: until it is submitted it is not the member's current membership, so the Member does
+        not point to it. Submitting it sets `current_membership_plan` and makes the dues schedule (not for
+        a Lifetime membership, #4450), but only if it is then Active. With a start date of more than one period ago it is Expired at once, both stay
+        empty and the next run would make another draft. So no such draft is made; which start date is right
+        is for staff to say.
         """
         member_doc = frappe.get_doc("Member", member_name)
 
-        # Check if member already has active membership
-        existing_membership = self._active_membership_to_bill(member_name)
+        existing_membership, drafts, status = self._find_active_and_draft_memberships(member_name)
+        if drafts:
+            self._report_waiting_drafts(member_name, existing_membership, drafts, status)
         if existing_membership:
             # Update current_membership_plan if not set
             if not member_doc.current_membership_plan:
@@ -159,6 +153,13 @@ class DuesScheduleHealthManager:
                 self.results["fields_synchronized"] += 1
                 self.results["actions_taken"].append(f"Updated current_membership_plan for {member_name}")
             return existing_membership
+        if drafts:
+            return drafts[0].name
+        if status != "Active":
+            self.results["memberships_not_made"].append(
+                f"No membership was made for {member_name}: the member has status {status}"
+            )
+            return None
 
         # Determine membership type
         membership_type = None
@@ -182,6 +183,15 @@ class DuesScheduleHealthManager:
             membership.start_date = member_doc.member_since or today()
             # Note: Membership uses autoname format, no naming_series needed
 
+            submitted_status = status_if_submitted_today(membership_type, membership.start_date)
+            if submitted_status != "Active":
+                self.results["memberships_not_made"].append(
+                    f"No membership was made for {member_name}: {membership_type} from {membership.start_date} "
+                    f"(member since) would be {submitted_status} as soon as it is submitted. Make the "
+                    "membership by hand, with the start date you want"
+                )
+                return None
+
             # Use secure operation
             operation_result = secure_document_operation(
                 operation="insert",
@@ -191,12 +201,9 @@ class DuesScheduleHealthManager:
             )
 
             if operation_result.success:
-                # Update member's current_membership_plan
-                frappe.db.set_value("Member", member_name, "current_membership_plan", membership.name)
-
                 self.results["memberships_reconstructed"] += 1
                 self.results["actions_taken"].append(
-                    f"Reconstructed membership {membership.name} for {member_name}"
+                    f"Created draft membership {membership.name} for {member_name}: check it and submit it"
                 )
                 return membership.name
             else:
@@ -211,8 +218,113 @@ class DuesScheduleHealthManager:
             # shape -- the guard and the swallow one frame apart).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.results["errors"].append(f"Error reconstructing membership for {member_name}: {str(e)}")
             return None
+
+    def _find_active_and_draft_memberships(self, member_name):
+        """(active membership or None, all drafts, status of the member), whoever made them.
+
+        Only a member without an active membership is locked: that one may get a draft, and a second run must
+        then wait here and see the draft of the first.
+        """
+        memberships = frappe.get_all(
+            "Membership",
+            filters={"member": member_name},
+            fields=["name", "membership_type", "status", "docstatus"],
+            order_by="creation asc",
+        )
+        status = None  # only read, under the lock, when a draft may be needed
+        if not self._active_membership(memberships):
+            status = frappe.db.get_value("Member", member_name, "status", for_update=True)
+            memberships = self._read_memberships_of_locked_member(member_name)
+        drafts = sorted((m for m in memberships if m.docstatus == 0), key=lambda m: m.name)
+        return self._active_membership(memberships), drafts, status
+
+    @staticmethod
+    def _read_memberships_of_locked_member(member_name):
+        """The member's memberships, also those committed after this transaction began. Locks no membership.
+
+        Everybody who makes or submits a membership locks the Member row first, so with that lock this
+        answer stays true. A locking read here would, for a member without memberships, lock the gap in the
+        index where other members' new rows go, before the insert asks for the naming counter: a deadlock
+        with everybody who has the counter already. A commit would give a new snapshot too, but a failed
+        invoice also starts this repair, in the middle of its own transaction. So: read on this connection
+        (what this transaction made itself) and on a new one (what is committed by now, which counts more).
+        """
+        db = frappe.db
+        fresh = frappe.database.get_db(
+            socket=db.socket,
+            host=db.host,
+            user=db.user,
+            password=db.password,
+            port=db.port,
+            cur_db_name=db.cur_db_name,
+        )
+        memberships = {}
+        try:
+            for connection in (db, fresh):
+                for membership in connection.sql(
+                    """SELECT name, membership_type, start_date, cancellation_date, status, docstatus
+                    FROM `tabMembership` WHERE member = %s ORDER BY creation""",
+                    (member_name,),
+                    as_dict=True,
+                ):
+                    memberships[membership.name] = membership
+        finally:
+            fresh.close()
+        return list(memberships.values())
+
+    @staticmethod
+    def _active_membership(memberships):
+        """The active membership that a schedule is made from: a billable one first, else a Lifetime one, which
+        has no schedule (#4450). Cancelling a membership on its form leaves the status at Active, so docstatus
+        counts too."""
+        active = [m for m in memberships if m.docstatus == 1 and m.status == "Active"]
+        billable = (m for m in active if not membership_type_has_no_dues_schedule(m.membership_type))
+        found = next(billable, active[0] if active else None)
+        return found and found.name
+
+    def _report_waiting_drafts(self, member_name, active_membership, drafts, member_status):
+        names = ", ".join(draft.name for draft in drafts)
+        if active_membership:
+            advice = f"{active_membership} is active, so delete what is not needed"
+        elif member_status != "Active":
+            advice = f"the member has status {member_status}, so submit nothing without checking that first"
+        else:
+            advice = self._advice_for_drafts(drafts)
+        report = f"{member_name} has {len(drafts)} draft membership(s) waiting ({names}); {advice}"
+        # reconstruct_dues_schedule asks for the membership again
+        if report not in self.results["draft_memberships_waiting"]:
+            self.results["draft_memberships_waiting"].append(report)
+
+    def _advice_for_drafts(self, drafts):
+        problems = [problem for problem in map(self._why_submitting_does_not_help, drafts) if problem]
+        if len(problems) == len(drafts):
+            # Not "correct the draft": the form refuses a start date after the old renewal date. In this order,
+            # here and below: Frappe refuses to delete the draft that the Member still points to.
+            names = ", ".join(draft.name for draft in drafts)
+            advice = f"make a new membership with the start date you want and submit it, then delete {names}"
+        elif len(drafts) > 1:
+            advice = "first submit the one that is right, then delete the others"
+        else:
+            advice = "check it and submit it"
+        return "; ".join(["nothing was repaired", *problems, advice])
+
+    def _why_submitting_does_not_help(self, draft):
+        """Why the member has no active membership after this draft is submitted, or None if they do."""
+        type_is_active = frappe.db.get_value("Membership Type", draft.membership_type, "is_active")
+        if not type_is_active:
+            reason = "no longer exists" if type_is_active is None else "is not active"
+            return f"{draft.name} cannot be submitted: membership type {draft.membership_type} {reason}"
+        status = status_if_submitted_today(draft.membership_type, draft.start_date, draft.cancellation_date)
+        if status == "Active":
+            return None
+        field = "cancellation_date" if status == "Cancelled" else "start_date"
+        return (
+            f"submitting {draft.name} gives a membership with status {status} "
+            f"({field.replace('_', ' ')} {draft.get(field)})"
+        )
 
     def reconstruct_dues_schedule(self, member_name):
         """
@@ -345,6 +457,7 @@ class DuesScheduleHealthManager:
             # shape -- the guard and the swallow one frame apart).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.results["errors"].append(f"Error reconstructing dues schedule for {member_name}: {str(e)}")
             return None
 
@@ -358,7 +471,7 @@ class DuesScheduleHealthManager:
 
             # Find active membership
             active_membership = frappe.db.get_value(
-                "Membership", {"member": member_name, "status": "Active"}, "name"
+                "Membership", {"member": member_name, "status": "Active", "docstatus": 1}, "name"
             )
 
             if active_membership and member_doc.current_membership_plan != active_membership:
@@ -402,6 +515,7 @@ class DuesScheduleHealthManager:
             # shape -- the guard and the swallow one frame apart).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.results["errors"].append(f"Error syncing fields for {member_name}: {str(e)}")
 
     def process_member_with_transaction(self, member_name, fix_issues=True):
@@ -417,6 +531,7 @@ class DuesScheduleHealthManager:
         initial_reconstructed = self.results["memberships_reconstructed"]
         initial_created = self.results["schedules_created"]
         initial_synchronized = self.results["fields_synchronized"]
+        initial_reports = {name: len(self.results[name]) for name in _HEALTH_REPORTS}
 
         # Use an explicit named savepoint rather than the savepoint() context
         # manager: that helper catches Exception and swallows it, which would skip
@@ -434,10 +549,12 @@ class DuesScheduleHealthManager:
 
             if fix_issues:
                 # Ensure membership exists
-                self.reconstruct_missing_membership(member_name)
+                membership = self.reconstruct_missing_membership(member_name)
 
-                # Ensure dues schedule exists
-                self.reconstruct_dues_schedule(member_name)
+                # Ensure dues schedule exists. Without an active membership it would be refused; submitting
+                # the draft makes it.
+                if membership and frappe.db.get_value("Membership", membership, "docstatus") == 1:
+                    self.reconstruct_dues_schedule(member_name)
 
             frappe.db.release_savepoint(sp)
 
@@ -457,12 +574,15 @@ class DuesScheduleHealthManager:
             # meaningless once the server has thrown the transaction away.
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             rollback_to_savepoint(sp)
-            # Reset counters to pre-transaction state
+            # Reset counters and reports to pre-transaction state
             self.results["members_processed"] = initial_processed
             self.results["memberships_reconstructed"] = initial_reconstructed
             self.results["schedules_created"] = initial_created
             self.results["fields_synchronized"] = initial_synchronized
+            for name, length in initial_reports.items():
+                del self.results[name][length:]
 
             # Record the transaction failure
             self.results["transaction_failures"] += 1
@@ -677,6 +797,7 @@ def _process_member_batch(manager, batch_members, fix_issues, continue_on_error,
                 break
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             # This should not happen due to transaction safety, but catch just in case
             error_msg = f"Unexpected error processing {member_name} in batch {batch_number}: {str(e)}"
             manager.results["errors"].append(error_msg)
@@ -699,7 +820,8 @@ _HEALTH_COUNTERS = (
 )
 
 
-_HEALTH_LISTS = ("actions_taken", "errors")
+_HEALTH_REPORTS = ("actions_taken", "draft_memberships_waiting", "memberships_not_made")
+_HEALTH_LISTS = (*_HEALTH_REPORTS, "errors")
 
 
 def _skip_member_after_lock_error(
@@ -766,7 +888,7 @@ def comprehensive_dues_health_maintenance():
         if health_result.get("schedules_created", 0) > 0:
             summary_parts.append(f"{health_result['schedules_created']} schedules created")
         if health_result.get("memberships_reconstructed", 0) > 0:
-            summary_parts.append(f"{health_result['memberships_reconstructed']} memberships reconstructed")
+            summary_parts.append(f"{health_result['memberships_reconstructed']} draft memberships created")
         if health_result.get("fields_synchronized", 0) > 0:
             summary_parts.append(f"{health_result['fields_synchronized']} members synchronized")
         if stuck_result.get("total_stuck", 0) > 0:
@@ -782,6 +904,7 @@ def comprehensive_dues_health_maintenance():
         raise
 
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(
             f"Error in comprehensive dues health maintenance: {str(e)}", "Dues Health Maintenance Error"
         )
@@ -862,6 +985,7 @@ def sync_all_member_fields(batch_size=100, max_members=None, continue_on_error: 
                 frappe.log_error(title="Dues Field Sync Lock Error", message=error_msg)
 
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.db.rollback()
                 results["transaction_failures"] += 1
                 error_msg = f"Transaction failed for member sync {member_name}: {str(e)}"

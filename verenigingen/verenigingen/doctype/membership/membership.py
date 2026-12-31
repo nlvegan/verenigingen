@@ -55,6 +55,26 @@ def get_lifetime_renewal_date(start_date) -> date:
     return getdate(add_to_date(max(getdate(start_date), getdate(today())), years=LIFETIME_YEARS))
 
 
+def status_if_submitted_today(membership_type: str, start_date, cancellation_date=None) -> str:
+    """The status a membership with these values gets when it is submitted today. Saves nothing."""
+    membership = frappe.new_doc("Membership")
+    membership.update(
+        {
+            "membership_type": membership_type,
+            "start_date": start_date,
+            "cancellation_date": cancellation_date,
+            "docstatus": 1,
+        }
+    )
+    muted, frappe.flags.mute_messages = frappe.flags.mute_messages, True  # its notes are for a form
+    try:
+        membership.set_renewal_date()
+    finally:
+        frappe.flags.mute_messages = muted
+    membership.set_status()
+    return membership.status
+
+
 class Membership(Document):
     def before_insert(self) -> None:
         """Serialise inserts per member, so two sessions cannot both pass validate_existing_memberships (#4630).
