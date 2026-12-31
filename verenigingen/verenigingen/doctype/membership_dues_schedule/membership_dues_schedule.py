@@ -57,6 +57,10 @@ class MembershipDuesSchedule(Document):
             # Only a template (or the type) can allow dues of 0; a member's own schedule never does (#4728)
             self.allow_zero_dues = 0
         self.validate_permissions()
+        if self._only_stops():
+            self.validate_status_transitions()
+            self.clear_suspended_by_dunning_unless_suspended()
+            return
         self.validate_template_or_instance()
         self.validate_type_takes_a_schedule()
         self.validate_member_membership()
@@ -76,6 +80,15 @@ class MembershipDuesSchedule(Document):
         self._initialize_next_invoice_date()
 
         # Note: Old values tracking moved to before_save() to capture actual previous values
+
+    def _only_stops(self):
+        """Stopping never fails on what is wrong with the agreement, such as a rate below a minimum that
+        was raised later (#4965). A stopped schedule does not bill, and starting it runs every check."""
+        if self.is_template or self.status == "Active":
+            return False
+        # On a new schedule every field counts as changed.
+        agreement = ("member", "membership_type", "dues_rate", "billing_frequency")
+        return not any(self.has_value_changed(field) for field in agreement)
 
     def validate_template_frequency_not_in_use(self):
         """A template's period is what an applicant's chosen amount is billed on. Once a door plan
