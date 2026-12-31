@@ -9,6 +9,7 @@ from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
 from verenigingen.services.billing.billing_period_calculator import (
     membership_type_has_no_dues_schedule,
     no_dues_schedule_message,
@@ -32,11 +33,14 @@ from verenigingen.utils.status_transition_guard import (
     server_context_value,
 )
 from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     release_savepoint_if_present,
     rollback_to_savepoint,
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # How often, and how many seconds apart, a membership row that another session holds is tried.
 LOCKED_ROW_ATTEMPTS = 10
@@ -265,7 +269,11 @@ class Membership(Document):
         else:
             # Create new dues schedule from template with enhanced error handling
             try:
-                if self._reuse_cancelled_dues_schedule(custom_fee):
+                try:
+                    if self._reuse_cancelled_dues_schedule(custom_fee):
+                        return
+                except AgreedDuesUnclear as e:
+                    self._ask_staff_about_dues(e)
                     return
 
                 from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
@@ -330,6 +338,25 @@ class Membership(Document):
                 else:
                     # Permanent failure - show error
                     self._handle_dues_schedule_error(e, "create")
+
+    def _ask_staff_about_dues(self, unclear):
+        """The membership stays, without a schedule that bills; staff decide which amount is right (#4908)."""
+        from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
+
+        frappe.msgprint(
+            _("No dues are invoiced for this membership yet: {0}.").format(
+                frappe.utils.escape_html(str(unclear))
+            ),
+            title=_("Dues Schedule Issue"),
+            indicator="orange",
+        )
+        DuesScheduleCreationService()._create_failure_alert(
+            member_name=self.member,
+            membership_name=self.name,
+            error=str(unclear),
+            error_category="validation",
+            retry_count=0,
+        )
 
     def _end_dues_schedule_for_lifetime_type(self):
         """A Lifetime membership gets no dues schedule (#4450); a running one of an earlier type ends.
@@ -1193,6 +1220,9 @@ def process_membership_statuses():
     - Expire memberships past renewal date
     - Mark memberships as inactive if payment is overdue
     - Auto-renew memberships if configured
+
+    Commits per membership and rolls back on a lock error, which is raised after the loop, as
+    scheduler._process_expired_memberships_impl does (#4783).
     """
     # using getdate, today from top-level import
 
@@ -1204,23 +1234,35 @@ def process_membership_statuses():
     )
 
     today_date = getdate(today())
+    first_lock_error = None
 
     for membership_info in memberships:
+        frappe.db.commit()  # keeps the previous one and starts a fresh snapshot, as in the scheduler
         try:
-            _process_membership_status(membership_info.name, today_date)
+            with atomic_status_transition("membership_status"):
+                _process_membership_status(membership_info.name, today_date)
 
         except Exception as e:
+            reraise_if_job_timeout(e)
+            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                frappe.db.rollback()
+                first_lock_error = first_lock_error or e
             frappe.log_error(
                 f"Error processing membership status for {membership_info.name}: {str(e)}",
                 "Membership Status Update Error",
             )
+    frappe.db.commit()
 
+    if first_lock_error:
+        raise first_lock_error
     return True
 
 
 def _process_membership_status(membership_name, today_date):
     """Expire one membership past its renewal date, or finish its End-of-Period cancellation."""
     membership = frappe.get_doc("Membership", membership_name)
+    if membership.docstatus != 1 or membership.status in ("Cancelled", "Expired"):
+        return  # changed since the caller's list was read
 
     # Check expiry - if past renewal date
     # Note: Auto-renewal is handled by the billing system, not individual memberships

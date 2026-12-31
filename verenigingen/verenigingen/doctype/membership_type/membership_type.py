@@ -3,6 +3,12 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, fmt_money, get_link_to_form
 
+from verenigingen.services.billing.billing_period_calculator import (
+    NO_DUES_SCHEDULE_BILLING_PERIOD,
+    frequency_from_membership_type,
+    get_periods_per_year,
+)
+from verenigingen.services.billing.template_creation_service import starting_billing_terms
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 from verenigingen.utils.settings_utils import resolve_company
@@ -17,6 +23,16 @@ DEFAULT_ROLE_PROFILE = "Verenigingen Member"
 
 # What the plan of a new type costs until staff fill in its price. Only used when the type is made (#4972).
 STARTING_AMOUNT = 15.0
+
+
+def _billing_terms(template):
+    return template.billing_frequency, template.custom_frequency_number, template.custom_frequency_unit
+
+
+def _frequency_label(frequency, number=None, unit=None) -> str:
+    if frequency == "Custom" and number:
+        return f"{_(frequency)} ({number} {_(unit)})"
+    return _(frequency)
 
 
 class MembershipType(Document):
@@ -113,6 +129,7 @@ class MembershipType(Document):
                     template.name, frappe.utils.strip_html_tags(str(e))
                 )
             )
+        self._report_other_period_of_template(template)
 
     def validate_billing_period(self):
         # Legacy period fields have been removed
@@ -389,13 +406,9 @@ class MembershipType(Document):
             # Nobody gave a price yet. A price below the minimum would refuse every application.
             template.suggested_amount = template.dues_rate = max(STARTING_AMOUNT, flt(self.minimum_amount))
 
-        # Set/update template fields with sensible defaults, preserving existing values
-        if not template.billing_frequency:
-            template.billing_frequency = "Annual"  # Only set default if not already set
+        template.update(starting_billing_terms(self))
         if not template.contribution_mode:
             template.contribution_mode = "Income-Based"  # Only set default if not already set
-        if not template.invoice_days_before:
-            template.invoice_days_before = 30  # Only set default if not already set
         template.auto_generate = 1  # Always ensure auto_generate is enabled
         template.status = "Active"  # Always ensure template is active
 
@@ -403,16 +416,46 @@ class MembershipType(Document):
         # Link template back to membership type
         self.dues_schedule_template = template.name
         self.save()
-        frappe.msgprint(
-            _(
-                "The dues schedule template {0} starts with an amount of {1}. Check it, also for a free type."
-            ).format(
-                get_link_to_form("Membership Dues Schedule", template.name),
-                fmt_money(template.dues_rate, currency=template.currency),
-            )
-        )
+        self._ask_to_check_new_template(template)
 
         return template.name
+
+    def _ask_to_check_new_template(self, template):
+        link = get_link_to_form("Membership Dues Schedule", template.name)
+        amount = fmt_money(template.dues_rate, currency=template.currency)
+        if self.billing_period == NO_DUES_SCHEDULE_BILLING_PERIOD:  # no schedule, so no frequency to name
+            message = _(
+                "The dues schedule template {0} starts with an amount of {1}. Check it, also for a free type."
+            ).format(link, amount)
+        else:
+            message = _(
+                "The dues schedule template {0} starts with an amount of {1} and billing frequency {2}. "
+                "Check both, also for a free type."
+            ).format(link, amount, _frequency_label(*_billing_terms(template)))
+        frappe.msgprint(message)
+
+    def _report_other_period_of_template(self, template):
+        """Say it when new members are billed on another period than the type names (#5054).
+
+        Only a message: the frequency of the template is a choice of staff, and it is what counts.
+        """
+        of_type = frequency_from_membership_type(self.billing_period, self.billing_period_in_months)
+        of_template = _billing_terms(template)
+        if not of_type or not template.billing_frequency:  # one of the two names no period
+            return
+        if get_periods_per_year(*of_type) == get_periods_per_year(*of_template):
+            return
+        frappe.msgprint(
+            _(
+                "This membership type has billing period {0}, but its dues schedule template {1} has billing "
+                "frequency {2}. New members are billed as the template says. Nothing was changed: change the "
+                "template if that is not right. Existing members keep their own dues schedule."
+            ).format(
+                _frequency_label(*of_type),
+                get_link_to_form("Membership Dues Schedule", template.name),
+                _frequency_label(*of_template),
+            )
+        )
 
     @frappe.whitelist()
     @standard_api(operation_type=OperationType.MEMBER_DATA)
