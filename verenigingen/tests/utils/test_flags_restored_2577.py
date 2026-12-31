@@ -83,7 +83,12 @@ class TestInvoiceFlagsRestored(FlagRestoreCase):
                 return OperationResult.ok(None)
 
         schedule = SimpleNamespace(
-            name="SCHED-2577", test_mode=False, can_generate_invoice=lambda: (True, "")
+            name="SCHED-2577",
+            test_mode=False,
+            can_generate_invoice=lambda: (True, ""),
+            # the route that checked the cutoff first (scheduler, bulk run): generate() asks this
+            # before anything else since #4023, and a stand-in without it never reaches the flag
+            steps_over_drafts=lambda: True,
         )
         self.assert_restored(["in_invoice_generation"], lambda: Orchestrator(schedule).generate())
         self.assertEqual(seen, [True, True], "the flag must still be raised while generating")
@@ -103,7 +108,12 @@ class TestInvoiceFlagsRestored(FlagRestoreCase):
                 raise Boom()
 
         schedule = SimpleNamespace(
-            name="SCHED-2577", test_mode=False, can_generate_invoice=lambda: (True, "")
+            name="SCHED-2577",
+            test_mode=False,
+            can_generate_invoice=lambda: (True, ""),
+            # the route that checked the cutoff first (scheduler, bulk run): generate() asks this
+            # before anything else since #4023, and a stand-in without it never reaches the flag
+            steps_over_drafts=lambda: True,
         )
 
         def call():
