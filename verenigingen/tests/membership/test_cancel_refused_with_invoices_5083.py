@@ -372,22 +372,20 @@ class TestSharedCustomer5083(_Case5083):
         return frappe.db.get_value("Membership Dues Schedule", {"membership": membership, "is_template": 0})
 
     def test_the_invoice_of_a_family_member_does_not_block(self):
-        cases = {
-            "by its dues schedule": {"membership_dues_schedule_display": self._schedule_of(self.others)},
-            "by its member": {"member": self.other.name},
-        }
-        for label, values in cases.items():
-            with self.subTest(label):
-                frappe.db.savepoint("family5083")
-                invoice = self._unlinked(self.others, **values)
-                if label == "by its dues schedule":
-                    # What Frappe stores: the Customer's member, not the one the invoice was made for.
-                    self.assertEqual(
-                        frappe.db.get_value("Sales Invoice", invoice, "member"), self.payer.name
-                    )
-                self._button(self.payers)
-                self.assertEqual(frappe.db.get_value("Membership", self.payers, "docstatus"), 2)
-                frappe.db.rollback(save_point="family5083")
+        schedule = self._schedule_of(self.others)
+        invoice = self._unlinked(self.others, membership_dues_schedule_display=schedule)
+        # What Frappe stores: the Customer's member, not the one the invoice was made for.
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "member"), self.payer.name)
+
+        self._button(self.payers)
+
+        self.assertEqual(frappe.db.get_value("Membership", self.payers, "docstatus"), 2)
+
+    def test_another_name_on_the_invoice_does_not_let_it_through(self):
+        """The name differs mostly when the Customer got another member afterwards: it proves nothing."""
+        self._unlinked(self.others, member=self.other.name, membership_dues_schedule_display=None)
+
+        self._assert_refused(self._button, self.payers)
 
     def test_an_invoice_that_names_nobody_blocks_both(self):
         self._unlinked(self.others, member=None)
@@ -446,7 +444,6 @@ class TestFailedApproval5083(_Case5083):
             with self.assertRaises(frappe.ValidationError) as caught:
                 MembershipCreationService().create_membership_on_approval(member, create_invoice=True)
         read = [str(caught.exception), *(str(message) for message in frappe.local.message_log)]
-        print("APPROVER READS", read)
         frappe.db.rollback(save_point="approval5083")
 
         self.assertNotIn(REFUSAL, " ".join(read))
