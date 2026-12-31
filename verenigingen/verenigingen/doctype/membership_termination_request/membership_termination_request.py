@@ -91,7 +91,23 @@ class MembershipTerminationRequest(Document):
         if self._is_open_disciplinary():
             frappe.db.get_value("Member", self.member, "name", for_update=True)
 
+        self.set_member_chapters()
         TerminationAuditService().log_request_created(self)
+
+    def set_member_chapters(self):
+        """Record where the member belongs now. Executing the termination disables the Chapter Member
+        rows, and afterwards nothing stored tells a chapter the member was in from one the member had
+        only asked to join (both history entries are closed alike). The board of a recorded chapter keeps
+        read of the request once it is executed (executed_request_read_scope).
+
+        Whatever the caller sent is replaced, and the field is set_only_once: the rows are the system's."""
+        chapters = frappe.get_all(
+            "Chapter Member",
+            filters={"member": self.member, "enabled": 1, "status": "Active", "parenttype": "Chapter"},
+            pluck="parent",
+            order_by="parent asc",
+        )
+        self.set("member_chapters", [{"chapter": chapter} for chapter in dict.fromkeys(chapters)])
 
     def on_update_after_submit(self):
         """Handle status changes after document is submitted (workflow changes)"""

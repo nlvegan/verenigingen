@@ -9,6 +9,7 @@
     "termination_details_section",
     "member",
     "member_name",
+    "member_chapters",
     "termination_type",
     "column_break_1",
     "requested_by",
@@ -74,6 +75,15 @@
       "in_list_view": 1,
       "label": "Member Name",
       "read_only": 1
+    },
+    {
+      "description": "The chapters the member belonged to when this request was made. Recorded once, by the system.",
+      "fieldname": "member_chapters",
+      "fieldtype": "Table",
+      "label": "Chapters of the member",
+      "options": "Membership Termination Request Chapter",
+      "read_only": 1,
+      "set_only_once": 1
     },
     {
       "fieldname": "termination_type",
@@ -360,7 +370,7 @@
     }
   ],
   "links": [],
-  "modified": "2026-12-24 12:00:00.000000",
+  "modified": "2026-12-31 12:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Membership Termination Request",
