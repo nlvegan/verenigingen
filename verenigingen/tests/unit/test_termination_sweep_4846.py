@@ -29,6 +29,8 @@ from verenigingen.verenigingen_payments.core.resilience.job_timeout import is_jo
 
 NEVER_4846 = 10**6
 SUCCESS_4846 = "executed successfully"
+CALL_ROW_4846 = '"function": "execute_termination"'  # in the details of the audit row of the whole call
+SEAT_ROW_4846 = '"operation": "board_seat_change"'  # in the details of the audit row of an ended seat
 FAULTS_4846 = {
     "deadlock": {"code": 1213, "rollback_sql": "ROLLBACK"},
     "job timeout": {
@@ -162,12 +164,13 @@ class TerminationSweep4846Base(TeamRoles4821Base):
 
     def _run_4846(self, skip, **fault):
         """Execute the request with ``fault`` at write number ``skip`` and return what came of it."""
-        where = []
+        where, written = [], []
 
         def conflictable(text, args):
             if not (is_write_statement(text) or "for update" in text.lower()):
                 return False
             where.append(_app_frames_4846())
+            written.append(f"{text} {args!r}")
             return True
 
         error = None
@@ -179,6 +182,7 @@ class TerminationSweep4846Base(TeamRoles4821Base):
         return frappe._dict(
             fired=fired,
             where=where,
+            written=written,
             error=error,
             request=frappe.get_doc("Membership Termination Request", self.request),
             steps=self._steps_4846(),
@@ -255,11 +259,17 @@ class TestTerminationSweepJobTimeout4846(TerminationSweep4846Base):
 
 
 class TestAfterTheConflict4846(TerminationSweep4846Base):
-    def _deadlock_at_4846(self, table):
+    def _deadlock_at_4846(self, table, records=""):
+        """Deadlock at the first write to ``table`` whose statement or values hold ``records``."""
         control = self._run_4846(NEVER_4846)
         self._undo_4846()
-        number = next(i for i, text in enumerate(control.fired.matched) if f"`tab{table}`" in text)
+        number = self._write_number_4846(control, table, records)
         return control.steps, self._run_4846(number, **FAULTS_4846["deadlock"])
+
+    def _write_number_4846(self, control, table, records=""):
+        return next(
+            i for i, text in enumerate(control.written) if f"`tab{table}`" in text and records in text
+        )
 
     def test_staff_read_in_plain_words_that_nothing_was_done(self):
         _done, run = self._deadlock_at_4846("SEPA Audit Log")
@@ -278,11 +288,36 @@ class TestAfterTheConflict4846(TerminationSweep4846Base):
         self.assertEqual([r.details for r in kept.audit_trail if r.action == "Execution Failed"], failed)
 
     def test_a_lost_audit_row_of_the_whole_call_is_told_in_plain_words(self):
-        _done, run = self._deadlock_at_4846("API Audit Log")
+        # The row of the whole call is found by what it records, not by its place: ending a board
+        # seat writes an API Audit Log row of its own earlier in the termination.
+        _done, run = self._deadlock_at_4846("API Audit Log", records=CALL_ROW_4846)
         self.assertIsInstance(run.error, frappe.QueryDeadlockError)
         self.assertEqual(run.request.status, "Approved")
         self.assertIn("Check the result before you try it again", run.told)
         self.assertNotIn(SUCCESS_4846, run.told)
+        self._undo_4846()
+
+    def test_control_the_row_of_the_whole_call_is_the_last_audit_row_not_the_first(self):
+        """Control for the test above: the termination writes a seat-change row before the row of the
+        whole call, and a deadlock at that earlier row reads as nothing done, to be executed again."""
+        control = self._run_4846(NEVER_4846)
+        self._undo_4846()
+        first = self._write_number_4846(control, "API Audit Log")
+        of_the_call = self._write_number_4846(control, "API Audit Log", CALL_ROW_4846)
+        self.assertLess(first, of_the_call)
+        self.assertIn(SEAT_ROW_4846, control.written[first])
+        self.assertNotIn(CALL_ROW_4846, control.written[first])
+        self.assertEqual(
+            [i for i, text in enumerate(control.written) if "`tabAPI Audit Log`" in text][-1], of_the_call
+        )
+
+        run = self._run_4846(first, **FAULTS_4846["deadlock"])
+
+        self.assertIsInstance(run.error, frappe.QueryDeadlockError)
+        self.assertEqual(run.request.status, "Approved")
+        self.assertIn("The termination was not carried out", run.told)
+        self.assertIn("execute it again", run.told)
+        self.assertNotIn("Check the result before you try it again", run.told)
         self._undo_4846()
 
     def test_executing_again_finishes_everything(self):
