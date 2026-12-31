@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Dict, List
 
 import frappe
 
+from verenigingen.utils.constants import is_terminated_member_status
 from verenigingen.utils.status_transition_guard import status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
@@ -129,6 +130,21 @@ class TerminationOperation(ABC):
         if self._member_doc is None:
             self._member_doc = frappe.get_doc("Member", self.member_name)
         return self._member_doc
+
+    @property
+    def already_left(self) -> bool:
+        """An earlier termination was executed and the member did not come back (they died since, #5051):
+        what it ended must not be noted a second time. What is still open is ended as usual."""
+        return is_terminated_member_status(self.member_doc.status) and bool(
+            frappe.db.exists(
+                "Membership Termination Request",
+                {
+                    "member": self.member_name,
+                    "status": "Executed",
+                    "name": ["!=", self.termination_request.name],
+                },
+            )
+        )
 
     @abstractmethod
     def execute(self, results: TerminationResults) -> None:
@@ -312,6 +328,15 @@ class DeactivateUserAccountOperation(TerminationOperation):
     def operation_name(self) -> str:
         return "Deactivate User Account"
 
+    def is_enabled(self) -> bool:
+        """Not when the account was closed already. A disciplinary type also takes the roles away."""
+        from verenigingen.services.approval import TerminationApprovalService
+
+        disciplinary = TerminationApprovalService.DISCIPLINARY_TERMINATION_TYPES
+        if not self.already_left or self.termination_request.termination_type in disciplinary:
+            return True
+        return bool(self.member_doc.user and frappe.db.get_value("User", self.member_doc.user, "enabled"))
+
     def execute(self, results: TerminationResults) -> None:
         from verenigingen.services.termination.termination_integration import deactivate_user_account_safe
 
@@ -359,6 +384,7 @@ class TerminateVolunteerRecordsOperation(TerminationOperation):
             self.termination_request.termination_type,
             self.termination_request.termination_date or today(),
             termination_reason,
+            already_left=self.already_left,
             unwithdrawn=results.unwithdrawn_access,
         )
 
@@ -396,8 +422,8 @@ class UpdateCustomerRecordOperation(TerminationOperation):
     """Update customer record with termination note"""
 
     def is_enabled(self) -> bool:
-        """Only enabled if member has a customer record"""
-        return bool(self.member_doc.customer)
+        """Only enabled if member has a customer record, which has no note of an earlier termination"""
+        return bool(self.member_doc.customer) and not self.already_left
 
     @property
     def operation_name(self) -> str:
@@ -431,8 +457,8 @@ class UpdateOutstandingInvoicesOperation(TerminationOperation):
     """Update outstanding invoices with termination note"""
 
     def is_enabled(self) -> bool:
-        """Only enabled if member has a customer record"""
-        return bool(self.member_doc.customer)
+        """Only enabled if member has a customer record, which has no note of an earlier termination"""
+        return bool(self.member_doc.customer) and not self.already_left
 
     @property
     def operation_name(self) -> str:

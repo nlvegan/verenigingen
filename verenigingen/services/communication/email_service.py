@@ -48,7 +48,7 @@ NOBODY_LEFT_MESSAGE = (
 )
 NO_RECIPIENTS_REASON = "No recipients provided"
 UNSUBSCRIBED_REASON = (
-    "Frappe does not mail the remaining recipients (unsubscribed, .invalid or empty address)"
+    "Frappe does not mail the remaining recipients (unsubscribed, deceased, .invalid or empty address)"
 )
 ADDRESS_FIELDS = ("recipients", "cc", "bcc")
 
@@ -868,7 +868,8 @@ class EmailService(StatelessService):
 
     @staticmethod
     def _drop_unsubscribed(email_args: Dict[str, Any]) -> None:
-        """Take the addresses Frappe does not mail (unsubscribed, ``.invalid``) out of ``email_args``.
+        """Take the addresses Frappe does not mail (unsubscribed, ``.invalid``) out of ``email_args``, and those
+        of members who have died (#5051): every mail of this service passes here.
 
         ``frappe.sendmail`` drops them too, but only when the unsubscribe is spelled with the same capitals
         (#4779). The database matches any spelling; it also matches accents, hence the comparison here.
@@ -877,6 +878,10 @@ class EmailService(StatelessService):
             **{key: email_args.get(key) for key in (*ADDRESS_FIELDS, "reference_doctype", "reference_name")}
         )
         unsubscribed = {address.lower() for address in builder.get_unsubscribed_user_emails()}
+        everybody = [
+            address for field in ADDRESS_FIELDS for address in email_args.get(field) or [] if address
+        ]
+        unsubscribed |= EmailService._of_the_deceased({extract_email_id(a).lower() for a in everybody})
         for field in ADDRESS_FIELDS:
             if field in email_args:
                 email_args[field] = [
@@ -884,6 +889,34 @@ class EmailService(StatelessService):
                     for address in email_args[field]
                     if address and extract_email_id(address).lower() not in unsubscribed
                 ]
+
+    @staticmethod
+    def _of_the_deceased(addresses: set) -> set:
+        """Which of these addresses belong to deceased members only (#5051).
+
+        Not an address that a living member has too, nor the one of a colleague who filled in their own.
+        """
+        from verenigingen.services.termination.termination_utils import has_died
+
+        wanted = ["in", list(addresses)]
+        members = frappe.get_all(
+            "Member", or_filters={"email": wanted, "user": wanted}, fields=["name", "email", "user"]
+        )
+        alive, died = set(), set()
+        for member in members:
+            own = {(address or "").lower() for address in (member.email, member.user)} & addresses
+            (died if has_died(member.name) else alive).update(own)
+        logins_of_members = {(member.user or "").lower() for member in members}
+        colleagues = frappe.get_all(
+            "User",
+            filters={
+                "name": ["in", list(died - logins_of_members)],
+                "enabled": 1,
+                "user_type": "System User",
+            },
+            pluck="name",
+        )
+        return died - alive - {name.lower() for name in colleagues}
 
     def _create_communication_record(
         self,

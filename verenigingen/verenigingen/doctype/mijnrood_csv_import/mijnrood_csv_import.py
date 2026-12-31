@@ -56,6 +56,9 @@ from verenigingen.utils.transaction_errors import (
     rollback_to_savepoint,
     safe_savepoint_name,
 )
+from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
+    can_record_death,
+)
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 try:
@@ -1609,7 +1612,9 @@ class MijnroodCSVImport(Document):
 
         if unfinished:
             if unfinished.status != "Approved":
-                if has_left_here:
+                if has_left_here and not can_record_death(
+                    member.name, unfinished.termination_type, unfinished.name
+                ):
                     # Nobody can approve such a request any more, and only the admin roles may cancel it
                     status = member.status if row_data.get("keep_status") else meaning.status
                     return [
@@ -1621,7 +1626,7 @@ class MijnroodCSVImport(Document):
                             f"End these by hand: {names}",
                         ),
                     ]
-                row_data["keep_status"] = True
+                row_data["keep_status"] = member.status != meaning.status
             stays = member.status if row_data.get("keep_status") else None
             return [
                 *to_report,

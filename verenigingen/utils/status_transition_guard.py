@@ -234,6 +234,13 @@ def refuse_unowned_status_change(doc, field, protected_values, flow):
         _refuse(value)
 
 
+def is_correction_by_hand(doc):
+    """True when Administrator saves ``doc`` outside every status flow: no import, sync or termination."""
+    return frappe.session.user == "Administrator" and not (
+        frappe.flags.get(_FLAGS_KEY) or doc.flags.get(_FLAGS_KEY)
+    )
+
+
 def refuse_unowned_member_status_change(doc):
     """Member.status / application_status may change only along a marked flow's table entry.
 

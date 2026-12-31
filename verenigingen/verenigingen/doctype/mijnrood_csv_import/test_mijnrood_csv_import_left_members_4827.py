@@ -944,11 +944,28 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
                         frappe.db.get_value(MTR, request.name, "status"), "Cancelled" if allowed else status
                     )
 
+    def test_a_pending_death_of_who_has_left_can_be_finished(self):
+        """#5051: this is the one request that can still be approved after somebody has left."""
+        for here, stays in (("Quit", ". The member stays Quit until then"), ("Deceased", "")):
+            with self.subTest(here):
+                row = self._file_row("Overleden")
+                member, _membership = self._known_member_with_membership(row, status=here)
+                name = self._make_stored_request(member.name, "Deceased", "Pending")
+                doc = self._import_rows(row)
+                line = next(line for line in doc.error_log.splitlines() if name in line)
+                self.assertIn(f"{name} (Pending). Fill in what is missing, approve it and execute it", line)
+                self.assertNotIn("cannot be approved", line)
+                self.assertEqual("The member stays" in line, bool(stays), line)
+                self.assertIn(stays, line)
+                self.assertEqual([r.name for r in self._termination_requests_of(row)], [name])
+                request = frappe.get_doc(MTR, name)
+                request.approve_request("approved")
+                self.assertEqual(frappe.db.get_value(MTR, name, "status"), "Approved")
+
     def test_a_pending_request_of_who_has_left_is_for_an_administrator(self):
         rows = {
             ("Quit", "Opgezegd"): "Voluntary",
-            ("Deceased", "Overleden"): "Deceased",
-            ("Quit", "Overleden"): "Deceased",  # this import makes them Deceased
+            ("Quit", "Overleden"): "Voluntary",  # this import makes them Deceased
         }
         files = {case: self._file_row(case[1]) for case in rows}
         names = {}

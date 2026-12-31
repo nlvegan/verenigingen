@@ -18,6 +18,20 @@ COMPLIANCE_ALERT_REFERENCE = "compliance-audit"
 # ===== Your existing functions from paste.txt go here =====
 
 
+def has_died(member_name) -> bool:
+    """Deceased, or about to be: an approved death request ends things before it sets the status (#5051)."""
+    return frappe.db.get_value("Member", member_name, "status") == "Deceased" or bool(
+        frappe.db.exists(
+            "Membership Termination Request",
+            {
+                "member": member_name,
+                "termination_type": "Deceased",
+                "status": ["in", ["Approved", "Executed"]],
+            },
+        )
+    )
+
+
 def get_latest_executed_termination_type(member_name):
     """Type of the member's most recently executed termination, or None if there is none.
 

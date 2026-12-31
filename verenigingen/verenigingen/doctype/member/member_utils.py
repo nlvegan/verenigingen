@@ -3,7 +3,7 @@ from frappe import _
 from frappe.utils import cint, getdate, today
 
 # Import security framework
-from verenigingen.utils.constants import Roles
+from verenigingen.utils.constants import Roles, is_terminated_member_status
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -19,6 +19,7 @@ from verenigingen.utils.settings_utils import (
 )
 from verenigingen.utils.status_transition_guard import (
     MEMBER_TERMINATION_FINAL_STATUS,
+    is_correction_by_hand,
     refuse_unowned_member_status_change,
     server_context_value,
 )
@@ -636,6 +637,34 @@ def get_member_termination_status(member: str):
     }
 
 
+def _keep_deceased(member, in_termination) -> bool:
+    """Deceased is final (#5051). True when the member is deceased; status and end date are then set here.
+
+    A member is deceased as soon as they were, become so now, or an executed termination says so,
+    whatever an older request, an import or the sync wants. The one way back: Administrator sets the
+    status by hand, after setting a wrong request to Cancelled (also as Administrator).
+    """
+    before = member.get_doc_before_save()
+    death = frappe.db.get_value(
+        "Membership Termination Request",
+        {"member": member.name, "status": "Executed", "termination_type": "Deceased"},
+        ["termination_date", "execution_date"],
+        as_dict=True,
+        order_by="execution_date asc",
+    )
+    stays_deceased = before and before.status == "Deceased" and not is_correction_by_hand(member)
+    if not (member.status == "Deceased" or death or stays_deceased):
+        return False
+
+    member.status = "Deceased"
+    if in_termination and before and is_terminated_member_status(before.status) and before.member_end_date:
+        # They left on the day they left, not on the day a later termination says
+        member.member_end_date = before.member_end_date
+    elif death and not member.member_end_date:
+        member.member_end_date = death.termination_date or death.execution_date
+    return True
+
+
 def update_termination_status_display(doc, method=None):
     """
     Update member status and member_end_date based on termination request.
@@ -655,6 +684,8 @@ def update_termination_status_display(doc, method=None):
     # server flow (a validation context), never from an attribute of the document: a request
     # can put any attribute on the document it saves.
     final_status = server_context_value(MEMBER_TERMINATION_FINAL_STATUS, member.name)
+    if _keep_deceased(member, in_termination=bool(final_status)):
+        return
     if final_status:
         # Termination is being executed - status already set correctly by termination_integration.py
         # Ensure status matches what termination execution set, and let the transition guard
