@@ -1,7 +1,7 @@
 /**
  * @fileoverview Membership Termination Request form: who is offered the Approve / Reject buttons
- * on a pending request. Staff may approve any member's request (the server decides in
- * TerminationApprovalService.validate_approver_permissions), so the form must show them the buttons.
+ * on a pending request. The server decides (TerminationApprovalService.validate_approver_permissions,
+ * asked through can_current_user_approve); the form shows the buttons exactly when it answers yes.
  *
  * The shipped controller is evaluated in a vm with the framework edge stubbed; the form's own
  * `refresh` handler is driven.
@@ -15,14 +15,23 @@ const SRC = fs.readFileSync(
 	'utf8'
 );
 
-function buttonsFor(roles, { user = 'u@example.com', secondary_approver = null } = {}) {
+const CAN_APPROVE =
+	'verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request.can_current_user_approve';
+
+/** Drive the shipped form's refresh; `answer` is what the server says (undefined = never answers). */
+function refreshWith({ status = 'Pending', answer, roles = [], secondary_approver = null, user = 'u@example.com' }) {
 	const handlers = {};
+	const calls = [];
 	const ctx = {
 		frappe: {
 			ui: { form: { on: (_dt, h) => Object.assign(handlers, h) } },
 			user_roles: roles,
 			session: { user },
-			datetime: { get_today: () => '2026-12-31' }
+			datetime: { get_today: () => '2026-12-31' },
+			call: (opts) => {
+				calls.push(opts);
+				if (opts.method === CAN_APPROVE && answer !== undefined) opts.callback({ message: answer });
+			}
 		},
 		__: (t) => t,
 		$: () => ({ on: () => {} }),
@@ -32,8 +41,9 @@ function buttonsFor(roles, { user = 'u@example.com', secondary_approver = null }
 	vm.createContext(ctx);
 	vm.runInContext(SRC, ctx);
 	const labels = [];
+	const readOnly = {};
 	const frm = {
-		doc: { status: 'Pending', member: 'M-1', secondary_approver },
+		doc: { name: 'MTR-1', status, member: 'M-1', secondary_approver },
 		is_new: () => false,
 		page: { set_indicator: () => {} },
 		clear_custom_buttons: () => {},
@@ -45,63 +55,54 @@ function buttonsFor(roles, { user = 'u@example.com', secondary_approver = null }
 		toggle_reqd: () => {},
 		set_value: () => {},
 		set_query: () => {},
-		set_df_property: () => {}
+		set_df_property: (f, p, v) => {
+			if (f === 'requires_secondary_approval' && p === 'read_only') readOnly.value = v;
+		}
 	};
 	handlers.refresh(frm);
-	return labels;
+	return { labels, calls, readOnly };
 }
 
 describe('Approve / Reject buttons on a pending termination request', () => {
-	test.each([['Verenigingen Staff'], ['Verenigingen Administrator'], ['System Manager']])(
-		'%s is offered both buttons',
-		(role) => {
-			expect(buttonsFor(['Verenigingen Member', role])).toEqual(expect.arrayContaining(['Approve', 'Reject']));
-		}
-	);
+	test('the buttons appear when the server says the caller may approve', () => {
+		const { labels } = refreshWith({ answer: true });
+		expect(labels).toEqual(expect.arrayContaining(['Approve', 'Reject']));
+	});
 
-	test('a user with no approver role is offered neither', () => {
-		const labels = buttonsFor(['Verenigingen Member', 'Verenigingen Treasurer']);
+	test('the buttons stay away when the server says no', () => {
+		const { labels } = refreshWith({ answer: false });
 		expect(labels).not.toContain('Approve');
 		expect(labels).not.toContain('Reject');
 	});
 
-	test('the named secondary approver is still offered both', () => {
-		const labels = buttonsFor(['Verenigingen Member'], { secondary_approver: 'u@example.com' });
-		expect(labels).toEqual(expect.arrayContaining(['Approve', 'Reject']));
+	test('the answer wins over the roles the browser holds, both ways', () => {
+		const admin_refused = refreshWith({ answer: false, roles: ['System Manager', 'Verenigingen Administrator'] });
+		expect(admin_refused.labels).not.toContain('Approve');
+		const plain_allowed = refreshWith({ answer: true, roles: ['Verenigingen Member'] });
+		expect(plain_allowed.labels).toContain('Approve');
 	});
 
-	test('staff do not gain the right to override the secondary approval requirement', () => {
-		const handlers = {};
-		const ctx = {
-			frappe: {
-				ui: { form: { on: (_dt, h) => Object.assign(handlers, h) } },
-				user_roles: ['Verenigingen Staff'],
-				session: { user: 'u@example.com' },
-				datetime: { get_today: () => '2026-12-31' }
-			},
-			__: (t) => t,
-			$: () => ({ on: () => {} }),
-			window: {},
-			console
-		};
-		vm.createContext(ctx);
-		vm.runInContext(SRC, ctx);
-		const readOnly = {};
-		const frm = {
-			doc: { status: 'Pending', member: 'M-1' },
-			is_new: () => false,
-			page: { set_indicator: () => {} },
-			clear_custom_buttons: () => {},
-			add_custom_button: () => ({ addClass: () => {} }),
-			toggle_display: () => {},
-			toggle_reqd: () => {},
-			set_value: () => {},
-			set_query: () => {},
-			set_df_property: (f, p, v) => {
-				if (f === 'requires_secondary_approval' && p === 'read_only') readOnly.value = v;
-			}
-		};
-		handlers.refresh(frm);
-		expect(readOnly.value).toBe(true);
+	test('a named secondary approver gets the buttons only if the server says yes', () => {
+		expect(refreshWith({ answer: false, secondary_approver: 'u@example.com' }).labels).not.toContain('Approve');
+		expect(refreshWith({ answer: true, secondary_approver: 'u@example.com' }).labels).toContain('Approve');
+	});
+
+	test('it asks the server about this request', () => {
+		const { calls } = refreshWith({ answer: false });
+		expect(calls.filter((c) => c.method === CAN_APPROVE).map((c) => c.args)).toEqual([{ name: 'MTR-1' }]);
+	});
+
+	test.each(['Draft', 'Approved', 'Rejected', 'Executed', 'Cancelled'])(
+		'no question is asked for a %s request',
+		(status) => {
+			const { calls, labels } = refreshWith({ status, answer: true });
+			expect(calls.filter((c) => c.method === CAN_APPROVE)).toEqual([]);
+			expect(labels).not.toContain('Approve');
+		}
+	);
+
+	test('the role that may override the secondary approval requirement is unchanged', () => {
+		expect(refreshWith({ answer: false, roles: ['Verenigingen Staff'] }).readOnly.value).toBe(true);
+		expect(refreshWith({ answer: false, roles: ['Verenigingen Administrator'] }).readOnly.value).toBe(false);
 	});
 });

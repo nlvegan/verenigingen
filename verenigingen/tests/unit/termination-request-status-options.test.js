@@ -21,7 +21,8 @@ function loadHandlers(user = 'x@example.com') {
 			ui: { form: { on: (_dt, h) => Object.assign(handlers, h) } },
 			user_roles: [],
 			session: { user },
-			datetime: { get_today: () => '2026-12-15' }
+			datetime: { get_today: () => '2026-12-15' },
+			call: () => {}
 		},
 		__: (t) => t,
 		$: () => ({ on: () => {} }),

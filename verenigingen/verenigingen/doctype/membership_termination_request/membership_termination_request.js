@@ -108,10 +108,7 @@ const TERMINATION_CONFIG = {
 	}),
 
 	/** @type {string[]} Roles authorized to override secondary approval requirements */
-	ADMIN_ROLES: Object.freeze(['System Manager', 'Verenigingen Administrator']),
-
-	/** @type {string[]} Roles shown the Approve / Reject buttons for any request; the server decides (TerminationApprovalService) */
-	APPROVER_ROLES: Object.freeze(['System Manager', 'Verenigingen Administrator', 'Verenigingen Staff'])
+	ADMIN_ROLES: Object.freeze(['System Manager', 'Verenigingen Administrator'])
 };
 
 /**
@@ -136,24 +133,6 @@ const API_METHODS = {
  */
 function isDisciplinaryType(termination_type) {
 	return TERMINATION_CONFIG.DISCIPLINARY_TYPES.includes(termination_type);
-}
-
-/**
- * Check if current user can approve a termination request
- * @param {string[]} user_roles - Array of user role names
- * @param {string} secondary_approver - Designated secondary approver user ID
- * @returns {boolean} True if user has approval authority
- */
-function canUserApprove(user_roles, secondary_approver) {
-	// Approver roles can always approve
-	const has_approver_role = TERMINATION_CONFIG.APPROVER_ROLES.some((role) => user_roles.includes(role));
-
-	if (has_approver_role) {
-		return true;
-	}
-
-	// Check if user is the designated secondary approver
-	return secondary_approver === frappe.session.user;
 }
 
 /**
@@ -262,24 +241,17 @@ function add_action_buttons(frm) {
 			__('Actions')
 		).addClass('btn-primary');
 	} else if (frm.doc.status === TERMINATION_CONFIG.STATUS.PENDING) {
-		// Show approval buttons if user can approve
-		if (can_approve_request(frm)) {
-			frm.add_custom_button(
-				__('Approve'),
-				() => {
-					approve_request(frm, 'approved');
-				},
-				__('Actions')
-			).addClass('btn-success');
-
-			frm.add_custom_button(
-				__('Reject'),
-				() => {
-					approve_request(frm, 'rejected');
-				},
-				__('Actions')
-			).addClass('btn-danger');
-		}
+		// The server decides who may approve (role and chapter scope); the form only asks
+		const asked_for = current_state;
+		frappe.call({
+			method: 'verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request.can_current_user_approve',
+			args: { name: frm.doc.name },
+			callback: (r) => {
+				if (r.message === true && frm._button_state === asked_for) {
+					add_approval_buttons(frm);
+				}
+			}
+		});
 	} else if (frm.doc.status === TERMINATION_CONFIG.STATUS.APPROVED) {
 		// Execute termination button
 		frm.add_custom_button(
@@ -384,9 +356,22 @@ function submit_for_approval(frm) {
 	});
 }
 
-function can_approve_request(frm) {
-	// Delegate to pure business logic function
-	return canUserApprove(frappe.user_roles, frm.doc.secondary_approver);
+function add_approval_buttons(frm) {
+	frm.add_custom_button(
+		__('Approve'),
+		() => {
+			approve_request(frm, 'approved');
+		},
+		__('Actions')
+	).addClass('btn-success');
+
+	frm.add_custom_button(
+		__('Reject'),
+		() => {
+			approve_request(frm, 'rejected');
+		},
+		__('Actions')
+	).addClass('btn-danger');
 }
 
 function approve_request(frm, decision) {

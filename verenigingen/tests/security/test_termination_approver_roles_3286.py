@@ -39,6 +39,10 @@ from verenigingen.utils.constants import Roles
 
 DT = "Membership Termination Request"
 UNKNOWN_REQUEST = "MTR-DOES-NOT-EXIST-3286"
+CAN_APPROVE_CMD_4290 = (
+    "verenigingen.verenigingen.doctype.membership_termination_request."
+    "membership_termination_request.can_current_user_approve"
+)
 
 
 class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCase):
@@ -101,12 +105,13 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
             }
         ).insert()
 
-    def _dispatch_3286(self, user, name, method, args, http="POST"):
+    def _dispatch_3286(self, user, name, method, args, http="POST", cmd="run_doc_method", form=None):
         """Real dispatch; returns every observable channel."""
-        form = {"dt": DT, "dn": name, "method": method}
-        if args:
-            form["args"] = json.dumps(args)
-        env = EnvironBuilder(path="/api/method/run_doc_method", data=form, method=http).get_environ()
+        if form is None:
+            form = {"dt": DT, "dn": name, "method": method}
+            if args:
+                form["args"] = json.dumps(args)
+        env = EnvironBuilder(path=f"/api/method/{cmd}", data=form, method=http).get_environ()
         original, in_test = frappe.session.user, frappe.flags.in_test
         original_request = getattr(frappe.local, "request", None)
         saved_local = {k: getattr(frappe.local, k, None) for k in ("form_dict", "response", "message_log")}
@@ -122,9 +127,10 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
         # Mock justified: Infrastructure - fresh request-local message log, read back for the refusal text
         frappe.local.message_log = []
         errors_before = frappe.db.count("Error Log")
+        returned = None
         try:
             try:
-                frappe.handler.execute_cmd("run_doc_method")
+                returned = frappe.handler.execute_cmd(cmd)
                 outcome = ("ok", "")
             except Exception as exc:  # noqa: BLE001 - the exception class IS the observation
                 outcome = (type(exc).__name__, str(exc))
@@ -133,6 +139,7 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
                 "messages": [str(m) for m in frappe.local.message_log],
                 "errors": frappe.db.count("Error Log") - errors_before,
                 "http": frappe.local.response.get("http_status_code"),
+                "message": returned,
             }
         finally:
             # Mock justified: Infrastructure - restore the test-mode flag turned off for dispatch
@@ -394,3 +401,91 @@ class TestTerminationApproverRoles3286(MemberOwnershipProbeMixin, EnhancedTestCa
         state = self._status_3286(name)
         self.assertEqual(state.status, "Pending")
         self.assertFalse(state.approved_by)
+
+
+    # --- the form asks whether the caller may approve (the answer is the approval rule's) ---
+
+    def _ask(self, user, name, http="POST"):
+        return self._dispatch_3286(
+            user, name, None, None, http=http, cmd=CAN_APPROVE_CMD_4290, form={"name": name}
+        )
+
+    def _share_read(self, name, user):
+        """Let `user` READ the request, so the approval rule (not the read check) is what answers.
+
+        PROBE SHORTCUT: a document share, the app's own way to let a non-seat holder see one request."""
+        frappe.share.add(DT, name, user, read=1, flags={"ignore_share_permission": True})
+
+    def _answer_and_outcome(self, user, label, shared=False):
+        name = self._pending_request_3286()
+        if shared:
+            self._share_read(name, user)
+        asked = self._ask(user, name)
+        self.assertEqual(asked["outcome"], ("ok", ""), msg=f"{label}: {asked}")
+        approved = self._approve_3286(user, name)
+        self.assertEqual(
+            asked["message"], approved["outcome"] == ("ok", ""), msg=f"{label}: answer vs approve {approved}"
+        )
+        return asked["message"]
+
+    def test_the_answer_is_true_for_every_approver_and_equals_what_approving_does(self):
+        for user, label in [
+            (self.staff, "staff"),
+            (self.admin, "administrator"),
+            (self.national, "national board"),
+            (self.own_board, "own chapter board"),
+        ]:
+            with self.subTest(label):
+                self.assertIs(self._answer_and_outcome(user, label), True)
+
+    def test_the_answer_is_false_for_everyone_else_and_equals_what_approving_does(self):
+        for user, label in [
+            (self.other_board, "other chapter board"),
+            (self.plain_member, "plain member"),
+            (self.volunteer, "volunteer without a seat"),
+        ]:
+            with self.subTest(label):
+                self.assertIs(self._answer_and_outcome(user, label, shared=True), False)
+
+    def test_a_named_secondary_approver_without_an_approver_role_gets_false(self):
+        name = self._pending_request_3286()
+        frappe.db.set_value(DT, name, "secondary_approver", self.plain_member)
+        self._share_read(name, self.plain_member)
+        self.assertIs(self._ask(self.plain_member, name)["message"], False)
+        self._assert_refused_3286(self.plain_member, "named secondary approver", name=name)
+
+    def test_the_answer_comes_from_the_stored_request_not_from_client_sent_values(self):
+        name = self._pending_request_3286()
+        other = self.create_test_member(first_name="Other", last_name="Member4290", status="Active")
+        self.add_member_to_test_chapter(other.name, self.chapter_b.name)
+        form = {"name": name, "member": other.name, "doc": json.dumps({"member": other.name})}
+        self._share_read(name, self.other_board)
+        asked = self._dispatch_3286(
+            self.other_board, name, None, None, cmd=CAN_APPROVE_CMD_4290, form=form
+        )
+        self.assertIs(asked["message"], False)
+
+    def test_a_request_the_caller_cannot_read_and_an_unknown_one_both_answer_false(self):
+        name = self._pending_request_3286()
+        for user, target in [(self.plain_member, name), (self.staff, UNKNOWN_REQUEST)]:
+            with self.subTest(target):
+                asked = self._ask(user, target)
+                self.assertEqual(asked["outcome"], ("ok", ""), msg=asked)
+                self.assertIs(asked["message"], False)
+
+    def test_asking_leaves_no_message_no_error_log_and_no_change(self):
+        for user in (self.staff, self.other_board, self.plain_member):
+            with self.subTest(user):
+                name = self._pending_request_3286()
+                self._share_read(name, user)
+                before = frappe.db.get_value(DT, name, ["status", "modified"], as_dict=True)
+                asked = self._ask(user, name)
+                self.assertEqual(asked["messages"], [])
+                self.assertEqual(asked["errors"], 0)
+                self.assertEqual(frappe.db.get_value(DT, name, ["status", "modified"], as_dict=True), before)
+
+    def test_a_guest_is_refused_and_the_endpoint_is_whitelisted(self):
+        fn = frappe.get_attr(CAN_APPROVE_CMD_4290)
+        self.assertIn(fn, frappe.whitelisted)
+        name = self._pending_request_3286()
+        self.assertNotEqual(self._ask("Guest", name)["outcome"], ("ok", ""))
