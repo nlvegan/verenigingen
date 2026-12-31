@@ -12,6 +12,7 @@ Real-DB integration tests only -- no business-logic mocking.
 """
 
 import unittest
+from unittest import mock
 
 import frappe
 from frappe.utils import add_days, add_months, add_to_date, getdate, today
@@ -119,11 +120,12 @@ class TestMembershipCoverage(EnhancedTestCase):
         m = self._draft_membership(mt)
         self.assertEqual(getdate(m.renewal_date), getdate(add_to_date(m.start_date, days=1)))
 
-    def test_renewal_lifetime_enforced_one_year(self):
-        """Lifetime + enforce_minimum sets a 1-year minimum commitment renewal."""
+    def test_renewal_lifetime_enforced_fifty_years_and_one_year_commitment(self):
+        """Lifetime + enforce_minimum does not expire (#5033); the minimum year is the commitment."""
         mt = self._make_type("Cov Lifetime Enf", "Lifetime", enforce_minimum=1)
         m = self._draft_membership(mt)
-        self.assertEqual(getdate(m.renewal_date), getdate(add_to_date(m.start_date, months=12)))
+        self.assertEqual(getdate(m.renewal_date), getdate(add_to_date(m.start_date, years=50)))
+        self.assertEqual(getdate(m.commitment_end_date), getdate(add_to_date(m.start_date, months=12)))
 
     def test_renewal_lifetime_not_enforced_fifty_years(self):
         """Lifetime without enforce_minimum sets a +50 year renewal date."""
@@ -468,7 +470,10 @@ class TestMembershipCoverage(EnhancedTestCase):
         # for unrelated pre-existing memberships whose membership type was rolled back
         # by other tests. Those are out of this test's scope; ignore that title and
         # rely on the status assertion below to prove OUR membership processed.
-        with self.assertNoErrorLog(ignore=["Membership Status Update Error"]):
+        # The commit is suppressed so the job cannot expire those rows for good.
+        with mock.patch.object(frappe.db, "commit"), self.assertNoErrorLog(
+            ignore=["Membership Status Update Error"]
+        ):
             self.assertTrue(process_membership_statuses())
         m.reload()
         self.assertEqual(m.status, "Expired")

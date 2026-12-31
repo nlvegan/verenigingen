@@ -20,12 +20,13 @@ Last Updated: 2025-10-09
 """
 
 import json
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Optional
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime
+from frappe.utils import escape_html, now_datetime
 
 from verenigingen.constants.profile_mappings import ROLE_MODULE_MAPPING
 from verenigingen.services.member.account.role_profile_mapping_guard import (
@@ -35,9 +36,11 @@ from verenigingen.services.member.account.role_profile_mapping_guard import (
 )
 from verenigingen.utils.board_seat import count_live_seats, get_live_seats
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # Profile configuration cache (5 minute TTL)
 _profile_config_cache = {}
@@ -67,6 +70,20 @@ PRIORITY_MEMBER = 10  # Default member
 # insert. Keep them aligned so behaviour is identical across both code paths.
 _STUB_EMPLOYEE_GENDER = "Prefer not to say"
 _STUB_EMPLOYEE_DOB = "1990-01-01"
+
+# frappe.flags key, set by sync_user_role_profile(strict_reads=True)
+STRICT_READS_FLAG = "role_profile_reads_must_succeed"
+
+
+def _reraise_failed_read(e: Exception) -> None:
+    """Call first in a handler that reads what a user holds and goes on without it.
+
+    A job timeout always goes on. With ``strict_reads`` every error does: the caller must not
+    take "could not be read" for "has no team or seat" and withdraw the profile.
+    """
+    reraise_if_job_timeout(e)
+    if frappe.flags.get(STRICT_READS_FLAG):
+        raise e
 
 
 def _profile_config_cache_key(entity_type: str, entity_name: str = "") -> str:
@@ -116,7 +133,10 @@ def _get_cached_chapter_profile_config(chapter_name: str) -> dict:
 
         return config
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        _reraise_failed_read(e)
         frappe.logger().warning(f"Error loading chapter profile config for {chapter_name}: {str(e)}")
         return {"default_profile": None, "enable_specific": False, "specific_profiles": {}}
 
@@ -163,7 +183,10 @@ def _get_cached_team_profile_config(team_name: str) -> dict:
 
         return config
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        _reraise_failed_read(e)
         frappe.logger().warning(f"Error loading team profile config for {team_name}: {str(e)}")
         return {
             "default_profile": None,
@@ -239,7 +262,10 @@ def _create_profile_change_audit_log(
             ignore_permissions=True  # Security: System audit comment for role changes
         )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         # Don't fail the profile change if audit logging fails
         frappe.logger().warning(f"Failed to create audit log for profile change: {str(e)}")
 
@@ -491,7 +517,10 @@ def get_board_member_profiles(user: str, member: str) -> list:
                         message=f"Hardcoded fallback profile '{PROFILE_BOARD_MEMBER}' does not exist - user {user} may lose board permissions",
                     )
 
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
             except Exception as e:
+                _reraise_failed_read(e)
                 frappe.log_error(
                     title="Role Profile: Board Position Error",
                     message=f"Error processing board position {position.parent} for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -499,7 +528,10 @@ def get_board_member_profiles(user: str, member: str) -> list:
                 # Continue processing other positions
                 continue
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        _reraise_failed_read(e)
         frappe.log_error(
             title="Role Profile: Fatal Error",
             message=f"Fatal error getting board profiles for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -642,7 +674,10 @@ def get_team_profiles(user: str, member: str) -> list:
                                     message=f"Default role profile '{team_config['default_profile']}' for team {membership.parent} does not exist",
                                 )
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
+                    _reraise_failed_read(e)
                     frappe.log_error(
                         title="Role Profile: Team Membership Error",
                         message=f"Error processing team membership {membership.parent} for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -650,7 +685,10 @@ def get_team_profiles(user: str, member: str) -> list:
                     # Continue processing other memberships
                     continue
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        _reraise_failed_read(e)
         frappe.log_error(
             title="Role Profile: Fatal Error",
             message=f"Fatal error getting team profiles for user {user}: {str(e)}\n{frappe.get_traceback()}",
@@ -747,7 +785,10 @@ def is_active_volunteer(user: str, member: str) -> bool:
         )
         return bool(volunteer)
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        _reraise_failed_read(e)
         frappe.logger().warning(f"Error checking volunteer status for {user}: {str(e)}")
         return False
 
@@ -950,6 +991,7 @@ def sync_user_role_profile(
     allow_disabled: bool = False,
     withdraw: tuple = (),
     nightly: bool = False,
+    strict_reads: bool = False,
 ) -> dict:
     """
     Calculate and apply the correct role profile to a user.
@@ -959,9 +1001,9 @@ def sync_user_role_profile(
         dry_run: If True, only calculate but don't apply changes
         allow_disabled: If True, sync a disabled user too (see #692). Only
             withdraws/downgrades a profile -- it never calls
-            _ensure_employee_for_profile(), so it cannot grant an
-            Employee-requiring profile to a disabled account (that creation is
-            what forces the account back on, see the note below). Callers that
+            _ensure_employee_for_profile(), whether the account is enabled or not,
+            so it cannot grant an Employee-requiring profile to a disabled account (that
+            creation is what forces the account back on, see the note below). Callers that
             pass this must be downgrading access (e.g. a termination pipeline),
             not restoring it.
         withdraw: Profiles a caller must revoke although the sync did not grant them
@@ -971,10 +1013,13 @@ def sync_user_role_profile(
             sync-granted record loses nothing: only missing derived profiles are added
             and the record is written. (2) Roles held directly, i.e. supplied by none of
             the user's old profiles, are kept across the save (User.validate otherwise
-            resets roles to the profiles' roles). (3) A write inside a savepoint that
-            fails is rolled back. (A deadlock/timeout is re-raised for EVERY caller, not
-            only this mode: see Raises.) (2) is no longer nightly-only: the event-driven
-            callers keep directly held roles too (#3269, maintainer ruling).
+            resets roles to the profiles' roles). (2) is no longer nightly-only: the
+            event-driven callers keep directly held roles too (#3269, maintainer ruling).
+        strict_reads: A team or seat that cannot be read makes the sync fail, instead of
+            counting as "none" (#4821).
+
+    A sync that fails is rolled back to its own savepoint in every mode (#4821), so no
+    half-written user is left. A deadlock/timeout is re-raised instead: see Raises.
 
     Raises:
         frappe.QueryDeadlockError, frappe.QueryTimeoutError: always (#1888). After a 1213
@@ -992,10 +1037,10 @@ def sync_user_role_profile(
             "message": str
         }
     """
-    savepoint = "nightly_role_profile_sync"
+    # Own name per call: a nested sync (Employee insert, User hooks) must not replace this savepoint
+    savepoint = f"role_profile_sync_{frappe.generate_hash(length=8)}"
+    frappe.db.savepoint(savepoint)
     try:
-        if nightly:
-            frappe.db.savepoint(savepoint)
         if not frappe.db.exists("User", user):
             return {"success": False, "error": f"User {user} not found", "user": user}
 
@@ -1057,14 +1102,19 @@ def sync_user_role_profile(
         # Calculate correct profile. new_profile is the headline (it drives the module
         # profile); new_profiles is what the user actually holds: their own profile
         # plus any national seat profiles added on top (#1615).
-        new_profile = calculate_user_role_profile(user)
-        new_profiles = calculate_user_role_profile_set(user) if new_profile else []
+        with restored_flags(STRICT_READS_FLAG):
+            frappe.flags[STRICT_READS_FLAG] = strict_reads
+            new_profile = calculate_user_role_profile(user)
+            new_profiles = calculate_user_role_profile_set(user) if new_profile else []
 
         if new_profile is None:
             return {
                 "success": False,
                 "error": "User is not a member",
                 "user": user,
+                # No Member exists for this user, so the calculator derives nothing: there is no
+                # seat to withdraw and withdraw_access_sync treats this as done. A failing lookup
+                # raises instead and arrives through _sync_failed.
                 "old_profile": old_profile,
             }
 
@@ -1146,7 +1196,9 @@ def sync_user_role_profile(
             # must never reach it. The new profile's Employee-only roles are
             # then silently stripped by ERPNext's own validate_employee_role()
             # hook instead, which is the safe outcome for a disabled account.
-            if role_changed and user_enabled:
+            # Nor may a withdrawal on an enabled account reach it (allow_disabled):
+            # it would give somebody who is leaving a new, Active Employee (#4821).
+            if role_changed and user_enabled and not allow_disabled:
                 for profile in derived:
                     _ensure_employee_for_profile(user, profile)
                 # Inserting Employee triggers ERPNext hooks that modify the
@@ -1221,10 +1273,12 @@ def sync_user_role_profile(
     except NON_RESUMABLE_DB_ERRORS:
         # Every caller, event-driven or nightly (#1888): the server has discarded the
         # transaction, so the unit of work must be abandoned, not logged and resumed.
+        frappe.clear_cache(user=user)  # the save that is undone may have put its roles there
         raise
     except Exception as e:
-        if nightly:
-            rollback_to_savepoint(savepoint)
+        frappe.clear_cache(user=user)  # as above
+        reraise_if_job_timeout(e)
+        rollback_to_savepoint(savepoint)
         return _sync_failed(user, e)
 
 
@@ -1240,7 +1294,7 @@ def _sync_failed(user: str, e: Exception) -> dict:
         message=f"Error syncing role profile for {user}: {e}",
         title="Role Profile Sync Failed",
     )
-    return {"success": False, "error": str(e), "user": user}
+    return {"success": False, "error": str(e), "user": user, "failed": True}
 
 
 def _direct_roles(user: str, old_profiles: list) -> list:
@@ -1449,7 +1503,275 @@ def auto_sync_on_role_change(user: str):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Error in auto-sync for {user}: {str(e)}")
+
+
+class RoleProfileWithdrawalError(frappe.ValidationError):
+    """A user's roles could not be recalculated after they lost a seat."""
+
+
+TOLERATED_WITHDRAWALS_FLAG = "tolerated_withdrawal_failures"
+
+
+@contextmanager
+def tolerate_failed_withdrawal(user):
+    """A termination removes ``user`` from the team whatever happens to their rights.
+
+    Inside the block ``refuse_withdrawal`` does not refuse for THIS user: it records
+    ``(user, error, team)`` in the list this yields and the save goes on. Anybody else's failed
+    withdrawal in the same save still refuses. The caller decides afterwards what a failure means
+    (the termination, once the account is final). The marker lives in ``frappe.flags`` of the running
+    process: only server code that enters this block sets it, and it is restored on exit, so an
+    ordinary Team change outside the block is still refused.
+    """
+    had_flag = TOLERATED_WITHDRAWALS_FLAG in frappe.flags
+    previous = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
+    frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = (user, failed := [])
+    try:
+        yield failed
+    finally:
+        if had_flag:
+            frappe.flags[TOLERATED_WITHDRAWALS_FLAG] = previous
+        else:
+            frappe.flags.pop(TOLERATED_WITHDRAWALS_FLAG, None)
+
+
+def _tolerated_failures_of(user):
+    """The list a failed withdrawal of ``user`` is recorded in, or None when it must refuse."""
+    tolerated = frappe.flags.get(TOLERATED_WITHDRAWALS_FLAG)
+    return tolerated[1] if tolerated and tolerated[0] == user else None
+
+
+def withdraw_access_sync(user: str, team: str = None) -> dict:
+    """Recalculate a user's profiles after they LOST a seat (team, lead, active volunteer).
+
+    Unlike ``auto_sync_on_role_change`` this does not log and carry on: if the recalculation
+    fails the user would keep the roles of the seat, so the caller's save is refused (it rolls
+    back, and the same save can be repeated). A disabled user is recalculated too, so that
+    re-enabling the account does not bring the old rights back. A 1213/1205 still propagates
+    untouched (#1888). The refusal is built in ``refuse_withdrawal``.
+    """
+    try:
+        result = sync_user_role_profile(user, dry_run=False, allow_disabled=True)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        result = _sync_failed(user, e)
+    if result.get("failed"):
+        refuse_withdrawal(user, result.get("error"), team)
+    return result
+
+
+def refuse_withdrawal(user: str, error, team: str = None) -> None:
+    """The ONE place that refuses a save because a seat could not be taken away: alert staff, then throw.
+
+    Inside ``tolerate_failed_withdrawal(user)`` (a termination) it only records the failure of that
+    user and returns."""
+    tolerated = _tolerated_failures_of(user)
+    if tolerated is not None:
+        tolerated.append((user, str(error), team))
+        frappe.log_error(
+            title="Role profile withdrawal failed during a termination",
+            message=f"User {user}: {error}",
+        )
+        return
+    _alert_staff_of_failed_withdrawal(user, error)
+    # frappe.throw renders the message as HTML, and both names are typed by people
+    person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
+    if team:
+        message = _("{0} could not be taken off {1}. Nothing was changed.").format(person, escape_html(team))
+    else:
+        message = _("The access of {0} could not be taken away. Nothing was changed.").format(person)
+    message += " " + _("An administrator must repair the account of {0} first.").format(person)
+    frappe.throw(message, RoleProfileWithdrawalError)
+
+
+TEAM_LEAD_ROLE = "Team Lead"
+LEFTOVER_DIRECT_ROLES = "enabling_direct_roles_to_keep"
+
+
+def withdraw_leftovers_on_enabling(doc, method=None):
+    """User.before_validate: an account that is switched on loses what a failed withdrawal left on it.
+
+    It acts on the document being saved and before anything is written, so there is no second save (the
+    caller's object stays current) and a refusal has written nothing: ``enabled`` is still 0 in the database.
+    It only TAKES AWAY, and only (1) a role profile that the sync recorded as its own
+    (``read_sync_granted_profiles``), that the account held before this save and that the person's live
+    teams, seats and memberships no longer give, with the roles only it gave, and (2) the "Team Lead" role
+    when no team has them as lead. It grants nothing, creates no Employee, and leaves alone what was given
+    by hand: a profile the sync did not record, a role no profile gives. Without a record nothing is taken.
+
+    Not for a new user, an account that is already enabled, Administrator, a user without a Member, or a
+    staff account (``user_protection``). When what the person should hold cannot
+    be determined the enabling is refused with a plain message; a deadlock, lock wait or job timeout passes.
+    """
+    if (
+        not doc.enabled
+        or doc.is_new()
+        or doc.flags.in_insert
+        or doc.name in frappe.STANDARD_USERS
+        or not doc.has_value_changed("enabled")
+    ):
+        return
+    try:
+        found = _find_leftovers(doc)
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        _refuse_enabling_undetermined(doc.name, e)
+    if found:
+        _take_leftovers_off(doc, *found)
+
+
+def _find_leftovers(doc):
+    """(record, profiles to take away, whether the Team Lead role goes), or None when nothing is to be done.
+
+    Reads the live teams with strict reads: one that cannot be read raises, it never counts as "none"."""
+    recorded = read_sync_granted_profiles(doc.name)
+    if recorded is None:
+        return None
+    previous = doc.get_doc_before_save()
+    held_before = {row.role_profile for row in previous.role_profiles} if previous else set()
+    candidates = [
+        row.role_profile
+        for row in doc.role_profiles
+        if row.role_profile in held_before and row.role_profile in recorded
+    ]
+    lead_role = any(row.role == TEAM_LEAD_ROLE for row in doc.roles)
+    if not (candidates or lead_role) or not frappe.db.exists("Member", {"user": doc.name}):
+        return None
+    from verenigingen.services.termination.termination_integration import user_protection
+
+    if user_protection(doc.name)[0]:
+        return None
+    with restored_flags(STRICT_READS_FLAG):
+        frappe.flags[STRICT_READS_FLAG] = True
+        derived = set(calculate_user_role_profile_set(doc.name)) if candidates else set()
+        leads = bool(frappe.db.exists("Team", {"team_lead": doc.name})) if lead_role else True
+    leftover = [name for name in candidates if name not in derived]
+    return (recorded, leftover, not leads) if leftover or not leads else None
+
+
+def _refuse_enabling_undetermined(user: str, e: Exception) -> None:
+    """What the person should hold could not be determined: the enabling is refused, nothing is written."""
+    frappe.log_error(
+        title="Enabling refused: roles could not be judged",
+        message=f"User {user}: {e}\n{frappe.get_traceback()}",
+    )
+    person = escape_html(frappe.db.get_value("User", user, "full_name") or user)
+    frappe.throw(
+        _("The account of {0} was not enabled: what its roles should be could not be determined.").format(
+            person
+        )
+        + " "
+        + _("An administrator must repair the account first; the details are in the Error Log."),
+        RoleProfileWithdrawalError,
+    )
+
+
+def _profile_roles(profile: str) -> set:
+    if not frappe.db.exists("Role Profile", profile):
+        return set()
+    return {row.role for row in frappe.get_cached_doc("Role Profile", profile).roles}
+
+
+def _take_leftovers_off(doc, recorded: list, leftover: list, lead_leftover: bool) -> None:
+    """Edit the User being saved: drop the profiles, their roles that no kept profile gives, the lead role.
+
+    Roles no profile gave are put back by ``keep_direct_roles_after_enabling`` (User.validate rebuilds the
+    roles from the profiles that are left, which would drop them)."""
+    held = [row.role_profile for row in doc.role_profiles]
+    kept = [name for name in held if name not in leftover]
+    given_by_kept = set().union(*[_profile_roles(name) for name in kept]) if kept else set()
+    given_by_leftover = set().union(*[_profile_roles(name) for name in leftover]) if leftover else set()
+    given_by_held = given_by_kept | given_by_leftover
+    drop = given_by_leftover - given_by_kept
+    if lead_leftover:
+        drop.add(TEAM_LEAD_ROLE)
+    doc.flags[LEFTOVER_DIRECT_ROLES] = [
+        row.role for row in doc.roles if row.role not in given_by_held and row.role not in drop
+    ]
+    doc.role_profiles = [row for row in doc.role_profiles if row.role_profile not in leftover]
+    doc.roles = [row for row in doc.roles if row.role not in drop]
+    record_sync_granted_profiles(doc, [name for name in recorded if name not in leftover])
+    if not kept:
+        _queue_member_profile_after_enabling(doc.name)
+
+
+def _queue_member_profile_after_enabling(user: str) -> None:
+    """The take-away left the account with no role profile: queue the existing recalculation (nightly mode,
+    so it only adds the profiles the person derives and withdraws nothing) for after the commit.
+
+    Nothing is granted inside the save. A queue that is not available is written to the Error Log and the
+    enabling goes on: the queue entry is no part of the transaction, so nothing is left half done, and the
+    nightly sync still gives the profile."""
+    try:
+        frappe.enqueue(
+            "verenigingen.services.member.account.user_role_profile_calculator.sync_user_role_profile",
+            queue="short",
+            enqueue_after_commit=True,
+            job_id=f"enabled_account_profile:{user}",
+            deduplicate=True,
+            user=user,
+            nightly=True,
+        )
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except Exception as e:
+        reraise_if_job_timeout(e)
+        frappe.log_error(
+            title="Member profile after enabling not queued",
+            message=f"User {user}: {e}\n{frappe.get_traceback()}",
+        )
+
+
+def keep_direct_roles_after_enabling(doc, method=None):
+    """User.validate (runs after the controller's own): give back the roles no profile gives, which the
+    controller's rebuild from the remaining profiles dropped. Only after ``withdraw_leftovers_on_enabling``.
+    """
+    for role in doc.flags.pop(LEFTOVER_DIRECT_ROLES, None) or []:
+        if not any(row.role == role for row in doc.roles) and not frappe.db.get_value(
+            "Role", role, "disabled"
+        ):
+            doc.append("roles", {"role": role})
+
+
+def _alert_staff_of_failed_withdrawal(user: str, error) -> None:
+    """Queue the staff alert on a worker, which has its own transaction.
+
+    Written in the caller's transaction it would be lost whenever the caller rolls back, and a
+    savepoint rollback never runs ``after_rollback``; committing here would commit the caller's work.
+    The queue entry is not tied to the caller's transaction, so it survives every way the caller ends.
+    """
+    try:
+        frappe.enqueue(
+            "verenigingen.services.member.account.user_role_profile_calculator.record_withdrawal_failure_alert",
+            queue="short",
+            enqueue_after_commit=False,
+            job_id=f"role_profile_withdrawal_failed:{user}",
+            deduplicate=True,
+            user=user,
+            error=str(error)[:500],
+        )
+    except Exception:
+        frappe.log_error(title="Role profile withdrawal alert not queued", message=frappe.get_traceback())
+
+
+def record_withdrawal_failure_alert(user: str, error: str = "") -> None:
+    """Worker side: one System Alert per user. create_alert re-fires the unresolved alert of the same
+    type instead of adding a row, so repeated failures do not repeat the alert."""
+    from verenigingen.verenigingen.doctype.system_alert.system_alert import SystemAlert
+
+    message = _("The roles of {0} could not be recalculated after a seat was removed.").format(user)
+    SystemAlert.create_alert(
+        f"role_profile_withdrawal_failed:{user}",
+        "HIGH",
+        message,
+        {"user": user, "error": error},
+    )
 
 
 @frappe.whitelist()

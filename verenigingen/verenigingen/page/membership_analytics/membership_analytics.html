@@ -106,6 +106,8 @@
                 </div>
             </div>
 
+            <p class="text-muted" id="left-without-date" style="display: none;"></p>
+
             <!-- Summary Cards -->
             <div class="row summary-cards">
                 <div class="col-md-3">
@@ -124,6 +126,7 @@
                             <h6 class="text-muted">{{ __("NET GROWTH") }}</h6>
                             <h2 class="mb-0" id="net-growth">-</h2>
                             <small class="text-success" id="net-growth-change"></small>
+                            <small class="text-muted" id="net-growth-parts"></small>
                         </div>
                     </div>
                 </div>
@@ -270,6 +273,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h5>{{ __("Volunteer Participation by Chapter") }}</h5>
+                            <small class="text-muted filter-note" data-note="past-year" style="display: none;">{{ __("Without members who have left since.") }}</small>
                         </div>
                         <div class="card-body">
                             <div id="volunteer-participation-chart" style="height: 250px;"></div>

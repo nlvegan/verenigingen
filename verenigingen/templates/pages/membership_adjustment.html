@@ -386,7 +386,7 @@ $(document).ready(function() {
         const maxFee = parseFloat(feeSlider.attr('max'));
         const currentFee = {{ current_fee.amount|default(0)|float }};
         const maximumFeeMultiplier = {{ maximum_fee_multiplier|default(10)|float }};
-        const baseFee = {{ standard_fee|default(15)|float }};
+        const baseFee = {{ (standard_fee or minimum_fee)|float }};
 
         if (amount < minFee || amount > maxFee) {
             submitBtn.prop('disabled', true);

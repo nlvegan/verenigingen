@@ -14,6 +14,7 @@ import frappe
 
 from verenigingen.utils.status_transition_guard import status_flow
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 if TYPE_CHECKING:
     from verenigingen.verenigingen.doctype.membership_termination_request.membership_termination_request import (
@@ -46,6 +47,9 @@ class TerminationResults:
     customer_updated: bool = False
     member_updated: bool = False
     user_deactivated: bool = False
+
+    # (user, error, teams) of a person taken off their teams although the roles could not be recalculated; judged at the end
+    unwithdrawn_access: list = field(default_factory=list)
 
     def record_action(self, action: str) -> None:
         """Record a successful action"""
@@ -280,14 +284,18 @@ class SuspendTeamMembershipsOperation(TerminationOperation):
     def execute(self, results: TerminationResults) -> None:
         from frappe.utils import today
 
-        from verenigingen.services.termination.termination_integration import suspend_team_memberships_safe
+        from verenigingen.services.termination.termination_integration import (
+            MEMBER_TERMINATED_REASON,
+            suspend_team_memberships_safe,
+        )
 
         failures = []
         teams_suspended = suspend_team_memberships_safe(
             self.member_name,
             self.termination_request.termination_date or today(),
-            f"Member terminated - Request: {self.termination_request.name}",
+            f"{MEMBER_TERMINATED_REASON} Request: {self.termination_request.name}",
             failures=failures,
+            unwithdrawn=results.unwithdrawn_access,
         )
         results.teams_suspended = teams_suspended
         if teams_suspended > 0:
@@ -319,6 +327,7 @@ class DeactivateUserAccountOperation(TerminationOperation):
             self.termination_request.termination_type,
             termination_reason,
             failures=failures,
+            unwithdrawn=results.unwithdrawn_access,
         ):
             results.user_deactivated = True
             results.record_action("Deactivated user account")
@@ -350,6 +359,7 @@ class TerminateVolunteerRecordsOperation(TerminationOperation):
             self.termination_request.termination_type,
             self.termination_request.termination_date or today(),
             termination_reason,
+            unwithdrawn=results.unwithdrawn_access,
         )
 
         results.merge(volunteer_results)
@@ -578,6 +588,23 @@ class CancelDuesSchedulesOperation(TerminationOperation):
                 results.record_error(f"Failed to cancel dues schedule {dues_data.name}")
 
 
+class CreateRefundTasksOperation(TerminationOperation):
+    """Tell staff about dues that the bank may still collect, whatever the request says about invoices"""
+
+    @property
+    def operation_name(self) -> str:
+        return "Create Refund Tasks"
+
+    def execute(self, results: TerminationResults) -> None:
+        from verenigingen.services.termination.refund_task import create_refund_tasks_safe, task_action
+
+        tasks = create_refund_tasks_safe(self.member_name)
+        for row in tasks["created"]:
+            results.record_action(task_action(row))
+        for error in tasks["errors"]:
+            results.record_error(error)
+
+
 class UpdateMemberStatusOperation(TerminationOperation):
     """Update member status to Terminated - FINAL COMMIT POINT"""
 
@@ -618,6 +645,7 @@ class UpdateMemberStatusOperation(TerminationOperation):
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as duration_error:
+                reraise_if_job_timeout(duration_error)
                 error_msg = f"Failed to recalculate membership duration: {str(duration_error)}"
                 results.record_error(error_msg)
                 frappe.logger().error(f"Member {self.member_name} duration calculation failed: {error_msg}")
@@ -665,8 +693,15 @@ class TerminationExecutor:
         # #3219: classify the member's User once, before any step can change its roles.
         with termination_user_protection(self.operations[0].member_name):
             self._execute_operations(results)
+            self._judge_unwithdrawn_access(results)
 
         return results.to_dict()
+
+    def _judge_unwithdrawn_access(self, results: TerminationResults) -> None:
+        """Once every step has run: the final state of each account decides whether staff get a ToDo."""
+        from verenigingen.services.termination.termination_integration import report_unwithdrawn_access
+
+        report_unwithdrawn_access(results.unwithdrawn_access, self.operations[0].member_name)
 
     def _execute_operations(self, results: TerminationResults) -> None:
         for operation in self.operations:
@@ -683,6 +718,7 @@ class TerminationExecutor:
             except MemberStatusUpdateFailed:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 error_msg = f"{operation.operation_name} failed: {str(e)}"
                 results.record_error(error_msg)
                 frappe.logger().error(error_msg)

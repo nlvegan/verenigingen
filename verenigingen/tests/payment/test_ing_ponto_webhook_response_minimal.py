@@ -26,6 +26,7 @@ from frappe.utils.password import remove_encrypted_password, set_encrypted_passw
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 
 ING = "verenigingen.verenigingen_payments.ing_checkout.api.webhook"
@@ -40,6 +41,7 @@ DETAIL = "internal-detail-must-not-reach-the-caller"
 class _GuestWebhookCase(EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
         # The handlers log every refusal/failure to the Error Log by design; that is the
         # operator's channel and part of what these tests assert.
         self.expectErrorLog("Ing_Checkout", "Ponto Error", "ING Checkout webhook rejected")

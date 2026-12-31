@@ -121,8 +121,6 @@ verenigingen/e_boekhouden/services/relation_migration_service.py::RelationMigrat
 verenigingen/e_boekhouden/services/relation_migration_service.py::RelationMigrationService._get_migration_currency::1
 verenigingen/email/automated_campaigns.py::AutomatedCampaignManager._log_campaign_execution::1
 verenigingen/email/automated_campaigns.py::AutomatedCampaignManager.create_campaign::1
-verenigingen/email/email_group_sync.py::add_to_email_group::1
-verenigingen/email/email_group_sync.py::remove_from_email_group::1
 verenigingen/email/email_group_sync.py::sync_member_on_change::1
 verenigingen/email/newsletter_templates.py::send_templated_email::1
 verenigingen/email/simplified_email_manager.py::SimplifiedEmailManager.send_organization_wide::1
@@ -376,16 +374,6 @@ verenigingen/utils/performance_event_handlers.py::PerformanceEventHandlers.on_se
 verenigingen/utils/post_migration_hooks.py::quick_workspace_health_check::1
 verenigingen/utils/post_migration_hooks.py::run_post_migration_workspace_health::2
 verenigingen/utils/retry_utilities.py::execute_with_deadlock_retry::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._apply_metadata_caching::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._batch_validate_links::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._is_valid_doctype::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_child_tables::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_fetch_fields::2
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer._optimize_link_fields::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_child_table_meta_cached::3
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_link_field_options_cached::3
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.get_member_meta_cached::1
-verenigingen/utils/safe_member_optimizer.py::SafeMemberOptimizer.optimize_member_creation::2
 verenigingen/utils/secure_xml.py::parse_xml_safely::1
 verenigingen/utils/security/__init__.py::setup_all_security::1
 verenigingen/utils/security/audit_logging.py::SEPAAuditLogger._check_alert_conditions::1
@@ -457,7 +445,7 @@ verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_sched
 verenigingen/verenigingen/doctype/membership_dues_schedule/membership_dues_schedule_hooks.py::update_member_current_dues_schedule::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_contribution_options::1
 verenigingen/verenigingen/doctype/membership_type/membership_type.py::MembershipType.get_or_create_membership_item::1
-verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_related_records_via_services::6
+verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._create_related_records_via_services::5
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._finalize_import_results::2
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._link_tracker_atomically::2
 verenigingen/verenigingen/doctype/mijnrood_csv_import/mijnrood_csv_import.py::MijnroodCSVImport._process_single_member::3
@@ -503,7 +491,6 @@ verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::create_dd_batch_do
 verenigingen/verenigingen_payments/api/dd_batch_optimizer.py::validate_member_eligibility_for_billing::5
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::_daily_batch_optimization_impl::1
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::get_batch_optimization_stats::1
-verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::is_batch_creation_day::1
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::run_batch_creation_now::1
 verenigingen/verenigingen_payments/api/dd_batch_scheduler.py::send_batch_creation_notification::1
 verenigingen/verenigingen_payments/api/dd_batch_workflow_controller.py::approve_batch::1
@@ -616,12 +603,10 @@ verenigingen/verenigingen_payments/utils/payment_gateways.py::cancel_mollie_subs
 verenigingen/verenigingen_payments/utils/payment_gateways.py::create_member_subscription::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::get_member_subscription_status::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::get_payment_status::1
-verenigingen/verenigingen_payments/utils/payment_gateways.py::manual_payment_confirmation::2
 verenigingen/verenigingen_payments/utils/payment_gateways.py::process_donation_payment::1
 verenigingen/verenigingen_payments/utils/payment_gateways.py::retry_failed_subscription_activations::2
 verenigingen/verenigingen_payments/utils/payment_gateways.py::update_mollie_subscription_amount::1
 verenigingen/verenigingen_payments/utils/payment_notifications.py::on_payment_submit::1
-verenigingen/verenigingen_payments/utils/payment_processing_recovery.py::repair_invoices_missing_gl_entries::1
 verenigingen/verenigingen_payments/utils/payment_retry.py::execute_payment_retry::1
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.create_payment::2
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.create_refund::4

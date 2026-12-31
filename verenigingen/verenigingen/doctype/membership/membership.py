@@ -9,6 +9,11 @@ from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
+from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
+from verenigingen.services.billing.billing_period_calculator import (
+    membership_type_has_no_dues_schedule,
+    no_dues_schedule_message,
+)
 from verenigingen.services.billing.template_configuration_service import load_template_for_membership_type
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
@@ -22,19 +27,32 @@ from verenigingen.utils.security.permission_existence_guard import require_recor
 from verenigingen.utils.status_transition_guard import (
     MEMBER_SYSTEM_UPDATE,
     MEMBERSHIP_CSV_IMPORT,
+    MEMBERSHIP_ENDED_ON,
     in_server_context,
     server_context,
+    server_context_value,
 )
 from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     release_savepoint_if_present,
     rollback_to_savepoint,
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # How often, and how many seconds apart, a membership row that another session holds is tried.
 LOCKED_ROW_ATTEMPTS = 10
 LOCKED_ROW_PAUSE = 0.5
+
+
+LIFETIME_YEARS = 50
+
+
+def get_lifetime_renewal_date(start_date) -> date:
+    """So far ahead that the expiry job never gets there, also for a member who joined 60 years ago (#5033)."""
+    return getdate(add_to_date(max(getdate(start_date), getdate(today())), years=LIFETIME_YEARS))
 
 
 class Membership(Document):
@@ -51,6 +69,8 @@ class Membership(Document):
 
     def validate(self) -> None:
         self._membership_type_doc = None  # Reset per-validate cache
+        self._drop_values_of_amended_membership()
+        self._drop_dates_of_old_start(self.amended_from if self.is_new() else self.name)
         self.validate_dates()
         self.validate_membership_type()
         self.validate_existing_memberships()
@@ -114,9 +134,23 @@ class Membership(Document):
         self.update_member_current_membership_plan()
         self.update_member_duration()
 
+    def before_cancel(self) -> None:
+        """Record what cancel_membership records: much code looks at the status only (#4855).
+
+        A cancellation that was entered before stays as it is, unless it was planned for later: it ends now.
+        """
+        self.status = "Cancelled"
+        if not self.cancellation_date or DateRangeValidator.is_date_in_future(self.cancellation_date):
+            self.cancellation_date = today()
+            self.cancellation_type = "Immediate"
+
     def on_cancel(self) -> None:
         """Cancel the member's dues schedule with the membership (#2134), as cancel_membership does."""
         _cancel_linked_dues_schedule(self.name, member=self.member)
+
+    def on_discard(self) -> None:
+        """Discard gives a draft docstatus 2 without a cancel, so without before_cancel."""
+        self.db_set("status", "Cancelled")
 
     def on_trash(self) -> None:
         """Clean up Membership Dues Schedules linked to this membership"""
@@ -174,6 +208,10 @@ class Membership(Document):
             )
             return
 
+        if membership_type_has_no_dues_schedule(self.membership_type):
+            self._end_dues_schedule_for_lifetime_type()
+            return
+
         # Check if member has CSV import custom fee set (optimized query)
         custom_fee, custom_fee_reason = frappe.db.get_value(
             "Member", self.member, ["csv_import_custom_fee", "csv_import_custom_fee_reason"]
@@ -211,7 +249,11 @@ class Membership(Document):
         else:
             # Create new dues schedule from template with enhanced error handling
             try:
-                if self._reuse_cancelled_dues_schedule(custom_fee):
+                try:
+                    if self._reuse_cancelled_dues_schedule(custom_fee):
+                        return
+                except AgreedDuesUnclear as e:
+                    self._ask_staff_about_dues(e)
                     return
 
                 from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule import (
@@ -276,6 +318,45 @@ class Membership(Document):
                 else:
                     # Permanent failure - show error
                     self._handle_dues_schedule_error(e, "create")
+
+    def _ask_staff_about_dues(self, unclear):
+        """The membership stays, without a schedule that bills; staff decide which amount is right (#4908)."""
+        from verenigingen.services.billing.dues_schedule_creation_service import DuesScheduleCreationService
+
+        frappe.msgprint(
+            _("No dues are invoiced for this membership yet: {0}.").format(
+                frappe.utils.escape_html(str(unclear))
+            ),
+            title=_("Dues Schedule Issue"),
+            indicator="orange",
+        )
+        DuesScheduleCreationService()._create_failure_alert(
+            member_name=self.member,
+            membership_name=self.name,
+            error=str(unclear),
+            error_category="validation",
+            retry_count=0,
+        )
+
+    def _end_dues_schedule_for_lifetime_type(self):
+        """A Lifetime membership gets no dues schedule (#4450); a running one of an earlier type ends.
+
+        Only the schedule is cancelled: invoices it already made stay as they are. A member who
+        also holds another Active membership of a billable type keeps that membership's schedule.
+        """
+        frappe.logger().info(
+            f"[DUES SCHEDULE] {no_dues_schedule_message(self.membership_type)}; none created for {self.member}"
+        )
+        result = DuesScheduleRepository().end_live_schedule_for_lifetime_membership(
+            self.member, self.name, f"Membership {self.name} is of Lifetime type {self.membership_type}"
+        )
+        if result and not result.success:
+            # Fail the submit rather than leave the earlier schedule invoicing a Lifetime member.
+            frappe.throw(
+                _("The running dues schedule {0} of this member could not be ended: {1}").format(
+                    result.schedule_name, "; ".join(result.errors or [result.message])
+                )
+            )
 
     def _reuse_cancelled_dues_schedule(self, custom_fee):
         """Reactivate the schedule a staff/EoP/voluntary ending cancelled instead of adding a second one (#2134).
@@ -488,6 +569,33 @@ class Membership(Document):
                 title=_("Duplicate Membership"),
             )
 
+    def _drop_values_of_amended_membership(self):
+        """Amend copies every field; with the old cancellation the new one is Cancelled on submit (#4855)."""
+        if not (self.is_new() and self.amended_from):
+            return
+        copied = ["cancellation_date", "cancellation_reason", "cancellation_type"]
+        source = frappe.db.get_value("Membership", self.amended_from, copied, as_dict=True)
+        if source and _same_date(self.cancellation_date, source.cancellation_date):
+            self.update(dict.fromkeys(copied))
+
+    def _drop_dates_of_old_start(self, old_name) -> None:
+        """Clear the dates that were calculated from another start date: set_renewal_date fills them (#4854).
+
+        `old_name` is this membership as it is stored, or the one it amends. A date that was entered on purpose
+        stays, so that validate_dates still refuses a wrong one from the API: it differs from the stored date,
+        or, for the commitment, from the 12 months that set_commitment_end_date gives.
+        """
+        old = old_name and frappe.db.get_value(
+            "Membership", old_name, ["start_date", "renewal_date", "commitment_end_date"], as_dict=True
+        )
+        if not (old and old.start_date and self.start_date) or _same_date(self.start_date, old.start_date):
+            return
+        if _same_date(self.renewal_date, old.renewal_date):
+            self.renewal_date = None
+        standard = add_to_date(old.start_date, months=12)
+        if _same_date(old.commitment_end_date, standard) and _same_date(self.commitment_end_date, standard):
+            self.commitment_end_date = None
+
     def validate_dates(self):
         # Validate renewal date is not before start date
         if self.renewal_date and self.start_date:
@@ -518,8 +626,34 @@ class Membership(Document):
                         _("Cancellation is only allowed after a minimum membership period of 1 year")
                     )
 
-    def set_renewal_date(self):
-        """Calculate renewal date based on membership type and start date"""
+    def on_update_after_submit(self) -> None:
+        """Every save of a submitted membership: an edit by staff, an amendment, the API or a data import."""
+        before = self.get_doc_before_save()
+        if before and before.membership_type != self.membership_type and self.status == "Active":
+            self._set_renewal_date_after_type_change(before.membership_type)
+
+    def _set_renewal_date_after_type_change(self, old_type) -> None:
+        """A change to or from a Lifetime type needs another renewal date (#5033): validate() does not run
+        for a submitted membership.
+
+        Between two other types the date stays: it says until when the member has paid. From Lifetime, one
+        period of the new type starts today.
+        """
+        if membership_type_has_no_dues_schedule(old_type) == membership_type_has_no_dues_schedule(
+            self.membership_type
+        ):
+            return
+        if self.cancellation_date and self.cancellation_type == "End of Period":
+            return  # the renewal date is where that cancellation ends
+        self._membership_type_doc = None
+        self.set_renewal_date(count_from=today())
+        self.db_set("renewal_date", self.renewal_date, update_modified=False)  # read-only after submit
+
+    def set_renewal_date(self, count_from=None):
+        """Calculate renewal date based on membership type and start date
+
+        `count_from` (a type change) replaces the start date.
+        """
         if self.membership_type and self.start_date:
             membership_type = self._get_membership_type_doc()
 
@@ -539,7 +673,7 @@ class Membership(Document):
                     months = 12
                     # Only show message once per session
                     message_key = f"renewal_message_{self.name or 'new'}"
-                    if not frappe.flags.get(message_key):
+                    if not count_from and not frappe.flags.get(message_key):
                         frappe.msgprint(
                             _(
                                 "Note: Membership type has a period less than 1 year. Due to the mandatory minimum period, the renewal date is set to 1 year from start date."
@@ -551,7 +685,7 @@ class Membership(Document):
                 if months:
                     # For CSV imports with historic start_date, calculate renewal from today
                     # to ensure Active status rather than Expired
-                    reference_date = self.start_date
+                    reference_date = count_from or self.start_date
                     csv_import = in_server_context(MEMBERSHIP_CSV_IMPORT, self.member)
                     if csv_import and getdate(self.start_date) < getdate(today()):
                         reference_date = today()
@@ -565,9 +699,9 @@ class Membership(Document):
                     # Handle daily period
                     if enforce_minimum:
                         # Even for daily, enforce 1 year minimum
-                        self.renewal_date = add_to_date(self.start_date, months=12)
+                        self.renewal_date = add_to_date(count_from or self.start_date, months=12)
                         message_key = f"daily_minimum_message_{self.name or 'new'}"
-                        if not frappe.flags.get(message_key):
+                        if not count_from and not frappe.flags.get(message_key):
                             frappe.msgprint(
                                 _("Note: Daily membership type has minimum 1-year period enforced."),
                                 indicator="yellow",
@@ -575,39 +709,34 @@ class Membership(Document):
                             frappe.flags[message_key] = True
                     else:
                         # For daily without minimum period, set renewal to 1 day
-                        self.renewal_date = add_to_date(self.start_date, days=1)
+                        self.renewal_date = add_to_date(count_from or self.start_date, days=1)
             else:
                 # Check if minimum period enforcement is enabled for this membership type
                 enforce_minimum = (
                     membership_type.get("enforce_minimum_period", True) if membership_type else True
                 )
 
-                if enforce_minimum:
-                    # For lifetime memberships, still set a minimum 1-year initial period
-                    # This allows the 1-year cancellation rule to be enforced
-                    # For CSV imports with historic start_date, calculate from today
-                    reference_date = self.start_date
-                    csv_import = in_server_context(MEMBERSHIP_CSV_IMPORT, self.member)
-                    if csv_import and getdate(self.start_date) < getdate(today()):
-                        reference_date = today()
-
-                    self.renewal_date = add_to_date(reference_date, months=12)
-                    # Only show message once per session and if renewal date is not already set
-                    message_key = f"lifetime_message_{self.name or 'new'}"
-                    if not frappe.flags.get(message_key) and not getattr(
-                        self, "_lifetime_message_shown", False
-                    ):
-                        frappe.msgprint(
-                            _(
-                                "Note: Although this is a lifetime membership, a 1-year minimum commitment period still applies."
-                            ),
-                            indicator="info",
-                        )
-                        frappe.flags[message_key] = True
-                        self._lifetime_message_shown = True
-                else:
-                    # For lifetime memberships without minimum period, set a far future date
-                    self.renewal_date = add_to_date(self.start_date, years=50)
+                # A Lifetime membership does not expire (#5033); its minimum period is in commitment_end_date.
+                # An import can carry the day on which such a membership ended.
+                self.renewal_date = server_context_value(
+                    MEMBERSHIP_ENDED_ON, self.member
+                ) or get_lifetime_renewal_date(self.start_date)
+                # Only show message once per session
+                message_key = f"lifetime_message_{self.name or 'new'}"
+                if (
+                    enforce_minimum
+                    and not count_from
+                    and not frappe.flags.get(message_key)
+                    and not getattr(self, "_lifetime_message_shown", False)
+                ):
+                    frappe.msgprint(
+                        _(
+                            "Note: Although this is a lifetime membership, a 1-year minimum commitment period still applies."
+                        ),
+                        indicator="info",
+                    )
+                    frappe.flags[message_key] = True
+                    self._lifetime_message_shown = True
 
         # Set commitment end date (typically 1 year from start for welcome gift eligibility)
         # This is separate from renewal_date as it tracks when members can quit
@@ -954,6 +1083,16 @@ def cancel_membership(
             else:
                 frappe.throw(_("Cancellation is only allowed after a minimum membership period of 1 year"))
 
+    # The End of Period of a Lifetime membership is not its renewal date, 50 years ahead: it is the end of
+    # the minimum year, or the cancellation date when that is later or there is no minimum (#5033).
+    if cancellation_type == "End of Period" and membership_type_has_no_dues_schedule(
+        membership.membership_type
+    ):
+        end = getdate(cancellation_date)
+        membership.renewal_date = (
+            max(end, getdate(add_months(membership.start_date, 12))) if enforce_minimum else end
+        )
+
     # Set cancellation details
     membership.cancellation_date = cancellation_date
     membership.cancellation_reason = cancellation_reason
@@ -962,7 +1101,7 @@ def cancel_membership(
     # Immediate cancellation updates status right away
     if cancellation_type == "Immediate":
         membership.status = "Cancelled"
-        _cancel_linked_dues_schedule(membership.name)
+        _cancel_linked_dues_schedule(membership.name, member=membership.member)
 
     # For end of period, status remains active until renewal date
     membership.flags.ignore_validate_update_after_submit = True
@@ -972,12 +1111,16 @@ def cancel_membership(
     return membership.name
 
 
+def _same_date(first, second) -> bool:
+    return (getdate(first) if first else None) == (getdate(second) if second else None)
+
+
 def _cancel_linked_dues_schedule(membership_name, member=None):
     """Cancel every dues schedule built for this membership (#1938).
 
     Left Active they keep billing on the old cadence, and an Active one makes the
     next Membership for the member only re-type it instead of creating its own.
-    With ``member`` (docstatus-2 cancel, #2134) a live schedule of theirs that no Membership
+    With ``member`` (every cancellation, #2134, #4855) a live schedule of theirs that no Membership
     links to also goes, unless another live Membership of the member still needs it.
     """
     from verenigingen.services.termination.termination_integration import cancel_dues_schedule_safe
@@ -1057,6 +1200,9 @@ def process_membership_statuses():
     - Expire memberships past renewal date
     - Mark memberships as inactive if payment is overdue
     - Auto-renew memberships if configured
+
+    Commits per membership and rolls back on a lock error, which is raised after the loop, as
+    scheduler._process_expired_memberships_impl does (#4783).
     """
     # using getdate, today from top-level import
 
@@ -1068,23 +1214,35 @@ def process_membership_statuses():
     )
 
     today_date = getdate(today())
+    first_lock_error = None
 
     for membership_info in memberships:
+        frappe.db.commit()  # keeps the previous one and starts a fresh snapshot, as in the scheduler
         try:
-            _process_membership_status(membership_info.name, today_date)
+            with atomic_status_transition("membership_status"):
+                _process_membership_status(membership_info.name, today_date)
 
         except Exception as e:
+            reraise_if_job_timeout(e)
+            if isinstance(e, NON_RESUMABLE_DB_ERRORS):
+                frappe.db.rollback()
+                first_lock_error = first_lock_error or e
             frappe.log_error(
                 f"Error processing membership status for {membership_info.name}: {str(e)}",
                 "Membership Status Update Error",
             )
+    frappe.db.commit()
 
+    if first_lock_error:
+        raise first_lock_error
     return True
 
 
 def _process_membership_status(membership_name, today_date):
     """Expire one membership past its renewal date, or finish its End-of-Period cancellation."""
     membership = frappe.get_doc("Membership", membership_name)
+    if membership.docstatus != 1 or membership.status in ("Cancelled", "Expired"):
+        return  # changed since the caller's list was read
 
     # Check expiry - if past renewal date
     # Note: Auto-renewal is handled by the billing system, not individual memberships

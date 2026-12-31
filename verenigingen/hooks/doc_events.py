@@ -122,10 +122,8 @@ doc_events = {
         # DELIBERATELY NOT RESTORED: email_group_sync.sync_member_on_change.
         # It sat under the dead `after_save` key, so it has never run. Restoring it
         # would activate it on every Member save, and it has two open defects:
-        #   1. remove_from_email_group() DELETES the Email Group Member row, which is
-        #      where Frappe records an explicit newsletter unsubscribe. An
-        #      opt-out -> opt-in toggle therefore silently clears that unsubscribe
-        #      (add_to_email_group re-inserts with unsubscribed=0).
+        #   1. It removes subscribers that were added to the group by hand: nothing
+        #      stored on the row tells them apart from rows the sync added (#4731).
         #   2. It is not behind `enable_email_group_sync`, unlike its scheduled twin
         #      scheduled_email_group_sync, so it would add unconditional DB writes to
         #      a hot path.
@@ -526,6 +524,14 @@ doc_events = {
     # them under both ran every one of them twice per newly created User/Role Profile/
     # Has Role. on_trash is a separate operation and is kept.
     "User": {
+        # before anything is written, on the document being saved; the second runs after the controller's
+        # own validate, which rebuilds the roles from the profiles that are left
+        "before_validate": [
+            "verenigingen.services.member.account.user_role_profile_calculator.withdraw_leftovers_on_enabling",
+        ],
+        "validate": [
+            "verenigingen.services.member.account.user_role_profile_calculator.keep_direct_roles_after_enabling",
+        ],
         "on_update": [
             "verenigingen.utils.security.cache_invalidation.invalidate_user_role_cache_on_user_update",
             "verenigingen.services.field_sync_service.sync_fields",

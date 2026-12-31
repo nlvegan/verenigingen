@@ -14,6 +14,7 @@ from verenigingen.e_boekhouden.utils.consolidated.cost_center_utils import (
     get_default_cost_center,
 )
 from verenigingen.e_boekhouden.utils.consolidated.ledger_utils import _raise_ledger_fetch_failed
+from verenigingen.e_boekhouden.utils.data_integrity import redact_error_text, withhold_free_text
 from verenigingen.e_boekhouden.utils.eboekhouden_payment_naming import (
     enhance_journal_entry_fields,
     get_journal_entry_title,
@@ -22,6 +23,7 @@ from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import Incomplete
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
     mysql_error_code,
     release_savepoint_if_present,
     rollback_to_savepoint,
@@ -980,11 +982,13 @@ def _import_opening_balances(company, cost_center, debug_info, dry_run=False, fo
                     f"Force mode: deleting existing opening balance Journal Entry {existing_opening_balance}"
                 )
                 try:
-                    je_doc = frappe.get_doc("Journal Entry", existing_opening_balance)
-                    if je_doc.docstatus == 1:
-                        je_doc.cancel()
-                        debug_info.append(f"Cancelled Journal Entry {existing_opening_balance}")
-                    frappe.delete_doc("Journal Entry", existing_opening_balance, force=True)
+                    # A cancel that fails has already written docstatus 2, and the caller commits (#4887).
+                    with atomic_status_transition("eb_opening_force"):
+                        je_doc = frappe.get_doc("Journal Entry", existing_opening_balance)
+                        if je_doc.docstatus == 1:
+                            je_doc.cancel()
+                            debug_info.append(f"Cancelled Journal Entry {existing_opening_balance}")
+                        frappe.delete_doc("Journal Entry", existing_opening_balance, force=True)
                     debug_info.append(f"Deleted Journal Entry {existing_opening_balance}")
                     frappe.db.commit()
                 except NON_RESUMABLE_DB_ERRORS:
@@ -1714,6 +1718,39 @@ def _consolidate_mixed_invoice_if_needed(invoice, cost_center, company, debug_in
         )
 
 
+def _payment_days(mutation_detail, debug_info):
+    """Days from posting date to due date: the REST field ``termOfPayment``, else 30 (#4638).
+
+    0 is not read as "due at once": the provider also sends it where no term applies. That and a
+    value that is no number of days get 30 with a warning; refusing the invoice would leave its
+    payment booked unallocated.
+    """
+    term = mutation_detail.get("termOfPayment")
+    if term is None or term == "":
+        return 30
+    try:
+        days = float(str(term))
+    except ValueError:
+        days = -1.0
+    if days.is_integer() and 1 <= days <= 36500:  # a century; far larger values overflow the date
+        return int(days)
+
+    kind = "0" if days == 0 else "unusable"
+    warning = f"Mutation {mutation_detail.get('id')}: termOfPayment is {term!r}, used 30 days"
+    debug_info.append(f"WARNING: {warning}")
+    # One Error Log row per kind per run (frappe.flags lives as long as the job or request).
+    logged = frappe.flags.setdefault("eboekhouden_term_warnings", set())
+    if kind not in logged:
+        logged.add(kind)
+        frappe.log_error(
+            title="E-Boekhouden payment term",
+            message=f"{warning}. Check the due date. Later invoices in this run with "
+            f"{'termOfPayment 0' if kind == '0' else 'an unusable termOfPayment'} also got 30 days "
+            "and are not logged again.",
+        )
+    return 30
+
+
 def _setup_invoice_common(doc, mutation_detail, company, debug_info):
     """Set up common fields shared between sales and purchase invoices.
 
@@ -1748,19 +1785,19 @@ def _setup_invoice_common(doc, mutation_detail, company, debug_info):
     doc.conversion_rate = 1.0
 
     # Payment terms and due date
-    payment_days = mutation_detail.get("Betalingstermijn", 30)
-    if payment_days:
-        try:
-            payment_terms = get_or_create_payment_terms(payment_days)
-            if payment_terms:
-                doc.payment_terms_template = payment_terms
-            doc.due_date = add_days(doc.posting_date, payment_days)
-        except NON_RESUMABLE_DB_ERRORS:
-            # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
-            raise
-        except Exception as e:
-            debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
-            doc.due_date = add_days(doc.posting_date, payment_days)
+    payment_days = _payment_days(mutation_detail, debug_info)
+    doc.due_date = add_days(doc.posting_date, payment_days)
+    try:
+        doc.payment_terms_template = get_or_create_payment_terms(payment_days)
+    except NON_RESUMABLE_DB_ERRORS:
+        # #3308: get_or_create_payment_terms now re-raises a lock error; do not swallow it here.
+        raise
+    except Exception as e:
+        debug_info.append(f"Warning: Failed to create payment terms for {payment_days} days: {str(e)}")
+    if not doc.payment_terms_template:
+        # Without a template ERPNext takes the party's own terms; an explicit schedule keeps our due date.
+        doc.ignore_default_payment_terms_template = 1
+        doc.append("payment_schedule", {"due_date": doc.due_date, "invoice_portion": 100})
 
     # Description
     doc.remarks = description
@@ -2327,7 +2364,10 @@ def _run_parallel_credit_note_validation(
     except Exception as classifier_error:
         frappe.log_error(
             title=f"New Classifier Failed - Mutation {mutation_id}",
-            message=f"Error running new classifier:\n{str(classifier_error)}\n\n{frappe.get_traceback()}",
+            message=redact_error_text(
+                f"Error running new classifier:\n{str(classifier_error)}\n\n{frappe.get_traceback()}",
+                mutation_detail,
+            ),
         )
         debug_info.append(f"New classifier failed: {str(classifier_error)}. Using old logic.")
 
@@ -2472,7 +2512,7 @@ def _create_import_log_entry(mutation, company, debug_info):
 Mutation ID: {mutation_id}
 Type: {type_name} ({mutation_type})
 Date: {posting_date}
-Description: {description}
+Description: {withhold_free_text(description)}
 Main Ledger ID: {ledger_id}
 
 This transaction had zero financial impact and was logged for audit purposes only.
@@ -2483,7 +2523,7 @@ Row Details:"""
     for i, row in enumerate(rows):
         row_amount = frappe.utils.flt(row.get("amount", 0), 2)
         row_ledger = row.get("ledgerId")
-        row_desc = row.get("description", "")
+        row_desc = withhold_free_text(row.get("description", ""))
         log_content += f"\n  Row {i + 1}: Amount €{row_amount}, Ledger {row_ledger}, {row_desc}"
 
     try:
@@ -3237,7 +3277,9 @@ def start_full_rest_import(migration_name, mutation_types=None):
                         if batch_result["errors"]:
                             detailed_error_content = "DETAILED ERROR REPORT for Opening Balances:\n\n"
                             for i, error in enumerate(batch_result["errors"], 1):
-                                detailed_error_content += f"{i}. {error}\n\n"
+                                detailed_error_content += (
+                                    f"{i}. {redact_error_text(error, {'rows': mutations})}\n\n"
+                                )
 
                             detailed_title = "eBoekhouden REST Import - Opening Balances - Detailed Errors"
                             frappe.log_error(title=detailed_title, message=detailed_error_content)
@@ -3427,8 +3469,12 @@ def _process_mutation_with_coordinator(
                             debug_info.extend(processor_debug)
                         frappe.log_error(
                             title=f"New Processor Returned None - Mutation {mutation_id} (Type {mutation_type})",
-                            message=f"Mutation ID: {mutation_id}\nType: {mutation_type}\nDescription: {mutation.get('description', 'N/A')}\n\nDebug Info:\n"
-                            + "\n".join(processor_debug if processor_debug else ["No debug info"]),
+                            message=redact_error_text(
+                                f"Mutation ID: {mutation_id}\nType: {mutation_type}\n"
+                                f"Description: {withhold_free_text(mutation.get('description', 'N/A'))}\n\nDebug Info:\n"
+                                + "\n".join(processor_debug if processor_debug else ["No debug info"]),
+                                mutation,
+                            ),
                         )
             except NON_RESUMABLE_DB_ERRORS:
                 # A 1213/1205 here means falling back to legacy would run
@@ -3491,7 +3537,7 @@ def _process_mutation_with_coordinator(
         return {
             "action": "error",
             "is_stock_error": is_stock,
-            "error_msg": f"{'Skipped' if is_stock else 'Error processing'} mutation {mutation_id}: {error_str}",
+            "error_msg": f"{'Skipped' if is_stock else 'Error processing'} mutation {mutation_id}: {redact_error_text(error_str, mutation)}",
         }
 
 
@@ -4008,7 +4054,10 @@ def _import_rest_mutations_batch_enhanced(migration_name, mutations, settings, m
                     # replaced mid-transaction.
                     raise
                 failed += 1
-                error_msg = f"Error in batch processing loop for mutation {i}: {str(e)}"
+                number = mutation.get("id", i) if isinstance(mutation, dict) else i
+                error_msg = (
+                    f"Error in batch processing loop for mutation {number}: {redact_error_text(e, mutation)}"
+                )
                 errors.append(error_msg)
                 debug_info.append(f"LOOP ERROR - {error_msg}")
             finally:
