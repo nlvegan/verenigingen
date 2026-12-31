@@ -15,16 +15,21 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import flt, getdate, strip_html
 
 from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
 from verenigingen.services.billing.coverage_calculator import calculate_coverage_for_payment_date
 from verenigingen.services.billing.coverage_overlap_detector import check_coverage_overlap
 from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
 from verenigingen.utils.bank_account_creation import create_party_bank_account, find_bank_account_by_iban
+from verenigingen.utils.error_handling import mask_iban
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
 from verenigingen.utils.settings_utils import resolve_company
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, insert_and_submit_atomically
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    insert_and_submit_atomically,
+    reraise_if_connection_lost,
+)
 from verenigingen.utils.validation.iban_validator import normalize_iban
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.domain.payment_classification import PaymentClassifier
@@ -56,6 +61,12 @@ BATCH_PAYMENT_LIMIT = 250  # Maximum payments to process in one batch (prevents 
 
 # Query limits for lookups
 UNPAID_INVOICE_LOOKUP_LIMIT = 3  # Number of recent unpaid invoices to include in result
+
+
+def _add_problem(problems: Optional[List[str]], reason: Any) -> None:
+    """Add ``reason`` as plain text for a caller that wants to report it; ERPNext's messages carry HTML."""
+    if problems is not None:
+        problems.append(strip_html(str(reason)))
 
 
 class DuesPaymentProcessor:
@@ -276,12 +287,16 @@ class DuesPaymentProcessor:
             # Fail loudly - bank account linking is important for payment matching
             frappe.log_error(
                 title="Bank Account Creation Failed",
-                message=f"Customer: {customer}, IBAN: {iban}, Error: {str(e)}",
+                message=f"Customer: {customer}, IBAN: {mask_iban(iban)}, Error: {str(e)}",
             )
             raise
 
     def _get_or_create_historical_invoice(
-        self, member_name: str, payment_date: date, payment_amount: float
+        self,
+        member_name: str,
+        payment_date: date,
+        payment_amount: float,
+        problems: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Get existing invoice or create a new historical invoice for a payment.
@@ -313,6 +328,7 @@ class DuesPaymentProcessor:
             member_name: Member document name (e.g., "Assoc-Member-2024-01-0001")
             payment_date: Date the payment was made (determines coverage based on billing frequency)
             payment_amount: Amount in EUR (must be positive)
+            problems: Optional list; the reason why no invoice could be created is added to it (#5016)
 
         Returns:
             Sales Invoice name if found/created, None if:
@@ -438,11 +454,18 @@ class DuesPaymentProcessor:
                 frappe.logger().error(
                     f"No membership type available for invoice generation (member: {member_name})"
                 )
+                _add_problem(problems, _("No membership type is known for member {0}").format(member_name))
                 return None
 
             # Create invoice directly (simpler than using InvoiceGenerator which requires a schedule)
             invoice_name = self._create_simple_invoice(
-                member, membership_type, coverage_start, coverage_end, payment_amount, payment_date
+                member,
+                membership_type,
+                coverage_start,
+                coverage_end,
+                payment_amount,
+                payment_date,
+                problems=problems,
             )
 
             if invoice_name:
@@ -459,6 +482,8 @@ class DuesPaymentProcessor:
             # see it (#3001, #2983).
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
+            _add_problem(problems, e)
             frappe.log_error(
                 title="Historical Invoice Creation Error",
                 message=f"Error creating historical invoice for {member_name}: {str(e)}",
@@ -533,6 +558,7 @@ class DuesPaymentProcessor:
         coverage_end: date,
         amount: float,
         payment_date: date,
+        problems: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Create a simple Sales Invoice for historical payment (mijnrood import use case).
@@ -560,12 +586,14 @@ class DuesPaymentProcessor:
             coverage_end: Coverage period end date
             amount: Invoice amount in EUR
             payment_date: Actual payment date (used for posting_date)
+            problems: Optional list; the reason of a failed creation is added to it (#5016)
 
         Returns:
-            Sales Invoice name if successful, None if creation fails
+            Sales Invoice name if successful, None if creation fails (then no invoice row is left behind)
 
         Raises:
-            QueryDeadlockError / QueryTimeoutError (1213 / 1205): never swallowed, never retried here.
+            QueryDeadlockError / QueryTimeoutError (1213 / 1205) and a lost connection (2006 / 2013):
+            never swallowed, never retried here.
             Any other exception is logged and None is returned for graceful degradation.
 
         Side Effects:
@@ -595,6 +623,7 @@ class DuesPaymentProcessor:
 
         if not income_account:
             frappe.logger().error("No income account configured")
+            _add_problem(problems, _("No income account is configured for membership dues"))
             return None
 
         # No retry here: after a 1213 the server has rolled the whole transaction back, so re-running
@@ -657,8 +686,8 @@ class DuesPaymentProcessor:
             # are pre-validated above but Frappe's insert-time link check silently
             # clears them when the target DocType uses non-standard naming.
             invoice.flags.ignore_links = True
-            invoice.insert()
-            invoice.submit()
+            # One unit: a submit that fails after docstatus 1 is written must leave no invoice (#5016)
+            insert_and_submit_atomically(invoice)
             return invoice.name
 
         try:
@@ -666,6 +695,8 @@ class DuesPaymentProcessor:
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
+            _add_problem(problems, e)
             frappe.logger().error(f"Failed to create simple invoice: {str(e)}")
             frappe.log_error(
                 title="Sales Invoice Creation Error",
@@ -1420,7 +1451,20 @@ class DuesPaymentProcessor:
                     # and the database answers that in any language.
                     from verenigingen.verenigingen_payments.utils.payment_allocation import (
                         invoice_cannot_absorb,
+                        submitted_without_ledger_rows,
                     )
+
+                    # ERPNext reads the open amount from the ledger, so it calls an invoice without ledger
+                    # rows "already fully paid". Say what is wrong and what to do instead (#5016).
+                    if isinstance(e, frappe.ValidationError) and submitted_without_ledger_rows(invoice_name):
+                        raise frappe.ValidationError(
+                            _(
+                                "Sales Invoice {0} is submitted but has no ledger entries, so no payment can be "
+                                "booked on it. Solve the cause (see the Error Log), then let an administrator "
+                                "run repair_invoices_missing_gl_entries for this invoice (dry_run off) and "
+                                "start the recovery again."
+                            ).format(invoice_name)
+                        ) from e
 
                     # Tested against `allocation`, NOT `amount`. The predicate is
                     # `outstanding < figure`, so handing it the full cash makes every

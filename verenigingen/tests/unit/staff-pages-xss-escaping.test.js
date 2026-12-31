@@ -314,6 +314,23 @@ describe('sepa_reconciliation_dashboard.html', () => {
 		expect(document.getElementById('pending-review-items').textContent).toContain(PAYLOAD.slice(0, 20));
 	});
 
+	test('a deposit that is refused because of the SEPA file is an Error with the reason (#4900)', () => {
+		load();
+		const message = {
+			success: false,
+			error: `Nothing was booked for batch B-1. Invoice INV-1 was not booked ${PAYLOAD}`,
+			processing_result: { type: 'validation_failed', reason: 'rows_not_in_file' }
+		};
+		window.processSepaBatch('BT-1', 'B-1');
+		const before = window.frappe.calls.length;
+		window.frappe.calls[before - 1].callback({ message });
+		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+		const [shown] = window.frappe.msgprint.mock.calls[0];
+		expect(shown).toMatch(/^Error: Nothing was booked/);
+		expect(shown).toContain('INV-1');
+		expectNoInjection(shown);
+	});
+
 	test('return file with dunning_failed is a PARTIAL result: orange warning, escaped, dashboard refreshed (#3347)', () => {
 		load();
 		document.body.insertAdjacentHTML(
@@ -360,6 +377,67 @@ describe('sepa_reconciliation_dashboard.html', () => {
 		call.callback({ message: { success: false, error: 'Unsupported file type' } });
 		expect(window.frappe.msgprint.mock.calls[0][0]).toMatch(/^Error: Unsupported file type/);
 		expect(window.frappe.calls.length).toBe(before);
+	});
+
+	/** Upload a file through the real page and let the server answer. Returns what the user sees. */
+	function answerReturnUpload4789(answer) {
+		load();
+		document.body.insertAdjacentHTML(
+			'beforeend',
+			'<div id="returnFileModal"></div><input id="returnFile" type="file">'
+		);
+		Object.defineProperty(document.getElementById('returnFile'), 'files', { value: [{ name: 'r.csv' }] });
+		window.FileReader = class {
+			readAsText() {
+				this.onload({ target: { result: 'x' } });
+			}
+		};
+		window.processReturnFile();
+		const call = window.frappe.calls.find((c) => /process_sepa_return_file$/.test(c.method));
+		window.frappe.calls.length = 0;
+		call.callback({ message: answer });
+		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+		return {
+			shown: window.frappe.msgprint.mock.calls[0][0],
+			refreshed: window.frappe.calls.some((c) => /get_sepa_reconciliation_dashboard$/.test(c.method)),
+			closed: document.getElementById('returnFileModal').classList.contains('hidden')
+		};
+	}
+
+	test.each([
+		['one reversed, one not found', { processed: 1, not_found: 1 }],
+		['only not found', { not_found: 2 }],
+		['one reversed, one refused', { processed: 1, not_reversed: 1 }]
+	])('return file, %s: the whole message is shown, escaped, and the page refreshes (#4789)', (_name, counts) => {
+		const text = `Returns in the file: 2. Not found: line 3 (${PAYLOAD}). End of the message.`;
+		const { shown, refreshed, closed } = answerReturnUpload4789({
+			success: false,
+			message: text,
+			dunning_failed: 0,
+			row_update_failed: 0,
+			processed_returns: [],
+			total_processed: 2,
+			status_counts: counts
+		});
+		expect(shown.indicator).toBe('orange');
+		expectNoInjection(shown.message);
+		const holder = document.createElement('div');
+		holder.innerHTML = shown.message;
+		expect(holder.textContent).toBe(text);
+		expect(refreshed).toBe(true);
+		expect(closed).toBe(true);
+	});
+
+	test('return file that was reversed completely: the counts are shown in green (#4789)', () => {
+		const { shown, refreshed, closed } = answerReturnUpload4789({
+			success: true,
+			message: 'Returns in the file: 1. Reversed: 1.',
+			total_processed: 1,
+			status_counts: { processed: 1 }
+		});
+		expect(shown).toEqual({ message: 'Returns in the file: 1. Reversed: 1.', indicator: 'green' });
+		expect(refreshed).toBe(true);
+		expect(closed).toBe(true);
 	});
 
 	test('View Task button: a task name with a quote cannot run script', () => {

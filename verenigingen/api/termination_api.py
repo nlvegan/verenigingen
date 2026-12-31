@@ -47,6 +47,7 @@ def execute_safe_termination(
         if not can_terminate_member(member_name):
             return {"success": False, "error": "You don't have permission to terminate this member"}
 
+        from verenigingen.services.termination.refund_task import create_refund_tasks_safe, task_action
         from verenigingen.services.termination.termination_integration import (
             MEMBER_TERMINATED_REASON,
             report_unwithdrawn_access,
@@ -132,6 +133,11 @@ def execute_safe_termination(
                 # an action, not an error: leaving an invoice alone is the safe outcome
                 results["actions_taken"].append(f"Left invoice {left['invoice']} untouched: {left['reason']}")
             results["errors"].extend(invoice_results.get("errors", []))
+
+        # 2c. Dues that the bank may still collect: a task for staff, whatever the request says
+        refund_tasks = create_refund_tasks_safe(member_name)
+        results["actions_taken"].extend(task_action(row) for row in refund_tasks["created"])
+        results["errors"].extend(refund_tasks["errors"])
 
         # #3219: classify the member's User once; steps 3-6 read it (see TerminationExecutor).
         with termination_user_protection(member_name):

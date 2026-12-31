@@ -23,11 +23,13 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
+from verenigingen.utils.email_addresses import split_email_addresses
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.ponto.clients.betaalverzoek_client import sanitize_sepa_text
 from verenigingen.verenigingen_payments.services.batch_processing_service import batch_processing_service
 from verenigingen.verenigingen_payments.services.sepa_configuration_service import sepa_config_service
+from verenigingen.verenigingen_payments.utils import mandate_candidates
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     COLLECTED_ROW_STATUSES,
     MAX_CREDITOR_NAME_LENGTH,
@@ -58,6 +60,9 @@ LEFT_OUT_ADVICE = (
     "An invoice left out here is not collected automatically while this batch exists: "
     "add it to a new batch by hand, once no other batch asks the bank for it."
 )
+
+# Of a reason why a row is not in the file, in an error or an alert. Long enough for a whole sentence.
+MAX_REASON_LENGTH = 300
 
 
 def _sanitize_sepa_name(text: str, field_name: str, max_length: int = MAX_CREDITOR_NAME_LENGTH) -> str:
@@ -142,7 +147,7 @@ class SEPAXMLAdapter:
         try:
             emails = frappe.db.get_single_value("Verenigingen Settings", "stuck_schedule_notification_emails")
             if emails:
-                return [e.strip() for e in emails.split(",") if e.strip()]
+                return split_email_addresses(emails)
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as e:
@@ -351,7 +356,7 @@ class SEPAXMLAdapter:
         message = "No valid transactions to include in SEPA XML"
         details = self._validation_summary.skipped_invoice_details
         if details:
-            shown = "; ".join(f"{d['invoice']}: {d['reason']}" for d in details[:10])
+            shown = "; ".join(f"{d['invoice']}: {d['reason'].rstrip('.')}" for d in details[:10])
             more = f"; and {len(details) - 10} more" if len(details) > 10 else ""
             message += f": {shown}{more}."
             if self._asked_elsewhere:
@@ -609,6 +614,7 @@ class SEPAXMLAdapter:
         self.clear_cache()
         self._prefetch_mandate_data(batch_doc.invoices)
         self._asked_elsewhere = self._find_invoices_asked_elsewhere(batch_doc)
+        stored_in_file = self._rows_stored_as_in_the_file(batch_doc)
 
         cannot_be_repeated = []
         for invoice_item in batch_doc.invoices:
@@ -616,6 +622,12 @@ class SEPAXMLAdapter:
             in_existing_file = batch_processing_service.row_in_existing_file(batch_doc, invoice_item)
             try:
                 self._refuse_a_second_debit(batch_doc, invoice_item)
+                if (
+                    invoice_item.name,
+                    invoice_item.invoice,
+                    invoice_item.mandate_reference,
+                ) not in stored_in_file:
+                    self._refuse_a_mandate_for_another_purpose(invoice_item)
                 transaction = self._build_transaction(invoice_item)
                 if transaction:
                     # Release first: when it fails, the row stays "not in the file" and must not be in it.
@@ -636,13 +648,12 @@ class SEPAXMLAdapter:
                         ),
                     )
                 if in_existing_file:
-                    cannot_be_repeated.append(f"{invoice_item.invoice}: {error_msg[:200]}")
+                    reason = error_msg[:MAX_REASON_LENGTH].rstrip(".")
+                    cannot_be_repeated.append(f"{invoice_item.invoice}: {reason}")
                     continue
                 # Track skipped transaction
                 if self._validation_summary:
-                    self._validation_summary.add_skipped(
-                        invoice_item.invoice, error_msg[:100]  # Truncate long error messages
-                    )
+                    self._validation_summary.add_skipped(invoice_item.invoice, error_msg[:MAX_REASON_LENGTH])
                 self._record_row_left_out(invoice_item, error_msg)
 
         if cannot_be_repeated:
@@ -748,6 +759,35 @@ class SEPAXMLAdapter:
                     f"{flt(invoice_item.amount):.2f}", f"{flt(invoice['outstanding_amount']):.2f}"
                 )
             )
+
+    @staticmethod
+    def _rows_stored_as_in_the_file(batch_doc) -> set:
+        """{(row, invoice, mandate)} that the existing file asks the bank for, as stored (#4847).
+
+        Stored and not from ``batch_doc``: the button on the form sends its own copy of the batch, with
+        changes that no save has checked.
+        """
+        if not frappe.db.get_value("Direct Debit Batch", batch_doc.name, "sepa_file_generated"):
+            return set()
+        rows = frappe.get_all(
+            "Direct Debit Batch Invoice",
+            filters={"parent": batch_doc.name},
+            fields=["name", "invoice", "mandate_reference", "status", "result_code"],
+        )
+        return {
+            (row.name, row.invoice, row.mandate_reference)
+            for row in rows
+            if not row_left_out_of_file(row.status, row.result_code)
+        }
+
+    @staticmethod
+    def _refuse_a_mandate_for_another_purpose(invoice_item) -> None:
+        """Leave out a row that the check at submit did not see: submitted earlier, or changed since (#4847)."""
+        problem = mandate_candidates.mandate_purpose_problem(
+            invoice_item.invoice, invoice_item.mandate_reference
+        )
+        if problem:
+            frappe.throw(problem)
 
     @staticmethod
     def _other_batch_holding(invoice_name, batch_name) -> str | None:

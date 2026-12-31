@@ -254,6 +254,7 @@ function recreationDateClasses(dates) {
 		'templates/pages/mollie_subscription_recreation.html',
 		'esc',
 		'statusClass',
+		'unknownColumnsLine',
 		'displayValidationResults',
 		'updateRecreateButton'
 	);

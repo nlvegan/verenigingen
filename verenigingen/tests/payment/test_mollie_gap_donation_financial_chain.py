@@ -747,6 +747,37 @@ class TestMollieDonationChargebackBooking638(TestMollieDonationFinancialChain):
         self.assertEqual(len(self._donation_rows_with_status("Chargeback Reversed")), 1)
         self.assertEqual(self._income_balance(), income_after_chargeback + self.CHARGEBACK_AMOUNT)
 
+    def test_a_counter_entry_that_cannot_post_leaves_nothing_and_is_booked_by_a_redelivery_5022(self):
+        """A disabled account refuses the ledger rows, after the submit has set docstatus 1.
+
+        The entry that stayed behind claimed the key, so the redelivery answered success with nothing in the ledger.
+        """
+        self.expectErrorLog("Mollie Reversed Chargeback Counter-Entry Failed")
+        self._forward_booked()
+        chargeback_id = self._announce_chargeback()
+        self.assertEqual(self._run_webhook()["status"], "success")
+        income_after_chargeback = self._income_balance()
+        self._announce_chargeback(chargeback_id=chargeback_id, reversed_at=self.REVERSED_AT)
+        counter_key = {"cheque_no": f"{self.payment_id}_chargeback_{chargeback_id}_reversed"}
+
+        def set_disabled(disabled):
+            frappe.db.set_value("Account", self.income_account, "disabled", disabled)
+            frappe.clear_document_cache("Account", self.income_account)
+
+        self.addCleanup(set_disabled, 0)
+        set_disabled(1)
+        for delivery in ("first", "again"):
+            with self.subTest(delivery=delivery):
+                # "error" is answered with HTTP 500 by the endpoint, so Mollie delivers again
+                self.assertEqual(self._run_webhook()["status"], "error")
+                self.assertEqual(frappe.get_all("Journal Entry", counter_key), [])
+                self.assertEqual(self._donation_rows_with_status("Chargeback Reversed"), [])
+
+        set_disabled(0)
+        self.assertEqual(self._run_webhook()["status"], "success")
+        self.assertEqual(frappe.get_all("Journal Entry", counter_key, pluck="docstatus"), [1])
+        self.assertEqual(self._income_balance(), income_after_chargeback + self.CHARGEBACK_AMOUNT)
+
     def test_a_won_dispute_nets_back_to_the_original_donation_amount(self):
         """Reader-level: summing the Donation's own payment rows (Paid + Chargeback + Chargeback Reversed).
 

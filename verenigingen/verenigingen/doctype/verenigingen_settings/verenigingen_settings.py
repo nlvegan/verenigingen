@@ -5,9 +5,10 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint
+from frappe.utils import cint, flt
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import check_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
 
 
@@ -21,7 +22,36 @@ class VerenigingenSettings(Document):
         self.validate_chapter_dues_accounts()
         self.validate_creation_user()
         self.validate_age_bands()
+        for field in ("support_email", "stuck_schedule_notification_emails"):
+            check_email_addresses(self, field)
         self._check_deprecated_email_fields()
+        self.validate_online_donation_limits()
+
+    def validate_online_donation_limits(self):
+        """Never-saved limits get their defaults; stored ones must make sense.
+
+        A Single keeps no row for a field nobody saved, and loads it as 0, so the first unrelated
+        save would store 0 ("no limit"). A field with no stored row is therefore given its default
+        here. Once a row exists, 0 or empty is staff's choice (no maximum / any amount above 0).
+        """
+        from verenigingen.services.donation.public_donation_service import (
+            ONLINE_DONATION_DEFAULT_MAXIMUM,
+            ONLINE_DONATION_DEFAULT_MINIMUM,
+            has_stored_single_value,
+        )
+
+        for fieldname, default in (
+            ("online_donation_minimum_amount", ONLINE_DONATION_DEFAULT_MINIMUM),
+            ("online_donation_maximum_amount", ONLINE_DONATION_DEFAULT_MAXIMUM),
+        ):
+            if not has_stored_single_value(fieldname) and not flt(self.get(fieldname)):
+                self.set(fieldname, default)
+        minimum = flt(self.online_donation_minimum_amount)
+        maximum = flt(self.online_donation_maximum_amount)
+        if minimum < 0 or maximum < 0:
+            frappe.throw(_("The online donation limits cannot be negative."))
+        if maximum and maximum < minimum:
+            frappe.throw(_("The online donation maximum cannot be lower than the minimum."))
 
     def validate_age_bands(self):
         """The consent and warning bands must be set; a 0 would make every age check a config error (#4032).

@@ -170,27 +170,33 @@ class TestCreateScheduleReporting4456And4459(VereningingenTestCase):
 
     # ------------------------------------------------------ r2: truthful result (#4450)
 
-    def _draft_entry_4456(self, billing_period):
+    def _draft_entry_4456(self, billing_period, template_frequency=None):
         membership_type = self.create_test_membership_type(is_active=1, billing_period=billing_period)
+        if template_frequency:  # staff changed the template
+            template = frappe.get_doc("Membership Dues Schedule", membership_type.dues_schedule_template)
+            template.billing_frequency = template_frequency
+            template.save()
         member = self._bare_active_member_4456()
         self.create_test_membership(member=member.name, membership_type=membership_type.name)
         entry, _result = self._entry_4456(member)
         return entry, self._schedule_rows_4456(member)[0]
 
     def test_quarterly_draft_built_as_annual_by_the_hook_says_so(self):
-        entry, schedule = self._draft_entry_4456("Quarterly")
+        entry, schedule = self._draft_entry_4456("Quarterly", template_frequency="Annual")
 
         self.assertTrue(entry["success"], entry)
-        self.assertEqual(schedule.billing_frequency, "Annual", "precondition: the #4450 template frequency")
+        self.assertEqual(schedule.billing_frequency, "Annual", "precondition: the frequency of the template")
         self.assertTrue(entry.get("warning"), entry)
         self.assertIn("Annual", entry["message"])
         self.assertIn("Quarterly", entry["message"])
         self.assertIn("#4450", entry["message"])
 
-    def test_annual_draft_built_by_the_hook_carries_no_warning(self):
-        entry, schedule = self._draft_entry_4456("Annual")
+    def test_draft_built_by_the_hook_on_the_types_own_period_carries_no_warning(self):
+        for period in ("Annual", "Quarterly"):
+            with self.subTest(billing_period=period):
+                entry, schedule = self._draft_entry_4456(period)
 
-        self.assertTrue(entry["success"], entry)
-        self.assertEqual(schedule.billing_frequency, "Annual")
-        self.assertFalse(entry.get("warning"), entry)
-        self.assertNotIn("#4450", entry["message"])
+                self.assertTrue(entry["success"], entry)
+                self.assertEqual(schedule.billing_frequency, period)
+                self.assertFalse(entry.get("warning"), entry)
+                self.assertNotIn("#4450", entry["message"])

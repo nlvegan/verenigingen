@@ -17,6 +17,7 @@ from verenigingen.utils.history_manager_utils import (
     safe_child_table_update,
 )
 from verenigingen.utils.transaction_errors import is_statement_timeout
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class BaseHistoryManager:
@@ -180,6 +181,7 @@ class BaseHistoryManager:
             raise
 
         except Exception as e:
+            reraise_if_job_timeout(e)
             if is_statement_timeout(e):
                 # MariaDB 1969 ("max_statement_time exceeded") is exactly as
                 # non-resumable as the 1213/1205 pair above -- the statement was

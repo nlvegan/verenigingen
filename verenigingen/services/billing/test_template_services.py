@@ -45,8 +45,7 @@ class TestDefaultInvoiceLeadDays(EnhancedTestCase):
     frequencies instead of applying a flat 30-day lead time meant for Annual."""
 
     def test_annual_keeps_historical_thirty_day_default(self):
-        # create_default_template() has always hardcoded billing_frequency="Annual",
-        # so this value must stay exactly what it was before the fix.
+        # What a template for a type without a billing period starts with.
         self.assertEqual(default_invoice_lead_days("Annual"), 30)
 
     def test_short_frequencies_scale_down_below_flat_thirty(self):

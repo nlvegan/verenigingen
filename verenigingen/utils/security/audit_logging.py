@@ -29,6 +29,18 @@ from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollb
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
+def _only_the_audit_row_was_lost(open_writes: int) -> bool:
+    """True if a deadlock on the audit row undid no work of the caller.
+
+    ``open_writes`` is Frappe's count of writes since the last COMMIT. Frappe also sets it to 0 at a
+    ROLLBACK TO SAVEPOINT, while earlier work is still open, so after one of those the count says nothing.
+    """
+    if open_writes:
+        return False
+    status = frappe.db.sql("SHOW SESSION STATUS LIKE 'Com_rollback_to_savepoint'")
+    return int(status[0][1]) == 0
+
+
 # Simple development-only decorator to avoid circular dependency
 def _development_only(func):
     """Simple development-only wrapper for audit API endpoints"""
@@ -320,6 +332,7 @@ class SEPAAuditLogger:
                 # In details because that is what both audit doctypes persist.
                 audit_event["details"]["user_roles_error"] = str(e)
 
+        open_writes = frappe.db.transaction_writes
         try:
             # Store in audit log table
             self._store_audit_event(audit_event)
@@ -334,10 +347,20 @@ class SEPAAuditLogger:
 
             return event_id
 
+        except frappe.QueryDeadlockError as e:
+            if not _only_the_audit_row_was_lost(open_writes):
+                raise
+            # The caller's work is committed: an error would only invite a repeat of it (#4846)
+            frappe.log_error(
+                title="Audit Database Error",
+                message=f"Audit event lost in a deadlock: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
+            )
+            return f"failed_{int(time.time())}"
         except NON_RESUMABLE_DB_ERRORS:
             # #3002: 1213/1205 are not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:  # swallow-ok: false-positive - truthy failed_<ts> id, not a falsy swallow
+            reraise_if_job_timeout(e)
             # Fallback logging if audit system fails
             frappe.log_error(f"Audit logging failed for event {event_type}: {str(e)}", "Audit System Error")
             return f"failed_{int(time.time())}"
@@ -398,7 +421,11 @@ class SEPAAuditLogger:
                 # Store general API/security events in API Audit Log
                 self._store_api_audit_event(audit_event)
 
+        except frappe.QueryDeadlockError:
+            # A 1213 undid the caller's work too, so the caller must not report success (#4846)
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             # If database storage fails, log to error log
             frappe.log_error(
                 f"Failed to store audit event in database: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
@@ -439,7 +466,10 @@ class SEPAAuditLogger:
             # records every event independently, so the trail survives even a caller
             # rollback that discards this DB row.
 
+        except frappe.QueryDeadlockError:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Failed to store SEPA audit event: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
                 "SEPA Audit Database Error",
@@ -490,7 +520,10 @@ class SEPAAuditLogger:
             # records every event independently, so the trail survives even a caller
             # rollback that discards this DB row.
 
+        except frappe.QueryDeadlockError:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 f"Failed to store API audit event: {str(e)}\nEvent: {json.dumps(audit_event, default=str)}",
                 "API Audit Database Error",

@@ -67,6 +67,7 @@ from verenigingen.utils.member_utils import (
     get_member_name_for_board_access,
     get_member_name_for_user,
     get_volunteer_for_member,
+    member_solely_holds_customer,
 )
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
@@ -2747,3 +2748,230 @@ def has_application_permission(doc, user=None, ptype=None):
         return False
     chapter = frappe.db.get_value("Membership Application Submission", doc.name, "chapter")
     return bool(chapter) and chapter in chapters
+
+
+# Contact scope ------------------------------------------------------------------------------
+# Users who hold one of the two scoped roles list and read their own Contact, plus Contacts
+# linked to Members they may already read; everyone else keeps the access they have always had.
+_CONTACT_SCOPED_ROLES = frozenset({"Employee Self Service", Roles.CHAPTER_BOARD_MEMBER})
+_CONTACT_FULL_ACCESS_ROLES = Roles.ADMIN_ROLES | frozenset(
+    {
+        Roles.WEBHOOK_USER,
+        "Verenigingen Public Document Creator",
+        "Accounts Manager",
+        "Sales Manager",
+        "Sales Master Manager",
+        "Purchase Manager",
+        "Purchase Master Manager",
+        "Maintenance Manager",
+    }
+)
+
+
+def _contact_access_is_own_only(user):
+    roles = set(frappe.get_roles(user))
+    return bool(roles & _CONTACT_SCOPED_ROLES) and not roles & _CONTACT_FULL_ACCESS_ROLES
+
+
+def get_contact_permission_query(user):
+    """List scope for Contact: unchanged for everyone except users limited to their own Contact.
+
+    A limited user lists (a) the Contact whose ``user`` is theirs and (b) a Contact linked by a
+    Dynamic Link row to a Member that the app's own Member list rule shows them. Neither leg
+    follows a field the caller can edit on their own records: ``Contact.user`` and the link rows
+    can only be written by someone who may write that Contact."""
+    if not user:
+        user = frappe.session.user
+    if not _contact_access_is_own_only(user):
+        return ""
+    conditions = [f"`tabContact`.`user` = {frappe.db.escape(user)}"]
+    member_scope = get_member_permission_query(user)
+    if member_scope:
+        conditions.append(
+            "`tabContact`.`name` IN (SELECT dl.`parent` FROM `tabDynamic Link` dl "
+            "WHERE dl.`parenttype` = 'Contact' AND dl.`link_doctype` = 'Member' "
+            f"AND dl.`link_name` IN (SELECT `tabMember`.`name` FROM `tabMember` WHERE {member_scope}))"
+        )
+    return "(" + " OR ".join(conditions) + ")"
+
+
+_CONTACT_LINKED_READ_PTYPES = ("read", "select", "report")
+
+
+def has_contact_permission(doc, user=None, ptype=None):
+    """Document scope for Contact; agrees with get_contact_permission_query. It can only refuse.
+
+    Own Contact (``user`` is the caller): every right the DocPerm gives. A Contact linked to a
+    Member the caller may read under the Member rules: read only. Anything else: refused."""
+    if not user:
+        user = frappe.session.user
+    if not _contact_access_is_own_only(user):
+        return True
+    if not doc.get("name") or doc.is_new():
+        return True  # nothing stored yet: the doctype's own create rule decides
+    if doc.get("user") == user:
+        return True
+    if ptype not in _CONTACT_LINKED_READ_PTYPES:
+        return False
+    return any(
+        frappe.has_permission("Member", "read", doc=member, user=user)
+        for member in _members_linked_to_contact(doc.name)
+    )
+
+
+def _members_linked_to_contact(contact_name):
+    return frappe.get_all(
+        "Dynamic Link",
+        filters={"parenttype": "Contact", "parent": contact_name, "link_doctype": "Member"},
+        pluck="link_name",
+    )
+
+
+# Sales Invoice scope ----------------------------------------------------------------------------
+# A chapter board seat reads (and runs the Overdue Member Payments report and the dues charts over)
+# the invoices of the chapters where it holds an ACTIVE seat, plus its own member's, nothing else.
+# Its own member's includes an invoice that names no Member, on a Customer that member alone holds (#2493).
+# The grant is `read` and `report` on the board role (CORE_GRANTS); this pair narrows it. It binds a
+# user whose Sales Invoice read comes from the board role alone, also when that user holds Staff (a
+# national seat): Staff has no Sales Invoice row of its own. Fail closed: only another role whose
+# row gives UNRESTRICTED read lifts the limit (accounts, treasurer, webhook, administrators), or a live
+# Financial or Admin seat on the national board chapter (Chapter Role.permissions_level), who then reads the
+# invoices that belong to a member, of every chapter. A row
+# restricted to the owner, and a row for a role every seat holds anyway, do not.
+BOARD_PROFILE = "Verenigingen Chapter Board Member"
+_ROLES_EVERY_USER_HOLDS = frozenset({"All", "Guest", "Desk User"})
+
+
+def _sales_invoice_unrestricted_readers():
+    profile_roles = frappe.get_all(
+        "Has Role", {"parenttype": "Role Profile", "parent": BOARD_PROFILE}, pluck="role"
+    )
+    if not profile_roles:
+        # Cannot say which roles every seat holds, so no other role may lift the limit (fail closed). A
+        # database error here is not caught: the read is refused.
+        return set()
+    return _unrestricted_reader_roles(
+        frappe.get_meta("Sales Invoice").permissions, _ROLES_EVERY_USER_HOLDS | set(profile_roles)
+    )
+
+
+def _unrestricted_reader_roles(permission_rows, every_seat_holds):
+    """Roles, other than the board role, whose permission row gives plain unrestricted read."""
+    return {
+        perm.role
+        for perm in permission_rows
+        if cint(perm.read)
+        and not cint(perm.permlevel)
+        and not cint(perm.if_owner)
+        and perm.role != Roles.CHAPTER_BOARD_MEMBER
+        and perm.role not in every_seat_holds
+    }
+
+
+def _sales_invoice_board_scope(user):
+    """None: not a reader limited to the board grant. "own": limited to the user's own seats' chapters.
+    "all": board-grant reader whose national Financial or Admin seat lifts the limit (read only)."""
+    if user == "Administrator":  # holds every role, the board role included
+        return None
+    roles = set(frappe.get_roles(user))
+    if Roles.CHAPTER_BOARD_MEMBER not in roles:
+        return None
+    if roles & _sales_invoice_unrestricted_readers():
+        return None
+    return "all" if _holds_national_financial_or_admin_seat(user) else "own"
+
+
+def _sales_invoice_access_is_board_scoped(user):
+    return _sales_invoice_board_scope(user) == "own"
+
+
+def _holds_national_financial_or_admin_seat(user):
+    """Whether `user` holds an active seat on the national board chapter whose Chapter Role has
+    permissions_level Financial or Admin. Only those seats see the invoices of all chapters; a role cannot
+    say so, the seat does. The level is read from the seat on the NATIONAL chapter only (the expense approval
+    helper), so an Admin seat elsewhere counts for nothing. Basic, an empty or unknown level, and a seat on a
+    deactivated Chapter Role do not lift. Fails closed: no national chapter answers False, and a database
+    error is not caught (the read is refused)."""
+    from verenigingen.services.volunteer.expense_approval_limits import get_seat_permission_levels
+
+    national_chapter = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+    if not national_chapter:
+        return False
+    return bool(get_seat_permission_levels(user, national_chapter) & {"Financial", "Admin"})
+
+
+def _board_invoice_member_condition(user, member_column):
+    """(sql, params): `member_column` IN the members of the user's ACTIVE seat chapters, or the user's own
+    Member (Member.user only, #1546). Placeholders only; the caller binds or escapes the params."""
+    seat_member = get_member_name_for_board_access(user)
+    chapters = _get_board_chapters_for_member(seat_member) if seat_member else []
+    condition, params = "m.`user` = %s", [user]
+    if chapters:
+        marks = ", ".join(["%s"] * len(chapters))
+        condition += (
+            " OR m.`name` IN (SELECT cm.`member` FROM `tabChapter Member` cm"
+            " JOIN `tabMember` mm ON mm.`name` = cm.`member`"
+            f" WHERE cm.`parent` IN ({marks}) AND cm.enabled = 1"
+            " AND (cm.status = 'Active' OR (cm.status = 'Pending' AND mm.`application_status` = 'Pending'))"
+            " AND mm.`status` NOT IN ('Quit', 'Banned', 'Deceased'))"
+        )
+        params += chapters
+    return f"{member_column} IN (SELECT m.`name` FROM `tabMember` m WHERE {condition})", params
+
+
+def _own_unnamed_invoice_condition(user, invoice):
+    """(sql, params): `invoice` (table or alias) names no Member and is on the Customer of the user's own
+    Member, who alone holds that Customer. The same rule by which the payment APIs let a member pay it
+    (#2493); (None, []) when the user has no such Customer."""
+    own = frappe.db.get_value("Member", {"user": user}, ["name", "customer"], as_dict=True)
+    if not own or not member_solely_holds_customer(own.name, own.customer):
+        return None, []
+    return f"(IFNULL({invoice}.`member`, '') = '' AND {invoice}.`customer` = %s)", [own.customer]
+
+
+def _sales_invoice_scope_condition(user, scope, invoice):
+    """(sql, params) for the invoices a board-limited user reads; `invoice` is the table or its alias.
+    One rule for the list and for a single document."""
+    if scope == "all":
+        sql, params = f"IFNULL({invoice}.`member`, '') != ''", []
+    else:
+        sql, params = _board_invoice_member_condition(user, f"{invoice}.`member`")
+    own_sql, own_params = _own_unnamed_invoice_condition(user, invoice)
+    if own_sql:
+        return f"({sql} OR {own_sql})", params + own_params
+    return sql, params
+
+
+def get_sales_invoice_permission_query(user):
+    """List scope for Sales Invoice: unchanged except for a user limited to the board grant. An invoice
+    without a Member link is not listed, also for a seat that sees every chapter, unless it is the user's
+    own (_own_unnamed_invoice_condition)."""
+    if not user:
+        user = frappe.session.user
+    scope = _sales_invoice_board_scope(user)
+    if scope is None:
+        return ""
+    sql, params = _sales_invoice_scope_condition(user, scope, "`tabSales Invoice`")
+    return sql % tuple(frappe.db.escape(param) for param in params)
+
+
+def has_sales_invoice_permission(doc, user=None, ptype=None):
+    """Document scope for Sales Invoice; agrees with get_sales_invoice_permission_query. It can only
+    refuse: a limited user reads (never writes) an invoice in scope. The member is read from the stored
+    row, never from the document the client sent."""
+    if not user:
+        user = frappe.session.user
+    scope = _sales_invoice_board_scope(user)
+    if scope is None:
+        return True
+    if not doc.get("name") or doc.is_new():
+        return True  # nothing stored yet: the doctype's own create rule decides
+    if ptype not in ("read", "select", "report"):
+        return False  # the board grant is read only, also where the national seat lifts the chapter limit
+    sql, params = _sales_invoice_scope_condition(user, scope, "si")
+    return bool(
+        frappe.db.sql(
+            f"SELECT 1 FROM `tabSales Invoice` si WHERE si.`name` = %s AND {sql} LIMIT 1",
+            [doc.name, *params],
+        )
+    )

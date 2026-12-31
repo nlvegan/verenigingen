@@ -140,7 +140,7 @@ class TestExternalAPIFailureRecovery(TransactionBoundaryTestCase):
 
     @staticmethod
     def _mollie_form_data():
-        return {"amount": 25.0, "currency": "EUR", "return_url": "https://example.org/thanks"}
+        return {"amount": 25.0, "currency": "EUR", "return_url": f"{frappe.utils.get_url()}/thanks"}
 
     def test_concurrent_api_failures_isolation(self):
         """Test that API failures in concurrent operations don't affect each other"""
