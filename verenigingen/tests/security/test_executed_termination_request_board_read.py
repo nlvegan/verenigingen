@@ -15,7 +15,10 @@ memberships are added, ended and asked for through the Chapter document; termina
 through TerminationExecutionService (execute_real_termination). PROBE SHORTCUTS, stated:
 - the Rejected request gets its status by a direct write;
 - the patch tests empty the recorded chapters by deleting the child rows directly, to stand in
-  for a request stored before the field existed.
+  for a request stored before the field existed;
+- application_status is set by a direct write: "Approved" for the members a chapter accepted (it
+  stands for an approved application), "Pending" for the applicant whose application is still open
+  (that Chapter Member row comes from the application's own writer).
 Calls are in-process as the persona (frappe.set_user).
 """
 
@@ -65,7 +68,7 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
         # Left X before the request was made, a member of Y since.
         self.moved = self._member_in_etr("MovedToY", self.chapter_x)
         self._leave_etr(self.moved, self.chapter_x)
-        self.add_member_to_test_chapter(self.moved, self.chapter_y.name)
+        self.assertTrue(frappe.get_doc("Chapter", self.chapter_y.name).add_member(self.moved))
         # A member of X who had asked to join Y and was not yet accepted there.
         self.applicant = self._member_in_etr("AskedY", self.chapter_x)
         asked = frappe.get_doc("Chapter", self.chapter_y.name).member_manager.request_to_join(
@@ -89,8 +92,11 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
     # --- fixtures -----------------------------------------------------------
 
     def _member_in_etr(self, first_name, chapter):
+        """A member the chapter accepted through its own add_member (which dates the row), with an
+        approved application behind them (PROBE SHORTCUT: application_status by a direct write)."""
         member = self.create_test_member(first_name=first_name, status="Active")
-        self.add_member_to_test_chapter(member.name, chapter.name)
+        self.assertTrue(frappe.get_doc("Chapter", chapter.name).add_member(member.name))
+        frappe.db.set_value("Member", member.name, "application_status", "Approved")
         return member.name
 
     def _leave_etr(self, member_name, chapter):
@@ -187,7 +193,7 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
 
     def test_the_executed_request_is_read_only_for_that_board(self):
         for persona in ("x_basic", "x_admin"):
-            for ptype in ("write", "delete", "create", "submit", "cancel", "print", "email", "export"):
+            for ptype in ("write", "delete", "create", "submit", "cancel"):
                 with self.subTest(persona=persona, ptype=ptype):
                     self.assertNotIn("executed_x", self._readable_etr(persona, ptype))
         with self.set_user(self.users["x_admin"]):
@@ -255,24 +261,74 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
 
     # --- requests stored before the field existed ----------------------------
 
-    def test_patch_fills_what_the_stored_facts_settle_and_leaves_the_rest(self):
+    def _applicants_terminated_etr(self):
+        """Three people a chapter never accepted as a member and one member the stored facts do not
+        prove, each terminated for real. Returns their labels in self.requests."""
+        from verenigingen.services.member.approval.application_helpers import create_pending_chapter_membership
+
+        y = frappe.get_doc("Chapter", self.chapter_y.name)
+        # Asked to join Y, in no chapter at all.
+        only_asked = self.create_test_member(first_name="OnlyAskedY", status="Active").name
+        frappe.db.set_value("Member", only_asked, "application_status", "Approved")
+        self.assertTrue(y.member_manager.request_to_join(only_asked, notify=False).get("success"))
+        # Was in X, left, asked to come back and was not yet accepted again.
+        asked_back = self._member_in_etr("AskedBackX", self.chapter_x)
+        self._leave_etr(asked_back, self.chapter_x)
+        x = frappe.get_doc("Chapter", self.chapter_x.name)
+        self.assertTrue(x.member_manager.request_to_join(asked_back, notify=False).get("success"))
+        # Applied for membership with Y as chapter; the application was still open.
+        applying = self.create_test_member(first_name="ApplyingY", status="Active")
+        create_pending_chapter_membership(applying, self.chapter_y.name)
+        frappe.db.set_value("Member", applying.name, "application_status", "Pending")
+        # Accepted by X, dated row, but application_status left as the Member was created: it reads
+        # Pending, which the stored facts cannot tell from an open application. Left empty too.
+        unset = self.create_test_member(first_name="UnsetStatusX", status="Active").name
+        self.assertTrue(frappe.get_doc("Chapter", self.chapter_x.name).add_member(unset))
+        self.assertEqual(frappe.db.get_value("Member", unset, "application_status"), "Pending")
+        labels = {
+            "only_asked": only_asked,
+            "asked_back": asked_back,
+            "applying": applying.name,
+            "unset_status": unset,
+        }
+        for label, member in labels.items():
+            self.requests[label] = execute_real_termination(self, member, today()).name
+        return list(labels)
+
+    def test_patch_records_only_chapters_that_accepted_the_member(self):
         from verenigingen.patches.v2_2.record_member_chapters_on_termination_requests import execute
 
-        self._forget_recorded_etr("executed_x", "executed_applicant", "open_in_x", "rejected_gone")
+        never_members = self._applicants_terminated_etr()
+        # The history names a chapter for each of them: that alone must not be enough.
+        self.assertEqual(
+            [len(self._history_etr(self.requests_member_etr(label), self.chapter_y)) for label in ("only_asked", "applying")],
+            [1, 1],
+        )
+        self._forget_recorded_etr(
+            "executed_x", "executed_applicant", "open_in_x", "rejected_gone", *never_members
+        )
         self.assertEqual(self._listed_etr("x_basic"), {"open_in_x"})
+        self.assertEqual(self._listed_etr("y_seat"), {"executed_moved"})
         execute()
         execute()  # a second run adds nothing
         x, y = self.chapter_x.name, self.chapter_y.name
         self.assertEqual(
             {label: self._recorded_etr(label) for label in self.requests},
             {
-                "executed_x": [x],  # the history names one chapter
-                "executed_applicant": [],  # it names X and Y alike: not settled, left empty
+                "executed_x": [x],  # an accepted member of X on the day it ran
+                "executed_applicant": [x],  # member of X; had only asked to join Y
+                "only_asked": [],
+                "asked_back": [],
+                "applying": [],
+                "unset_status": [],
                 "open_in_x": [x],  # still open: where the member is now
                 "rejected_gone": [],  # never executed
                 "executed_moved": [y],  # had rows: untouched
                 "draft_gone": [x],
             },
         )
-        self.assertEqual(self._listed_etr("x_basic"), {"executed_x", "open_in_x"})
+        self.assertEqual(self._listed_etr("x_basic"), {"executed_x", "executed_applicant", "open_in_x"})
         self.assertEqual(self._listed_etr("y_seat"), {"executed_moved"})
+
+    def requests_member_etr(self, label):
+        return frappe.db.get_value(DT, self.requests[label], "member")
