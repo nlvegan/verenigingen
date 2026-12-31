@@ -7,6 +7,7 @@ The other half must stay true: with the last live membership the schedule ends, 
 Cancelling runs through the form's endpoint, `cancel_membership`, the expiry jobs and the terminations.
 """
 
+import re
 import threading
 from itertools import product
 from unittest import mock
@@ -702,10 +703,9 @@ class TestTwoSessions4864(_TwoMemberships4864):
         self.assertEqual(rows, sorted(rows), "fixture: the middle one has a neighbour on both sides")
         return rows
 
-    def _hold_rows(self, rows):
-        """A second session that holds the membership and the schedule of these members."""
+    def _second_connection(self):
         conf = frappe.conf
-        other = frappe.database.get_db(
+        return frappe.database.get_db(
             socket=conf.db_socket,
             host=conf.db_host,
             port=conf.db_port,
@@ -713,6 +713,10 @@ class TestTwoSessions4864(_TwoMemberships4864):
             password=conf.db_password,
             cur_db_name=conf.db_name,
         )
+
+    def _hold_rows(self, rows):
+        """A second session that holds the membership and the schedule of these members."""
+        other = self._second_connection()
         for _member, membership, schedule in rows:
             other.sql("select name from `tabMembership` where name = %s for update", membership)
             other.sql("select name from `tabMembership Dues Schedule` where name = %s for update", schedule)
@@ -736,6 +740,76 @@ class TestTwoSessions4864(_TwoMemberships4864):
                     frappe.db.rollback()
                     other.rollback()
                     other.close()
+
+    def test_every_lock_on_a_membership_or_schedule_is_by_name_or_over_the_member_index(self):
+        """Which rows another locking read takes depends on its plan, and so on the indexes of the site and
+        the number of rows: the test above can pass on one database and fail on another."""
+        tables = ("`tabMembership`", "`tabMembership Dues Schedule`")
+        for route in ("_button", "_endpoint", "_expiry_scheduler"):
+            with self.subTest(route=route):
+                _before, own, _after = self._create_committed_4864(self._three_neighbours)
+                self.member = frappe.get_doc("Member", own[0])
+                locking = []
+                real = frappe.db.sql
+
+                def recording(query, *args, **kwargs):
+                    result = real(query, *args, **kwargs)
+                    text = str(frappe.db.last_query)
+                    if "FOR UPDATE" in text and any(f"FROM {table}" in text for table in tables):
+                        locking.append(text)
+                    return result
+
+                # Mock justified: call-through, it only records what the database was asked.
+                with mock.patch.object(frappe.db, "sql", recording):
+                    getattr(self, route)(own[1])
+                frappe.db.rollback()
+                self.assertTrue(locking)
+                by_name = re.compile(r"WHERE `name` ?= ?'[^']+'( LIMIT 1)? FOR UPDATE$")
+                self.assertEqual(
+                    [q for q in locking if not (by_name.search(q) or "FORCE INDEX (`member_index`)" in q)], []
+                )
+
+    def test_no_schedule_can_be_added_while_a_member_without_one_is_locked(self):
+        self._create_committed_4864(self._race_member)
+        other = self._second_connection()
+        try:
+            self.assertEqual(
+                membership_module._lock_rows_of_member(SCHEDULE, self.member.name, ["name"]), []
+            )
+            other.sql("SET SESSION innodb_lock_wait_timeout = 1")
+            with self.assertRaises(frappe.QueryTimeoutError):
+                other.sql(
+                    f"INSERT INTO `tab{SCHEDULE}` (name, member, is_template) VALUES ('_gap 4864', %s, 0)",
+                    self.member.name,
+                )
+        finally:
+            frappe.db.rollback()
+            other.rollback()
+            other.close()
+
+    def test_a_membership_added_after_the_cancellation_took_its_snapshot_is_not_overlooked(self):
+        for mode in self._each_mode():
+            with self.subTest(mode=mode):
+                self._race_member()
+                old = self._create_committed_4864(self._membership)
+
+                def add(old=old):
+                    frappe.flags.allow_multiple_memberships = True
+                    other = frappe.copy_doc(frappe.get_doc("Membership", old))
+                    other.start_date = add_days(today(), -2000)  # does not overlap the live one
+                    other.renewal_date = None
+                    other.insert()
+
+                def cancelling(old=old):
+                    self._button(old)
+
+                added, cancelled = self._run_stale(add, cancelling, mode)
+
+                self.assertIsNone(added.error)
+                self.assertIsInstance(cancelled.error, self.REFUSALS, repr(cancelled.error))
+                frappe.db.rollback()  # a fresh snapshot
+                self._create_committed_4864(cancelling)
+                self.assertEqual([s.status for s in self._schedules()], ["Cancelled"])
 
     def test_an_old_one_is_cancelled_while_a_new_one_is_submitted(self):
         submitted = (Membership, "create_or_update_dues_schedule")
@@ -834,12 +908,7 @@ class TestTwoSessions4864(_TwoMemberships4864):
 
                         self.assertIsNone(replaced.error)
                         frappe.db.rollback()  # a fresh snapshot
-                        # ON: always refused (1020). OFF: the locking read finds the new schedule and hands it
-                        # over; only its cancellation is refused, by a validation that reads the old snapshot.
-                        refused = mode == "ON" or not left
-                        self.assertIsInstance(
-                            cancelled.error, self.REFUSALS if refused else type(None), repr(cancelled.error)
-                        )
-                        if cancelled.error:
-                            self._create_committed_4864(cancelling)
+                        # ON: 1020. OFF: the last locking read sees a schedule the snapshot did not have.
+                        self.assertIsInstance(cancelled.error, self.REFUSALS, repr(cancelled.error))
+                        self._create_committed_4864(cancelling)
                         self.assertEqual([s.status for s in self._schedules() if s.status != "Cancelled"], left)

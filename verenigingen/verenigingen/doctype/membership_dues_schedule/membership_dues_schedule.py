@@ -1123,6 +1123,14 @@ class MembershipDuesSchedule(Document):
         get_dues_schedule_validation_service().validate_rate_boundaries(self)
 
 
+def on_doctype_update():
+    """The locking reads of a cancellation force this index (#4864).
+
+    ``search_index`` on the field would not do: it is skipped where another index starts with ``member``.
+    """
+    frappe.db.add_index("Membership Dues Schedule", ["member"], "member_index")
+
+
 @frappe.whitelist()
 @critical_api(operation_type=OperationType.FINANCIAL)
 def calculate_cutoff_date_for_period():

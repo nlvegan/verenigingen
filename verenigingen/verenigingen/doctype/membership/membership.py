@@ -1136,16 +1136,16 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
     lifetime = {other.name for other in live} - {other.name for other in others}
     # Cancelled ones are dropped here, not in the query: a range on `status` also locks the next
     # member's schedule (#4783).
-    schedules = frappe.db.get_values(
+    # An amendment may have replaced one since our snapshot: the locking read refuses that.
+    schedules = _lock_rows_of_member(
         "Membership Dues Schedule",
-        {"member": member, "is_template": 0} if member else {"membership": membership_name},
+        member,
         ["name", "membership", "membership_type", "status"],
-        as_dict=True,
-        for_update=True,  # an amendment may have replaced it since our snapshot
-        # Active first: Membership Dues Schedule.validate refuses any save of a member's
-        # schedule while ANOTHER of theirs is Active, so a Paused one only cancels after it.
-        order_by="status asc",
+        {"is_template": 0} if member else {"membership": membership_name},
     )
+    # Active first: Membership Dues Schedule.validate refuses any save of a member's schedule while
+    # ANOTHER of theirs is Active, so a Paused one only cancels after it.
+    schedules.sort(key=lambda schedule: schedule.status or "")
     schedules = [schedule for schedule in schedules if schedule.status != "Cancelled"]
     kept = _schedule_that_stays(schedules, membership_name, others) if others else None
     for schedule in schedules:
@@ -1294,17 +1294,50 @@ def _lock_memberships(member) -> list:
     """All memberships of the member, read under lock.
 
     What another session submits or cancels at this moment then counts as what it becomes; a plain read
-    answers from our snapshot. All of them in one statement, and before any other lock on one of them:
-    of two people who cancel two memberships of one member, the second then waits for the first (#4864).
+    answers from our snapshot. All of them before any other lock on one of them: of two people who
+    cancel two memberships of one member, the second then waits for the first (#4864).
     """
-    return frappe.db.get_values(
-        "Membership",
-        {"member": member},
-        ["name", "membership_type", "docstatus", "status", "start_date", "creation"],
-        as_dict=True,
-        order_by="name asc",  # a backward index scan also locks the previous member's row (#4783)
-        for_update=True,
+    return _lock_rows_of_member(
+        "Membership", member, ["name", "membership_type", "docstatus", "status", "start_date", "creation"]
     )
+
+
+def _lock_rows_of_member(doctype, member, fields, filters=None) -> list:
+    """The member's rows of ``doctype``, locked by name and in name order, as they are now (#4864).
+
+    A locking read by another column locks what its plan walks, which without an index on that column is
+    every row of the table. So the names are read without a lock and each row is locked by its name. A
+    last locking read, forced over the member index, sees rows added since our snapshot; a set that
+    differs from what we locked is refused. It also holds the gap, so none is added before we commit.
+    Without ``member`` (no index to force) the rows are only locked by name.
+    """
+    filters = dict(filters or {})
+    if member:
+        filters["member"] = member
+    names = sorted(frappe.get_all(doctype, filters=filters, pluck="name"))
+    rows = [
+        frappe.db.get_value(doctype, name, fields, as_dict=True, for_update=True, order_by=None)
+        for name in names
+    ]
+    if not member:
+        return [row for row in rows if row]
+
+    table = frappe.qb.DocType(doctype)
+    query = frappe.qb.from_(table).force_index("member_index").select(table.name).for_update()
+    for field, value in filters.items():
+        query = query.where(table[field] == value)
+    if None in rows or set(query.run(pluck=True)) != set(names):
+        frappe.throw(
+            _(
+                "The memberships or dues schedules of member {0} were changed by somebody else at the same moment. Please try again."
+            ).format(member)
+        )
+    return rows
+
+
+def on_doctype_update():
+    """The locking reads of a cancellation force this index (#4864)."""
+    frappe.db.add_index("Membership", ["member"], "member_index")
 
 
 @frappe.whitelist()
