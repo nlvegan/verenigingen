@@ -15,7 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
-from verenigingen.services.mollie_debug_service import MollieDebugService
+from verenigingen.services.mollie_debug_service import MollieDebugService, check_subscription_terms
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.csv.repeated_columns import (
     canonical_header,
@@ -543,7 +543,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                 )
                 continue
 
-            amount = sub_data["planned_amount"]
+            amount = sub_data.get("planned_amount")
             start_date = sub_data["planned_next_invoice_date"]
             interval = sub_data.get("current_interval")
             # Use planned description (which includes CSV override if provided)
@@ -563,6 +563,21 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "status": "error",
                         "error": "Missing interval data - cannot recreate subscription",
                         "details": "The subscription data does not include interval information. This is required to recreate the subscription.",
+                    }
+                )
+                continue
+
+            # What the create would refuse is refused now: after the cancel the member would have none
+            try:
+                check_subscription_terms(amount, interval)
+            except ValueError as e:
+                results.append(
+                    {
+                        "customer_id": customer_id,
+                        "old_subscription_id": old_subscription_id,
+                        "status": "error",
+                        "error": str(e),
+                        "details": "No new subscription could be made with these terms, so the old one was not cancelled.",
                     }
                 )
                 continue
@@ -627,8 +642,8 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "customer_id": customer_id,
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
-                        "error": f"Failed to cancel old subscription: {str(e)}",
-                        "details": "The old subscription could not be cancelled. No changes were made.",
+                        "error": f"No confirmation that the old subscription was cancelled: {str(e)}",
+                        "details": "The cancellation was not confirmed and no new one was made. Check at Mollie whether the old subscription still runs.",
                     }
                 )
                 continue
@@ -641,7 +656,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "customer_id": customer_id,
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
-                        "error": "The old subscription was not cancelled by this run, so no new one was made",
+                        "error": "It is not certain that this run cancelled the old subscription, so no new one was made",
                         "details": "Mollie does not have it or it had ended already. Check at Mollie before creating a subscription by hand.",
                     }
                 )

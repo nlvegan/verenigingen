@@ -29,6 +29,9 @@ class _Mollie:
     def __init__(self):
         self.subscriptions = {}
         self.posts = []
+        self.deletes = 0
+        self.lose_cancel_answers = 0
+        self.refuse_creates = False
         self.lose_the_answer = False
         self.unknown_detail = "No subscription exists with that token"
 
@@ -46,6 +49,10 @@ class _Mollie:
         status, body = self._answer(request.method, parts)
         if request.method == "POST" and self.lose_the_answer:
             raise requests.exceptions.ReadTimeout("the answer got lost")
+        if request.method == "DELETE":
+            self.deletes += 1
+            if self.deletes <= self.lose_cancel_answers:
+                raise requests.exceptions.ReadTimeout("the answer got lost")
         response = requests.Response()
         response.status_code = status
         response.url = request.url
@@ -64,6 +71,8 @@ class _Mollie:
         subscriptions = self.subscriptions[customer_id]
         if method == "POST":
             self.posts.append(("subscription", customer_id))
+            if self.refuse_creates:
+                return 422, {"status": 422, "title": "Problem", "detail": "The start date is in the past"}
             name = f"sub_new{len(self.posts)}"
             subscriptions[name] = "active"
             return 201, self._subscription(customer_id, name)
@@ -197,6 +206,54 @@ class TestMollieRecreateOnce(EnhancedTestCase):
         (row,) = self._recreate(self._user_once("Verenigingen Treasurer"), self._row(customer_id, old))
         self.assertEqual(self.mollie.posts, [("subscription", customer_id)])
         self.assertEqual(row["status"], "error", row)
+        self.assertIn("Check at Mollie", row["details"])
+
+    def test_a_create_that_mollie_refuses_is_shown_as_an_error(self):
+        customer_id, old = self.mollie.customer()
+        self.mollie.refuse_creates = True
+        (row,) = self._recreate(self._user_once("Verenigingen Treasurer"), self._row(customer_id, old))
+        self.assertEqual(self.mollie.subscriptions[customer_id], {old: "canceled"})
+        self.assertEqual(self.mollie.posts, [("subscription", customer_id)])
+        self.assertEqual(row["status"], "error", row)
+        self.assertNotIn("new_subscription_id", row)
+
+    def test_terms_that_would_be_refused_cancel_nothing(self):
+        user = self._user_once("Verenigingen Treasurer")
+        for key, value in (
+            ("current_interval", "1 year"),
+            ("current_interval", "14 days"),
+            ("current_interval", "4 months"),
+            ("planned_amount", 1000.01),
+            ("planned_amount", None),
+            ("planned_amount", 0),
+        ):
+            with self.subTest(key=key, value=value):
+                customer_id, old = self.mollie.customer()
+                (row,) = self._recreate(user, {**self._row(customer_id, old), key: value})
+                self.assertEqual(self.mollie.running(customer_id), [old])
+                self.assertEqual((self.mollie.deletes, self.mollie.posts), (0, []))
+                self.assertEqual(row["status"], "error", row)
+
+    def test_a_cancel_without_any_answer_does_not_claim_that_nothing_changed(self):
+        customer_id, old = self.mollie.customer()
+        self.mollie.lose_cancel_answers = 99
+        (row,) = self._recreate(self._user_once("Verenigingen Treasurer"), self._row(customer_id, old))
+        self.assertEqual(self.mollie.posts, [])
+        self.assertEqual(
+            row["details"],
+            "The cancellation was not confirmed and no new one was made. "
+            "Check at Mollie whether the old subscription still runs.",
+        )
+
+    def test_a_cancel_whose_first_answer_got_lost_is_reported_as_uncertain(self):
+        customer_id, old = self.mollie.customer()
+        self.mollie.lose_cancel_answers = 1
+        (row,) = self._recreate(self._user_once("Verenigingen Treasurer"), self._row(customer_id, old))
+        self.assertEqual(self.mollie.posts, [])
+        self.assertEqual(
+            row["error"],
+            "It is not certain that this run cancelled the old subscription, so no new one was made",
+        )
         self.assertIn("Check at Mollie", row["details"])
 
     def test_the_other_creates_say_what_they_created(self):
