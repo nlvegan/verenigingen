@@ -131,7 +131,8 @@ class Membership(Document):
         A cancellation that was entered before stays as it is, unless it was planned for later: it ends now.
         A membership with invoices is refused (#5083).
         """
-        refuse_cancel_of_billed_membership(self)
+        # The stored row: client.save and run_doc_method cancel the document as the request sent it.
+        refuse_cancel_of_billed_membership(self.get_doc_before_save() or self)
         self.status = "Cancelled"
         if not self.cancellation_date or DateRangeValidator.is_date_in_future(self.cancellation_date):
             self.cancellation_date = today()

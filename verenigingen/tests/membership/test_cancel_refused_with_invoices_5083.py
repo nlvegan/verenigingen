@@ -164,6 +164,19 @@ class TestRefusedWithInvoices5083(_Case5083):
                     self._assert_refused(call, name)
         self.assertEqual(self._state(name), before)
 
+    def test_values_sent_with_the_document_do_not_open_it(self):
+        """`client.save` takes the document from the request, with any start date or member."""
+        name = self._membership()
+        invoice = self._invoice(name)
+        frappe.db.set_value("Sales Invoice", invoice, "membership", None, update_modified=False)
+        values = frappe.get_doc("Membership", name).as_dict()
+        values.update(start_date=add_days(today(), 400), docstatus=2)
+
+        def send(_name):
+            client.save(frappe.as_json(values))
+
+        self._assert_refused(send, name)
+
     def test_bulk_cancel_in_the_list_refuses(self):
         name = self._membership()
         self._invoice(name)

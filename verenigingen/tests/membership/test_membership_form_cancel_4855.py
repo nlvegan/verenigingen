@@ -157,7 +157,8 @@ class TestFormCancel4855(_FormCancelCase4855):
     def test_a_retry_of_a_payment_is_not_linked_to_the_cancelled_membership(self):
         """One of the readers that look at the status only."""
         name = self._submitted()
-        invoice = self.create_test_sales_invoice(customer=self.member.customer)
+        # not a membership invoice: with one of those the button is refused (#5083)
+        invoice = self.create_test_sales_invoice(customer=self.member.customer, is_membership_invoice=0)
         self._press_cancel(name)
 
         retry = PaymentRetryManager().get_or_create_retry_record(invoice.name)
