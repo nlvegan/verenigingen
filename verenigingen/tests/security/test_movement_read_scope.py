@@ -450,7 +450,8 @@ class TestMovementReadScope(SingletonSnapshotMixin, EnhancedTestCase):
                     listed = set(frappe.get_list("Movement", pluck="name", limit_page_length=0)) & self.all_mrs
                 self.assertEqual(listed, expected)
 
-    def test_an_activity_keeps_its_movement_link_for_a_user_who_cannot_read_the_movement(self):
+    def test_an_activity_of_a_non_reader_keeps_its_movement_link_and_the_board_still_saves_the_movement(self):
+        """Only administrators hold a save right on Volunteer Activity, so the activity is saved as one."""
         activity = frappe.get_doc(
             {
                 "doctype": "Volunteer Activity",
