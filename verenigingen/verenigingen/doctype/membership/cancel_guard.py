@@ -60,30 +60,26 @@ def _has_invoices(membership):
         rows = frappe.get_all(
             "Sales Invoice",
             {**live, **source, "membership": ["is", "not set"]},
-            ["member", "membership_dues_schedule_display", "custom_coverage_start_date", "posting_date"],
+            ["membership_dues_schedule_display", "custom_coverage_start_date", "posting_date"],
         )
         if any(
             getdate(row.custom_coverage_start_date or row.posting_date) >= getdate(membership.start_date)
-            and not _is_of_another_member(row, membership.member, customer)
+            and not _is_of_another_member(row, membership.member)
             for row in rows
         ):
             return True
     return False
 
 
-def _is_of_another_member(invoice, member, customer):
-    """Whether an invoice without the link is surely somebody else's: members can share a Customer.
+def _is_of_another_member(invoice, member):
+    """Whether an invoice without the link is somebody else's: members can share a Customer.
 
-    The dues schedule says whose it is. `Sales Invoice.member` is fetched from `Customer.member`, so on a
-    shared Customer that name can stand on anybody's invoice: it does not say it is another's.
+    Only its dues schedule says so. `Sales Invoice.member` is fetched from `Customer.member`, so a
+    different name there mostly means that the Customer got another member afterwards.
     """
     schedule = invoice.membership_dues_schedule_display
     scheduled = schedule and frappe.db.get_value("Membership Dues Schedule", schedule, "member")
-    if scheduled:
-        return scheduled != member
-    if not invoice.member or invoice.member == member:
-        return False
-    return invoice.member != frappe.db.get_value("Customer", customer, "member")
+    return bool(scheduled) and scheduled != member
 
 
 @frappe.whitelist()
