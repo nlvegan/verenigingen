@@ -279,7 +279,7 @@ function loadCoverageData() {
             hideSpinner();
             frappe.msgprint({
                 title: 'Error',
-                message: r.message || 'Failed to load coverage data',
+                message: escapeHtml(r.message || 'Failed to load coverage data'),
                 indicator: 'red'
             });
         }
@@ -463,7 +463,7 @@ function generateSelectedInvoices() {
                 const data = r.message.data || {};
                 frappe.msgprint({
                     title: 'Success',
-                    message: r.message.message || data.message || 'Invoices generated successfully',
+                    message: escapeHtml(r.message.message || data.message || 'Invoices generated successfully'),
                     indicator: 'green'
                 });
 
@@ -476,7 +476,7 @@ function generateSelectedInvoices() {
                 const errorMsg = verenigingen.utils.getErrorMessage(r.message, 'Failed to generate invoices');
                 frappe.msgprint({
                     title: 'Error',
-                    message: errorMsg,
+                    message: escapeHtml(errorMsg),
                     indicator: 'red'
                 });
             }
@@ -486,7 +486,7 @@ function generateSelectedInvoices() {
             const errorMsg = verenigingen.utils.getErrorMessage(r.message, 'Failed to generate invoices');
             frappe.msgprint({
                 title: 'Error',
-                message: errorMsg,
+                message: escapeHtml(errorMsg),
                 indicator: 'red'
             });
         }

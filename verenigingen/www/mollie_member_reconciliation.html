@@ -480,11 +480,11 @@ function applyQuickFix(memberId, subscriptionId, status, nextInvoiceDate) {
             // OperationResult wraps data in r.message.data
             if (r.message && r.message.success) {
                 const data = r.message.data;
-                frappe.show_alert({message: data.message, indicator: 'green'});
+                frappe.show_alert({message: verenigingen.utils.escapeTextOnce(data.message), indicator: 'green'});
                 // Update just this member's data in place (no full reload/API call needed)
                 updateMemberInPlace(data.updated_member);
             } else {
-                frappe.show_alert({message: 'Update failed: ' + getErrorMessage(r.message, 'Unknown error'), indicator: 'red'});
+                frappe.show_alert({message: 'Update failed: ' + escapeHtml(getErrorMessage(r.message, 'Unknown error')), indicator: 'red'});
             }
         }
     });
@@ -539,11 +539,11 @@ function setMemberSubscription(memberId, subscriptionId) {
             // OperationResult wraps data in r.message.data
             if (r.message && r.message.success) {
                 const data = r.message.data;
-                frappe.show_alert({message: data.message, indicator: 'green'});
+                frappe.show_alert({message: verenigingen.utils.escapeTextOnce(data.message), indicator: 'green'});
                 // Update just this member's data in place (mirrors applyQuickFix)
                 updateMemberInPlace(data.updated_member);
             } else {
-                frappe.show_alert({message: 'Update failed: ' + getErrorMessage(r.message, 'Unknown error'), indicator: 'red'});
+                frappe.show_alert({message: 'Update failed: ' + escapeHtml(getErrorMessage(r.message, 'Unknown error')), indicator: 'red'});
             }
         }
     });

@@ -43,6 +43,7 @@ from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.service_user import restores_session_user
+from verenigingen.utils.status_transition_guard import MEMBERSHIP_ENDED_ON, server_context
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -484,6 +485,8 @@ class ProcuriosMembershipImport(BaseCSVImport):
         - Expired: carry NO `cancellation_date`. `set_renewal_date` computes a
           past `renewal_date` from the historic `start_date` + type period, and
           `set_status` (reached only after the cancellation branch) → "Expired".
+          A Lifetime type has no such date: there the end date of the file is the
+          `renewal_date` (#5033).
 
         `_is_csv_import` is deliberately NOT set on this historical path: that
         flag pushes `renewal_date` to today+period (future) to keep *active*
@@ -521,8 +524,10 @@ class ProcuriosMembershipImport(BaseCSVImport):
             # run elevated to avoid re-checking the admin role for every row.
             membership.flags.ignore_permissions = True
             membership.flags.skip_dues_schedule_creation = True  # no billing for historical
-            membership.insert()
-            membership.submit()  # set_status -> Cancelled (cancellation_date) / Expired (past renewal_date)
+            ended_on = row.cancellation_date if row.status == "Expired" else None
+            with server_context(MEMBERSHIP_ENDED_ON, subject=member_name, value=ended_on):
+                membership.insert()
+                membership.submit()  # set_status -> Cancelled (cancellation_date) / Expired (past renewal_date)
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception:
