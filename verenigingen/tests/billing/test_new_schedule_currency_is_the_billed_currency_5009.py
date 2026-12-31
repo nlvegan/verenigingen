@@ -5,8 +5,9 @@ The dues invoice is always made in the default currency of the company in Vereni
 the schedule's number as it stands. Two routes wrote a fixed "EUR" on the schedule instead, so on a
 company in another currency the schedule said EUR and the invoice said the company's.
 
-Only these two routes are covered. A currency copied from a template or typed in the form is still
-accepted as it is; what to do with one that differs from the company's is an open question on #5009.
+These tests cover those two routes. That a currency copied from a template or sent with a save is
+replaced by the company's as well (the decision on #5009) is in
+test_schedule_currency_is_the_companys_5009.
 """
 
 import frappe

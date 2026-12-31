@@ -13,6 +13,8 @@ import frappe
 from frappe.utils import flt, getdate, today
 
 from verenigingen.services.billing.dues_currency import dues_invoice_currency
+from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.tests.support.verenigingen_settings import own_settings_company
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 RATE = 25.0
@@ -112,9 +114,45 @@ class TestScheduleCurrencyIsTheCompanys5009(VereningingenTestCase):
         )
         self.assertEqual(self._stored_5009(self.schedule.name, "modified"), modified)
 
+    def test_the_patch_also_fills_a_row_without_a_currency(self):
+        """NULL and an empty string are both "no currency"; a plain `!=` would skip the NULL row."""
+        template = self.membership_type.dues_schedule_template
+        frappe.db.sql(
+            "UPDATE `tabMembership Dues Schedule` SET currency = NULL WHERE name = %s", self.schedule.name
+        )
+        frappe.db.sql("UPDATE `tabMembership Dues Schedule` SET currency = '' WHERE name = %s", template)
+        self.assertIsNone(self._stored_5009(self.schedule.name))
+        self.assertEqual(self._stored_5009(template), "")
+
+        importlib.import_module(PATCH).execute()
+
+        self.assertEqual(self._stored_5009(self.schedule.name), self.company_currency)
+        self.assertEqual(self._stored_5009(template), self.company_currency)
+
     def test_the_patch_is_registered(self):
         from pathlib import Path
 
         folder = Path(frappe.get_app_path("verenigingen")) / "patches.d" / "post_model_sync"
         registered = [path.read_text().strip() for path in folder.glob("*.txt")]
         self.assertIn(PATCH, registered)
+
+
+class TestInvoiceCurrencyFollowsTheSettingsCompany5009(VereningingenTestCase):
+    """The invoice is made for the company in Verenigingen Settings, not for the site's default company."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Restored by the helper's own class cleanup.
+        cls.settings_company = own_settings_company(cls, get_eur_test_company())
+
+    def test_the_currency_is_the_settings_companys_when_the_default_company_has_another(self):
+        settings_currency = frappe.db.get_value("Company", self.settings_company, "default_currency")
+        default_company = frappe.defaults.get_global_default("company")
+        default_currency = default_company and frappe.db.get_value("Company", default_company, "default_currency")
+        # Without this difference a helper reading the default company would pass.
+        self.assertNotEqual(default_company, self.settings_company)
+        self.assertNotEqual(default_currency, settings_currency)
+        self.assertEqual(frappe.db.get_single_value("Verenigingen Settings", "company"), self.settings_company)
+
+        self.assertEqual(dues_invoice_currency(), settings_currency)
