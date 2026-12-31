@@ -228,7 +228,7 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
             svc.debug_subscription.return_value = {
                 "subscription_data": {
                     "amount": "25.00 EUR",
-                    "next_payment_date": "2026-02-01",
+                    "next_payment_date": "2099-02-01",
                     "status": "active",
                     "interval": "1 month",
                     "description": "Monthly dues",
@@ -283,9 +283,16 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
             MockSvc.return_value.debug_customer.assert_not_called()
 
     def _validate_4799(self, content, **kwargs):
+        # The subscription's own date lies ahead, so that rows without one can be run
+        kwargs.setdefault("skip_date_validation", True)
         with patch(_SERVICE) as MockSvc:
             MockSvc.return_value.debug_subscription.return_value = {
-                "subscription_data": {"amount": "25.00 EUR", "status": "active", "description": "Old"}
+                "subscription_data": {
+                    "amount": "25.00 EUR",
+                    "status": "active",
+                    "description": "Old",
+                    "next_payment_date": "2099-03-01",
+                }
             }
             return msr.parse_and_validate_csv(content, **kwargs), MockSvc.return_value
 
@@ -438,6 +445,7 @@ class TestRecreationCSVValidationWithService(EnhancedTestCase):
                     "interval": "1 month",
                     "description": "Monthly",
                     "mandate_id": "mdt_bad",
+                    "next_payment_date": "2099-02-01",
                 }
             }
             svc.debug_mandate.return_value = {"mandate_data": {"status": "invalid"}}

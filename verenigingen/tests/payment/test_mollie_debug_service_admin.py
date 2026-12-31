@@ -1,13 +1,12 @@
 """
 Tests for the ADMIN / WRITE / VALIDATION surface of ``MollieDebugService``.
 
-``MollieDebugService.__init__`` wires three collaborators:
+``MollieDebugService.__init__`` wires two collaborators:
     * ``self.mollie_client = MollieClient()`` - the Mollie SDK wrapper
     * ``self.audit_trail = get_audit_trail()`` - the compliance audit log
-    * ``self.config`` (lazy) - the Mollie configuration service
 
 The Mollie SDK is an external HTTP boundary that cannot be reached in tests.
-These tests replace the three collaborators at the *module import seam*
+These tests replace the two collaborators at the *module import seam*
 (``verenigingen.services.mollie_debug_service``) so the REAL service object is
 built but never touches live Mollie. Everything else - the validation guards,
 the confirmation gates, the audit-trail wiring and the success/error response
@@ -220,14 +219,6 @@ class FakeAuditTrail:
         )
 
 
-class FakeConfig:
-    def __init__(self, test_mode=True):
-        self._test_mode = test_mode
-
-    def is_test_mode(self):
-        return self._test_mode
-
-
 def _new_recorder():
     return {
         "customers_fetched": [],
@@ -287,7 +278,6 @@ class _MollieDebugServiceHarness:
         self._patches = [
             patch(f"{_MODULE}.MollieClient", return_value=self.client),
             patch(f"{_MODULE}.get_audit_trail", return_value=self.audit),
-            patch(f"{_MODULE}.get_mollie_config", return_value=FakeConfig(test_mode)),
         ]
 
     def __enter__(self):

@@ -7,9 +7,9 @@ helpers (``_sanitize_limit``, ``_sanitize_error_message``,
 ``_resolve_subscription_start_date``, ``_resolve_payment_mode``).
 
 The Mollie SDK is the external HTTP boundary; it cannot be exercised in
-tests. We construct the REAL ``MollieDebugService`` and fake only the three
-collaborators wired up in ``__init__`` (the Mollie client, the audit trail,
-and the configuration service) at the module import seam. Everything below
+tests. We construct the REAL ``MollieDebugService`` and fake only the two
+collaborators wired up in ``__init__`` (the Mollie client and the audit
+trail) at the module import seam. Everything below
 that boundary — the result-dict assembly, amount parsing, attribute
 fallbacks, and the real Member/Donor database lookups in ``debug_customer`` —
 runs for real.
@@ -87,30 +87,23 @@ class MollieDebugReadTestBase(VereningingenTestCase):
     """Constructs a real MollieDebugService with the three __init__ deps faked."""
 
     def _build_service(self, sdk_client=None, test_mode=True):
-        """Build the real service with faked Mollie client / audit / config.
+        """Build the real service with faked Mollie client / audit.
 
         Returns (service, fake_mollie_client). Patches are stopped on cleanup.
         """
         client_patch = patch(f"{DEBUG_MODULE}.MollieClient")
         audit_patch = patch(f"{DEBUG_MODULE}.get_audit_trail")
-        config_patch = patch(f"{DEBUG_MODULE}.get_mollie_config")
 
         MockMollieClient = client_patch.start()
         mock_get_audit = audit_patch.start()
-        mock_get_config = config_patch.start()
         self.addCleanup(client_patch.stop)
         self.addCleanup(audit_patch.stop)
-        self.addCleanup(config_patch.stop)
 
         fake_client = MockMollieClient.return_value
         fake_client.is_test_mode.return_value = test_mode
         fake_client.sdk_client = sdk_client if sdk_client is not None else _make_fake_sdk_client()
 
         mock_get_audit.return_value = MagicMock(name="audit_trail")
-
-        fake_config = MagicMock(name="config")
-        fake_config.is_test_mode.return_value = test_mode
-        mock_get_config.return_value = fake_config
 
         from verenigingen.services.mollie_debug_service import MollieDebugService
 

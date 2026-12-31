@@ -31,7 +31,6 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     format_mollie_response_amount,
     validate_mollie_amount,
 )
-from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     names_listing_customer_id,
 )
@@ -58,6 +57,27 @@ def _debug_subscription_idempotency_key(customer_id, subscription_data):
     return "dbg-sub-" + hashlib.sha256(payload.encode()).hexdigest()
 
 
+def check_subscription_terms(amount, interval):
+    """The amount and interval a subscription may be created with here; returns the amount.
+
+    Also for a caller that cancels a subscription before it creates the next one.
+
+    Raises:
+        ValueError: the amount or the interval is not accepted
+    """
+    amount_float = validate_mollie_amount(amount, min_amount=0.01)
+
+    # Add reasonable maximum for test subscriptions (€1,000)
+    if amount_float > 1000.00:
+        raise ValueError(_("Test subscription amount cannot exceed €1,000"))
+
+    valid_intervals = ["1 month", "2 months", "3 months", "6 months", "12 months"]
+    if interval not in valid_intervals:
+        raise ValueError(_("Invalid interval - must be one of: {0}").format(", ".join(valid_intervals)))
+
+    return amount_float
+
+
 class MollieDebugService(StatelessService):
     """Centralized service for Mollie API debugging operations.
 
@@ -68,19 +88,11 @@ class MollieDebugService(StatelessService):
         super().__init__(service_name="MollieDebugService")
         self.mollie_client = MollieClient()
         self.audit_trail = get_audit_trail()
-        self._config = None  # Lazy-loaded configuration service
-
-    @property
-    def config(self):
-        """Lazy-load configuration service."""
-        if self._config is None:
-            self._config = get_mollie_config()
-        return self._config
 
     @property
     def test_mode(self):
-        """Get test mode from configuration service."""
-        return self.config.is_test_mode()
+        """The test mode, for every role that reaches this service (the configuration service refuses some)."""
+        return self.mollie_client.is_test_mode()
 
     @staticmethod
     def _sanitize_limit(limit, max_val=250, default=20):
@@ -1627,17 +1639,7 @@ class MollieDebugService(StatelessService):
         if not customer_id:
             raise ValueError(_("Customer ID is required"))
 
-        # Validate amount using centralized helper
-        amount_float = validate_mollie_amount(amount, min_amount=0.01)
-
-        # Add reasonable maximum for test subscriptions (€1,000)
-        if amount_float > 1000.00:
-            raise ValueError(_("Test subscription amount cannot exceed €1,000"))
-
-        # Validate interval format
-        valid_intervals = ["1 month", "2 months", "3 months", "6 months", "12 months"]
-        if interval not in valid_intervals:
-            raise ValueError(_("Invalid interval - must be one of: {0}").format(", ".join(valid_intervals)))
+        amount_float = check_subscription_terms(amount, interval)
 
         try:
             # Build subscription data

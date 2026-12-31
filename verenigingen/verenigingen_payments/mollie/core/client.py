@@ -534,7 +534,10 @@ class MollieClient:
         """
         try:
             return get_mollie_config().is_test_mode()
-        except Exception:
+        except Exception as e:
+            if isinstance(e, frappe.PermissionError):
+                # not an answer to the user: the role may not read the configuration, the key says the mode too
+                frappe.clear_last_message()
             # Fallback to API key check if config service unavailable
             return self.api_key.startswith("test_") if self.api_key else False
 

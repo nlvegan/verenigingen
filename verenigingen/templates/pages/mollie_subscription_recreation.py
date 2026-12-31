@@ -15,7 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
-from verenigingen.services.mollie_debug_service import MollieDebugService
+from verenigingen.services.mollie_debug_service import MollieDebugService, check_subscription_terms
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.csv.repeated_columns import (
     canonical_header,
@@ -197,6 +197,25 @@ def generate_unique_description(base_description: str, custom_suffix: str = "") 
     # Default to timestamp if no custom suffix provided
     timestamp = frappe.utils.now()
     return f"{base_description} (updated {timestamp})"
+
+
+def unusable_start_date(value) -> str:
+    """Why no subscription can be started on this date, or "" when it can.
+
+    Mollie may refuse a past date, and the create comes after the cancel. The form must be exactly
+    YYYY-MM-DD, because the value is sent as it is.
+    """
+    if not value:
+        return _("There is no next invoice date. Fill in a date from today on.")
+    try:
+        date = datetime.strptime(str(value), "%Y-%m-%d")
+    except ValueError:
+        date = None
+    if not date or date.strftime("%Y-%m-%d") != value:
+        return _("'{0}' is not a date written as YYYY-MM-DD. Fill in a date from today on.").format(value)
+    if date.date() < getdate():
+        return _("The next invoice date {0} is in the past. Fill in a date from today on.").format(value)
+    return ""
 
 
 def retry_api_call(func, max_attempts: int = 3, backoff_factor: float = 2.0):
@@ -455,10 +474,17 @@ def parse_and_validate_csv(
                 errors.append(f"Cannot recreate {current_status} subscription")
                 status = "error"
 
+            # The date the run would send, after the defaults above
+            # A row that is refused for its status says that, not also something about its date
+            date_problem = "; ".join(errors) or unusable_start_date(planned_date)
+            if date_problem:
+                status = "error"
+
             validation_results.append(
                 {
                     "customer_id": row["customer_id"],
                     "subscription_id": row["subscription_id"],
+                    "error": date_problem,
                     "status": status,
                     "warnings": warnings,
                     "current_amount": current_amount,
@@ -543,8 +569,8 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                 )
                 continue
 
-            amount = sub_data["planned_amount"]
-            start_date = sub_data["planned_next_invoice_date"]
+            amount = sub_data.get("planned_amount")
+            start_date = sub_data.get("planned_next_invoice_date")
             interval = sub_data.get("current_interval")
             # Use planned description (which includes CSV override if provided)
             description = sanitize_description(
@@ -563,6 +589,24 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "status": "error",
                         "error": "Missing interval data - cannot recreate subscription",
                         "details": "The subscription data does not include interval information. This is required to recreate the subscription.",
+                    }
+                )
+                continue
+
+            # What the create would refuse is refused now: after the cancel the member would have none
+            try:
+                check_subscription_terms(amount, interval)
+                problem = unusable_start_date(start_date)
+            except ValueError as e:
+                problem = str(e)
+            if problem:
+                results.append(
+                    {
+                        "customer_id": customer_id,
+                        "old_subscription_id": old_subscription_id,
+                        "status": "error",
+                        "error": problem,
+                        "details": "No new subscription could be made with these terms, so the old one was not cancelled.",
                     }
                 )
                 continue
@@ -619,7 +663,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         raise RuntimeError(result["error"])
                     return result
 
-                retry_api_call(cancel_operation, max_attempts=3)
+                cancel_result = retry_api_call(cancel_operation, max_attempts=3)
 
             except Exception as e:
                 results.append(
@@ -627,8 +671,22 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "customer_id": customer_id,
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
-                        "error": f"Failed to cancel old subscription: {str(e)}",
-                        "details": "The old subscription could not be cancelled. No changes were made.",
+                        "error": f"No confirmation that the old subscription was cancelled: {str(e)}",
+                        "details": "The cancellation was not confirmed and no new one was made. Check at Mollie whether the old subscription still runs.",
+                    }
+                )
+                continue
+
+            # A new one only for one that this run cancelled. "warning" is Mollie not knowing the id, or the
+            # subscription having ended already (by an earlier run, the same row twice, or somebody else).
+            if cancel_result.get("status") != "success":
+                results.append(
+                    {
+                        "customer_id": customer_id,
+                        "old_subscription_id": old_subscription_id,
+                        "status": "error",
+                        "error": "It is not certain that this run cancelled the old subscription, so no new one was made",
+                        "details": "Mollie does not have it, or it has ended: before this run, or by this run when the first answer got lost. Check at Mollie before creating a subscription by hand.",
                     }
                 )
                 continue
@@ -667,11 +725,13 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         mandate_id=mandate_id,  # Use the validated mandate from the subscription
                         start_date=start_date,
                     )
-                    if result.get("error"):
-                        raise RuntimeError(result["error"])
+                    # the service answers a failure with status and message, without an "error" key
+                    if result.get("status") != "success":
+                        raise RuntimeError(result.get("message") or result.get("error"))
                     return result
 
-                create_result = retry_api_call(create_operation, max_attempts=3)
+                # Once: a create that got no answer may have arrived, and another try would make a second one
+                create_result = create_operation()
 
                 new_subscription_id = create_result.get("subscription_id")
 
@@ -695,7 +755,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
                         "error": f"Failed to create new subscription: {str(e)}",
-                        "details": "The old subscription was cancelled but the new subscription could not be created. You can manually create a new subscription for this customer.",
+                        "details": "The old subscription was cancelled and the new one was not confirmed. Check at Mollie whether it exists before creating one by hand.",
                     }
                 )
 
