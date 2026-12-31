@@ -15,6 +15,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.mollie.core.client import MollieClient
 from verenigingen.verenigingen_payments.mollie.core.mollie_models import Payment as MolliePayment
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
@@ -756,7 +758,10 @@ class BulkPaymentChecker:
 
             frappe.logger().info(f"✅ Bulk payment check complete: {result['summary']}")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["error"] = str(e)
             frappe.log_error(title="Bulk Payment Checker Error", message=f"Error in bulk payment check: {e}")
 
@@ -818,7 +823,11 @@ class BulkPaymentChecker:
             # instead of trusting the return value. See #197.
             if not event_id or not frappe.db.exists("API Audit Log", {"event_id": event_id}):
                 raise RuntimeError(f"Audit event was not persisted to API Audit Log (event_id={event_id!r})")
+        except NON_RESUMABLE_DB_ERRORS:
+            # A 1213 undid the work of this run too, so it must not report its results (#4897)
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             # Don't fail bulk operation if audit logging fails, but alert admins
             frappe.logger().warning(f"Failed to log audit event: {e}")
 
@@ -921,7 +930,10 @@ class BulkPaymentChecker:
                 f"{result['processed']} processed, {result['skipped']} skipped, {result['errors']} errors"
             )
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["error"] = str(e)
             frappe.log_error(f"Error in bulk payment processing: {e}")
 

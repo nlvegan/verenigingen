@@ -5,6 +5,8 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 @frappe.whitelist()
@@ -54,7 +56,10 @@ def run_discovery(retrieval_mode="customer", days_back=7, max_members=None, date
             "success": True,
             "data": result,
         }
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Bulk Payment Discovery Error: {e}", "Mollie Bulk Payment Discovery")
         return {
             "success": False,
