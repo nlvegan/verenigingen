@@ -523,10 +523,11 @@ class TestBatchWithAFile4847(MandatePurposeBase4847):
         _bad, batch = self._draft_whose_file_left_a_row_out_4847()
         self.assertEqual(self._rebuilt_4741(batch.name)[0], "25.00")
 
-        # Nothing in a batch with a file changes (#4918), so the refill does not put the row in the file.
+        # The file does not ask for it (#4900), and nothing in a batch with a file changes (#4918).
         result = self._refill_4847(batch.name, batch.invoices[0].name)
         self.assertIs(result["success"], False)
-        self.assertIn(f"Batch {batch.name} has a SEPA file", result["message"])
+        self.assertIn("does not ask the bank", result["message"])
+        self.assertIn("The row can stay in this batch", result["message"])
 
         def make_pending():
             doc = frappe.get_doc("Direct Debit Batch", batch.name)

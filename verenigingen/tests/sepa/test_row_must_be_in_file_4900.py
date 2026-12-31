@@ -1,7 +1,8 @@
 """Marking a batch as processed books only what its SEPA file asks the bank for (#4900).
 
 A row can be left out of the file, or get into the batch after the file was made. Every file here comes from
-the real generator. The file is made on a draft: after the submit Frappe itself refuses to change a row.
+the real generator. A batch with a file cannot be changed (#4918); a batch that an earlier version changed
+can still exist, and is made here with ``_change_rows_before_4918``.
 """
 
 from unittest.mock import patch
@@ -26,9 +27,10 @@ from verenigingen.verenigingen_payments.api.sepa_reconciliation import (
 from verenigingen.verenigingen_payments.doctype.direct_debit_batch.direct_debit_batch import (
     mark_invoices_as_paid,
     process_batch,
+    sepa_file_was_not_sent,
 )
 from verenigingen.verenigingen_payments.services import batch_processing_service
-from verenigingen.verenigingen_payments.utils import sepa_file_rows
+from verenigingen.verenigingen_payments.utils import sepa_batch_file, sepa_file_rows
 from verenigingen.verenigingen_payments.utils.bank_transaction_reconciliation import (
     PaymentReconciliationManager,
 )
@@ -115,11 +117,21 @@ class RowInFileBase4900(SecondDebitBase4741):
         """Shortcut: what the refill of an older version, or the form, left behind."""
         frappe.db.set_value(ROW_4900, self._row_4741(name, chain).name, "status", "Pending")
 
-    def _change_rows_4900(self, name, change):
-        """As staff do with a draft: ``change`` gets the batch, then it is saved."""
+    def _change_rows_before_4918(self, name, change):
+        """A draft that was changed after its file was made. ``change`` gets the batch, then it is saved."""
         doc = frappe.get_doc("Direct Debit Batch", name)
         change(doc)
-        doc.save()
+        # Mock justified: earlier versions saved this; only the refusal of #4918 did not exist yet.
+        with patch.object(sepa_batch_file, "refuse_changes_to_the_file"):
+            doc.save()
+
+    def _not_sent_4900(self, name):
+        """The button 'The file was not sent to the bank'."""
+        sepa_file_was_not_sent(name, confirmed=1)
+
+    def _conflicts_4900(self, name):
+        response = get_batch_conflicts(name)
+        return (response.get("data") or response)["conflicts"]
 
     def _point_row_at_4900(self, row, chain):
         row.update(
@@ -213,7 +225,7 @@ class RowInFileBase4900(SecondDebitBase4741):
             self._point_row_at_4900(row, chain)
             doc.append("invoices", row)
 
-        self._change_rows_4900(name, add)
+        self._change_rows_before_4918(name, add)
 
     def _amend_4900(self, chain, **changes):
         """Cancel the invoice and correct it in a new one, as staff do. ``chain`` gets the new one."""
@@ -252,10 +264,10 @@ class TestRefill4900(RowInFileBase4900):
                     self.assertIs(result["success"], False)
                     for fact in (bad["invoice"].name, name, "in a new batch", before.result_message):
                         self.assertIn(fact, result["message"])
+                    self.assertIn("The row can stay in this batch", result["message"])
+                    self.assertNotIn("Exclude", result["message"])
                     self.assertEqual(self._row_4741(name, bad), before)
                     self.assertEqual(self._state_4900(name, bad), ("Failed", ROW_NOT_IN_FILE_CODE))
-                    if reason == "amount":
-                        continue  # a draft with too high an amount cannot be submitted
                     self._submit_4900(name)
                     mark_invoices_as_paid(name)
                     self.assertEqual(self._booked_4741(name, bad), [])
@@ -268,64 +280,96 @@ class TestRefill4900(RowInFileBase4900):
         self.assertEqual(self._row_4741(name, chain).status, "Pending")
         self.assertNotEqual(frappe.db.get_value(ROW_4900, row, "bic"), "WRONG")
 
-    def test_a_row_of_the_file_is_refilled_as_before(self):
+    def test_a_row_of_the_file_is_refilled_once_the_file_is_taken_back(self):
         chain, name = self._with_file_4900("Refilled")
+        result = self._resolve_4900(name, chain, "update_mandate")
+        self.assertIs(result["success"], False)
+        self.assertIn("The file was not sent to the bank", result["message"])
+        self._not_sent_4900(name)
         self.assertIs(self._resolve_4900(name, chain, "update_mandate")["success"], True)
 
+    def test_a_batch_with_a_file_is_not_given_advice_that_it_refuses(self):
+        """Without an active mandate the refill said "exclude the entry", which a file does not allow."""
+        chain, name = self._with_file_4900("NoMandate")
+        frappe.db.set_value("SEPA Mandate", chain["mandate"].name, "status", "Cancelled")
+        for action in ("update_mandate", "exclude_entry", "consolidate_entries"):
+            with self.subTest(action=action):
+                message = self._resolve_4900(name, chain, action)["message"]
+                self.assertIn("The file was not sent to the bank", message)
+                self.assertNotIn("exclude the entry", message)
+        self.assertEqual(self._state_4900(name, chain)[0], "Pending")
+
     def test_a_row_marked_as_left_out_that_the_file_does_ask_for(self):
-        """The mark is wrong (#4838). The refill puts that right, and the debit is booked."""
+        """The mark is wrong. A refill puts that right once the file is taken back, and it is booked."""
         chain, name = self._with_file_4900("WrongMark")
         frappe.db.set_value(
             ROW_4900,
             self._row_4741(name, chain).name,
             {"status": "Failed", "result_code": ROW_NOT_IN_FILE_CODE},
         )
+        message = self._resolve_4900(name, chain, "update_mandate")["message"]
+        self.assertIn("The file was not sent to the bank", message)
+        self._not_sent_4900(name)
         self.assertIs(self._resolve_4900(name, chain, "update_mandate")["success"], True)
+        self._generate_4741(name)
         self._submit_4900(name)
         self.assertEqual(mark_invoices_as_paid(name), 1)
 
     def test_the_advice_for_a_draft_works(self):
-        """Take the row out, correct the mandate, new batch. The old batch goes on."""
+        """The row stays, the invoice goes into a new batch, and the old batch goes on."""
         for reason in ("iban", "name"):
             with self.subTest(reason=reason):
                 bad, good, name = self._left_out_4900(reason)
-                conflicts = get_batch_conflicts(name)
-                (conflict,) = (conflicts.get("data") or conflicts)["conflicts"]
-                self.assertEqual([o["action"] for o in conflict["resolution_options"]], ["exclude_entry"])
-                self.assertIn("Exclude from batch", self._resolve_4900(name, bad, "update_iban")["message"])
-                self.assertIs(self._resolve_4900(name, bad, "exclude_entry")["success"], True)
+                (conflict,) = self._conflicts_4900(name)
+                self.assertEqual(conflict["resolution_options"], [])
+                message = self._resolve_4900(name, bad, "update_iban")["message"]
+                self.assertIn("collect the invoice in a new batch. The row can stay", message)
                 self._assert_collected_in_a_new_batch_4900(bad)
                 self._submit_4900(name)
                 self.assertEqual(mark_invoices_as_paid(name), 1)
                 self.assertEqual(self._booked_4741(name, good), [25.0])
+                self.assertEqual(self._booked_4741(name, bad), [])
 
     def test_the_advice_for_a_row_that_was_added_after_the_file_works(self):
-        for submitted in (False, True):
-            with self.subTest(submitted=submitted):
+        for case in ("draft, file sent", "draft, file not sent", "submitted"):
+            with self.subTest(case=case):
                 good, name = self._with_file_4900("First")
                 added = self._chain_4741("Added")
                 self._add_row_4900(name, added)
-                if submitted:
+                if case == "submitted":
                     self._submit_4900(name)
                 message = self._resolve_4900(name, added, "update_mandate")["message"]
                 self.assertIn("in a new batch", message)
-                if submitted:
-                    # Until then its row, which is Pending, keeps the invoice out of a new batch.
-                    self.assertIn("mark this batch as processed", message)
-                    self.assertNotIn("can stay", message)
+                self.assertNotIn("can stay", message)
+                if case == "draft, file not sent":
+                    self.assertIn("'The file was not sent to the bank'", message)
+                    self.assertIn("take the row out", message)
+                    self._not_sent_4900(name)
+                    self.assertIs(self._resolve_4900(name, added, "exclude_entry")["success"], True)
+                    self._assert_collected_in_a_new_batch_4900(added)
+                    self._generate_4741(name)
+                    self._submit_4900(name)
                     self.assertEqual(mark_invoices_as_paid(name), 1)
                 else:
-                    self.assertIn("Exclude from batch", message)
-                    self.assertIs(self._resolve_4900(name, added, "exclude_entry")["success"], True)
-                self._assert_collected_in_a_new_batch_4900(added)
+                    # Until then its row, which is Pending, keeps the invoice out of a new batch.
+                    self.assertIn("as processed", message)
+                    if case == "draft, file sent":
+                        self.assertIn("submit this batch", message)
+                        self._submit_4900(name)
+                    self.assertEqual(mark_invoices_as_paid(name), 1)
+                    self._assert_collected_in_a_new_batch_4900(added)
+                self.assertEqual(self._booked_4741(name, good), [25.0])
                 self.assertEqual(self._booked_4741(name, added), [])
 
-    def test_a_draft_that_keeps_the_row_cannot_be_submitted(self):
-        """Why the advice for a draft is to take the row out first."""
+    def test_a_left_out_row_that_stays_counts_again_once_the_file_is_taken_back(self):
+        """A new batch has its invoice by then, so the next file of the old batch must not ask for it."""
         bad, _good, name = self._left_out_4900()
         self._another_batch_4741(bad, 25)
+        self._not_sent_4900(name)
         with self.assertRaisesRegex(frappe.ValidationError, bad["invoice"].name):
             self._submit_4900(name)
+        self.assertIs(self._resolve_4900(name, bad, "exclude_entry")["success"], True)
+        self._submit_4900(name)
 
     def test_the_advice_for_a_submitted_batch_works(self):
         """The row stays in the old batch, before and after that is marked as processed."""
@@ -360,7 +404,7 @@ class TestMarkAsProcessed4900(RowInFileBase4900):
             for row in doc.invoices:
                 row.update({"status": "Pending", "result_code": None, "result_message": None})
 
-        self._change_rows_4900(name, pending)
+        self._change_rows_before_4918(name, pending)
         self._submit_4900(name)
         self._assert_set_apart_4900(name, good, bad)
 
@@ -380,7 +424,7 @@ class TestMarkAsProcessed4900(RowInFileBase4900):
             (row,) = [r for r in doc.invoices if r.invoice != good["invoice"].name]
             self._point_row_at_4900(row, other)
 
-        self._change_rows_4900(name, replace)
+        self._change_rows_before_4918(name, replace)
         self._submit_4900(name)
         self._assert_set_apart_4900(name, good, other)
 
@@ -439,7 +483,7 @@ class TestMarkAsProcessed4900(RowInFileBase4900):
                 chain, name = self._with_file_4900("Amended")
                 for _ in range(times):
                     self._amend_4900(chain)
-                self._change_rows_4900(name, lambda doc: self._point_row_at_4900(doc.invoices[0], chain))
+                self._change_rows_before_4918(name, lambda doc: self._point_row_at_4900(doc.invoices[0], chain))
                 self._submit_4900(name)
                 frappe.clear_messages()
                 self.assertEqual(mark_invoices_as_paid(name), 1)
@@ -469,7 +513,7 @@ class TestMarkAsProcessed4900(RowInFileBase4900):
             (row,) = [r for r in doc.invoices if r.invoice != good["invoice"].name]
             self._point_row_at_4900(row, other)
 
-        self._change_rows_4900(name, point)
+        self._change_rows_before_4918(name, point)
         self._submit_4900(name)
         self._assert_set_apart_4900(name, good, other)
 
