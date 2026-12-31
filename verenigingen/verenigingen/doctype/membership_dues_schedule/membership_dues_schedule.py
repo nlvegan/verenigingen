@@ -9,6 +9,7 @@ from frappe.utils import getdate, today
 
 from verenigingen.services.billing.billing_period_calculator import calculate_next_invoice_date
 from verenigingen.services.billing.duplicate_invoice_detector import DuplicateInvoiceDetector
+from verenigingen.services.billing.template_creation_service import starting_billing_terms
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.security.api_security_framework import (
@@ -52,6 +53,9 @@ class MembershipDuesSchedule(Document):
             self._doc_before_save = frappe.get_doc("Membership Dues Schedule", self.name)
 
     def validate(self):
+        if not self.is_template:
+            # Only a template (or the type) can allow dues of 0; a member's own schedule never does (#4728)
+            self.allow_zero_dues = 0
         self.validate_permissions()
         self.validate_template_or_instance()
         self.validate_type_takes_a_schedule()
@@ -1289,11 +1293,10 @@ def create_template_for_membership_type(membership_type: str, template_name: str
     template.status = "Active"
 
     # Set defaults from membership type
-    template.billing_frequency = "Annual"  # Default, since this is now owned by dues schedule
+    template.update(starting_billing_terms(membership_type_doc))
     template.contribution_mode = getattr(membership_type_doc, "contribution_mode", "Income-Based")
     template.minimum_amount = 0  # Will be set per schedule
     template.suggested_amount = 15.0  # Default template value - should be configured explicitly
-    template.invoice_days_before = 30  # Default
     template.billing_day = 1  # Default template billing day
     template.auto_generate = 1
 

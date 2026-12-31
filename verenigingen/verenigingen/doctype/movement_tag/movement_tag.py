@@ -6,4 +6,8 @@ from frappe.model.document import Document
 
 
 class MovementTag(Document):
-    pass
+    def validate(self):  # child-validate-ok: runs when the row is saved or inserted on its own
+        """A row saved on its own keeps its movement (a movement save does not run this)."""
+        from verenigingen.services.movement.movement_rights import validate_movement_row
+
+        validate_movement_row(self)

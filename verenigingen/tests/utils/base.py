@@ -41,6 +41,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from verenigingen.tests.utils import ledger_rows
+from verenigingen.tests.utils.dues_schedule_breaker_guard import reset_dues_schedule_breaker
 from verenigingen.tests.utils.error_log_guard import ErrorLogGuardMixin
 from verenigingen.tests.utils.force_delete import (
     chapters_last,
@@ -250,6 +251,9 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # #3478: pending MijnRood staff alerts left by a test that skipped apply_event.
         discard_pending_mijnrood_alerts()
         self.addCleanup(discard_pending_mijnrood_alerts)
+        # Failed dues schedules counted by an earlier test. See dues_schedule_breaker_guard.
+        reset_dues_schedule_breaker()
+        self.addCleanup(reset_dues_schedule_breaker)
         # #2256: Frappe's User-creation throttle (>60/hour) is armed unless raised; see throttle_guard.
         raise_throttle_user_limit(self)
 

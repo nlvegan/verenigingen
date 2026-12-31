@@ -45,6 +45,14 @@ def get_context(context):
     else:
         context.suggested_amounts = [25, 50, 100, 250]
 
+    # The server refuses amounts outside these limits whatever the page says
+    from verenigingen.services.donation.public_donation_service import get_online_donation_limits
+
+    (
+        context.online_donation_minimum_amount,
+        context.online_donation_maximum_amount,
+    ) = get_online_donation_limits()
+
     # Check if ANBI is enabled
     context.anbi_enabled = frappe.db.get_single_value("Verenigingen Settings", "enable_anbi_functionality")
 

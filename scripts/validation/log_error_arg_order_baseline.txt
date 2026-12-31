@@ -602,7 +602,6 @@ verenigingen/verenigingen_payments/utils/payment_gateways.py::process_donation_p
 verenigingen/verenigingen_payments/utils/payment_gateways.py::retry_failed_subscription_activations::2
 verenigingen/verenigingen_payments/utils/payment_gateways.py::update_mollie_subscription_amount::1
 verenigingen/verenigingen_payments/utils/payment_notifications.py::on_payment_submit::1
-verenigingen/verenigingen_payments/utils/payment_processing_recovery.py::repair_invoices_missing_gl_entries::1
 verenigingen/verenigingen_payments/utils/payment_retry.py::execute_payment_retry::1
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.create_payment::2
 verenigingen/verenigingen_payments/utils/payment_services/mollie_payment_service.py::MolliePaymentService.create_refund::4

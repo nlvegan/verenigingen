@@ -29,6 +29,12 @@
 		);
 	}
 
+	/** Exactly half a cent goes up (#5008), as `_to_cents` in progressive_dues_service.py does.
+	 * toFixed(6) removes the float error: 2500 * 0.285 / 100 is 7.124999999999999. */
+	function toCents(amount) {
+		return Math.round(Number((amount * 100).toFixed(6))) / 100;
+	}
+
 	function progressive(settings, monthlyIncome, multiplier) {
 		const prog = settings.progressive || {};
 		const referenceIncome = prog.reference_income || DEFAULT_REFERENCE_INCOME;
@@ -46,7 +52,7 @@
 		return {
 			kind: 'progressive',
 			percentage,
-			amount: ((monthlyIncome * percentage) / 100) * multiplier,
+			amount: toCents(((monthlyIncome * percentage) / 100) * multiplier),
 			position: Math.min(100, Math.max(0, position))
 		};
 	}
@@ -54,7 +60,7 @@
 	function percentageBased(settings, monthlyIncome, multiplier) {
 		const percentage =
 			settings.percentage || (settings.calculator && settings.calculator.percentage) || DEFAULT_PERCENTAGE;
-		return { kind: 'percentage', percentage, amount: ((monthlyIncome * percentage) / 100) * multiplier };
+		return { kind: 'percentage', percentage, amount: toCents(((monthlyIncome * percentage) / 100) * multiplier) };
 	}
 
 	/** The suggestion for a monthly net income, or null when there is nothing to calculate. */

@@ -67,6 +67,7 @@ from frappe.model.document import Document
 
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class SEPAAuditLog(Document):
@@ -265,7 +266,7 @@ class SEPAAuditLog(Document):
         Error Handling:
         - Graceful failure with error logging if audit creation fails
         - Continues operation even if audit logging encounters issues, except a
-          deadlock/lock timeout (1213/1205), which is re-raised (#4699)
+          deadlock/lock timeout (1213/1205, #4699) or a job timeout, which are re-raised
         - Detailed error reporting for debugging and monitoring
 
         Security:
@@ -349,6 +350,7 @@ class SEPAAuditLog(Document):
             # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(f"SEPA audit logging failed: {str(e)}")
             # For debugging, let's also print the error
             print(f"SEPA audit logging error: {str(e)}")

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.utils import today
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.tests.utils.base import VereningingenTestCase
 
 WEBHOOK_MODULE = "verenigingen.verenigingen_payments.ing_checkout.api.webhook"
@@ -31,6 +32,7 @@ def _order_payload(order_id, intent_name, status_code=100):
 class TestINGPaymentPlanWebhook(VereningingenTestCase):
     def setUp(self):
         super().setUp()
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
         # authenticate_webhook() calls frappe.set_user() for the rest of the
         # request; save/restore so it doesn't leak into other tests or disturb
         # track_doc cleanup (which runs as the original test session user).
