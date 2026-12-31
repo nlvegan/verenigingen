@@ -13,10 +13,12 @@ from frappe.utils import today
 
 from verenigingen.services.billing.eligibility_checker import EligibilityChecker, EligibilityResult
 from verenigingen.services.csv_import.member_import_service import MemberImportService
+from verenigingen.services.csv_import.mollie_sync_service import MollieSyncService
 from verenigingen.tests.support.next_period_invoice import invoice_next_period, only_dues_schedule
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
     process_import_background,
+    validate_import_file,
 )
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.test_mijnrood_csv_import_pipeline import (
     _BaseMijnroodPipelineTest,
@@ -393,3 +395,93 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         self.assert_attention_4934(
             doc, "active again after leaving", "no invoices will be made", "Contributiebedrag"
         )
+
+    def _row_outcomes_4934(self, outcomes):
+        """These members' rows fail in the member step: `outcomes` is {Lidnr: exception or return value}."""
+        real = MemberImportService.create_or_update_member
+
+        def fail_or_import(service, row_data, **kwargs):
+            outcome = outcomes.get(row_data["member_id"])
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome or real(service, row_data=row_data, **kwargs)
+
+        # Mock justified: why the row fails does not matter
+        return patch.object(MemberImportService, "create_or_update_member", fail_or_import)
+
+    def _other_row_4934(self, suffix, **values):
+        number = f"{self.number}{suffix}"
+        return {"Lidnr": number, "E-mailadres": f"csv{number}@example.org", **values}
+
+    def _full_log_4934(self, doc):
+        name = frappe.db.get_value("File", {"attached_to_name": doc.name, "file_name": ["like", "import_errors%"]})
+        self.assertTrue(name, "no full log attached")
+        return frappe.get_doc("File", name).get_content()
+
+    def test_a_row_that_raises_does_not_replace_the_lines_of_other_rows(self):
+        # The columns of the file are those of the first row
+        empty = {"Adres": "", "Plaats": ""}
+        failed, raised = self._other_row_4934(1, **empty), self._other_row_4934(2, **empty)
+        # A street of 390 characters does not fit in an address
+        no_address = {"Adres": "Lange straat " * 30, "Plaats": "Utrecht"}
+        outcomes = {
+            failed["Lidnr"]: ("failed: another reason", None),
+            raised["Lidnr"]: frappe.ValidationError("another error"),
+        }
+        with self._row_outcomes_4934(outcomes):
+            doc = self._import_4934(failed, no_address, raised)
+
+        self.assertIn("2 need attention", doc.import_summary)
+        for text in (doc.error_log, self._full_log_4934(doc)):
+            for line in ("failed: another reason", "related record issues: address", "another error"):
+                self.assertEqual(text.count(line), 1, f"{line!r} in:\n{text}")
+
+    def test_the_report_and_mollie_are_not_cut_off_by_many_rows(self):
+        mtype = self._type_4934("A")
+        below = {"Lidmaatschapstype": mtype, "Contributiebedrag": "1", "Betaalperiode": "Maandelijks"}
+        raising = [self._other_row_4934(n) for n in range(100, 155)]
+        outcomes = {row["Lidnr"]: frappe.ValidationError(f"error of {row['Lidnr']};") for row in raising}
+        critical = "[CRITICAL] Member X: Active Mollie subscription sub_madeup on Quit member"
+        # Mock justified: which member has the subscription does not matter
+        mollie = patch.object(
+            MollieSyncService,
+            "validate_mollie_data_preservation",
+            return_value=([critical], [], [critical]),
+        )
+        with self._row_outcomes_4934(outcomes), mollie:
+            doc = self._import_4934(below, *raising)
+
+        full = self._full_log_4934(doc)
+        for text in (doc.error_log, full):
+            for part in ("no invoices will be made", "CRITICAL MOLLIE ISSUES", "sub_madeup", "Validation Warnings"):
+                self.assertEqual(text.count(part), 1, f"{part!r} in:\n{text}")
+        self.assertIn("more errors", doc.error_log)
+        self.assertNotIn(f"error of {raising[-1]['Lidnr']};", doc.error_log)
+        for row in raising:
+            self.assertIn(f"error of {row['Lidnr']};", full)
+        self.assertIn(f"Total Errors: {len(raising)}", full)
+
+    def test_a_failed_membership_is_told_once(self):
+        mtype = self._type_4934("A")
+        row = {"Lidmaatschapstype": mtype, "Contributiebedrag": "1", "Betaalperiode": "Maandelijks"}
+        doc = self._import_4934(row)
+        self.assert_attention_4934(doc, "no invoices will be made", "minimum")
+        self.assertNotIn("related record issues", doc.error_log)
+
+        other = self._other_row_4934(1, Adres="Lange straat " * 30, Plaats="Utrecht", **row)
+        doc = self._import_4934(other)
+        self.assertIn("related record issues: address", doc.error_log)
+        self.assertNotIn("address, membership", doc.error_log)
+
+    def test_a_file_that_passes_the_check_empties_the_error_log(self):
+        for row, status, log in (
+            ({"Lidnr": "1", "Voornaam": "Csv", "Achternaam": "Check"}, "success", ""),
+            ({"Plaats": "Utrecht", "Postcode": "1234 AB"}, "error", "Missing required columns"),
+        ):
+            with self.subTest(status):
+                doc = self._make_import_doc([row], create_volunteer_records=0, create_user_accounts=0)
+                doc.db_set("error_log", "of an earlier check")
+                self.assertEqual(validate_import_file(doc.name)["status"], status)
+                stored = frappe.db.get_value("Mijnrood CSV Import", doc.name, "error_log") or ""
+                self.assertNotIn("earlier", stored)
+                self.assertIn(log, stored) if log else self.assertEqual(stored, "")

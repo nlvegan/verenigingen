@@ -394,10 +394,12 @@ class MijnroodCSVImport(Document):
                 ):
                     run.left_without_request.append((row, member_name))
                 related_failures = self._create_related_records_via_services(member_name, row, run)
-                if related_failures:
-                    self._append_to_error_log(
+                # A failed membership is in the report already, with the reason and the member number
+                other_failures = [step for step in related_failures if step != "membership"]
+                if other_failures:
+                    error_log.append(
                         f"Member {member_name} {result} but with related record issues: "
-                        f"{', '.join(related_failures)}"
+                        f"{', '.join(other_failures)}"
                     )
             elif result.startswith("failed"):
                 run.rows_to_look_at.add(row.get("row_number"))
@@ -406,7 +408,7 @@ class MijnroodCSVImport(Document):
                 # discards the string — so without this the reason dies one frame
                 # above where it was produced, and a genuine failure is
                 # indistinguishable from a legitimate duplicate skip.
-                self._append_to_error_log(f"Row {row.get('row_number', '?')}: {result}")
+                error_log.append(f"Row {row.get('row_number', '?')}: {result}")
 
             return result, member_name
         except NON_RESUMABLE_DB_ERRORS:
@@ -542,6 +544,7 @@ class MijnroodCSVImport(Document):
 
         # Validate Mollie subscription data preservation (via MollieSyncService)
         mollie_validation_summary = ""
+        mollie_details = ""
         if processed_members:
             from verenigingen.services.csv_import.mollie_sync_service import (
                 get_mollie_sync_service,
@@ -558,8 +561,8 @@ class MijnroodCSVImport(Document):
                     f"MOLLIE CRITICAL: {len(critical_issues)} members have active subscriptions "
                     "but are terminated/banned/deceased"
                 )
-                self._append_to_error_log(
-                    f"\n=== CRITICAL MOLLIE ISSUES ({len(critical_issues)}) ===\n"
+                mollie_details = (
+                    f"=== CRITICAL MOLLIE ISSUES ({len(critical_issues)}) ===\n"
                     + "\n".join(critical_issues[:20])
                     + ("\n... and more" if len(critical_issues) > 20 else "")
                 )
@@ -608,23 +611,9 @@ class MijnroodCSVImport(Document):
 
         self.import_summary = f"{base_summary}{user_account_summary}{volunteer_summary}{mollie_validation_summary}{validation_warnings_summary}"
 
-        if error_log:
-            # Persist full error log as File attachment before truncating for UI
-            from verenigingen.utils.import_helpers import (
-                persist_full_error_log,
-                truncate_error_log_for_display,
-            )
-
-            filename = persist_full_error_log(error_log, self.doctype, self.name)
-            # Truncate for UI display (full log available as attachment)
-            self.error_log = truncate_error_log_for_display(
-                error_log, max_lines=50, full_log_filename=filename
-            )
-
         if report_details:
             self.import_summary += report_summary
-            # First, so that the errors of other rows do not push it out of sight
-            self.error_log = f"{report_details}\n\n{self.error_log}" if self.error_log else report_details
+        self.error_log = self._completed_error_log(error_log, report_details, mollie_details)
 
         # Update account creation tracking from Bulk Operation Tracker
         if self.create_user_accounts and processed_members:
@@ -653,6 +642,28 @@ class MijnroodCSVImport(Document):
         frappe.logger().info("Notes field set with itemized member lists")
 
         self.save()
+
+    def _completed_error_log(self, row_errors: List[str], report_details: str, mollie_details: str) -> str:
+        """The Error Log of a completed import: what is on it already, together with the errors of the rows.
+
+        What staff has to act on comes first and is never cut off. A long list of row errors is cut on the
+        form; the attached file then has everything.
+        """
+        # On it already: the errors of the volunteer records and the validation warnings
+        first = [text for text in (report_details, mollie_details, self.error_log) if text]
+        rows = "\n".join(row_errors)
+        if row_errors:
+            from verenigingen.utils.import_helpers import (
+                persist_full_error_log,
+                truncate_error_log_for_display,
+            )
+
+            # The report is escaped for the form, the file is plain text
+            filename = persist_full_error_log(
+                row_errors, self.doctype, self.name, preamble=[html.unescape(text) for text in first]
+            )
+            rows = truncate_error_log_for_display(row_errors, max_lines=50, full_log_filename=filename)
+        return "\n\n".join(text for text in [*first, rows] if text)
 
     def _process_user_account_creation(self, processed_members: List[str]) -> str:
         """
@@ -1848,34 +1859,6 @@ class MijnroodCSVImport(Document):
             )
         return html.escape(summary, quote=False), html.escape("\n\n".join(details), quote=False)
 
-    def _append_to_error_log(self, message: str, max_size: int = 50000):
-        """Append message to error_log field with size management.
-
-        Prevents the error_log field from growing unboundedly by truncating
-        old entries when the log exceeds max_size.
-
-        Args:
-            message: Message to append to the error log
-            max_size: Maximum size in characters before truncation (default 50KB)
-        """
-        current_log = self.error_log or ""
-
-        if len(current_log) + len(message) + 1 > max_size:
-            # Truncate old entries, keeping the header if present
-            lines = current_log.split("\n")
-            header = lines[0] if lines and lines[0].startswith("===") else ""
-
-            # Keep only the header and add truncation notice
-            if header:
-                self.error_log = f"{header}\n\n... (earlier entries truncated) ...\n\n{message}"
-            else:
-                self.error_log = f"... (earlier entries truncated) ...\n\n{message}"
-        else:
-            if current_log:
-                self.error_log = f"{current_log}\n{message}"
-            else:
-                self.error_log = message
-
     def _link_tracker_atomically(self, tracker_name: str):
         """Link the bulk operation tracker to this import under a row lock.
 
@@ -2202,6 +2185,7 @@ def validate_import_file(import_doc_name: str) -> dict:
                 )
 
             doc.import_status = "Ready for Import"
+            doc.error_log = ""
             doc.preview_data = json.dumps(mapped_data[:5], indent=2, default=str)
             doc.descriptive_name = f"Member Import {doc.import_date} ({len(mapped_data)} records)"
             doc.save()

@@ -17,11 +17,10 @@
 #   - _finalize_import_results(): the full summary-assembly path with REAL Active
 #     members but user-account/volunteer creation OFF (the "skipping" else
 #     branches), the Mollie "preserved correctly" branch, the validation-warning
-#     aggregation + error-log append, the persist-full-error-log branch and the reload/re-apply + itemized-notes
+#     aggregation, the persist-full-error-log branch and the reload/re-apply + itemized-notes
 #     tail (lines ~388-539).
 #   - _finalize_import_results() with NO processed members: the no-account / no-
 #     volunteer / no-mollie short-circuits.
-#   - _append_to_error_log(): the no-header truncation branch (line ~1369).
 #   - _generate_itemized_member_list(): the updated>100 truncation (line ~1701)
 #     and the per-category skipped>20 truncation (line ~1713).
 #   - update_import_tracking_after_retry(): the missing-document exception branch
@@ -138,28 +137,6 @@ class TestMijnroodFinalizeResults(_BaseMijnroodPipelineTest):
             kwargs["updated_members"],
             kwargs["skipped_members"],
         )
-
-
-class TestMijnroodAppendErrorLogTruncation(_BaseMijnroodPipelineTest):
-    """_append_to_error_log() no-header truncation branch (pure, no DB)."""
-
-    def test_truncates_without_header(self):
-        """When the existing log has no '===' header and the size cap is hit, the
-        log is replaced with a truncation notice + the new message (line ~1369)."""
-        doc = self._new_unsaved_doc()
-        doc.error_log = "x" * 200  # no '===' header line
-        doc._append_to_error_log("brand new entry", max_size=50)
-        self.assertIn("earlier entries truncated", doc.error_log)
-        self.assertIn("brand new entry", doc.error_log)
-        self.assertNotIn("xxxx", doc.error_log)
-
-    def test_truncates_keeping_header(self):
-        """An existing '===' header line is preserved across truncation."""
-        doc = self._new_unsaved_doc()
-        doc.error_log = "=== Import Errors ===\n" + ("y" * 200)
-        doc._append_to_error_log("new entry", max_size=60)
-        self.assertTrue(doc.error_log.startswith("=== Import Errors ==="))
-        self.assertIn("new entry", doc.error_log)
 
 
 class TestMijnroodItemizedTruncation(_BaseMijnroodPipelineTest):

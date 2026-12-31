@@ -5,7 +5,7 @@ Shared utilities for CSV/data import processing.
 Used by CSVImportBackgroundProcessor and DocType-specific import controllers.
 """
 
-from typing import List
+from typing import List, Optional
 
 import frappe
 from frappe.utils import now_datetime
@@ -23,6 +23,7 @@ def persist_full_error_log(
     docname: str,
     max_lines: int = MAX_ERROR_LOG_LINES,
     max_size: int = MAX_ERROR_LOG_SIZE,
+    preamble: Optional[List[str]] = None,
 ) -> str:
     """
     Persist full error log as File attachment for audit purposes.
@@ -37,6 +38,7 @@ def persist_full_error_log(
         docname: Document name to attach the file to
         max_lines: Maximum lines to include (default 100,000)
         max_size: Maximum file size in bytes (default 5MB)
+        preamble: Text that goes before the errors and is not counted as one
 
     Returns:
         Filename of the created attachment, or empty string if no log created
@@ -70,6 +72,8 @@ def persist_full_error_log(
             "=" * 60,
             "",
         ]
+        for text in preamble or []:
+            content_lines.extend([text, ""])
         content_lines.extend(truncated_log)
         if truncation_note:
             content_lines.append(truncation_note)
