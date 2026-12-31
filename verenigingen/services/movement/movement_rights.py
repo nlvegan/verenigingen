@@ -1,10 +1,15 @@
-"""Who may create or change a Movement and its member and tag rows.
+"""Who may read, create or change a Movement and its member and tag rows.
 
 * System Manager, Verenigingen Administrator and Verenigingen Staff (staff has no delete right
   on the DocType) may change every movement.
 * A national movement may also be changed by a holder of a live seat on the national chapter's
   board, a chapter movement by a holder of a live seat on that chapter's board, at any seat level.
 * A movement that is neither national nor attached to a chapter is for staff and administrators only.
+* Reading: staff and administrators read every movement, whoever may change a movement reads it, and
+  anyone else reads only the movements they belong to (an Active member row for their own Volunteer).
+  ``_readable_movements_sql`` is that rule, once: the list condition of Movement embeds it (Frappe
+  applies it to lists of the member and tag rows too), and the document check runs it for the one
+  stored movement.
 
 The check judges the stored row and the sent row: moving a movement to another chapter, or to or
 from national, needs the right on both sides. A row of the member or tag table that is saved on its
@@ -18,7 +23,11 @@ from frappe.utils import getdate, today
 
 from verenigingen.utils.board_seat import get_seats_with_active_role
 from verenigingen.utils.constants import Roles
-from verenigingen.utils.member_utils import get_member_name_for_board_access, get_volunteer_for_member
+from verenigingen.utils.member_utils import (
+    get_member_name_for_board_access,
+    get_volunteer_for_member,
+    get_volunteer_name_for_user,
+)
 
 _READ_PTYPES = frozenset({"read", "select", "print", "email", "export", "report"})
 _ROW_TABLES = {"Movement Member": "members", "Movement Tag": "related_tags"}
@@ -26,13 +35,64 @@ _ROW_TABLES = {"Movement Member": "members", "Movement Tag": "related_tags"}
 
 def has_movement_permission(doc, user=None, ptype=None):
     """has_permission hook: it can only refuse; True leaves the decision to the role rows."""
-    if (ptype or "read") in _READ_PTYPES:
-        return True
     user = user or frappe.session.user
     if set(frappe.get_roles(user)) & Roles.ADMIN_ROLES:
         return True
+    if (ptype or "read") in _READ_PTYPES:
+        return _may_read(doc, user)
     required = _required_seats(doc)
     return None not in required and all(_holds_live_seat(user, chapter) for chapter in required)
+
+
+def _may_read(doc, user):
+    """The stored movement decides; one that is not stored yet is read by whoever may create it."""
+    name = doc.get("name")
+    if name and frappe.db.exists("Movement", name):
+        return bool(
+            frappe.db.sql(
+                f"select 1 from `tabMovement` where name = {frappe.db.escape(name, percent=False)} and "
+                + _readable_movements_sql(user, "`tabMovement`.name")
+            )
+        )
+    required = _seat_chapters(doc.get("is_national"), doc.get("chapter"))
+    return None not in required and all(_holds_live_seat(user, chapter) for chapter in required)
+
+
+def get_movement_permission_query_conditions(user=None):
+    """permission_query_conditions for Movement.
+
+    Frappe applies the parent's conditions to a list of its child rows, so the member and tag rows read
+    on their own follow this too; test_movement_read_scope asserts that on those routes.
+    """
+    user = user or frappe.session.user
+    if set(frappe.get_roles(user)) & Roles.ADMIN_ROLES:
+        return ""
+    return _readable_movements_sql(user, "`tabMovement`.name")
+
+
+def _readable_movements_sql(user, column):
+    """SQL: `column` names a movement `user` reads by belonging to it or by a seat (no staff branch here)."""
+    grounds = []
+    volunteer = get_volunteer_name_for_user(user)
+    if volunteer:
+        grounds.append(
+            "mv.name in (select mm.parent from `tabMovement Member` mm where mm.parenttype = 'Movement'"
+            f" and mm.parentfield = 'members' and mm.volunteer = {frappe.db.escape(volunteer, percent=False)}"
+            " and mm.status = 'Active')"
+        )
+    seats = _live_seat_chapters(user)
+    if seats:
+        # The stored row of the change rule: every board the movement falls under, and at least one.
+        national = frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter")
+        chapters = ", ".join(frappe.db.escape(chapter, percent=False) for chapter in sorted(seats))
+        grounds.append(
+            "((mv.is_national = 1 or ifnull(mv.chapter, '') != '')"
+            + ("" if national and national in seats else " and mv.is_national = 0")
+            + f" and (ifnull(mv.chapter, '') = '' or mv.chapter in ({chapters})))"
+        )
+    if not grounds:
+        return "1=0"
+    return f"{column} in (select mv.name from `tabMovement` mv where {' or '.join(grounds)})"
 
 
 def _required_seats(doc):
@@ -55,11 +115,15 @@ def _seat_chapters(is_national, chapter):
 
 
 def _holds_live_seat(user, chapter):
+    return chapter in _live_seat_chapters(user)
+
+
+def _live_seat_chapters(user):
     member = get_member_name_for_board_access(user)
     volunteer = get_volunteer_for_member(member) if member else None
     if not volunteer:
-        return False
-    return any(_seat_is_live(seat) for seat in get_seats_with_active_role(volunteer, chapter=chapter))
+        return set()
+    return {seat.chapter for seat in get_seats_with_active_role(volunteer) if _seat_is_live(seat)}
 
 
 def _seat_is_live(seat):
