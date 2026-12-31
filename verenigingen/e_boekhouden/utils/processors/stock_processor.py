@@ -95,7 +95,7 @@ class StockProcessor(BaseTransactionProcessor):
         mutation_date = mutation.get("date", frappe.utils.today())
         description = mutation.get("description", "")
 
-        self.debug_info.append(f"Processing stock mutation {mutation_id}: {description}")
+        self.debug_info.append(f"Processing stock mutation {mutation_id}")
 
         # Extract stock account information
         stock_account = None
