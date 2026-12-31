@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 import frappe
 
+from verenigingen.utils.secure_xml import parse_xml_safely
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
@@ -231,11 +232,11 @@ class EBoekhoudenXMLParser:
 
             # Handle both direct XML and response wrapper
             if "<?xml" in xml_data:
-                root = ET.fromstring(xml_data)
+                root = parse_xml_safely(xml_data, source_description="e-Boekhouden answer")
             else:
                 # Wrap in root element if needed
                 xml_data = f"<root>{xml_data}</root>"
-                root = ET.fromstring(xml_data)
+                root = parse_xml_safely(xml_data, source_description="e-Boekhouden answer")
 
             # Find all Grootboekrekening elements
             for account_elem in root.findall(".//Grootboekrekening"):
@@ -269,10 +270,10 @@ class EBoekhoudenXMLParser:
             relations = []
 
             if "<?xml" in xml_data:
-                root = ET.fromstring(xml_data)
+                root = parse_xml_safely(xml_data, source_description="e-Boekhouden answer")
             else:
                 xml_data = f"<root>{xml_data}</root>"
-                root = ET.fromstring(xml_data)
+                root = parse_xml_safely(xml_data, source_description="e-Boekhouden answer")
 
             for relation_elem in root.findall(".//Relatie"):
                 relation = {}
@@ -312,10 +313,10 @@ class EBoekhoudenXMLParser:
             transactions = []
 
             if "<?xml" in xml_data:
-                root = ET.fromstring(xml_data)
+                root = parse_xml_safely(xml_data, source_description="e-Boekhouden answer")
             else:
                 xml_data = f"<root>{xml_data}</root>"
-                root = ET.fromstring(xml_data)
+                root = parse_xml_safely(xml_data, source_description="e-Boekhouden answer")
 
             for mutatie_elem in root.findall(".//Mutatie"):
                 mutatie = {}

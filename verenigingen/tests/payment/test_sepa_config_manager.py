@@ -114,7 +114,8 @@ class TestSEPAConfigManagerCompanyConfig(_PatchedManagerMixin, EnhancedTestCase)
         self.assertEqual(config["company_iban"], "")
         self.assertEqual(config["company_bic"], "")
         self.assertEqual(config["creditor_id"], "")
-        self.assertEqual(config["batch_creation_days"], "19,20")
+        # No coded fallback day (#4689): an unset value stays unset.
+        self.assertIsNone(config["batch_creation_days"])
         self.assertEqual(config["enable_auto_batch_creation"], 0)
         self.assertEqual(config["batch_processing_lead_time"], 7)
         self.assertEqual(config["send_batch_notifications"], 1)
@@ -223,10 +224,11 @@ class TestSEPAConfigManagerXMLConfig(_PatchedManagerMixin, EnhancedTestCase):
 
 
 class TestSEPAConfigManagerBatchTiming(_PatchedManagerMixin, EnhancedTestCase):
-    def test_default_creation_days_parsed(self):
+    def test_unset_creation_days_name_no_day(self):
         manager = self._make_manager(payment_overrides={})
         cfg = manager.get_batch_timing_config()
-        self.assertEqual(cfg["creation_days"], [19, 20])
+        self.assertEqual(cfg["creation_days"], [])
+        self.assertFalse(cfg["is_creation_day"])
         self.assertEqual(cfg["processing_lead_time"], 7)
         self.assertFalse(cfg["auto_creation_enabled"])
         self.assertFalse(cfg["auto_submit_enabled"])
@@ -241,11 +243,13 @@ class TestSEPAConfigManagerBatchTiming(_PatchedManagerMixin, EnhancedTestCase):
         cfg = manager.get_batch_timing_config()
         self.assertEqual(cfg["creation_days"], [10, 20])
 
-    def test_empty_creation_days_string_falls_back_to_default(self):
-        # Empty string is falsy -> "or '19,20'" default kicks in.
+    def test_empty_creation_days_string_names_no_day(self):
+        # #4689: this used to fall back to "19,20" here and to "1" in the other scheduled job.
         manager = self._make_manager(payment_overrides={"batch_creation_days": ""})
         cfg = manager.get_batch_timing_config()
-        self.assertEqual(cfg["creation_days"], [19, 20])
+        self.assertEqual(cfg["creation_days"], [])
+        self.assertFalse(cfg["is_creation_day"])
+        self.assertIn("names no day", cfg["creation_days_problem"])
 
     def test_is_creation_day_reflects_today(self):
         from frappe.utils import getdate, today
