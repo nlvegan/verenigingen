@@ -3186,6 +3186,9 @@ class UnifiedWebhookWrapperService:
             except NON_RESUMABLE_DB_ERRORS as audit_error:
                 if not steps_left:
                     raise
+                from .bulk_payment_booking import only_an_audit_row_was_lost
+
+                only_an_audit_row_was_lost()
                 frappe.log_error(
                     title="Mollie Audit Row Lost",
                     message=f"Payment {payment_id} was booked as Bank Transaction {bank_transaction_name} and "
