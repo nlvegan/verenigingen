@@ -508,6 +508,7 @@ frappe.mock_roles = _mock_roles
 # succeeding with the emails un-disabled is worse than collection failing with a
 # message that names the reason (#314).
 from verenigingen.tests.setup import disable_workflow_action_emails
+from verenigingen.utils.status_transition_guard import MEMBERSHIP_CANCEL_FOR_DELETION, server_context
 
 disable_workflow_action_emails()
 
@@ -2448,7 +2449,8 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
             savepoint = f"drain_{frappe.generate_hash(length=8)}"
             frappe.db.savepoint(savepoint)
             try:
-                doc.cancel()
+                with server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=doc.name):  # #5083
+                    doc.cancel()
             except Exception:
                 try:
                     frappe.db.rollback(save_point=savepoint)

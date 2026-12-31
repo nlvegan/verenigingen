@@ -221,6 +221,14 @@ class TestStillPossible5083(_Case5083):
                 self.assertEqual(state["membership"].docstatus, 2)
                 self.assertEqual(state["schedules"], ["Cancelled"])
 
+    def test_cancel_all_of_a_membership_without_invoices_goes_to_frappe(self):
+        name = self._membership()
+
+        with self.as_user(self._user("Verenigingen Treasurer")):
+            self._cancel_all(name)
+
+        self.assertEqual(self._state(name)["membership"].docstatus, 2)
+
     def test_a_cancelled_invoice_does_not_count(self):
         name = self._membership()
         frappe.get_doc("Sales Invoice", self._invoice(name)).cancel()

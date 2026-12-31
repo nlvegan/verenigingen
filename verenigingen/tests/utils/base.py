@@ -62,6 +62,7 @@ from verenigingen.tests.utils.outgoing_mail_guard import (
 from verenigingen.tests.utils.response_guard import guard_local_response
 from verenigingen.tests.utils.session_variable_guard import guard_session_variables
 from verenigingen.tests.utils.throttle_guard import raise_throttle_user_limit
+from verenigingen.utils.status_transition_guard import MEMBERSHIP_CANCEL_FOR_DELETION, server_context
 
 
 class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
@@ -535,7 +536,8 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
             doc = frappe.get_doc(doctype, name)
             doc.flags.ignore_permissions = True
             doc.flags.ignore_links = True
-            doc.cancel()
+            with server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=doc.name):  # #5083
+                doc.cancel()
         except Exception as cancel_error:
             print(f"Could not cancel {doctype} {name} before delete: {cancel_error}")
             self._rollback_cleanup_savepoint(savepoint)
@@ -1096,7 +1098,8 @@ class VereningingenTestCase(ErrorLogGuardMixin, FrappeTestCase):
                             doc = frappe.get_doc(doctype, name)
                             doc.flags.ignore_permissions = True
                             doc.flags.ignore_links = True
-                            doc.cancel()
+                            with server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=doc.name):  # #5083
+                                doc.cancel()
                         except Exception as cancel_error:
                             print(f"Could not cancel {doctype} {name} before delete: {cancel_error}")
                     if doctype == "Role":

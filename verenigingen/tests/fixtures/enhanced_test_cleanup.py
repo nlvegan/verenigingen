@@ -10,6 +10,7 @@ import frappe
 import unittest
 
 from verenigingen.tests.utils.ledger_rows import purge_ledger_rows
+from verenigingen.utils.status_transition_guard import MEMBERSHIP_CANCEL_FOR_DELETION, server_context
 
 
 class EnhancedTestCleanup:
@@ -86,7 +87,8 @@ class EnhancedTestCleanup:
                         try:
                             membership_doc = frappe.get_doc("Membership", membership.name)
                             if membership_doc.docstatus == 1:
-                                membership_doc.cancel()
+                                with server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=membership_doc.name):  # #5083
+                                    membership_doc.cancel()
                             frappe.delete_doc("Membership", membership.name, force=True, )
                         except:
                             pass
