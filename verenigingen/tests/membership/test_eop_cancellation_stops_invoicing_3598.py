@@ -112,7 +112,9 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
         self.assertEqual(len(self._invoices_3598(member)), 2)
 
     def test_an_end_of_period_member_is_still_invoiced_for_the_current_period_not_yet_invoiced(self):
-        member, membership, schedule = self._eop_member_3598("Annual", months_ago=11, create_invoice=False)
+        # A first invoice never covers days before the present calendar year, so the period begins in it
+        months_ago = getdate(today()).month - 1
+        member, membership, schedule = self._eop_member_3598("Annual", months_ago, create_invoice=False)
         start = getdate(frappe.db.get_value("Membership", membership, "start_date"))
         renewal_date = getdate(frappe.db.get_value("Membership", membership, "renewal_date"))
         self.assertEqual(self._invoices_3598(member), [], "precondition: nothing invoiced yet")
@@ -286,9 +288,14 @@ class TestPendingEndOfPeriodCancellationStopsInvoicing3598(ApprovalCase):
                 self.assertEqual(result.can_generate, billed, result.reason)
 
         frappe.db.set_value("Membership Dues Schedule", schedule, "billing_frequency", "Daily")
-        for _ in range(3):
-            self.assertIsNotNone(self._generate_3598(schedule), "the last three days are billed by the day")
-        self.assertIsNone(self._generate_3598(schedule), "and nothing from the end on")
+        # From the 29th to the 31st the period began on the 28th, and an invoice may not get a date before the last
+        next_start = frappe.db.get_value("Membership Dues Schedule", schedule, "next_invoice_date")
+        with freeze_time(next_start):
+            for _ in range(3):
+                self.assertIsNotNone(
+                    self._generate_3598(schedule), "the last three days are billed by the day"
+                )
+            self.assertIsNone(self._generate_3598(schedule), "and nothing from the end on")
 
     def test_the_catch_up_of_the_coverage_report_leaves_the_same_days_free(self):
         """The report bills missed periods without the eligibility check. Here the member asks to leave

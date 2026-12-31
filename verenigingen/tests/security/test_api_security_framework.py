@@ -9,6 +9,8 @@ audit logging, and monitoring capabilities.
 import json
 import time
 import unittest
+from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import patch, MagicMock
 from datetime import datetime, timedelta
 
@@ -50,6 +52,12 @@ class TestAPISecurityFramework(VereningingenTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.framework = get_security_framework()
+
+    def setUp(self):
+        super().setUp()
+        # a changed limit would stay for every test that runs later in this process
+        before = deepcopy(self.framework.SECURITY_PROFILES)
+        self.addCleanup(lambda: self.assertEqual(self.framework.SECURITY_PROFILES, before))
 
     def test_security_level_classification(self):
         """Test automatic security level classification"""
@@ -118,8 +126,8 @@ class TestAPISecurityFramework(VereningingenTestCase):
     def test_request_method_validation(self):
         """Test HTTP method validation"""
 
-        profile = self.framework.get_security_profile(SecurityLevel.CRITICAL)
-        profile.allowed_methods = ["POST"]
+        # a copy: every critical endpoint in this process uses the shared profile
+        profile = replace(self.framework.get_security_profile(SecurityLevel.CRITICAL), allowed_methods=["POST"])
 
         # Mock request with GET method (should fail)
         mock_request = MagicMock()
@@ -140,8 +148,8 @@ class TestAPISecurityFramework(VereningingenTestCase):
     def test_request_size_validation(self):
         """Test request size limits"""
 
-        profile = self.framework.get_security_profile(SecurityLevel.CRITICAL)
-        profile.max_request_size = 1024  # 1KB limit
+        # a copy: every critical endpoint in this process uses the shared profile
+        profile = replace(self.framework.get_security_profile(SecurityLevel.CRITICAL), max_request_size=1024)
 
         # Mock request with large content
         mock_request = MagicMock()

@@ -12,6 +12,7 @@
   "status",
   "column_break_basic",
   "is_national",
+  "chapter",
   "coordinator",
   "start_date",
   "membership_section",
@@ -66,6 +67,14 @@
    "fieldname": "is_national",
    "fieldtype": "Check",
    "label": "National Movement"
+  },
+  {
+   "depends_on": "eval:!doc.is_national",
+   "description": "The chapter this movement belongs to. Leave empty for a national movement.",
+   "fieldname": "chapter",
+   "fieldtype": "Link",
+   "label": "Chapter",
+   "options": "Chapter"
   },
   {
    "description": "Primary coordinator for this movement",
@@ -194,6 +203,12 @@
    "report": 1,
    "role": "Verenigingen Chapter Board Member",
    "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "role": "Verenigingen Staff",
    "write": 1
   },
   {

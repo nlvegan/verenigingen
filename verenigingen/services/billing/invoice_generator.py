@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any, Dict, Optional, Tuple
 
 import frappe
-from frappe.utils import add_days, getdate, today
+from frappe.utils import add_days, flt, getdate, today
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
@@ -323,6 +323,11 @@ class InvoiceGenerator(MemberCostCenterResolver):
                 payment_config=payment_config,
                 anchor_violation=anchor_violation,
             )
+
+            # Phase 6.5: a schedule of 0 is never billed an amount (#4728)
+            not_free = self._refuse_if_not_free(invoice)
+            if not_free:
+                return OperationResult.fail(not_free)
 
             # Phase 7: Submission - Submit invoice based on auto-submit settings
             return self._submit_invoice(invoice)
@@ -807,7 +812,10 @@ class InvoiceGenerator(MemberCostCenterResolver):
         Returns:
             Sales Invoice document (not yet submitted)
         """
-        from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
+        from verenigingen.utils.invoice_price_list import (
+            get_selling_price_list_for_currency,
+            zero_rate_row_fields,
+        )
 
         settings = frappe.get_single("Verenigingen Settings")
 
@@ -892,6 +900,7 @@ class InvoiceGenerator(MemberCostCenterResolver):
                 "item_code": item_code,
                 "qty": 1,
                 "rate": self.dues_rate,
+                **zero_rate_row_fields(self.dues_rate),
                 "description": InvoiceDescriptionBuilder().build_description(
                     member_name=self.member_display_name,
                     membership_type=self.membership_type,
@@ -920,6 +929,12 @@ class InvoiceGenerator(MemberCostCenterResolver):
             invoice.add_comment("Comment", f"Period anchor violation: {anchor_violation}")
 
         return invoice
+
+    def _refuse_if_not_free(self, invoice: Any) -> Optional[str]:
+        """The error when the invoice of a 0 schedule still comes to more than 0, else None (#4728)."""
+        from verenigingen.utils.invoice_price_list import free_invoice_refusal
+
+        return free_invoice_refusal(invoice, self.dues_rate, self.schedule_name)
 
     def _submit_invoice(self, invoice: Any) -> OperationResult[Any]:
         """
