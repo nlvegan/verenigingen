@@ -12,6 +12,7 @@ from verenigingen.utils.security.api_security_framework import (
     critical_api,
     high_security_api,
     standard_api,
+    utility_api,
 )
 from verenigingen.utils.security.permission_existence_guard import require_record_permission
 from verenigingen.utils.status_transition_guard import (
@@ -627,6 +628,39 @@ def get_eligible_approvers(
     return TerminationApprovalService().get_eligible_approvers(
         doctype=doctype, txt=txt, searchfield=searchfield, start=start, page_len=page_len, filters=filters
     )
+
+
+@frappe.whitelist(methods=["POST"])
+# LOW tier (any signed-in user), not the approval's HIGH: this only answers a yes/no and the read check is
+# inside, so a caller who cannot read the request gets False and not a refusal by the gate of the question.
+@utility_api(operation_type=OperationType.UTILITY)
+def can_current_user_approve(name: str) -> bool:
+    """Whether the caller may approve or reject this request, by the approval rule itself.
+
+    The form shows Approve/Reject from this answer, so there is no second copy of the rule. It is
+    judged on the stored request, and leaves no message, log row or write behind. A request the
+    caller may not read, or that does not exist, answers False (the same for both)."""
+    from verenigingen.services.approval import TerminationApprovalService
+    from verenigingen.utils.security.authorization_engine import get_authorization_engine
+    from verenigingen.utils.security.types import SecurityLevel
+
+    if not isinstance(name, str) or not frappe.db.exists("Membership Termination Request", name):
+        return False
+    if not frappe.has_permission("Membership Termination Request", "read", name):
+        return False
+    # approve_request is HIGH tier: a caller the tier gate would refuse is not offered the buttons.
+    if not get_authorization_engine().authorize(frappe.session.user, SecurityLevel.HIGH).granted:
+        return False
+    member = frappe.db.get_value("Membership Termination Request", name, "member")
+    # frappe.throw() appends to the message log before raising: take that back, nothing is shown.
+    logged = len(frappe.local.message_log)
+    try:
+        TerminationApprovalService().validate_approver_permissions(frappe.session.user, member)
+    except frappe.ValidationError:
+        return False
+    finally:
+        del frappe.local.message_log[logged:]
+    return True
 
 
 @frappe.whitelist()

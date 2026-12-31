@@ -4057,6 +4057,21 @@
  },
  {
   "doctype": "Critical Operation Rule",
+  "name": "can_current_user_approve",
+  "operation_name": "can_current_user_approve",
+  "operation_type": "utility",
+  "description": "Read-only question the termination request form asks on every open of a pending request",
+  "enabled": 1,
+  "security_level": "low",
+  "business_context": "Answers yes or no to a user who can already read the request. Higher than the generic 100 per hour because someone working through a list of pending requests opens many forms; a refused call would hide the Approve and Reject buttons",
+  "required_roles": "",
+  "rate_limit_calls": 2000,
+  "rate_limit_period_seconds": 3600,
+  "rate_limit_scope": "per_user",
+  "audit_level": "minimal"
+ },
+ {
+  "doctype": "Critical Operation Rule",
   "name": "test_membership_application",
   "operation_name": "test_membership_application",
   "operation_type": "admin",
