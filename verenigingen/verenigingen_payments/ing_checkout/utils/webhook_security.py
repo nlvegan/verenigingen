@@ -44,6 +44,7 @@ from verenigingen.utils.security.client_ip import get_client_ip
 from verenigingen.utils.security.constant_time import safe_compare_digest
 from verenigingen.utils.service_user import get_service_user, require_service_user
 from verenigingen.utils.settings_utils import get_payments_settings
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.utils.webhook.logging import (
     compute_webhook_hash as _unified_compute_hash,
     create_webhook_log as _unified_create_log,
@@ -67,22 +68,51 @@ class INGCheckoutWebhookError(Exception):
         super().__init__(self.message)
 
 
+class WebhookSecretUnreadable(Exception):
+    """A secret key is stored (or its settings cannot be read) but its value cannot be read.
+
+    Not an INGCheckoutWebhookError: the caller did nothing wrong, so the handlers answer with a
+    retryable 5xx instead of 401. It is never the same as "no secret configured".
+    """
+
+
+def _secret_is_stored() -> bool:
+    """Whether a non-empty value is stored for the secret key (``__Auth``), readable or not."""
+    row = frappe.db.sql(
+        "select 1 from `__Auth` where doctype=%s and name=%s and fieldname=%s and encrypted=1 "
+        "and password is not null and password != '' limit 1",
+        ("Verenigingen Payments Settings", "Verenigingen Payments Settings", "ing_checkout_webhook_secret"),
+    )
+    return bool(row)
+
+
 def get_webhook_secret() -> Optional[str]:
     """
     Get the ING Checkout webhook secret from settings.
 
     Returns:
-        Webhook secret string or None if not configured
+        Webhook secret string, or None when no secret is stored
+
+    Raises:
+        WebhookSecretUnreadable: a secret is stored but cannot be decrypted, or the settings
+            cannot be read. That must never read as "no secret configured".
     """
     try:
         settings = get_payments_settings()
         # raise_exception=False: the default frappe.throws "Password not found ...
         # ing_checkout_webhook_secret", which lands in message_log and so in the
         # anonymous caller's _server_messages, telling them whether a secret is set
-        # (#1772). Returns None when unset.
-        return settings.get_password("ing_checkout_webhook_secret", raise_exception=False)
-    except Exception:
-        return None
+        # (#1772). Returns None when unset, and also when the stored value cannot be decrypted.
+        secret = settings.get_password("ing_checkout_webhook_secret", raise_exception=False)
+        if not secret and _secret_is_stored():
+            raise WebhookSecretUnreadable("the stored secret key cannot be decrypted")
+        return secret or None
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
+    except WebhookSecretUnreadable:
+        raise
+    except Exception as e:
+        raise WebhookSecretUnreadable(type(e).__name__) from e
 
 
 def fetch_paynl_ip_addresses() -> List[str]:
@@ -216,21 +246,28 @@ def verify_webhook_signature(payload: bytes, signature: str, secret: str) -> boo
     return safe_compare_digest(signature.lower(), expected_signature.lower())
 
 
+def _warn_once_a_day_that_no_secret_is_configured() -> None:
+    """Tell administrators, once a day, that deliveries are accepted on the caller's address alone."""
+    if first_in_window("ing_webhook_no_secret_warning", seconds=24 * 60 * 60):
+        frappe.log_error(
+            title="ING Checkout Webhook accepted without a secret key",
+            message=(
+                "A webhook was accepted on the caller's address alone because no secret key is "
+                "configured. Set ing_checkout_webhook_secret in Verenigingen Payments Settings "
+                "to make the signature mandatory."
+            ),
+        )
+
+
 def verify_ing_checkout_webhook(
     payload: bytes, signature: str = None, skip_ip_validation: bool = False
 ) -> bool:
     """
     Verify an ING Checkout webhook request.
 
-    Security is applied in layers:
-    1. Signature verification (PRIMARY - cryptographically secure, cannot be spoofed)
-    2. IP validation (SECONDARY - defense-in-depth, can be spoofed via headers)
-
-    IMPORTANT: Always configure webhook secret in production. IP validation alone
-    is insufficient because X-Forwarded-For headers can be spoofed by attackers.
-
-    In production, signature verification should always be enabled.
-    In development mode, logs warnings but allows requests.
+    A configured secret key makes the signature mandatory: without a valid one the request
+    is refused, whatever its address. Without a secret key the caller's address (on the
+    Pay.nl list) is accepted, and administrators get one warning a day.
 
     Args:
         payload: Raw request body (bytes)
@@ -243,7 +280,17 @@ def verify_ing_checkout_webhook(
     Raises:
         INGCheckoutWebhookError: If verification fails
     """
-    secret = get_webhook_secret()
+    try:
+        secret = get_webhook_secret()
+    except WebhookSecretUnreadable as e:
+        # Once an hour per cause, never the value; the caller gets a retryable 5xx from the handler.
+        log_error_once(
+            "ING Checkout Webhook secret key cannot be read",
+            "The ING Checkout secret key in Verenigingen Payments Settings cannot be read "
+            f"({e}). Webhooks are refused until it is entered again.",
+            "secret_unreadable",
+        )
+        raise
     ip_validated = False
     signature_validated = False
 
@@ -259,29 +306,25 @@ def verify_ing_checkout_webhook(
                     "Will check signature if configured."
                 )
 
-    # Layer 2: Signature verification (if secret configured)
+    # Layer 2: with a secret configured a valid signature is ALWAYS required: a missing one is
+    # refused exactly like a wrong one, whatever the caller's address.
     if secret:
-        if signature:
-            if verify_webhook_signature(payload, signature, secret):
-                signature_validated = True
-            else:
-                # Its Error Log row is written once an hour per caller IP, not per request: the
-                # endpoint is anonymous and any signature header reaches here (#2251, as #2136).
-                if first_in_window(f"ing_signature_failed:{get_client_ip()}"):
-                    log_signature_validation_failed(
-                        webhook_id="ing_checkout",
-                        expected_vs_actual={"signature_present": bool(signature)},
-                    )
-                raise INGCheckoutWebhookError(
-                    message="Invalid webhook signature",
-                    details={"reason": "Signature verification failed"},
+        if signature and verify_webhook_signature(payload, signature, secret):
+            signature_validated = True
+        else:
+            # Its Error Log row is written once an hour per caller IP, not per request: the
+            # endpoint is anonymous and any signature header reaches here (#2251, as #2136).
+            if first_in_window(f"ing_signature_failed:{get_client_ip()}"):
+                log_signature_validation_failed(
+                    webhook_id="ing_checkout",
+                    expected_vs_actual={"signature_present": bool(signature)},
                 )
-        elif not ip_validated:
-            # No signature provided and IP not validated - require signature
             raise INGCheckoutWebhookError(
-                message="Missing webhook signature",
-                details={"reason": "Signature required when IP validation not available"},
+                message="Invalid webhook signature",
+                details={"reason": "Signature verification failed"},
             )
+    elif ip_validated:
+        _warn_once_a_day_that_no_secret_is_configured()
 
     # Check if any security layer validated the request
     if ip_validated or signature_validated:

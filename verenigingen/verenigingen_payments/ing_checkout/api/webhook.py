@@ -34,8 +34,10 @@ from verenigingen.utils.transaction_errors import (
 )
 from verenigingen.utils.webhook_error_handler import WebhookErrorHandler
 from verenigingen.utils.webhook_rate_limiter import WebhookRateLimitExceeded, get_webhook_rate_limiter
+from verenigingen.verenigingen_payments.ing_checkout.models import TransactionStatus
 from verenigingen.verenigingen_payments.ing_checkout.utils.webhook_security import (
     INGCheckoutWebhookError,
+    WebhookSecretUnreadable,
     authenticate_webhook,
     compute_webhook_hash,
     is_duplicate_webhook,
@@ -78,34 +80,19 @@ def _amount_problem_from_payload(order_object: dict):
     return f"an amount with currency {currency}, not EUR"
 
 
-@restores_session_user
 def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
     """If this Pay.nl order references a Payment Plan Payment, finalize the
     installment and return True (webhook consumed). Otherwise return False.
 
     Runs at webhook TOP LEVEL (no enclosing savepoint) so the shared finalizer's
-    commit/rollback are safe.
+    commit/rollback are safe. The caller has already switched to the webhook user (after the
+    signature check, ``_switch_to_webhook_user``); this does not switch again.
     """
     order_object = payload.get("object", {}) or {}
     reference = order_object.get("reference", "")
     reference_doctype, reference_name = _parse_reference(reference)
     if reference_doctype != "Payment Plan Payment" or not reference_name:
         return False
-
-    # Authenticate: process_payment is @high_security_api(FINANCIAL) and would
-    # reject the Guest webhook context. Runs AFTER signature verification.
-    try:
-        authenticate_webhook()
-    except ServiceUserUnavailable:
-        # No webhook user (#1876): refuse with a 5xx so Pay.nl redelivers, and return
-        # DIRECTLY, never raise. handle_payment's generic except calls log_webhook, and any
-        # Webhook Processing Log row (error included) makes the identical retry a 200
-        # "duplicate" that never finalizes. TODAY that row is NOT written for a Guest (the
-        # insert is permission-denied and swallowed, #1814), so this guard is dormant; it
-        # becomes load-bearing the moment Guest rows persist (the WSGI test lets them, so it
-        # is live there). The Error Log row was written already.
-        frappe.local.response["http_status_code"] = 500
-        return True
 
     status_code = (order_object.get("status") or {}).get("code")
     gateway_status = {100: "paid", -63: "failed", -90: "failed", -64: "expired"}.get(status_code, "pending")
@@ -146,8 +133,39 @@ def _maybe_finalize_payment_plan(order_id: str, payload: dict) -> bool:
     return True
 
 
+def _log_outcome(result: dict) -> dict:
+    """The log status for a processed delivery.
+
+    A paid order whose Payment Entry failed is not a success: the row says so, and (only a
+    success row counts as a duplicate) a redelivery is processed again.
+    """
+    if result.get("status") == TransactionStatus.PAID_PE_FAILED.value:
+        return {"status": "error", "error_details": "Paid, but the Payment Entry was not created"}
+    return {"status": "success"}
+
+
+def _switch_to_webhook_user() -> bool:
+    """Run the rest of this request as the webhook service user; False means refuse it.
+
+    Call it only AFTER the signature check, from a handler decorated with
+    ``restores_session_user`` (that puts the caller's own user back on every exit, exceptions
+    included). With no enabled webhook user ``authenticate_webhook`` has already written an
+    Error Log row; this answers 500 so Pay.nl redelivers, and the caller returns DIRECTLY,
+    never raises: any Webhook Processing Log row, an error row included, would make the
+    identical retry a 200 "duplicate" that never processes (#1876). There is no Administrator
+    fallback.
+    """
+    try:
+        authenticate_webhook()
+    except ServiceUserUnavailable:
+        frappe.local.response["http_status_code"] = 500
+        return False
+    return True
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @public_api(operation_type=OperationType.WEBHOOK_PROCESSING)
+@restores_session_user
 def handle_payment():
     """
     Handle Pay.nl exchange notifications for payment orders.
@@ -216,6 +234,14 @@ def handle_payment():
             frappe.local.response["http_status_code"] = 401
             error_handler.handle_validation_error("Signature verification failed")
             return webhook_ack(messages_before)
+        except WebhookSecretUnreadable:
+            # Not the caller's fault: retryable, nothing processed (the Error Log row is written once)
+            frappe.local.response["http_status_code"] = 503
+            return webhook_ack(messages_before)
+
+        # Signature verified: only now does this request earn the service user's rights
+        if not _switch_to_webhook_user():
+            return webhook_ack(messages_before)
 
         # Parse payload
         try:
@@ -277,13 +303,12 @@ def handle_payment():
             frappe.db.savepoint(savepoint_name)
             result = _process_payment_webhook(order_id, payload)
 
-            # Log successful processing
             log_webhook(
                 event_id=event_id,
                 webhook_type="ing_checkout_payment",
                 raw_payload=raw_payload_str,
-                status="success",
                 processing_result=json.dumps(result, default=str),
+                **_log_outcome(result),
             )
 
             error_handler.log_info(f"Payment webhook processed for order {order_id}", result)
@@ -331,6 +356,7 @@ def handle_payment():
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @public_api(operation_type=OperationType.WEBHOOK_PROCESSING)
+@restores_session_user
 def handle_mandate():
     """
     Handle Pay.nl exchange notifications for SEPA Direct Debit mandates.
@@ -375,6 +401,14 @@ def handle_mandate():
             error_handler.log_error("Signature verification failed", e, {"details": e.details})
             frappe.local.response["http_status_code"] = 401
             error_handler.handle_validation_error("Signature verification failed")
+            return webhook_ack(messages_before)
+        except WebhookSecretUnreadable:
+            # Not the caller's fault: retryable, nothing processed (the Error Log row is written once)
+            frappe.local.response["http_status_code"] = 503
+            return webhook_ack(messages_before)
+
+        # Signature verified: only now does this request earn the service user's rights
+        if not _switch_to_webhook_user():
             return webhook_ack(messages_before)
 
         # Parse payload
@@ -448,6 +482,7 @@ def handle_mandate():
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @public_api(operation_type=OperationType.WEBHOOK_PROCESSING)
+@restores_session_user
 def handle_direct_debit():
     """
     Handle Pay.nl exchange notifications for direct debit transactions.
@@ -491,6 +526,14 @@ def handle_direct_debit():
             frappe.local.response["http_status_code"] = 401
             error_handler.handle_validation_error("Signature verification failed")
             return webhook_ack(messages_before)
+        except WebhookSecretUnreadable:
+            # Not the caller's fault: retryable, nothing processed (the Error Log row is written once)
+            frappe.local.response["http_status_code"] = 503
+            return webhook_ack(messages_before)
+
+        # Signature verified: only now does this request earn the service user's rights
+        if not _switch_to_webhook_user():
+            return webhook_ack(messages_before)
 
         # Parse payload
         try:
@@ -531,8 +574,8 @@ def handle_direct_debit():
                 event_id=reference_id,
                 webhook_type="ing_checkout_direct_debit",
                 raw_payload=raw_payload_str,
-                status="success",
                 processing_result=json.dumps(result, default=str),
+                **_log_outcome(result),
             )
 
             error_handler.log_info(f"Direct debit webhook processed for {reference_id}", result)

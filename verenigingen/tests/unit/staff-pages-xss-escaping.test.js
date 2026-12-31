@@ -314,6 +314,23 @@ describe('sepa_reconciliation_dashboard.html', () => {
 		expect(document.getElementById('pending-review-items').textContent).toContain(PAYLOAD.slice(0, 20));
 	});
 
+	test('a deposit that is refused because of the SEPA file is an Error with the reason (#4900)', () => {
+		load();
+		const message = {
+			success: false,
+			error: `Nothing was booked for batch B-1. Invoice INV-1 was not booked ${PAYLOAD}`,
+			processing_result: { type: 'validation_failed', reason: 'rows_not_in_file' }
+		};
+		window.processSepaBatch('BT-1', 'B-1');
+		const before = window.frappe.calls.length;
+		window.frappe.calls[before - 1].callback({ message });
+		expect(window.frappe.msgprint).toHaveBeenCalledTimes(1);
+		const [shown] = window.frappe.msgprint.mock.calls[0];
+		expect(shown).toMatch(/^Error: Nothing was booked/);
+		expect(shown).toContain('INV-1');
+		expectNoInjection(shown);
+	});
+
 	test('return file with dunning_failed is a PARTIAL result: orange warning, escaped, dashboard refreshed (#3347)', () => {
 		load();
 		document.body.insertAdjacentHTML(
