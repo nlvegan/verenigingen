@@ -243,7 +243,9 @@ def take_file_back(batch_name) -> None:
         batch,
         _(
             "{0} confirmed that the SEPA file with message number {1} was not sent to the bank. Was this a "
-            "mistake? Then make the file again, do not send the new file, and submit and book the batch."
+            "mistake? Then make the file again, do not send the new file, and submit and book the batch. If the "
+            "new file leaves an invoice out, do not collect it in a new batch; book it by hand if the bank "
+            "collected it."
         ).format(frappe.session.user, stored.sepa_message_id),
     )
     status = "Draft" if stored.status == "Generated" else stored.status

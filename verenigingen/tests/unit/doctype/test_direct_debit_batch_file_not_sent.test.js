@@ -121,6 +121,7 @@ describe('Direct Debit Batch with a SEPA file (#4918)', () => {
 		const [question, yes] = global.frappe.confirm.mock.calls[0];
 		expect(question).toContain('was not sent to the bank?');
 		expect(question).toContain('do not send the new file');
+		expect(question).toContain('do not collect it in a new batch; book it by hand if the bank collected it');
 		yes();
 		const request = global.frappe.call.mock.calls[0][0];
 		expect(request.method).toBe(

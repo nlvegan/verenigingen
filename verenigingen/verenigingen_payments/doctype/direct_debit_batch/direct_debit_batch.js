@@ -859,7 +859,7 @@ function submit_to_bank_dialog(frm) {
 function confirm_file_not_sent(frm) {
 	frappe.confirm(
 		__(
-			'Are you sure that the SEPA file of {0} was not sent to the bank? The file is taken from the batch, and a new file can be made. If the bank does have the old file, members can be debited twice. Did you choose this by mistake? Then make the file again, do not send the new file, and submit and book the batch.',
+			'Are you sure that the SEPA file of {0} was not sent to the bank? The file is taken from the batch, and a new file can be made. If the bank does have the old file, members can be debited twice. Did you choose this by mistake? Then make the file again, do not send the new file, and submit and book the batch. If the new file leaves an invoice out, do not collect it in a new batch; book it by hand if the bank collected it.',
 			[frm.doc.name]
 		),
 		() => {

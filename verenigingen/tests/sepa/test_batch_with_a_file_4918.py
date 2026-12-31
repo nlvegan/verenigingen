@@ -432,7 +432,14 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
     def test_the_log_says_what_to_do_when_it_was_a_mistake(self):
         _chains, batch, _asked = self._draft_and_file_4918("Mistake")
         sepa_file_was_not_sent(batch.name, confirmed=1)
-        self.assertIn("do not send the new file", frappe.db.get_value(BATCH, batch.name, "batch_log"))
+        log = frappe.db.get_value(BATCH, batch.name, "batch_log")
+        self.assertIn("do not send the new file", log)
+        # The old file may have been sent after all, and the new one can leave an invoice out.
+        self.assertIn(
+            "If the new file leaves an invoice out, do not collect it in a new batch; book it by hand if "
+            "the bank collected it.",
+            log,
+        )
 
     def test_the_next_file_is_not_for_a_date_in_the_past(self):
         _chains, draft, _asked = self._draft_and_file_4918("PastDraft")
@@ -504,6 +511,24 @@ class TestTheFileWasNotSent4918(BatchWithAFileBase4918):
         doc = self._stored_doc_4918(batch)
         doc.remove(next(row for row in doc.invoices if row.invoice == left_out["invoice"].name))
         doc.save()
+
+    def test_a_draft_has_taken_the_invoice_of_a_left_out_row(self):
+        """The new batch is not submitted and has no file yet. The old batch must still not ask."""
+        (left_out, control), batch = self._draft_4918("TakenByDraft", "TakenByDraftControl")
+        iban = left_out["mandate"].iban
+        frappe.db.set_value("SEPA Mandate", left_out["mandate"].name, "iban", "NL00BANK0000000000")
+        only_control = ("25.00", {build_end_to_end_id(control["invoice"].name): "25.00"})
+        self.assertEqual(self._generate_4741(batch.name), only_control)
+        frappe.db.set_value("SEPA Mandate", left_out["mandate"].name, "iban", iban)
+        other = self._another_batch_4741(left_out, 25, submit=False)
+
+        sepa_file_was_not_sent(batch.name, confirmed=1)
+        self.assertEqual(self._generate_4741(batch.name), only_control)
+        self.assertEqual(self._row_4741(batch.name, left_out).status, "Failed")
+        self.assertEqual(
+            self._generate_4741(other.name),
+            ("25.00", {build_end_to_end_id(left_out["invoice"].name): "25.00"}),
+        )
 
     def test_only_a_generated_batch_becomes_a_draft_again(self):
         _chains, batch, _asked = self._draft_and_file_4918("RolledBack")
