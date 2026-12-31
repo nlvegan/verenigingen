@@ -1,0 +1,269 @@
+"""#5083: Cancel and "Cancel All" refuse a membership that has invoices.
+
+Frappe's "Cancel All" cancels the linked invoices first, also paid ones, and the membership last. Every
+route is run the way the desk runs it: the button (`frappe.desk.form.save.cancel`), "Cancel All" (the
+handler of the request, so that hook overrides apply), the list's bulk cancel and `frappe.client.cancel`.
+"""
+
+import frappe
+from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+from frappe import client
+from frappe.desk.doctype.bulk_update.bulk_update import submit_cancel_or_update_docs
+from frappe.desk.form import linked_with
+from frappe.desk.form.save import cancel
+from frappe.utils import add_days, today
+
+from verenigingen.services.member.lifecycle.member_cleanup_service import get_member_cleanup_service
+from verenigingen.services.termination.termination_integration import cancel_membership_safe
+from verenigingen.tests.utils.base import VereningingenTestCase
+from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
+from verenigingen.verenigingen.doctype.membership.membership import cancel_membership
+
+PROFILES = ("Verenigingen Treasurer", "Verenigingen Administrator")
+REFUSAL = "cannot be cancelled"
+TERMINATE = "Terminate Membership"
+
+
+class _Case5083(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        self.member = self._create_schedule_test_member("Refuse")
+
+    def _membership(self):
+        return self._submit_membership_via_template(
+            self.member, "Monthly", "Monthly", start_date=add_days(today(), -30)
+        ).name
+
+    def _invoice(self, membership, docstatus=1, **fields):
+        template = frappe.db.get_value("Membership Type", self._type_of(membership), "membership_type_name")
+        invoice = self.create_test_sales_invoice(
+            customer=self.member.customer,
+            member=self.member.name,
+            is_membership_invoice=1,
+            custom_coverage_start_date=today(),
+            custom_coverage_end_date=add_days(today(), 29),
+            remarks=f"5083 {template}",
+            **{"membership": membership, **fields},
+        )
+        if docstatus and invoice.docstatus == 0:
+            invoice.submit()
+        return invoice.name
+
+    def _type_of(self, membership):
+        return frappe.db.get_value("Membership", membership, "membership_type")
+
+    def _pay(self, invoice):
+        entry = get_payment_entry("Sales Invoice", invoice)
+        entry.reference_no = "5083"
+        entry.reference_date = today()
+        entry.insert()
+        entry.submit()
+        self.track_doc("Payment Entry", entry.name)
+        return entry.name
+
+    def _user(self, profile):
+        email = f"u5083-{frappe.generate_hash(length=8).lower()}@example.com"
+        user = frappe.get_doc(
+            {"doctype": "User", "email": email, "first_name": "U5083", "enabled": 1}
+        ).insert(ignore_permissions=True)
+        self.track_doc("User", user.name)
+        user.set("role_profiles", [{"role_profile": profile}])
+        user.role_profile_name = profile
+        user.save(ignore_permissions=True)
+        return user.name
+
+    def _state(self, membership):
+        return {
+            "membership": frappe.db.get_value(
+                "Membership", membership, ["docstatus", "status", "cancellation_date"], as_dict=True
+            ),
+            "invoices": frappe.get_all(
+                "Sales Invoice",
+                {"customer": self.member.customer},
+                ["name", "docstatus", "status", "outstanding_amount"],
+                order_by="name",
+            ),
+            "schedules": frappe.get_all(
+                "Membership Dues Schedule", {"member": self.member.name, "is_template": 0}, pluck="status"
+            ),
+        }
+
+    def _cancel_all(self, membership):
+        """What the desk sends: first the list of linked documents, then "Cancel All" with that list."""
+        linked = linked_with.get_submitted_linked_docs("Membership", membership)["docs"]
+        frappe.local.form_dict = frappe._dict(
+            cmd="frappe.desk.form.linked_with.cancel_all_linked_docs",
+            docs=frappe.as_json(linked),
+            root_doctype="Membership",
+            root_name=membership,
+        )
+        from frappe.handler import execute_cmd
+
+        try:
+            return execute_cmd(frappe.local.form_dict.cmd)
+        finally:
+            frappe.local.form_dict = frappe._dict()
+
+    def _button(self, membership):
+        frappe.local.response = frappe._dict(docs=[])
+        cancel("Membership", membership)
+
+    def _assert_refused(self, route, membership):
+        frappe.db.savepoint("t5083")
+        frappe.local.message_log = []
+        with self.assertRaises(frappe.ValidationError) as caught:
+            route(membership)
+        # What the request handler does with an error.
+        frappe.db.rollback(save_point="t5083")
+        self.assertIn(REFUSAL, str(caught.exception))
+        return str(caught.exception)
+
+
+class TestRefusedWithInvoices5083(_Case5083):
+    def test_cancel_all_leaves_paid_open_and_draft_invoices_alone(self):
+        name = self._membership()
+        paid = self._invoice(name)
+        payment = self._pay(paid)
+        self._invoice(name)
+        self._invoice(name, docstatus=0)
+        before = self._state(name)
+        self.assertEqual(sorted(i.docstatus for i in before["invoices"]), [0, 1, 1], "precondition")
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), self.as_user(self._user(profile)):
+                message = self._assert_refused(self._cancel_all, name)
+            self.assertIn(TERMINATE, message)
+        self.assertEqual(self._state(name), before)
+        self.assertEqual(frappe.db.get_value("Payment Entry", payment, "docstatus"), 1)
+
+    def test_cancel_all_refuses_before_it_cancels_an_invoice(self):
+        name = self._membership()
+        invoice = self._invoice(name)
+        before = self._state(name)
+
+        with self.assertRaises(frappe.ValidationError):
+            self._cancel_all(name)
+
+        # No rollback here: nothing may have been written at all.
+        self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "docstatus"), 1)
+        self.assertEqual(self._state(name), before)
+
+    def test_the_other_routes_refuse(self):
+        name = self._membership()
+        self._invoice(name)
+        before = self._state(name)
+        routes = {
+            "button": self._button,
+            "client.cancel": lambda m: client.cancel("Membership", m),
+            "doc.cancel": lambda m: frappe.get_doc("Membership", m).cancel(),
+        }
+        for profile in (*PROFILES, "Verenigingen Staff"):
+            user = self._user(profile)
+            for route, call in routes.items():
+                with self.subTest(profile=profile, route=route), self.as_user(user):
+                    self._assert_refused(call, name)
+        self.assertEqual(self._state(name), before)
+
+    def test_bulk_cancel_in_the_list_refuses(self):
+        name = self._membership()
+        self._invoice(name)
+        before = self._state(name)
+        # The list commits or rolls back each document itself.
+        frappe.db.commit()
+
+        with self.as_user(self._user("Verenigingen Treasurer")):
+            failed = submit_cancel_or_update_docs("Membership", [name], action="cancel")
+
+        self.assertEqual(failed, [name])
+        self.assertEqual(self._state(name), before)
+
+    def test_an_invoice_without_the_membership_link_counts(self):
+        """Linked through the dues schedule or the member only, Frappe would not even offer "Cancel All"."""
+        name = self._membership()
+        schedule = frappe.db.get_value("Membership Dues Schedule", {"membership": name, "is_template": 0})
+        self.assertTrue(schedule, "precondition")
+        for label, fields in {
+            "member": {},
+            "schedule": {"membership_dues_schedule_display": schedule, "is_membership_invoice": 0},
+        }.items():
+            with self.subTest(link=label):
+                frappe.db.savepoint("link5083")
+                invoice = self._invoice(name)
+                for field, value in {"membership": None, **fields}.items():
+                    # PROBE SHORTCUT: an invoice of an import or of before the link existed.
+                    frappe.db.set_value("Sales Invoice", invoice, field, value, update_modified=False)
+                self._assert_refused(self._button, name)
+                frappe.db.rollback(save_point="link5083")
+
+    def test_an_ended_membership_keeps_its_invoices_too(self):
+        name = self._membership()
+        self._invoice(name)
+        self.assertTrue(cancel_membership_safe(name), "precondition")
+        before = self._state(name)
+
+        with self.as_user(self._user("Verenigingen Treasurer")):
+            message = self._assert_refused(self._cancel_all, name)
+
+        self.assertIn("has ended", message)
+        self.assertNotIn(TERMINATE, message)
+        self.assertEqual(self._state(name), before)
+
+
+class TestStillPossible5083(_Case5083):
+    def test_a_membership_without_invoices_can_be_cancelled(self):
+        for profile in (*PROFILES, "Verenigingen Staff"):
+            with self.subTest(profile=profile):
+                self.member = self._create_schedule_test_member("Mistake")
+                name = self._membership()
+                with self.as_user(self._user(profile)):
+                    self._button(name)
+                state = self._state(name)
+                self.assertEqual(state["membership"].docstatus, 2)
+                self.assertEqual(state["schedules"], ["Cancelled"])
+
+    def test_a_cancelled_invoice_does_not_count(self):
+        name = self._membership()
+        frappe.get_doc("Sales Invoice", self._invoice(name)).cancel()
+
+        self._button(name)
+
+        self.assertEqual(self._state(name)["membership"].docstatus, 2)
+
+    def test_an_older_invoice_of_the_member_does_not_count(self):
+        name = self._membership()
+        invoice = self._invoice(name)
+        start = frappe.db.get_value("Membership", name, "start_date")
+        # PROBE SHORTCUT: an invoice of an earlier membership, before the invoices had the link.
+        frappe.db.set_value(
+            "Sales Invoice",
+            invoice,
+            {"membership": None, "custom_coverage_start_date": add_days(start, -40)},
+            update_modified=False,
+        )
+
+        self._button(name)
+
+        self.assertEqual(self._state(name)["membership"].docstatus, 2)
+
+    def test_the_endings_that_keep_the_document_are_not_refused(self):
+        for label, end in {"termination": cancel_membership_safe, "cancel_membership": cancel_membership}.items():
+            with self.subTest(route=label):
+                self.member = self._create_schedule_test_member("Ending")
+                name = self._membership()
+                invoice = self._invoice(name)
+
+                end(name)
+
+                state = self._state(name)["membership"]
+                self.assertEqual((state.docstatus, state.status), (1, "Cancelled"))
+                self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, "docstatus"), 1)
+
+    def test_deleting_the_member_may_still_cancel_the_membership(self):
+        name = self._membership()
+        invoice = self._invoice(name)
+        # An unlinked invoice: the deletion's cancel went through before #5083 and still must.
+        frappe.db.set_value("Sales Invoice", invoice, "membership", None, update_modified=False)
+
+        get_member_cleanup_service().handle_member_deletion(frappe.get_doc("Member", self.member.name))
+
+        self.assertFalse(frappe.db.exists("Membership", name))
