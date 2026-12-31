@@ -692,6 +692,51 @@ class TestTwoSessions4864(_TwoMemberships4864):
                         self._finish(*zip(sessions, steps, strict=True))
                         self._assert_billed(draft)
 
+    def _three_neighbours(self):
+        """Three members next to each other in the indexes on `member`, one membership and schedule each."""
+        rows = []
+        for _i in range(3):
+            self._race_member()
+            membership = self._membership()
+            rows.append((self.member.name, membership, self._schedule().name))
+        self.assertEqual(rows, sorted(rows), "fixture: the middle one has a neighbour on both sides")
+        return rows
+
+    def _hold_rows(self, rows):
+        """A second session that holds the membership and the schedule of these members."""
+        conf = frappe.conf
+        other = frappe.database.get_db(
+            socket=conf.db_socket,
+            host=conf.db_host,
+            port=conf.db_port,
+            user=conf.db_user or conf.db_name,
+            password=conf.db_password,
+            cur_db_name=conf.db_name,
+        )
+        for _member, membership, schedule in rows:
+            other.sql("select name from `tabMembership` where name = %s for update", membership)
+            other.sql("select name from `tabMembership Dues Schedule` where name = %s for update", schedule)
+        return other
+
+    def test_leaving_does_not_wait_for_the_rows_of_other_members(self):
+        """A locking read that runs through an index backwards, or over a range, also locks a neighbour's row:
+        the expiry job then fails on the wrong membership."""
+        waits = frappe.db.sql("SELECT @@session.innodb_lock_wait_timeout")[0][0]
+        self.addCleanup(frappe.db.sql, f"SET SESSION innodb_lock_wait_timeout = {waits}")
+        for route in ("_button", "_endpoint", "_expiry_scheduler"):
+            with self.subTest(route=route):
+                before, own, after = self._create_committed_4864(self._three_neighbours)
+                self.member = frappe.get_doc("Member", own[0])
+                other = self._hold_rows((before, after))
+                try:
+                    frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 3")
+                    getattr(self, route)(own[1])
+                    self.assertEqual(self._schedule().status, "Cancelled")
+                finally:
+                    frappe.db.rollback()
+                    other.rollback()
+                    other.close()
+
     def test_an_old_one_is_cancelled_while_a_new_one_is_submitted(self):
         submitted = (Membership, "create_or_update_dues_schedule")
         cancelled = (membership_module, "_cancel_linked_dues_schedule")

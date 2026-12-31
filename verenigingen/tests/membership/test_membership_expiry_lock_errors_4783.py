@@ -146,6 +146,18 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
         # Mock justified: call-through, the real step runs.
         return mock.patch.object(membership_module, CANCEL_SCHEDULE, wrapper)
 
+    def _after_memberships_locked_4783(self, then):
+        """Call ``then`` with the membership's name once the job holds that member's memberships."""
+        real = membership_module._get_other_live_memberships
+
+        def wrapper(member, membership_name):
+            others = real(member, membership_name)
+            then(membership_name)
+            return others
+
+        # Mock justified: call-through, the real locking read runs.
+        return mock.patch.object(membership_module, "_get_other_live_memberships", wrapper)
+
     def _fail_after_saving_4783(self, name, error):
         real = Membership.save
 
@@ -157,8 +169,10 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
         # Mock justified: fault injection after the real write.
         return mock.patch.object(Membership, "save", save)
 
-    def _second_session_4783(self, site, schedule, holding, job_has_schedule, out):
-        """Hold the second Membership row, then ask for its schedule's row, which the job holds."""
+    def _second_session_4783(self, site, schedule, holding, job_has_membership, out):
+        """Hold the second schedule's row, then ask for its Membership row, which the job holds.
+
+        That is the job's own order: the member's memberships first, then the schedules (#4864)."""
         try:
             frappe.init(site=site)
             frappe.connect()
@@ -167,12 +181,12 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
                 """INSERT INTO `tabSingles` (doctype, field, value)
                 SELECT '_Rival 4783', seq, '' FROM seq_1_to_5000"""
             )
-            frappe.db.sql("SELECT name FROM `tabMembership` WHERE name = %s FOR UPDATE", self.second)
-            holding.set()
-            out.append(job_has_schedule.wait(60))
             frappe.db.sql(
                 "SELECT name FROM `tabMembership Dues Schedule` WHERE name = %s FOR UPDATE", schedule
             )
+            holding.set()
+            out.append(job_has_membership.wait(60))
+            frappe.db.sql("SELECT name FROM `tabMembership` WHERE name = %s FOR UPDATE", self.second)
             out.append("got both rows")
         except Exception as exc:  # reported to the asserting thread
             out.append(f"{type(exc).__name__}: {exc}")
@@ -243,16 +257,16 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
     # ------------------------------------------------------------------ process_expired_memberships
 
     def test_real_deadlock_fails_the_run_and_costs_one_membership(self):
-        holding, job_has_schedule, out = threading.Event(), threading.Event(), []
+        holding, job_has_membership, out = threading.Event(), threading.Event(), []
         schedule = frappe.db.get_value("Membership Dues Schedule", {"membership": self.second})
         rival = threading.Thread(
             target=self._second_session_4783,
-            args=(frappe.local.site, schedule, holding, job_has_schedule, out),
+            args=(frappe.local.site, schedule, holding, job_has_membership, out),
         )
         rival.start()
         self.assertTrue(holding.wait(60))
-        with self._around_schedule_cancel_4783(
-            after=lambda name: job_has_schedule.set() if name == self.second else None
+        with self._after_memberships_locked_4783(
+            lambda name: job_has_membership.set() if name == self.second else None
         ):
             log = self._run_as_scheduler_4783()
         rival.join(60)

@@ -1093,12 +1093,11 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
     live = _get_other_live_memberships(member, membership_name) if member else []
     others = [other for other in live if not membership_type_has_no_dues_schedule(other.membership_type)]
     lifetime = {other.name for other in live} - {other.name for other in others}
+    # Cancelled ones are dropped here, not in the query: a range on `status` also locks the next
+    # member's schedule (#4783).
     schedules = frappe.db.get_values(
         "Membership Dues Schedule",
-        {
-            **({"member": member, "is_template": 0} if member else {"membership": membership_name}),
-            "status": ["!=", "Cancelled"],
-        },
+        {"member": member, "is_template": 0} if member else {"membership": membership_name},
         ["name", "membership", "membership_type", "status"],
         as_dict=True,
         for_update=True,  # an amendment may have replaced it since our snapshot
@@ -1106,6 +1105,7 @@ def _cancel_linked_dues_schedule(membership_name, member=None):
         # schedule while ANOTHER of theirs is Active, so a Paused one only cancels after it.
         order_by="status asc",
     )
+    schedules = [schedule for schedule in schedules if schedule.status != "Cancelled"]
     kept = _schedule_that_stays(schedules, membership_name, others) if others else None
     for schedule in schedules:
         if schedule is kept or (others and schedule.membership != membership_name):
@@ -1261,7 +1261,7 @@ def _lock_memberships(member) -> list:
         {"member": member},
         ["name", "membership_type", "docstatus", "status", "start_date", "creation"],
         as_dict=True,
-        order_by="name",
+        order_by="name asc",  # a backward index scan also locks the previous member's row (#4783)
         for_update=True,
     )
 
