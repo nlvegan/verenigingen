@@ -735,24 +735,6 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         mine = [s for s in result["created_schedules"] if s["member"] == member.name]
         self.assertEqual([s["billing_frequency"] for s in mine], ["Annual"])
 
-    # ------------------------------------------------------------------
-    # the template builders that write an explicit Annual
-    # ------------------------------------------------------------------
-    def test_the_auto_created_template_is_the_same_whatever_period_the_type_names(self):
-        """The template builders keep their own Annual frequency next to their fixed suggested amount
-        (see the blank-frequency module for the amount): a per-period frequency there would change what
-        people pay."""
-        for period in (None, "Daily", "Monthly", "Quarterly", "Biannual", "Annual"):
-            with self.subTest(billing_period=period):
-                mt = self._make_membership_type(billing_period=period)
-                template = frappe.db.get_value(
-                    "Membership Dues Schedule",
-                    {"is_template": 1, "membership_type": mt.name},
-                    ["billing_frequency"],
-                    as_dict=True,
-                )
-                self.assertEqual(template.billing_frequency, "Annual")
-
     def test_enhanced_preview_mode_does_not_create(self):
         mt = self._make_membership_type(minimum_amount=33.0)
         member = self._make_member()

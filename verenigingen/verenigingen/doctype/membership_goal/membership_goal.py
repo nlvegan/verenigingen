@@ -10,6 +10,7 @@ from frappe.query_builder import DocType
 from frappe.query_builder.functions import Count
 from frappe.utils import cint, flt, getdate, now_datetime
 
+from verenigingen.services.member.utils.membership_counts import NEW_MEMBER_SQL, retention_rate
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.security.staff_operation_gate import staff_only_global_operation
@@ -60,7 +61,7 @@ class MembershipGoal(Document):
         if self.goal_type == "Churn Reduction":
             self.achievement_percentage = self._lower_is_better_percentage()
         elif self.target_value and self.target_value > 0:
-            self.achievement_percentage = (flt(self.current_value) / flt(self.target_value)) * 100
+            self.achievement_percentage = flt((flt(self.current_value) / flt(self.target_value)) * 100, 6)
         else:
             self.achievement_percentage = 0
 
@@ -69,7 +70,8 @@ class MembershipGoal(Document):
 
     def _lower_is_better_percentage(self) -> float:
         """100% at or below the target; above it, the share target/current (twice the target is 50%)."""
-        current, target = flt(self.current_value), flt(self.target_value)
+        # Rounded: 3 of 125 members is a rate of 2.4000000000000057, which is not above a target of 2.4.
+        current, target = flt(self.current_value, 6), flt(self.target_value, 6)
         if current <= target:
             return 100
         return target / current * 100 if target > 0 else 0
@@ -242,26 +244,8 @@ class MembershipGoal(Document):
         return total_revenue
 
     def calculate_retention_rate(self) -> float:
-        """Calculate member retention rate as percentage"""
-        # Get members at start of period
-        start_members = frappe.db.count(
-            "Member", filters={"member_since": ["<", self.start_date], "status": ["!=", "Quit"]}
-        )
-
-        if start_members == 0:
-            return 0
-
-        # Get members who were terminated during period
-        terminated = frappe.db.count(
-            "Membership Termination Request",
-            filters={
-                "termination_date": ["between", [self.start_date, self.end_date]],
-                "status": "Executed",
-            },
-        )
-
-        retention_rate = ((start_members - terminated) / start_members) * 100
-        return max(0, retention_rate)  # Ensure non-negative
+        """Percentage of the members at the start of the period who did not leave in it, as on the page"""
+        return retention_rate(self.start_date, self.end_date) or 0
 
     def calculate_new_members(self) -> int:
         """Calculate new member acquisitions"""
@@ -276,38 +260,20 @@ class MembershipGoal(Document):
         return frappe.db.count("Member", filters=filters)
 
     def calculate_churn_rate(self) -> float:
-        """Calculate churn rate as percentage"""
-        # Total active members at start
-        total_members = frappe.db.count(
-            "Member", filters={"status": "Active", "member_since": ["<", self.start_date]}
-        )
-
-        # Members lost during period
-        churned = frappe.db.count(
-            "Membership Termination Request",
-            filters={
-                "termination_date": ["between", [self.start_date, self.end_date]],
-                "status": "Executed",
-            },
-        )
-
-        if total_members == 0:
-            # Nobody left to divide by: that is full churn if members were lost, not zero churn.
-            return 100 if churned else 0
-
-        churn_rate = (churned / total_members) * 100
-        return churn_rate
+        """Percentage of the members at the start of the period who left in it"""
+        retained = retention_rate(self.start_date, self.end_date)
+        return 0 if retained is None else 100 - retained
 
     def calculate_chapter_expansion(self) -> int:
         """Calculate number of new chapters with active members"""
         # Count distinct chapters that have members who joined during the goal period
         try:
             # Use raw SQL since we need to join with Chapter Member and count distinct chapters
-            query = """
+            query = f"""
                 SELECT COUNT(DISTINCT cm.parent) as chapter_count
                 FROM `tabMember` m
                 JOIN `tabChapter Member` cm ON cm.member = m.name AND cm.enabled = 1 AND cm.status != 'Pending'
-                WHERE m.member_since BETWEEN %s AND %s
+                WHERE {NEW_MEMBER_SQL}
             """
             result = frappe.db.sql(query, (self.start_date, self.end_date), as_dict=True)
             new_chapters = result[0].chapter_count if result and result[0] else 0
@@ -342,7 +308,7 @@ class MembershipGoal(Document):
 
     def has_final_status(self) -> bool:
         """Whether the status is final: any goal once closed after its end date, a growth goal also once
-        Achieved (recalculating later would keep changing the result: it counts today's members).
+        Achieved (recalculating later could change the result: someone can be registered as left afterwards).
         """
         if self.status == "Achieved" and self.goal_type not in FINAL_ONLY_AFTER_END_DATE:
             return True
