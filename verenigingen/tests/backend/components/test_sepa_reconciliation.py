@@ -193,10 +193,6 @@ class TestSEPAReconciliation(VereningingenTestCase):
                 "currency": company_currency,
                 "total_amount": 100,
                 "status": "Submitted",
-                # #1253: match_by_batch_reference now requires sepa_file_generated=1
-                # for an exact batch-reference match; this fixture models a batch
-                # whose file WAS produced.
-                "sepa_file_generated": 1,
                 "invoices": [
                     {
                         "invoice": self.test_invoice.name,  # Correct field name
@@ -212,6 +208,9 @@ class TestSEPAReconciliation(VereningingenTestCase):
             }
         )
         self.test_batch.insert()
+        # #1253: match_by_batch_reference now requires sepa_file_generated=1 for an exact
+        # batch-reference match; this fixture models a batch whose file WAS produced.
+        self.test_batch.db_set("sepa_file_generated", 1)
 
     def tearDown(self):
         """Clean up after each test"""

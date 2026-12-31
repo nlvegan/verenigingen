@@ -85,9 +85,15 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         name = invoice.name if invoice else chain["invoice"].name
         return flt(frappe.db.get_value("Sales Invoice", name, "outstanding_amount"), 2)
 
+    def _store_then_fail_4789(self, *args):
+        """Since #4887 a line that fails is undone, unless a step of it stored its changes."""
+        self.expectErrorLog("Savepoint rollback skipped")
+        self._create_stored_rows_4887()
+        raise RuntimeError("boom-4789")
+
     def _stopped_after_the_reversal_4789(self, member_id):
         # Mock justified: fault injected after the payment was cancelled; no real input makes it raise.
-        with patch.object(recon, "create_failed_payment_record", side_effect=RuntimeError("boom-4789")):
+        with patch.object(recon, "create_failed_payment_record", side_effect=self._store_then_fail_4789):
             return self._upload_4789((member_id, 15))
 
     def _logged_failure_4789(self, since):
@@ -481,7 +487,9 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         since = frappe.utils.now()
         first = recon.find_returned_debit(chain["invoice"].customer, 15)
         # Mocks justified: a deadlock on the second line, after the first one was cancelled.
-        stop_after_cancel = patch.object(recon, "create_failed_payment_record", side_effect=RuntimeError("boom"))
+        stop_after_cancel = patch.object(
+            recon, "create_failed_payment_record", side_effect=self._store_then_fail_4789
+        )
         deadlock = patch.object(recon, "find_returned_debit", side_effect=[first, frappe.QueryDeadlockError])
         with stop_after_cancel, deadlock, self.assertErrorLog("SEPA Return Processing Failed"):
             with self.assertRaises(frappe.QueryDeadlockError):
@@ -546,10 +554,10 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
 
         def cancel_then_fail_4789(*args):
             real(*args)
-            raise RuntimeError("boom-4789")
+            self._store_then_fail_4789()
 
         # Mocks justified: the same fault just before and just after the payment is cancelled.
-        for fault, open_amount in ((RuntimeError("boom-4789"), 0.0), (cancel_then_fail_4789, 15.0)):
+        for fault, open_amount in ((self._store_then_fail_4789, 0.0), (cancel_then_fail_4789, 15.0)):
             with self.subTest(open_amount), patch.object(
                 recon, "reverse_failed_sepa_payment", side_effect=fault
             ):
@@ -562,10 +570,9 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
                 self.assertIn(MARK_BEFORE_4789, message)
                 self.assertIn(OWN_PAYMENT_4789, message)
 
-    def test_a_cancel_that_stops_halfway_asks_to_check_the_ledger(self):
-        """The company froze its accounts after the debit: the payment is cancelled and the invoice is
-        open, but the ledger still has the payment (#4887 is about the repair)."""
-        self.expectErrorLog("SEPA Return Processing Failed")
+    def test_a_cancel_that_stopped_halfway_before_4887_asks_to_check_the_ledger(self):
+        """The accounts were frozen, and the version before #4887 stored the half-finished cancellation."""
+        self.expectErrorLog("SEPA Return Not Reversed")
         chain, member_id = self._collected_4789("UploadFrozen")
         (entry,) = frappe.get_all(
             "Payment Entry",
@@ -574,22 +581,16 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         )
         frappe.db.set_value("Company", entry.company, "accounts_frozen_till_date", entry.posting_date)
         try:
-            message = self._upload_4789((member_id, 15))["message"]
+            with self.assertRaises(frappe.ValidationError):
+                frappe.get_doc("Payment Entry", entry.name).cancel()
         finally:
             frappe.db.set_value("Company", entry.company, "accounts_frozen_till_date", None)
         self.assertEqual(self._docstatus_4741(entry.name), 2)
         self.assertEqual(self._open_amount_4789(chain), 15.0)
         self.assertTrue(frappe.db.exists("GL Entry", {"voucher_no": entry.name, "is_cancelled": 0}))
-        self.assertIn("while the payment was being cancelled", message)
-        self.assertIn(
-            "Always ask the treasurer or an administrator to check that the ledger entries of that payment were reversed too",
-            message,
-        )
-        # The second upload finds nothing to reverse, but the ledger is still wrong.
-        self.expectErrorLog("SEPA Return Not Reversed")
-        again = self._upload_4789((member_id, 15))
-        self.assertEqual(again["status_counts"], {"not_reversed": 1})
-        self.assertIn(LEDGER_AGAIN_4789, again["message"])
+        answer = self._upload_4789((member_id, 15))
+        self.assertEqual(answer["status_counts"], {"not_reversed": 1})
+        self.assertIn(LEDGER_AGAIN_4789, answer["message"])
 
     def test_a_job_timeout_while_the_message_is_made_is_not_swallowed(self):
         _chain, member_id = self._collected_4789("UploadTimeout")
@@ -609,15 +610,37 @@ class TestReturnUploadAnswer4789(SecondDebitBase4741):
         self.assertTrue(recon.process_sepa_return_file(rows.replace(";", ","), "csv")["success"])
         self.assertEqual(self._open_amount_4789(chain), 15.0)
 
+    def test_lines_that_cannot_be_read_are_refused_next_to_a_reversed_one(self):
+        """#4720 and #4770 refuse a line before anything is looked up; the counts include it."""
+        chain, member_id = self._collected_4789("UploadUnreadable")
+        answer = self._upload_4789((member_id, "15.000"), (member_id, 15), ("", 15))
+        self.assertEqual(
+            answer["status_counts"], {"invalid_amount": 1, "processed": 1, "missing_member": 1}, answer
+        )
+        self.assertFalse(answer["success"])
+        self._in_this_order_4789(
+            answer["message"],
+            "Returns in the file: 3. Reversed: 1. Refused: 2. Not found: 0.",
+            DONE_4789,
+            "the amount could not be read: line 2:",
+            "which member it belongs to: line 4:",
+        )
+        self.assertEqual([row["line"] for row in answer["processed_returns"]], [2, 3, 4])
+        self.assertEqual(self._open_amount_4789(chain), 15.0)
+
     def test_the_log_of_an_error_before_or_during_the_reversal(self):
         self.expectErrorLog("SEPA Return Processing Failed")
         _chain, member_id = self._collected_4789("UploadErrorLog")
         # Mocks justified: faults injected at two moments that no real input makes fail.
-        for name, expected in (
-            ("find_returned_debit", "was NOT reversed"),
-            ("reverse_failed_sepa_payment", "and at their ledger entries, which can be left behind"),
+        for name, fault, expected in (
+            ("find_returned_debit", RuntimeError("boom-4789"), "was NOT reversed: boom-4789"),
+            (
+                "reverse_failed_sepa_payment",
+                self._store_then_fail_4789,
+                "and at their ledger entries, which can be left behind. It could not be undone, because",
+            ),
         ):
-            with self.subTest(name), patch.object(recon, name, side_effect=RuntimeError("boom-4789")):
+            with self.subTest(name), patch.object(recon, name, side_effect=fault):
                 since = frappe.utils.now()
                 with self.assertErrorLog("SEPA Return Processing Failed"):
                     self._upload_4789((member_id, 15))
