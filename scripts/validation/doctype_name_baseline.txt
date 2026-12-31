@@ -43,4 +43,3 @@ verenigingen/verenigingen/report/volunteer_interest_analysis/volunteer_interest_
 verenigingen/verenigingen_payments/mollie/tests/test_integration_boundaries.py::Chargeback Dispute::1
 verenigingen/verenigingen_payments/monitoring/balance_monitor.py::Balance Threshold::1
 verenigingen/verenigingen_payments/utils/sepa_alerting_system.py::SEPA Settings::1
-verenigingen/verenigingen_payments/utils/sepa_rollback_manager.py::SEPA_Compensation_Transaction::6
