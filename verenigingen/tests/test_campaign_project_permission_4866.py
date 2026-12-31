@@ -149,9 +149,9 @@ class TestCampaignProjectCallers(_CampaignProject4866Base):
     def test_a_treasurer_without_campaign_write_is_refused(self):
         """Holds the Verenigingen Staff role through the Treasurer profile, but may not write a campaign."""
         user = self._staff_user("Tre4866", role="Verenigingen Treasurer")
-        self.assertIn("Verenigingen Staff", frappe.get_roles(user))
         campaign = self._campaign_4866()
         with self.set_user(user):
+            self.assertIn("Verenigingen Staff", frappe.get_roles())
             self.assertFalse(frappe.has_permission(CAMPAIGN, "write", campaign))
         self._assert_posted_call_refused_4866(user, campaign)
         with self._bypass_tier_gate():  # Mock justified: isolates the action's own rule from the tier gate
