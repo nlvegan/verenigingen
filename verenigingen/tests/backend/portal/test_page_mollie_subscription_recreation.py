@@ -237,7 +237,7 @@ class TestPageMollieSubscriptionRecreation(EnhancedTestCase):
             debug_subscription_return={
                 "subscription_data": {
                     "amount": "25.00 EUR",
-                    "next_payment_date": "2020-01-01",
+                    "next_payment_date": "2099-01-01",
                     "status": "active",
                     "interval": "1 month",
                     "description": "Dues",
@@ -317,7 +317,7 @@ class TestPageMollieSubscriptionRecreation(EnhancedTestCase):
                     "customer_id": "cst_x",
                     "subscription_id": "sub_x",
                     "planned_amount": 25.0,
-                    "planned_next_invoice_date": "2026-01-01",
+                    "planned_next_invoice_date": "2099-01-01",
                     # no current_interval
                 }
             ]
@@ -338,7 +338,7 @@ class TestPageMollieSubscriptionRecreation(EnhancedTestCase):
                     "customer_id": "cst_x",
                     "subscription_id": "sub_x",
                     "planned_amount": 25.0,
-                    "planned_next_invoice_date": "2026-01-01",
+                    "planned_next_invoice_date": "2099-01-01",
                     "current_interval": "1 month",
                     "mandate_valid": False,
                 }
@@ -369,7 +369,7 @@ class TestPageMollieSubscriptionRecreation(EnhancedTestCase):
                     "customer_id": "cst_x",
                     "subscription_id": "sub_old",
                     "planned_amount": 25.0,
-                    "planned_next_invoice_date": "2026-01-01",
+                    "planned_next_invoice_date": "2099-01-01",
                     "current_interval": "1 month",
                     "current_mandate_id": "mdt_x",
                     "mandate_valid": True,

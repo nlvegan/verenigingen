@@ -292,6 +292,15 @@ class TestMollieRecreateOnce(EnhancedTestCase):
                     self.assertFalse(row.get("error"), row)
         self.assertEqual((self.mollie.deletes, self.mollie.posts), (0, []))
 
+    def test_the_file_check_says_why_a_status_refuses_a_row(self):
+        user = self._user_once("Verenigingen Treasurer")
+        customer_id, old = self.mollie.customer()
+        self.mollie.subscriptions[customer_id][old] = "canceled"
+        with self.as_user(user):
+            text = f"customer_id,subscription_id\n{customer_id},{old}\n"
+            (row,) = recreation.parse_and_validate_csv(text)["results"]
+        self.assertEqual((row["status"], row["error"]), ("error", "Cannot recreate canceled subscription"))
+
     def test_an_amount_that_is_not_a_number_refuses_its_row_only(self):
         user = self._user_once("Verenigingen Treasurer")
         for amount in ("NaN", float("nan"), "Infinity", "-Infinity", "sNaN"):

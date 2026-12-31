@@ -475,7 +475,8 @@ def parse_and_validate_csv(
                 status = "error"
 
             # The date the run would send, after the defaults above
-            date_problem = unusable_start_date(planned_date)
+            # A row that is refused for its status says that, not also something about its date
+            date_problem = "; ".join(errors) or unusable_start_date(planned_date)
             if date_problem:
                 status = "error"
 
