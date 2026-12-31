@@ -760,6 +760,7 @@ class MembershipCreationService(StatelessService):
                         member_doc, membership_type, template_name, agreed_amount, from_application, schedule
                     )
                     self._update_schedule_from_template(existing_schedule, template_name, rate)
+            self._link_schedule_to_membership(existing_schedule, membership.name)
             self.logger.info(
                 f"MembershipCreationService: Dues schedule {existing_schedule} "
                 f"already exists for {member_doc.name}"
@@ -834,6 +835,24 @@ class MembershipCreationService(StatelessService):
                 _(
                     "The approval was not completed because the dues schedule could not be created: {0}"
                 ).format(str(e)[:200])
+            )
+
+    @staticmethod
+    def _link_schedule_to_membership(schedule_name, membership_name):
+        """A live schedule that is taken over may still name the member's previous membership (#4864)."""
+        from verenigingen.services.billing.dues_schedule_lifecycle_service import (
+            LIVE_SCHEDULE_STATUSES,
+            require_schedule_still_live,
+        )
+
+        if frappe.db.get_value("Membership Dues Schedule", schedule_name, "status") in LIVE_SCHEDULE_STATUSES:
+            require_schedule_still_live(schedule_name)
+            frappe.db.set_value(
+                "Membership Dues Schedule",
+                schedule_name,
+                "membership",
+                membership_name,
+                update_modified=False,
             )
 
     def _settle_lifetime_amount(self, member_doc, membership_type, agreed_amount):
