@@ -32,6 +32,11 @@ MAPPED_PROFILE = "Verenigingen Auditor"  # neither national nor the board defaul
 class TestNationalBoardProfiles(VereningingenTestCase):
     def setUp(self):
         super().setUp()
+        # A Verenigingen Settings save commits, so a live worker would see this test's rows and
+        # run the queued board-change jobs against them while the test still uses them (#3834).
+        # The Chapter save syncs the seat holders' profiles itself; no test here needs the jobs.
+        self.addCleanup(setattr, frappe.flags, "bulk_chapter_operations", frappe.flags.bulk_chapter_operations)
+        frappe.flags.bulk_chapter_operations = True
         self.national = self.create_test_chapter(
             chapter_name=f"National {frappe.generate_hash(length=6)}", postal_codes="1000-1999", published=1
         )
@@ -651,7 +656,7 @@ class TestNationalBoardProfiles(VereningingenTestCase):
         return {u: (sorted(get_user_role_profiles(u)), sorted(frappe.get_roles(u))) for u in users}
 
     def _commit_two_seat_holders(self):
-        """Committed, so that a second connection sees them; no board jobs for a live worker."""
+        """Committed, so that a second connection sees them."""
 
         def restore():
             frappe.db.set_single_value(
@@ -660,14 +665,10 @@ class TestNationalBoardProfiles(VereningingenTestCase):
             frappe.db.commit()
 
         self.addCleanup(restore)
-        frappe.flags.bulk_chapter_operations = True
-        try:
-            holders = [
-                self._hold_a_board_seat(self.national, "Secretary"),
-                self._hold_a_board_seat(self.other, "Secretary"),
-            ]
-        finally:
-            frappe.flags.bulk_chapter_operations = False
+        holders = [
+            self._hold_a_board_seat(self.national, "Secretary"),
+            self._hold_a_board_seat(self.other, "Secretary"),
+        ]
         frappe.db.commit()
         return [holder.user for holder in holders]
 
