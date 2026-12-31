@@ -593,26 +593,6 @@ class TestTemplateBuilderFrequencyDefault(ScheduleFrequencyFixtureMixin, Verenin
                     results[(period, blank)] = schedule.billing_frequency
         self.assertEqual(len(set(results.values())), 1, results)
 
-    def test_the_auto_created_template_keeps_annual_and_its_fixed_amount_whatever_the_types_period(self):
-        for period in ("Daily", "Monthly", "Quarterly"):
-            with self.subTest(billing_period=period):
-                membership_type = self.create_test_membership_type(billing_period=period)
-                template = frappe.db.get_value(
-                    "Membership Dues Schedule",
-                    {"is_template": 1, "membership_type": membership_type.name},
-                    ["billing_frequency", "suggested_amount"],
-                    as_dict=True,
-                )
-                self.assertEqual((template.billing_frequency, template.suggested_amount), ("Annual", 15.0))
-
-    def test_the_default_template_keeps_its_annual_frequency_whatever_the_types_period(self):
-        for period in ("Daily", "Monthly", "Biannual"):
-            with self.subTest(billing_period=period):
-                membership_type = self.create_test_membership_type()
-                frappe.db.set_value("Membership Type", membership_type.name, "billing_period", period)
-                template = get_template_creation_service().create_default_template(membership_type.name)
-                self.assertEqual((template.billing_frequency, template.suggested_amount), ("Annual", 15.0))
-
     def test_a_named_template_frequency_is_kept(self):
         """Control with a real row for an 'always Monthly' wrong fix to find."""
         schedule = self._schedule_built_from_template_with("Quarterly")

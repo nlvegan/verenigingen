@@ -9,6 +9,7 @@ from frappe.utils import add_days, escape_html, getdate, today
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import can_use_bypass_validations, secure_document_operation
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 from .base_manager import BaseManager
 
@@ -1070,6 +1071,7 @@ class BoardManager(BaseManager):
         """
         if isinstance(error, NON_RESUMABLE_DB_ERRORS):
             raise error
+        reraise_if_job_timeout(error)
         self.log_action(action, {**details, "error": str(error)}, "error")
 
     def get_summary(self) -> Dict:

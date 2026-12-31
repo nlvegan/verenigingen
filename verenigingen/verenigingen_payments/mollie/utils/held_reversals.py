@@ -33,9 +33,11 @@ def unmatched_payment_bank_transaction(payment_id: str):
 def treasurer_users() -> list:
     """Enabled users holding the Treasurer role. A ToDo's ``role`` field gates nothing: Frappe
     shows a non-System-Manager only the ToDos allocated to, assigned by or owned by them."""
-    users = frappe.get_all(
-        "Has Role", filters={"role": Roles.TREASURER, "parenttype": "User"}, pluck="parent"
-    )
+    return _enabled_system_users_with_role(Roles.TREASURER)
+
+
+def _enabled_system_users_with_role(role: str) -> list:
+    users = frappe.get_all("Has Role", filters={"role": role, "parenttype": "User"}, pluck="parent")
     if not users:
         return []
     return frappe.get_all(
@@ -116,6 +118,67 @@ def hold_unbookable_invoice_reversal(
         "Sales Invoice" if invoice_exists else None,
         invoice_name if invoice_exists else None,
     )
+
+
+def donation_amount_difference_key(payment_id: str) -> str:
+    return f"donation-amount-differs-{payment_id}"
+
+
+_DIFFERS_LOG_TITLE = "Mollie donation payment differs from the donation: nobody to alert"
+
+
+def alert_donation_paid_amount_differs(
+    donation_name: str, donation_amount: float, received_amount: float, payment_id: str, subscription=None
+):
+    """ToDo for the Treasurers: a Mollie payment was booked at the amount received, which is not the
+    amount of the Donation, so the Donation was NOT marked paid (see ``_update_donation_status``).
+
+    ``subscription`` is ``(amount, interval)`` when a subscription is active on the donation.
+    Idempotent per payment id, closed ToDos included: a redelivered webhook must not raise it again.
+    Without a Treasurer the enabled Verenigingen Administrators get it; with neither, one Error Log
+    row per payment is written.
+    """
+    key = donation_amount_difference_key(payment_id)
+    existing = _existing_alert(key)
+    if existing:
+        return existing
+    description = _(
+        "Mollie payment {0} of EUR {1} was booked as received, but donation {2} is for EUR {3}, so it "
+        "was not marked as paid. Before you tick Paid, set the amount to what was received, or first "
+        "settle the difference (the receipt and the ANBI totals use the donation's amount)."
+    ).format(payment_id, f"{float(received_amount):.2f}", donation_name, f"{float(donation_amount):.2f}")
+    if subscription:
+        description += " " + _(
+            "A subscription is active on this donation; it charges EUR {0} per {1}."
+        ).format(f"{float(subscription[0]):.2f}", subscription[1])
+    description = f"{description}\n{_LABEL}{key}"
+
+    recipients = treasurer_users() or [
+        user for user in _enabled_system_users_with_role(Roles.VERENIGINGEN_ADMIN) if user != "Administrator"
+    ]
+    if not recipients:
+        if not frappe.db.exists("Error Log", {"method": _DIFFERS_LOG_TITLE, "error": ["like", f"%{key}%"]}):
+            frappe.log_error(
+                title=_DIFFERS_LOG_TITLE,
+                message=f"{description}\nNo enabled user holds the {Roles.TREASURER} or {Roles.VERENIGINGEN_ADMIN} role.",
+            )
+        return None
+    names = []
+    for user in recipients:
+        todo = frappe.get_doc(
+            {
+                "doctype": "ToDo",
+                "description": description,
+                "priority": "High",
+                "status": "Open",
+                "allocated_to": user,
+                "reference_type": "Donation",
+                "reference_name": donation_name,
+            }
+        )
+        todo.insert(ignore_permissions=True)
+        names.append(todo.name)
+    return names[0]
 
 
 def _alert_treasurers(description: str, key: str, reference_type, reference_name):

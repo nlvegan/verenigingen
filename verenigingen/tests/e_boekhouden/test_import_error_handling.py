@@ -357,7 +357,7 @@ class TestPiiMaskingInErrorLogs(unittest.TestCase):
         # Non-PII fields unchanged
         self.assertEqual(masked["id"], 12345)
         self.assertEqual(masked["amount"], 100.50)
-        self.assertEqual(masked["description"], "Test transaction")
+        self.assertEqual(masked["description"], "[16 characters, not logged]")  # free text (#4878)
 
         # PII fields masked
         self.assertEqual(masked["email"], "jo***om")

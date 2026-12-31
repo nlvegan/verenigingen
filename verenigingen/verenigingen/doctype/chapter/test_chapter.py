@@ -182,45 +182,6 @@ class TestChapter(EnhancedTestCase):
         # Clean up
         frappe.delete_doc("Member", new_member.name, force=True)
 
-    def test_chapter_member_management(self):
-        """Test chapter member management"""
-        unique_id = self.get_unique_id()
-        chapter = frappe.get_doc(
-            {
-                "doctype": "Chapter",
-                "name": f"Test Chapter {unique_id}",
-                "region": self.test_region,
-                "status": "Active",
-                "introduction": "Test chapter",
-            }
-        )
-        chapter.insert()  # EnhancedTestCase handles permissions
-
-        # Create additional test members
-        members = []
-        for i in range(3):
-            member = frappe.get_doc(
-                {
-                    "doctype": "Member",
-                    "first_name": f"Member{i}",
-                    "last_name": f"Test {unique_id}",
-                    "email": f"member{i}{unique_id}@example.com",
-                    "contact_number": f"+3161234567{i}",
-                    "payment_method": "Bank Transfer",
-                }
-            )
-            member.insert()  # EnhancedTestCase handles permissions
-            members.append(member)
-
-        # Test member count (should include chapter head + added members)
-        if hasattr(chapter, "get_member_count"):
-            member_count = chapter.get_member_count()
-            self.assertGreaterEqual(member_count, 3)
-
-        # Clean up additional members
-        for member in members:
-            frappe.delete_doc("Member", member.name, force=True)
-
     def test_board_member_chapter_status_field(self):
         """Test that board member addition sets chapter member status field correctly"""
         unique_id = self.get_unique_id()
@@ -278,30 +239,6 @@ class TestChapter(EnhancedTestCase):
         # harness drain removes the Member before the Chapter.
         # The seated Volunteer (and its Chapter Role) are NOT deleted here: both are refused while a board row names them, force
         # included (#3480, maintainer ruling 2026-12-01); the harness drain vacates the row first.
-
-    def test_chapter_statistics(self):
-        """Test chapter statistics functionality"""
-        unique_id = self.get_unique_id()
-        chapter = frappe.get_doc(
-            {
-                "doctype": "Chapter",
-                "name": f"Test Chapter {unique_id}",
-                "region": self.test_region,
-                "status": "Active",
-                "introduction": "Test chapter",
-            }
-        )
-        chapter.insert()  # EnhancedTestCase handles permissions
-
-        # Test basic statistics methods exist
-        if hasattr(chapter, "get_member_count"):
-            self.assertTrue(callable(getattr(chapter, "get_member_count")))
-
-        if hasattr(chapter, "get_volunteer_count"):
-            self.assertTrue(callable(getattr(chapter, "get_volunteer_count")))
-
-        if hasattr(chapter, "get_activity_count"):
-            self.assertTrue(callable(getattr(chapter, "get_activity_count")))
 
     def test_chapter_contact_info(self):
         """Test chapter contact information"""

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import frappe
 
+from verenigingen.e_boekhouden.utils.data_integrity import redact_error_text
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_iterator import IncompleteMutationFetchError
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
@@ -196,7 +197,7 @@ class TransactionCoordinator:
 
                     # Log the error
                     frappe.log_error(
-                        message=str(error_info),
+                        message=redact_error_text(error_info, mutation),
                         title=f"eBoekhouden Processing Error - Mutation {mutation.get('id', 'Unknown')}",
                     )
 
