@@ -11,6 +11,7 @@
     "snapshot_date",
     "snapshot_type",
     "period",
+    "counted_from_dates",
     "column_break_1",
     "total_members",
     "active_members",
@@ -60,6 +61,16 @@
       "fieldname": "period",
       "fieldtype": "Data",
       "label": "Period",
+      "read_only": 1
+    },
+    {
+      "default": "0",
+      "description": "The same calculation as the page Membership Analytics: from the dates of joining and leaving. Do not compare with a snapshot without this mark.",
+      "fieldname": "counted_from_dates",
+      "fieldtype": "Check",
+      "in_list_view": 1,
+      "in_standard_filter": 1,
+      "label": "New Calculation",
       "read_only": 1
     },
     {
@@ -196,7 +207,7 @@
   ],
   "index_web_pages_for_search": 0,
   "links": [],
-  "modified": "2025-01-06 11:00:00.000000",
+  "modified": "2026-12-26 10:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Membership Analytics Snapshot",

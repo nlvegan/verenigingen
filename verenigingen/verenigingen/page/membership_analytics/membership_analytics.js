@@ -1533,38 +1533,28 @@ class MembershipAnalytics {
 				}
 			],
 			primary_action_label: __('Close'),
-			primary_action: () => dialog.hide()
+			primary_action: () => dialog.hide(),
+			// A chart needs its place in the page, which is there only when the window has appeared.
+			on_page_show: () => this.render_predictive_charts(dialog.fields_dict.content.$wrapper, data)
 		});
 
 		const html = this.build_predictive_html(data);
 		dialog.fields_dict.content.$wrapper.html(html);
 		dialog.show();
+	}
 
-		// Render charts after dialog is shown
-		setTimeout(() => {
-			// Only render charts if data exists and DOM elements are available
-			if (
-				data.member_growth_forecast &&
-				!data.member_growth_forecast.error &&
-				document.getElementById('member-forecast-chart')
-			) {
-				this.render_forecast_chart(data.member_growth_forecast);
-			}
-			if (
-				data.revenue_forecast &&
-				!data.revenue_forecast.error &&
-				document.getElementById('revenue-forecast-chart')
-			) {
-				this.render_revenue_forecast_chart(data.revenue_forecast);
-			}
-			if (
-				data.growth_scenarios &&
-				data.growth_scenarios.scenarios &&
-				document.getElementById('scenarios-chart')
-			) {
-				this.render_scenarios_chart(data.growth_scenarios);
-			}
-		}, 100);
+	render_predictive_charts($content, data) {
+		// Look in this window only: Frappe leaves an earlier one in the page, with the same ids.
+		// Without enough data for a chart it has no place in the window.
+		const draw = (selector, render, chart_data) =>
+			$content
+				.find(selector)
+				.toArray()
+				.forEach((element) => render.call(this, element, chart_data));
+
+		draw('#member-forecast-chart', this.render_forecast_chart, data.member_growth_forecast);
+		draw('#revenue-forecast-chart', this.render_revenue_forecast_chart, data.revenue_forecast);
+		draw('#scenarios-chart', this.render_scenarios_chart, data.growth_scenarios);
 	}
 
 	build_predictive_html(data) {
@@ -1599,7 +1589,7 @@ class MembershipAnalytics {
                                 </div>
                                 <div class="metric-card">
                                     <h6>${__('Expected Growth')}</h6>
-                                    <h3 class="text-success">+${this.format_number(data.member_growth_forecast.metrics.expected_growth)}</h3>
+                                    <h3>${this.format_growth_number(data.member_growth_forecast.metrics.expected_growth)}</h3>
                                     <small>${data.member_growth_forecast.metrics.growth_rate}%</small>
                                 </div>
                             </div>
@@ -1886,7 +1876,7 @@ class MembershipAnalytics {
 		return html;
 	}
 
-	render_forecast_chart(forecast) {
+	render_forecast_chart(element, forecast) {
 		if (!forecast || !forecast.forecast) {
 			return;
 		}
@@ -1905,9 +1895,11 @@ class MembershipAnalytics {
 			]
 		};
 
-		new frappe.Chart('#member-forecast-chart', {
+		new frappe.Chart(element, {
 			data: chartData,
-			type: 'line',
+			// A missing value is drawn as 0: a line would fall to it where the forecast begins.
+			type: 'bar',
+			barOptions: { stacked: 1 },
 			height: 300,
 			colors: ['#5e64ff', '#00d2d3'],
 			axisOptions: {
@@ -1917,7 +1909,7 @@ class MembershipAnalytics {
 		});
 	}
 
-	render_revenue_forecast_chart(forecast) {
+	render_revenue_forecast_chart(element, forecast) {
 		if (!forecast || !forecast.monthly_forecast) {
 			return;
 		}
@@ -1936,7 +1928,7 @@ class MembershipAnalytics {
 			]
 		};
 
-		new frappe.Chart('#revenue-forecast-chart', {
+		new frappe.Chart(element, {
 			data: chartData,
 			type: 'line',
 			height: 300,
@@ -1949,7 +1941,7 @@ class MembershipAnalytics {
 		});
 	}
 
-	render_scenarios_chart(scenarios) {
+	render_scenarios_chart(element, scenarios) {
 		if (!scenarios || !scenarios.scenarios) {
 			return;
 		}
@@ -1978,7 +1970,7 @@ class MembershipAnalytics {
 			]
 		};
 
-		new frappe.Chart('#scenarios-chart', {
+		new frappe.Chart(element, {
 			data: chartData,
 			type: 'bar',
 			height: 300,

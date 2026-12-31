@@ -1,4 +1,5 @@
-"""Who joined, who left and who was a member on a day: one definition for Membership Analytics and the goals.
+"""Who joined, who left and who was a member on a day: one definition for the page Membership
+Analytics, its snapshots and forecast, the goals and the alerts.
 
 The status of a member is that of today. What was true on a day in the past comes from the dates: member_since
 and member_end_date (#4938). An executed termination fills in the end date, whatever its reason. An import does
@@ -68,3 +69,27 @@ def retention_rate(start_date, end_date, filter_conditions="", filter_params=())
         filter_params,
     )
     return (members - lost) / members * 100
+
+
+def churn_rate(start_date, end_date):
+    """Percentage of the members at the start who left from start_date to end_date, 0 without members"""
+    retained = retention_rate(start_date, end_date)
+    return 0 if retained is None else 100 - retained
+
+
+def growth_figures(start_date, end_date, filter_conditions="", filter_params=()):
+    """Who joined and left from start_date to end_date, and the growth since the day before"""
+    new_members, lost_members = (
+        count_members(condition, [start_date, end_date], filter_conditions, filter_params)
+        for condition in (NEW_MEMBER_SQL, LOST_MEMBER_SQL)
+    )
+    at_start = count_members(
+        *member_on_sql(getdate(start_date) - timedelta(days=1)), filter_conditions, filter_params
+    )
+    net_growth = new_members - lost_members
+    return {
+        "new_members": new_members,
+        "lost_members": lost_members,
+        "net_growth": net_growth,
+        "growth_rate": net_growth / at_start * 100 if at_start else 0,
+    }

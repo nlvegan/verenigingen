@@ -3,7 +3,8 @@
 
 import json
 from bisect import bisect_right
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from typing import NamedTuple
 
 import frappe
 from frappe import _
@@ -17,6 +18,7 @@ from verenigingen.services.member.utils.membership_counts import (
     LOST_MEMBER_SQL,
     NEW_MEMBER_SQL,
     count_members,
+    growth_figures,
     left_later_sql,
     member_on_sql,
     retention_rate,
@@ -50,6 +52,9 @@ MEMBER_FILTERS = {
     "membership_type": "Membership Type",
     "age_group": "Age Group",
 }
+
+# Two parameters: first and last day. The part of who left that died.
+DECEASED_MEMBER_SQL = f"m.status = 'Deceased' AND {LOST_MEMBER_SQL}"
 
 # The chapter of a member. Leaving the association disables the row and makes it Inactive, so for who
 # left that is still their chapter. Leaving only the chapter disables the row but keeps its status.
@@ -124,16 +129,29 @@ def _period_range(year, period):
     return start, getdate(add_months(start, months)) - timedelta(days=1)
 
 
+class SnapshotPeriod(NamedTuple):
+    """For a snapshot: who joined from start_date to end_date, and who was a member at the end of the day.
+
+    The page itself shows the parts (by chapter, age and year of joining) of everyone in a year.
+    """
+
+    start_date: date
+    end_date: date
+    day: date
+
+
 def _count_members(condition, params, filters):
     """Number of members (m) that meet the condition and the filters"""
     return count_members(condition, params, *build_filter_conditions(filters or {}))
 
 
-def _in_year_sql(year):
-    """Condition and parameters: a member in that year.
+def _present_sql(year, snapshot=None):
+    """Condition and parameters: a member in that year, or on the day of a snapshot (see SnapshotPeriod).
 
     Who has left by now counts in a past year if they left after it.
     """
+    if snapshot:
+        return member_on_sql(snapshot.day)
     year_start, year_end = get_year_date_range(int(year))
     left_later, params = left_later_sql(year_end)
     return (
@@ -154,7 +172,7 @@ def _dates_of_change(start_date, end_date, filters):
         for name, date_field, condition in (
             ("new", "m.member_since", NEW_MEMBER_SQL),
             ("lost", "m.member_end_date", LOST_MEMBER_SQL),
-            ("deceased", "m.member_end_date", f"m.status = 'Deceased' AND {LOST_MEMBER_SQL}"),
+            ("deceased", "m.member_end_date", DECEASED_MEMBER_SQL),
         )
     }
 
@@ -183,30 +201,16 @@ def get_summary_metrics(year, period="year", filters: dict | None = None):
 
     total_members = _count_members(*member_on_sql(cutoff_date), filters)
 
-    dates = _dates_of_change(start_date, end_date, filters)
-    new_members, lost_members = len(dates["new"]), len(dates["lost"])
-
-    # Net growth
-    net_growth = new_members - lost_members
-
-    # Growth rate
-    members_at_start = _count_members(*member_on_sql(start_date - timedelta(days=1)), filters)
-
-    growth_rate = 0
-    if members_at_start > 0:
-        growth_rate = (net_growth / members_at_start) * 100
+    growth = growth_figures(start_date, end_date, *build_filter_conditions(filters))
 
     # Calculate projected annual revenue
     projected_revenue = calculate_projected_revenue(year, filters)
 
     return {
         "total_members": total_members,
-        "new_members": new_members,
-        "lost_members": lost_members,
-        "deceased_members": len(dates["deceased"]),
+        **growth,
+        "deceased_members": _count_members(DECEASED_MEMBER_SQL, [start_date, end_date], filters),
         "left_without_date": _count_members(LEFT_WITHOUT_DATE_SQL, [], filters),
-        "net_growth": net_growth,
-        "growth_rate": growth_rate,
         "projected_revenue": projected_revenue,
         "period": f"{start_date} to {end_date}",
     }
@@ -714,7 +718,23 @@ def get_membership_breakdown(year, filters: dict | None = None):
     filter_conditions, filter_params = build_filter_conditions(filters or {})
     year_start, year_end = get_year_date_range(int(year))
     left_later, left_params = left_later_sql(year_end)
+    return _membership_types(
+        f"""((ms.status = 'Active'
+                AND m.member_since <= %s
+                AND (m.member_end_date IS NULL OR m.member_end_date >= %s))
+            OR ({left_later} AND {MEMBERSHIP_ROW_SQL}))
+            {filter_conditions}""",
+        [year_end, year_start, *left_params, *filter_params],
+    )
 
+
+def get_membership_types_on(day):
+    """Members and yearly income by membership type, of who was a member at the end of that day"""
+    member_on, params = member_on_sql(day)
+    return _membership_types(f"{member_on} AND {MEMBERSHIP_ROW_SQL}", params)
+
+
+def _membership_types(condition, params):
     return frappe.db.sql(
         f"""
         SELECT
@@ -724,14 +744,10 @@ def get_membership_breakdown(year, filters: dict | None = None):
         FROM `tabMembership` ms
         JOIN `tabMember` m ON m.name = ms.member
         JOIN `tabMembership Type` mt ON mt.name = ms.membership_type
-        WHERE ((ms.status = 'Active'
-                AND m.member_since <= %s
-                AND (m.member_end_date IS NULL OR m.member_end_date >= %s))
-            OR ({left_later} AND {MEMBERSHIP_ROW_SQL}))
-            {filter_conditions}
+        WHERE {condition}
         GROUP BY ms.membership_type
     """,
-        [year_end, year_start, *left_params, *filter_params],
+        params,
         as_dict=True,
     )
 
@@ -976,10 +992,10 @@ def get_region_member_names(region):
     return [name for name, pincode, country in addresses if region_of(pincode, country) == region]
 
 
-def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapter=None):
+def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapter=None, snapshot=None):
     """Get member distribution by chapter for a specific year; with a chapter, only that one"""
-    year_start, year_end = get_year_date_range(int(year))
-    in_year, in_year_params = _in_year_sql(year)
+    first_day, last_day = snapshot[:2] if snapshot else get_year_date_range(int(year))
+    present, present_params = _present_sql(year, snapshot)
 
     # DISTINCT: a member counts once in a chapter, also with two rows there.
     return frappe.db.sql(
@@ -993,7 +1009,7 @@ def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapte
             SELECT DISTINCT
                 m.name as member,
                 COALESCE(cm.parent, 'No Chapter') as chapter,
-                {in_year} as present,
+                {present} as present,
                 {NEW_MEMBER_SQL} as joined,
                 {FEE_SQL} as fee
             FROM `tabMember` m
@@ -1004,7 +1020,7 @@ def get_chapter_segmentation(year, filter_conditions, filter_params=None, chapte
         HAVING total_members > 0 OR new_members > 0
         ORDER BY total_members DESC, name
     """,
-        [*in_year_params, year_start, year_end, year_end, *(filter_params or [])]
+        [*present_params, first_day, last_day, last_day, *(filter_params or [])]
         + ([chapter] if chapter else []),
         as_dict=True,
     )
@@ -1047,16 +1063,16 @@ def get_age_segmentation(year, filter_conditions, filter_params=None):
     Uses 5-year age bands from <15 to >70.
     """
     _year_start, year_end = get_year_date_range(int(year))
-    in_year, in_year_params = _in_year_sql(year)
+    present, present_params = _present_sql(year)
 
     rows = frappe.db.sql(
         f"""
         SELECT m.birth_date, {FEE_SQL} as fee
         FROM `tabMember` m
-        WHERE {in_year}
+        WHERE {present}
             AND birth_date IS NOT NULL {filter_conditions}
     """,
-        [*in_year_params, *(filter_params or [])],
+        [*present_params, *(filter_params or [])],
         as_dict=True,
     )
 
@@ -1106,47 +1122,12 @@ def get_volunteer_participation_by_chapter(year, filter_conditions, filter_param
     return results
 
 
-def get_payment_method_segmentation(year, filter_conditions):
-    """Get member distribution by payment method for a specific year"""
-    from frappe.query_builder import Case
-    from frappe.query_builder.functions import Coalesce, Count, Sum
-    from pypika import CustomFunction
-
-    # Ensure year is an integer
-    year = int(year)
-    year_start = f"{year}-01-01"
-    year_end = f"{year}-12-31"
-
-    Member = frappe.qb.DocType("Member")
-
-    # Custom function for YEAR()
-    Year = CustomFunction("YEAR", ["date"])
-
-    query = (
-        frappe.qb.from_(Member)
-        .select(
-            Coalesce(Member.payment_method, "Not Set").as_("name"),
-            Count("*").as_("total_members"),
-            Sum(Case().when(Year(Member.member_since) == year, 1).else_(0)).as_("new_members"),
-        )
-        .where(Member.member_since <= year_end)
-        .where((Member.member_end_date.isnull()) | (Member.member_end_date >= year_start))
-        .where(Member.status.notin(["Rejected", "Quit", "Banned", "Deceased"]))
-        .groupby(Member.payment_method)
-    )
-
-    results = query.run(as_dict=True)
-    results.sort(key=lambda x: x.get("total_members", 0), reverse=True)
-
-    return results
-
-
-def get_join_year_segmentation(year, filter_conditions, filter_params=None):
+def get_join_year_segmentation(year, filter_conditions, filter_params=None, snapshot=None):
     """Get member distribution by join year for a specific year
 
     Shows historical join years for members who were active during the specified year.
     """
-    in_year, in_year_params = _in_year_sql(year)
+    present, present_params = _present_sql(year, snapshot)
 
     # #946: tenure runs to the SITE's today, not MariaDB's CURDATE() (#908 policy).
     return frappe.db.sql(
@@ -1157,12 +1138,12 @@ def get_join_year_segmentation(year, filter_conditions, filter_params=None):
             AVG(DATEDIFF(%s, m.member_since)) as avg_tenure_days,
             AVG({FEE_SQL}) as avg_fee
         FROM `tabMember` m
-        WHERE {in_year} {filter_conditions}
+        WHERE {present} {filter_conditions}
         GROUP BY YEAR(m.member_since)
         ORDER BY YEAR(m.member_since) DESC
         LIMIT 10
     """,
-        [today(), *in_year_params, *(filter_params or [])],
+        [today(), *present_params, *(filter_params or [])],
         as_dict=True,
     )
 

@@ -354,6 +354,102 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		expect(page.build_predictive_html({})).toContain('do not apply');
 	});
 
+	test('the forecast shows a loss as a loss (#4956)', () => {
+		const growth = (expected_growth) =>
+			$(
+				page.build_predictive_html({
+					member_growth_forecast: {
+						metrics: { current_members: 40, forecast_members: 40 + expected_growth, expected_growth }
+					}
+				})
+			)
+				.find('.metric-card')
+				.last();
+		expect(growth(12).find('h3').text()).toBe('+12');
+		expect(growth(-12).find('h3').text()).toBe('-12');
+		expect(growth(-12).find('.text-success')).toHaveLength(0);
+	});
+
+	test('the charts of the forecast are drawn when its window appears, each time (#4956)', () => {
+		jest.useFakeTimers();
+		const windows = [];
+		const drawn = [];
+		frappe.ui = {
+			Dialog: class {
+				constructor(options) {
+					Object.assign(this, options);
+					this.$wrapper = $('<div class="modal"><div class="content"></div></div>');
+					this.fields_dict = { content: { $wrapper: this.$wrapper.find('.content') } };
+					windows.push(this);
+				}
+
+				show() {}
+			}
+		};
+		frappe.Chart = class {
+			constructor(parent, options) {
+				drawn.push([typeof parent === 'string' ? document.querySelector(parent) : parent, options.type]);
+			}
+		};
+		// Frappe puts a window in the page after its animation, and leaves it there when it is closed.
+		const appear = (dialog) => {
+			$('body').append(dialog.$wrapper);
+			dialog.on_page_show();
+		};
+		const chart_places = (dialog) =>
+			['member-forecast', 'revenue-forecast', 'scenarios'].map(
+				(name) => dialog.$wrapper.find(`#${name}-chart`).toArray()[0]
+			);
+		const projections = { year_1: { members: 3, revenue: 1 }, year_3: { members: 5, revenue: 2 } };
+		const data = {
+			member_growth_forecast: {
+				metrics: { current_members: 3, forecast_members: 4, expected_growth: 1 },
+				historical_trend: { months: ['Dec 2026'], values: [3] },
+				forecast: { months: ['Jan 2027'], values: [4] }
+			},
+			revenue_forecast: {
+				annual_projection: 9,
+				monthly_forecast: [{ month: 'Jan 2027', revenue: 9 }],
+				cumulative_revenue: [9]
+			},
+			growth_scenarios: { scenarios: { moderate: { name: 'Moderate', growth_rate: 5, projections } } }
+		};
+		for (const time of [0, 1]) {
+			drawn.length = 0;
+			page.render_predictive_dialog(data);
+			jest.advanceTimersByTime(5000);
+			expect(drawn).toEqual([]);
+			appear(windows[time]);
+			const [members, revenue, scenarios] = chart_places(windows[time]);
+			expect(drawn.map(([, type]) => type)).toEqual(['bar', 'line', 'bar']);
+			[members, revenue, scenarios].forEach((place, index) => expect(drawn[index][0]).toBe(place));
+		}
+
+		// Without enough data there is no place for a chart, and nothing is drawn.
+		drawn.length = 0;
+		page.render_predictive_dialog({
+			member_growth_forecast: { error: 'Too little data' },
+			revenue_forecast: { error: 'Too little data' }
+		});
+		appear(windows[2]);
+		expect(drawn).toEqual([]);
+		jest.useRealTimers();
+	});
+
+	test('the members do not seem to drop to 0 where the forecast begins (#4956)', () => {
+		// The chart library draws a missing value as 0: a line falls to it, a stacked bar has no height.
+		page.render_forecast_chart('#member-forecast-chart', {
+			historical_trend: { months: ['Nov 2026', 'Dec 2026'], values: [2, 3] },
+			forecast: { months: ['Jan 2027'], values: [4] }
+		});
+		const { type, barOptions, data } = charts['#member-forecast-chart'];
+		expect([type, barOptions]).toEqual(['bar', { stacked: 1 }]);
+		const bar_heights = data.labels.map((_, month) =>
+			data.datasets.reduce((sum, { values }) => sum + values[month], 0)
+		);
+		expect(bar_heights).toEqual([2, 3, 4]);
+	});
+
 	test('goals, cohorts, forecasts and errors are shown as they are written', () => {
 		const goal = {
 			name: ODD_NAME,
@@ -384,7 +480,7 @@ describe('Membership Analytics figures and filters (#4914)', () => {
 		const card = $(page.build_scenarios_html({ scenarios }));
 		expect(card.find('h5').text()).toBe(ODD_NAME);
 		expect(card.find('p').text()).toBe(ODD_NAME);
-		page.render_scenarios_chart({ scenarios });
+		page.render_scenarios_chart('#scenarios-chart', { scenarios });
 		expect(charts['#scenarios-chart'].data.labels).toEqual(['Noord & "Oost" ‹Jong›']);
 
 		const cells = $(
