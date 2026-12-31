@@ -23,7 +23,7 @@ PERIODS = [
     ("Quarterly", None, 0, {"months": 3}),
     ("Daily", None, 1, {"months": 12}),
     ("Daily", None, 0, {"days": 1}),
-    ("Lifetime", None, 1, {"months": 12}),
+    ("Lifetime", None, 1, {"years": 50}),
     ("Lifetime", None, 0, {"years": 50}),
     ("Custom", 5, 0, {"months": 5}),
     ("Custom", 24, 1, {"months": 24}),

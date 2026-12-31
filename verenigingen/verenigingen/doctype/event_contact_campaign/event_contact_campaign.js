@@ -237,7 +237,7 @@ frappe.ui.form.on('Event Contact Campaign', {
 					fields.push({
 						fieldtype: 'Check',
 						fieldname: `vol_${idx}`,
-						label: v.volunteer_name || v.name,
+						label: verenigingen.utils.escapeTextOnce(v.volunteer_name || v.name),
 						default: 1
 					});
 				});
@@ -290,7 +290,7 @@ frappe.ui.form.on('Event Contact Campaign', {
 									if (result.distribution) {
 										frappe.msgprint({
 											title: __('Distribution Summary'),
-											message: result.distribution,
+											message: verenigingen.utils.escapeTextOnce(result.distribution),
 											indicator: 'green'
 										});
 									}

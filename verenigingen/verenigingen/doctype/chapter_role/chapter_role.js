@@ -130,7 +130,7 @@ frappe.ui.form.on('Chapter Role', {
 								members.forEach((m, idx) => {
 									html += `<tr>
 										<td>${idx === 0 ? `<a href="/app/chapter/${encodeURIComponent(chapter)}">${frappe.utils.escape_html(chapter)}</a>` : ''}</td>
-										<td><a href="/app/volunteer/${encodeURIComponent(m.volunteer)}">${frappe.utils.escape_html(m.volunteer_name || m.volunteer)}</a></td>
+										<td><a href="/app/volunteer/${encodeURIComponent(m.volunteer)}">${verenigingen.utils.escapeTextOnce(m.volunteer_name || m.volunteer)}</a></td>
 										<td>${m.is_active ? '<span class="indicator-pill green">Active</span>' : '<span class="indicator-pill gray">Inactive</span>'}</td>
 									</tr>`;
 								});
@@ -139,7 +139,7 @@ frappe.ui.form.on('Chapter Role', {
 							html += '</tbody></table>';
 
 							frappe.msgprint({
-								title: __('Chapters Using Role: {0}', [frm.doc.role_name]),
+								title: __('Chapters Using Role: {0}', [frappe.utils.escape_html(frm.doc.role_name)]),
 								message: html,
 								wide: true
 							});
@@ -252,7 +252,7 @@ function check_for_duplicate_chair_roles(frm) {
 				frm.set_intro(
 					__(
 						'Warning: There are other roles also marked as Chair: {0}. Having multiple chair roles may cause confusion.',
-						[r.message.map((role) => role.role_name).join(', ')]
+						[r.message.map((role) => frappe.utils.escape_html(role.role_name)).join(', ')]
 					),
 					'orange'
 				);
@@ -263,7 +263,7 @@ function check_for_duplicate_chair_roles(frm) {
 					indicator: 'orange',
 					message: __(
 						'There are other roles also marked as Chair:<br><br>{0}<br><br>Having multiple chair roles may cause confusion when automatically setting Chapter Heads.',
-						[r.message.map((role) => `• ${role.role_name}`).join('<br>')]
+						[r.message.map((role) => `• ${frappe.utils.escape_html(role.role_name)}`).join('<br>')]
 					)
 				});
 			} else {

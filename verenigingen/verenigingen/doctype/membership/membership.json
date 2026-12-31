@@ -128,7 +128,7 @@
       "reqd": 1
     },
     {
-      "description": "Calculated based on start date and membership type (minimum 1 year)",
+      "description": "Calculated based on start date and membership type (minimum 1 year, if the type enforces it). A Lifetime membership does not expire: its date is 50 years ahead",
       "fieldname": "renewal_date",
       "fieldtype": "Date",
       "label": "Renewal Date",

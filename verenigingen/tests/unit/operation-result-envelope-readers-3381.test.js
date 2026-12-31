@@ -45,6 +45,8 @@ global.frappe.provide = function provide(dotted) {
 };
 global.__ = (s, args) => (args ? String(s).replace(/\{(\d+)\}/g, (_m, i) => args[i]) : s);
 require(HELPERS);
+// The site's own bundle gives every page frappe.utils.escape_html, which the shared text helper uses.
+global.frappe.utils = global.frappe.utils || { escape_html: (s) => global.escapeHtml(s) };
 
 /** Evaluate the inline <script> block of an HTML page that contains `marker`. */
 function pageScript(rel, marker) {
