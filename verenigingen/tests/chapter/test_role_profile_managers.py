@@ -103,7 +103,7 @@ class TestValidationFunctions(EnhancedTestCase):
             "doctype": "Role Profile",
             "role_profile": "Test Role Profile",
             "roles": [
-                {"role": "System Manager"},
+                {"role": "Support Team"},
                 {"role": "All"}
             ]
         })
@@ -196,14 +196,14 @@ class TestTeamRoleProfileManager(EnhancedTestCase):
         test_role_profile = frappe.get_doc({
             "doctype": "Role Profile",
             "role_profile": "Test Team Profile",
-            "roles": [{"role": "System Manager"}]
+            "roles": [{"role": "Support Team"}]
         })
         test_role_profile.insert()
         
         chair_profile = frappe.get_doc({
             "doctype": "Role Profile", 
             "role_profile": "Test Chair Profile",
-            "roles": [{"role": "System Manager"}, {"role": "All"}]
+            "roles": [{"role": "Support Team"}, {"role": "All"}]
         })
         chair_profile.insert()
         
@@ -422,7 +422,7 @@ class TestChapterRoleProfileManager(EnhancedTestCase):
         board_profile = frappe.get_doc({
             "doctype": "Role Profile",
             "role_profile": "Test Board Profile",
-            "roles": [{"role": "System Manager"}]
+            "roles": [{"role": "Support Team"}]
         })
         board_profile.insert()
         

@@ -23,6 +23,7 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import flt, now, strip_html_tags, today
 
+from verenigingen.services.member.account.staff_admin_role_rule import system_role_flow
 from verenigingen.services.payment.sepa_mandate_consent import LIFECYCLE_WRITE_FLAG
 from verenigingen.services.volunteer.status_derivation_service import CURRENT_ASSIGNMENT_STATUSES
 from verenigingen.utils import append_to_text_field
@@ -1837,12 +1838,13 @@ def deactivate_user_account_safe(
 
         # Save user changes
         # CORRECTED SECURE VERSION: Use proper secure operations with explicit permission validation
-        user_result = secure_document_operation(
-            operation="save",
-            doc=user_doc,
-            justification=f"{action_taken.capitalize()} user account {user_email} for member {member_name} - {reason}",
-            required_permissions=["User:write"],
-        )
+        with system_role_flow():
+            user_result = secure_document_operation(
+                operation="save",
+                doc=user_doc,
+                justification=f"{action_taken.capitalize()} user account {user_email} for member {member_name} - {reason}",
+                required_permissions=["User:write"],
+            )
 
         if not user_result.success:
             frappe.log_error(

@@ -29,11 +29,22 @@ from frappe import _
 from frappe.utils import escape_html, now_datetime
 
 from verenigingen.constants.profile_mappings import ROLE_MODULE_MAPPING
+from verenigingen.services.member.account.admin_profile_hold import (
+    acting_person_is_administrator,
+    carried_admin_roles,
+    held_admin_profiles,
+    held_profile_details,
+    member_facts,
+    outcome_feedback,
+    report_held_profiles,
+    settle_held_todos,
+)
 from verenigingen.services.member.account.role_profile_mapping_guard import (
     NATIONAL_BOARD_MEMBER_PROFILE,
     NATIONAL_PROFILES,
     NATIONAL_TREASURER_PROFILE,
 )
+from verenigingen.services.member.account.staff_admin_role_rule import allow_withdrawal, in_system_role_flow
 from verenigingen.utils.board_seat import count_live_seats, get_live_seats
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.flag_restore import restored_flags
@@ -326,7 +337,7 @@ def calculate_user_role_profile(user: str) -> Optional[str]:
     return PROFILE_MEMBER
 
 
-def calculate_user_role_profile_set(user: str) -> list:
+def calculate_user_role_profile_set(user: str, exclude=()) -> list:
     """The profiles a user SHOULD hold: their own profile plus any national seat profiles.
 
     A seat on the national chapter's board is ADDED to the user's own profile and
@@ -336,7 +347,8 @@ def calculate_user_role_profile_set(user: str) -> list:
 
     Returns [] when the user is not a member. Without multi-profile support (v15) a
     User holds one profile, so the headline profile of calculate_user_role_profile()
-    is returned alone.
+    is returned alone. ``exclude``: profiles that are not to be applied; the next best
+    candidate takes their place (the administrator rule, see admin_profile_hold).
     """
     headline = calculate_user_role_profile(user)
     if headline is None:
@@ -344,18 +356,22 @@ def calculate_user_role_profile_set(user: str) -> list:
     if not _has_multi_profile_support():
         return [headline]
 
-    candidates = calculate_all_user_role_profiles(user)
+    candidates = [c for c in calculate_all_user_role_profiles(user) if c[1] not in exclude]
     # The national slot is filled ONLY by a seat on the current national chapter's board
     # (get_board_member_profiles refuses national mappings anywhere else). A team whose
     # stored default is a national profile must not confer it (#1660).
     member = frappe.db.get_value("Member", {"user": user}, "name")
     national = sorted(
-        {name for _prio, name in get_board_member_profiles(user, member) if name in NATIONAL_PROFILES},
+        {
+            name
+            for _prio, name in get_board_member_profiles(user, member)
+            if name in NATIONAL_PROFILES and name not in exclude
+        },
         key=lambda name: name != NATIONAL_TREASURER_PROFILE,
     )
     own = [name for _prio, name in candidates if name not in NATIONAL_PROFILES]
     stacked = _staff_and_seat_profiles(user, member) if own else []
-    return [*dict.fromkeys([*own[:1], *stacked]), *national]
+    return [*dict.fromkeys(n for n in [*own[:1], *stacked] if n not in exclude), *national]
 
 
 def _staff_and_seat_profiles(user: str, member: str) -> list:
@@ -985,6 +1001,7 @@ def get_users_holding_profiles(profiles: list[str], user: str | None = None) -> 
     return sorted(holders)
 
 
+@in_system_role_flow
 def sync_user_role_profile(
     user: str,
     dry_run: bool = False,
@@ -992,6 +1009,7 @@ def sync_user_role_profile(
     withdraw: tuple = (),
     nightly: bool = False,
     strict_reads: bool = False,
+    grant_admin_profiles: tuple = (),
 ) -> dict:
     """
     Calculate and apply the correct role profile to a user.
@@ -1009,6 +1027,11 @@ def sync_user_role_profile(
         withdraw: Profiles a caller must revoke although the sync did not grant them
             (a MijnRood direct grant). Internal callers should not need it: the sync
             removes the profiles it recorded as its own and no longer derives.
+        grant_admin_profiles: Names of derived profiles that carry System Manager or Verenigingen
+            Administrator and are applied although the account does not hold those roles yet. Passed only
+            by the single-account recalculation an administrator confirms
+            (``recalculate_user_role_profile``); every other route holds such a profile back and tells
+            the administrators (admin_profile_hold).
         nightly: Conservative mode for the scheduled sweep (#1676). (1) A user with no
             sync-granted record loses nothing: only missing derived profiles are added
             and the record is written. (2) Roles held directly, i.e. supplied by none of
@@ -1034,6 +1057,8 @@ def sync_user_role_profile(
             "old_profile": str,
             "new_profile": str,
             "changed": bool,
+            "profiles_added": list, "profiles_removed": list,
+            "held_profiles": list,
             "message": str
         }
     """
@@ -1108,6 +1133,8 @@ def sync_user_role_profile(
             new_profiles = calculate_user_role_profile_set(user) if new_profile else []
 
         if new_profile is None:
+            if not dry_run and user_enabled:
+                settle_held_todos(user, set(), set(existing_profiles))
             return {
                 "success": False,
                 "error": "User is not a member",
@@ -1117,6 +1144,12 @@ def sync_user_role_profile(
                 # raises instead and arrives through _sync_failed.
                 "old_profile": old_profile,
             }
+
+        # Administrator profiles are applied only on an administrator's say-so (admin_profile_hold).
+        new_profile, new_profiles, held = _without_held_admin_profiles(
+            user, new_profile, new_profiles, existing_profiles, old_profile, grant_admin_profiles
+        )
+        derived_now = set(new_profiles) | set(held)
 
         # Get corresponding module profile. Skip if the linked Module Profile
         # record doesn't exist on this site - the role profile is the primary
@@ -1156,6 +1189,8 @@ def sync_user_role_profile(
             removable = (set(recorded) - set(derived)) | set(withdraw)
             kept = [name for name in existing_profiles if name not in removable]
             added = [name for name in derived if name not in kept]
+            profiles_added = added
+            profiles_removed = [name for name in existing_profiles if name in removable]
             new_profiles = kept + added
             granted_now = [name for name in new_profiles if name in added or name in recorded]
             # None (never recorded) counts as a change even when the new record is empty, so an
@@ -1175,6 +1210,8 @@ def sync_user_role_profile(
             keep_recordless = False
             derived = [new_profile]
             role_changed = old_profile != new_profile
+            profiles_added = [new_profile] if role_changed and new_profile else []
+            profiles_removed = [old_profile] if role_changed and old_profile else []
         module_changed = new_module_profile is not None and old_module_profile != new_module_profile
         changed = role_changed or module_changed
 
@@ -1217,7 +1254,9 @@ def sync_user_role_profile(
             if role_changed:
                 if _has_multi_profile_support():
                     user_doc.set("role_profiles", [{"role_profile": name} for name in new_profiles])
-                user_doc.role_profile_name = new_profiles[0] if new_profiles else new_profile
+                user_doc.role_profile_name = (
+                    new_profiles[0] if new_profiles else (new_profile if not held else None)
+                )
             if module_changed:
                 user_doc.module_profile = new_module_profile
             if _has_multi_profile_support() and not keep_recordless:
@@ -1247,6 +1286,11 @@ def sync_user_role_profile(
                 new_module=new_module_profile,
             )
 
+        if held and not dry_run and user_enabled:
+            report_held_profiles(user, held, nightly=nightly)
+        if not dry_run and user_enabled:
+            settle_held_todos(user, derived_now, set(get_user_role_profiles(user)))
+
         if marker_changed and not changed and not dry_run:
             # Only the record moved (first sync of this user): no hooks, no profile change.
             frappe.db.set_value(
@@ -1261,8 +1305,11 @@ def sync_user_role_profile(
             "old_module_profile": old_module_profile,
             "new_module_profile": new_module_profile,
             "changed": changed,
+            "profiles_added": profiles_added,
+            "profiles_removed": profiles_removed,
             "role_changed": role_changed,
             "module_changed": module_changed,
+            "held_profiles": held,
             "message": (
                 f"Profile {'would change' if dry_run and changed else 'changed' if changed else 'unchanged'}: role={old_profile}→{new_profile}, module={old_module_profile}→{new_module_profile}"
                 if changed
@@ -1280,6 +1327,26 @@ def sync_user_role_profile(
         reraise_if_job_timeout(e)
         rollback_to_savepoint(savepoint)
         return _sync_failed(user, e)
+
+
+def _without_held_admin_profiles(user, new_profile, new_profiles, existing_profiles, old_profile, grant=()):
+    """(headline, profiles, held): the derived profiles without those the administrator rule holds back.
+
+    Only a profile the user does not hold yet is judged, so existing holders and removals are
+    untouched. A held profile is replaced by the next best candidate, so the rest is applied as usual.
+    """
+    if not _has_multi_profile_support():
+        held = held_admin_profiles(user, [new_profile] if new_profile != old_profile else [], grant)
+        return (old_profile or PROFILE_MEMBER if held else new_profile), new_profiles, held
+    held = []
+    while newly := held_admin_profiles(
+        user, [n for n in new_profiles if n not in existing_profiles + held], grant
+    ):
+        held += newly
+        new_profiles = calculate_user_role_profile_set(user, exclude=held)
+    if held:
+        new_profile = new_profiles[0] if new_profiles else PROFILE_MEMBER
+    return new_profile, new_profiles, held
 
 
 def _sync_failed(user: str, e: Exception) -> dict:
@@ -1347,7 +1414,9 @@ def resync_chapter_seat_holders(chapter_name: str) -> list:
 
 @frappe.whitelist()
 @high_security_api(operation_type=OperationType.ADMIN)
-def recalculate_user_role_profile(user: str, dry_run: bool = False):
+def recalculate_user_role_profile(
+    user: str, dry_run: bool = False, grant_profiles: str | list | None = None, member: str | None = None
+):
     """
     API endpoint to manually recalculate and sync a user's role profile.
 
@@ -1358,12 +1427,96 @@ def recalculate_user_role_profile(user: str, dry_run: bool = False):
 
     Args:
         user: User email/ID
-        dry_run: If True, only show what would change without applying
+        dry_run: If True, only show what would change without applying. For an administrator the
+            answer also lists, per administrator profile that would be given, the roles it carries,
+            where it comes from and the Member record behind the account (``admin_profiles``).
+        grant_profiles: The administrator profiles to give: the ones the dry run showed (a list, or a
+            JSON list). Without it no administrator profile is given. Refused, changing nothing, when one
+            is no longer derived for this account.
+        member: The Member record the dry run showed for this account (``member`` in its answer). Required
+            with ``grant_profiles``: refused, changing nothing, when the account now belongs to another
+            Member record, so what is given is what was shown.
 
     Returns:
-        dict: Result with old_profile, new_profile, changed, etc.
+        dict: Result with old_profile, new_profile, changed, etc. and ``feedback`` (indicator, message).
     """
-    return sync_user_role_profile(user, dry_run=dry_run)
+    # Judged on the real session user here, never a request value; a non-administrator names nothing.
+    administrator = acting_person_is_administrator()
+    if dry_run:
+        return _preview(user, administrator)
+    named = _named_profiles(grant_profiles) if administrator else []
+    _refuse_another_member_than_shown(user, named, member)
+    _refuse_profiles_no_longer_derived(user, named)
+    result = sync_user_role_profile(user, grant_admin_profiles=tuple(named))
+    result["feedback"] = outcome_feedback(result)
+    return result
+
+
+def _named_profiles(grant_profiles) -> list:
+    if isinstance(grant_profiles, str):
+        grant_profiles = frappe.parse_json(grant_profiles) if grant_profiles.strip() else []
+    return [name for name in dict.fromkeys(grant_profiles or []) if isinstance(name, str)]
+
+
+def _refuse_another_member_than_shown(user: str, named: list, member: str | None) -> None:
+    """Refuse, changing nothing, when profiles are named for another Member record than the account has now."""
+    if named and (member or None) != member_facts(user=user, markup=False)["member"]:
+        frappe.throw(
+            _(
+                "The account {0} now belongs to another member record than the one that was shown, so nothing was given. Open the form again to see what applies."
+            ).format(escape_html(user))
+        )
+
+
+def _dry_run_held(user: str) -> tuple:
+    """(plain dry run, the administrator profiles it would hold back)."""
+    plain = sync_user_role_profile(user, dry_run=True)
+    return plain, list(plain.get("held_profiles") or [])
+
+
+def _refuse_profiles_no_longer_derived(user: str, named: list) -> None:
+    """Refuse, changing nothing, when a named profile is neither derived for this account now nor one the
+    sync would hold back for it."""
+    if not named:
+        return
+    derived = calculate_user_role_profile_set(user) if frappe.db.exists("User", user) else []
+    offered = set(derived) | set(_dry_run_held(user)[1])
+    gone = [name for name in named if name not in offered]
+    if gone:
+        frappe.throw(
+            _(
+                "{0} no longer applies to {1}, so nothing was given. Open the form again to see what applies."
+            ).format(escape_html(", ".join(gone)), escape_html(user))
+        )
+
+
+def _preview(user: str, administrator: bool) -> dict:
+    """The dry run. For an administrator it assumes every administrator profile the sync would hold back is
+    confirmed, so the answer shows what the confirmation would give."""
+    plain, candidates = _dry_run_held(user)
+    if not administrator:
+        return plain
+    result = (
+        sync_user_role_profile(user, dry_run=True, grant_admin_profiles=tuple(candidates))
+        if candidates
+        else plain
+    )
+    added = result.get("profiles_added") or []
+    removed = result.get("profiles_removed") or []
+    shown = [name for name in candidates if name in added]
+    result["admin_profiles"] = [held_profile_details(user, name) for name in shown]
+    result["member"] = member_facts(user=user, markup=False)["member"]
+    result["admin_roles"] = {
+        "added": sorted({role for item in result["admin_profiles"] for role in item["roles"]}),
+        "removed": sorted(_administrator_roles_of(removed)),
+    }
+    result["warnings"] = sorted({item["warning"] for item in result["admin_profiles"] if item["warning"]})
+    result["feedback"] = outcome_feedback(result)
+    return result
+
+
+def _administrator_roles_of(profiles: list) -> set:
+    return {role for name in profiles for role in carried_admin_roles(name)}
 
 
 def sync_role_profiles_for_users(users: list, dry_run: bool = False, nightly: bool = False) -> dict:
@@ -1694,6 +1847,7 @@ def _take_leftovers_off(doc, recorded: list, leftover: list, lead_leftover: bool
     doc.flags[LEFTOVER_DIRECT_ROLES] = [
         row.role for row in doc.roles if row.role not in given_by_held and row.role not in drop
     ]
+    allow_withdrawal(doc, drop)
     doc.role_profiles = [row for row in doc.role_profiles if row.role_profile not in leftover]
     doc.roles = [row for row in doc.roles if row.role not in drop]
     record_sync_granted_profiles(doc, [name for name in recorded if name not in leftover])

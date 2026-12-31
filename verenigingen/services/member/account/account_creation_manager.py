@@ -36,8 +36,10 @@ from contextlib import contextmanager
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, escape_html
 
+from verenigingen.services.member.account.admin_profile_hold import held_admin_profiles, report_held_profiles
+from verenigingen.services.member.account.staff_admin_role_rule import system_role_flow
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.dutch_name_utils import get_full_last_name
 from verenigingen.utils.employee_user_link import (
@@ -920,11 +922,16 @@ class AccountCreationManager:
             # so the profile's roles are never applied. Assign via the child table
             # where present (v16), otherwise fall back to the Link (v15 / fresh CI
             # sites, where the child table field does not exist).
+            held = []
             if self.request.role_profile:
                 if not frappe.db.exists("Role Profile", self.request.role_profile):
                     raise frappe.ValidationError(f"Role profile does not exist: {self.request.role_profile}")
 
-                if frappe.get_meta("User").has_field("role_profiles"):
+                # An administrator profile is applied only on an administrator's say-so (admin_profile_hold).
+                held = held_admin_profiles(self.created_user, [self.request.role_profile])
+                if held:
+                    pass
+                elif frappe.get_meta("User").has_field("role_profiles"):
                     existing_profiles = {rp.role_profile for rp in (user_doc.role_profiles or [])}
                     if self.request.role_profile not in existing_profiles:
                         user_doc.append("role_profiles", {"role_profile": self.request.role_profile})
@@ -949,7 +956,19 @@ class AccountCreationManager:
                     f"User: {self.created_user} | Roles to add: {roles_added} | Profile: {self.request.role_profile}"
                 )
                 # Security: gated upstream by @high_security_api + validate_processing_permissions; can_assign_role decides which roles are granted.
-                user_doc.save(ignore_permissions=True)
+                with system_role_flow():
+                    user_doc.save(ignore_permissions=True)
+                if held:
+                    report_held_profiles(
+                        self.created_user,
+                        held,
+                        {
+                            held[0]: _("It came from the account creation request {0}.").format(
+                                escape_html(self.request_name)
+                            )
+                        },
+                        on_user_form=True,
+                    )
                 frappe.logger().info(
                     f"[ACR PIPELINE] ✓ Role Assignment - SUCCESS | "
                     f"User: {self.created_user} | Roles Added: {roles_added} | Profile: {self.request.role_profile}"

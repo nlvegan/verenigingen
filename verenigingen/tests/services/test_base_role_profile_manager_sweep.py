@@ -57,7 +57,7 @@ class TestBaseRoleProfileManagerSweep(VereningingenTestCase):
 
     # ------------------------------------------------------------------ helpers
 
-    def _make_role_profile(self, roles=("System Manager",)):
+    def _make_role_profile(self, roles=("Support Team",)):
         name = f"TBRPS Profile {frappe.generate_hash(length=6)}"
         rp = frappe.get_doc(
             {

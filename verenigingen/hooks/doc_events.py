@@ -523,17 +523,24 @@ doc_events = {
     # on_update fires on insert as well, so these need no after_insert twin — listing
     # them under both ran every one of them twice per newly created User/Role Profile/
     # Has Role. on_trash is a separate operation and is kept.
+    # a ToDo the system wrote for a held administrator profile is changed by administrators only
+    "ToDo": {
+        "validate": "verenigingen.services.member.account.admin_profile_hold.refuse_change_of_held_todo",
+    },
     "User": {
-        # before anything is written, on the document being saved; the second runs after the controller's
-        # own validate, which rebuilds the roles from the profiles that are left
+        # before anything is written, on the document being saved; the validate hooks run in this order:
+        # the first after the controller's own validate (which rebuilds the roles from the profiles that are
+        # left), the second judges who may give or take Verenigingen Staff / Verenigingen Administrator
         "before_validate": [
             "verenigingen.services.member.account.user_role_profile_calculator.withdraw_leftovers_on_enabling",
         ],
         "validate": [
             "verenigingen.services.member.account.user_role_profile_calculator.keep_direct_roles_after_enabling",
+            "verenigingen.services.member.account.staff_admin_role_rule.judge_user_roles",
         ],
         "on_update": [
             "verenigingen.utils.security.cache_invalidation.invalidate_user_role_cache_on_user_update",
+            "verenigingen.services.member.account.staff_admin_role_rule.record_role_changes",
             "verenigingen.services.field_sync_service.sync_fields",
             "verenigingen.utils.user_desk_settings.ensure_desk_settings_for_role_profile",
             "verenigingen.events.subscribers.chapter_subscribers.cleanup_chapter_user_permissions_for_admins",
@@ -541,10 +548,12 @@ doc_events = {
         ],
     },
     "Role Profile": {
+        "validate": "verenigingen.services.member.account.staff_admin_role_rule.judge_role_profile",
         "on_update": "verenigingen.utils.security.cache_invalidation.invalidate_all_user_caches_on_role_profile_update",
         "on_trash": "verenigingen.utils.security.cache_invalidation.invalidate_all_user_caches_on_role_profile_update",
     },
     "Has Role": {
+        "validate": "verenigingen.services.member.account.staff_admin_role_rule.judge_has_role_row",
         # #693: Has Role is a child table (istable=1, same rule as Chapter Member
         # / Team Member above), so this does NOT fire when a role is granted or
         # withdrawn via the parent User doc (user_doc.append("roles", ...) /
@@ -558,6 +567,9 @@ doc_events = {
         # bypasses the ORM and dispatches no doc event at all -- a known,
         # separate gap, not fixed here.
         "on_update": "verenigingen.utils.security.cache_invalidation.invalidate_user_cache_on_user_role_update",
-        "on_trash": "verenigingen.utils.security.cache_invalidation.invalidate_user_cache_on_user_role_update",
+        "on_trash": [
+            "verenigingen.utils.security.cache_invalidation.invalidate_user_cache_on_user_role_update",
+            "verenigingen.services.member.account.staff_admin_role_rule.judge_has_role_row",
+        ],
     },
 }

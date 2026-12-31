@@ -15,6 +15,7 @@ doctype_js = {
     "Expense Claim": "public/js/expense_claim_custom.js",
     "Customer": "public/js/customer_member_link.js",
     "Sales Invoice": "public/js/sales_invoice_ing_checkout.js",
+    "User": "public/js/user_role_profile.js",
 }
 
 # Custom JavaScript for DocType list views (currently unused)

@@ -33,6 +33,7 @@ import frappe
 from frappe import _
 from frappe.query_builder import DocType
 
+from verenigingen.services.member.account.staff_admin_role_rule import system_role_flow
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.secure_operations import secure_document_operation
 from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
@@ -456,12 +457,13 @@ class BaseRoleProfileManager(ABC):
         """
         user_doc = frappe.get_doc("User", user)
         _remove_single_role_profile(user_doc, role_profile)
-        strip_result = secure_document_operation(
-            operation="save",
-            doc=user_doc,
-            justification=f"Remove role profile '{role_profile}' from user {user} - role profile management for organizational access control",
-            required_permissions=["User:write"],
-        )
+        with system_role_flow():
+            strip_result = secure_document_operation(
+                operation="save",
+                doc=user_doc,
+                justification=f"Remove role profile '{role_profile}' from user {user} - role profile management for organizational access control",
+                required_permissions=["User:write"],
+            )
         if not strip_result.success:
             error_msg = "; ".join(strip_result.errors) if strip_result.errors else "Unknown error"
             frappe.throw(

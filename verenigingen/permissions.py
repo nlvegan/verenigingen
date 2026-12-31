@@ -60,6 +60,7 @@ import time
 import frappe
 from frappe.utils import cint
 
+from verenigingen.services.member.account.staff_admin_role_rule import system_role_flow
 from verenigingen.utils.board_seat import ACTIVE_ROLE_SEAT_JOIN, get_seats_with_active_role
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.member_utils import (
@@ -2247,7 +2248,8 @@ def _strip_board_profiles_and_role(user_email):
     # Security: ignore_permissions is safe here. This is an internal hook/maintenance path whose
     # outcome derives only from the user's own (absent) board seats, never from the caller, and it
     # only ever removes the board role and the sync-granted board profiles.
-    user_doc.save(ignore_permissions=True)
+    with system_role_flow():
+        user_doc.save(ignore_permissions=True)
 
 
 def _profile_confers_board_role(profile):

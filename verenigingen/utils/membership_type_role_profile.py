@@ -20,7 +20,9 @@ from typing import Dict, Optional
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
 
+from verenigingen.services.member.account.admin_profile_hold import held_admin_profiles, report_held_profiles
 from verenigingen.services.member.account.user_role_profile_calculator import (
     _has_multi_profile_support,
     get_user_role_profiles,
@@ -110,6 +112,22 @@ def assign_membership_type_role_profile(user: str, membership_type: str) -> Dict
             "success": True,
             "message": _("User already has role profile: {0}").format(role_profile),
             "already_assigned": True,
+        }
+
+    # An administrator profile is applied only on an administrator's say-so (admin_profile_hold).
+    if held_admin_profiles(user, [role_profile]):
+        report_held_profiles(
+            user,
+            [role_profile],
+            {role_profile: _("It came from the membership type {0}.").format(escape_html(membership_type))},
+        )
+        return {
+            "success": True,
+            "message": _(
+                "Role profile {0} carries administrator roles and was left for an administrator"
+            ).format(role_profile),
+            "held": True,
+            "previous_profiles": current_profiles,
         }
 
     # Assign the role profile
