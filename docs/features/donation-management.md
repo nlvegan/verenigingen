@@ -58,7 +58,7 @@ Donation Campaigns (`/app/donation-campaign`) let you organize fundraising effor
 3. Processes payment through the configured payment gateway (Mollie)
 4. Records the donation and updates campaign progress
 
-**Administrative entry**: Staff can create donations manually at `/app/donation/new`. Select the donor, enter the amount and details, and submit.
+**Administrative entry**: Administrators can create donations manually at `/app/donation/new`. Select the donor, enter the amount and details, and save. A donation has no submit.
 
 ### Payment Processing
 
@@ -67,6 +67,18 @@ Donations can be processed through several payment methods:
 - **Mollie** (iDEAL, credit card, Bancontact, and other Dutch payment methods)
 - **SEPA Direct Debit** (for recurring donations linked to a SEPA mandate)
 - **Bank transfer** (manual reconciliation)
+- **Cash** (Journal Entry by hand)
+
+A donation that came in by bank or in cash is recorded in two steps. Neither does the other:
+
+1. **The treasurer or an administrator books the money.**
+   - Bank, treasurer: make a Journal Entry (debit the bank account, credit the donation income account) and
+     submit it. Then add it under "Payment Entries" on the Bank Transaction, which becomes Reconciled.
+   - Bank, administrator: the same, or create the Journal Entry from the bank line in the Bank
+     Reconciliation Tool. Only administrators can open that tool.
+   - Cash: make a Journal Entry (debit the cash account, credit the donation income account) and submit it.
+2. **An administrator marks the donation.** Tick "Paid" on the Donation. For a bank transfer, also fill in
+   "Bank Reference/Transaction ID". This sends the donor the receipt; it books nothing.
 
 For online payments, the Mollie integration handles the payment flow and webhook callbacks to confirm payment status. See [Dutch Compliance](dutch-compliance.md) for SEPA details.
 

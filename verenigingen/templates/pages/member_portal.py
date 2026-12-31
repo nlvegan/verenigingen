@@ -7,6 +7,8 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.billing_period_calculator import membership_type_has_no_dues_schedule
+from verenigingen.services.document.document_portal_service import get_document_portal_service
 from verenigingen.utils.member_utils import (
     get_active_membership_for_member,
     get_current_user_member_name,
@@ -110,6 +112,9 @@ def get_context(context):
 
     # Check if user is a board member of any chapter
     context.is_board_member = is_user_board_member()
+    context.can_upload_documents = (
+        context.is_board_member or get_document_portal_service().has_upload_organization(frappe.session.user)
+    )
 
     # Get all chapters for member (includes national chapter + member's chapters)
     # Each chapter includes board members and documents
@@ -515,7 +520,13 @@ def get_payment_status(member, membership):
             next_billing = member.next_invoice_date
 
         # Last resort: use membership renewal date (but this should rarely be needed)
-        if not next_billing and membership and hasattr(membership, "renewal_date"):
+        # A Lifetime membership is billed once, so it has no next payment (#5033)
+        if (
+            not next_billing
+            and membership
+            and hasattr(membership, "renewal_date")
+            and not membership_type_has_no_dues_schedule(membership.membership_type)
+        ):
             next_billing = membership.renewal_date
 
         # Determine current fee amount based on billing frequency

@@ -15,6 +15,7 @@
     "enforce_minimum_period",
     "pricing_section",
     "minimum_amount",
+    "allow_zero_dues",
     "billing_settings_section",
     "dues_schedule_template",
     "permissions_section",
@@ -86,6 +87,13 @@
       "options": "currency",
       "reqd": 1,
       "description": "Minimum allowable amount for this membership type. Templates cannot set amounts below this floor."
+    },
+    {
+      "default": "0",
+      "fieldname": "allow_zero_dues",
+      "fieldtype": "Check",
+      "label": "Allow dues of \u20ac0",
+      "description": "A member of this type may have dues of exactly 0 although the minimum amount is above 0. An amount between 0 and the minimum stays refused. The dues schedule template can allow this too."
     },
     {
       "fieldname": "billing_settings_section",

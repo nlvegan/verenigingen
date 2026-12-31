@@ -51,6 +51,7 @@ class SecureCSVParser:
         delimiter: Optional[str] = None,
         reads_column: Optional[Callable[[str], bool]] = None,
         accept_equal_repeats: bool = False,
+        keeps_dash: Optional[Callable[[str], bool]] = None,
     ):
         """
         Initialize parser with optional encoding and delimiter overrides.
@@ -62,10 +63,13 @@ class SecureCSVParser:
                 such a column occurs twice is refused (#4771). Without it every named column counts,
                 because the parser cannot know which ones are used.
             accept_equal_repeats: Accept a repeated column when both hold the same value on every row
+            keeps_dash: Tells whether "-" and "nb" in a CSV column with this header stay a text. In the
+                other columns they are read as an empty cell.
         """
         self.encoding = encoding
         self.delimiter = self.DELIMITER_MAP.get(delimiter) if delimiter else None
         self.reads_column = reads_column
+        self.keeps_dash = keeps_dash or (lambda _header: False)
         self.accept_equal_repeats = accept_equal_repeats
 
     def read_csv_file(self, file_url: str) -> List[Dict]:
@@ -509,15 +513,11 @@ class SecureCSVParser:
                 # Clean up the row data
                 cleaned_row = {}
                 for key, value in row.items():
-                    if (
-                        value is None
-                        or str(value).strip() == ""
-                        or str(value).strip() == "-"
-                        or str(value).strip().lower() == "nb"
-                    ):
+                    text = "" if value is None else str(value).strip()
+                    if not text or (text.lower() in ("-", "nb") and not self.keeps_dash(key or "")):
                         cleaned_row[key] = None
                     else:
-                        cleaned_row[key] = str(value).strip()
+                        cleaned_row[key] = text
                 filtered_data.append(cleaned_row)
 
         return filtered_data

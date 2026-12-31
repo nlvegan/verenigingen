@@ -23,6 +23,8 @@ permission_query_conditions = {
     "Membership Termination Request": "verenigingen.permissions.get_termination_permission_query",
     "Volunteer": "verenigingen.permissions.get_volunteer_permission_query",
     "Address": "verenigingen.permissions.get_address_permission_query",
+    "Contact": "verenigingen.permissions.get_contact_permission_query",
+    "Sales Invoice": "verenigingen.permissions.get_sales_invoice_permission_query",
     "Donor": "verenigingen.permissions.get_donor_permission_query",
     "SEPA Mandate": "verenigingen.permissions.get_sepa_mandate_permission_query",
     "Payment Plan": "verenigingen.permissions.get_payment_plan_permission_query",
@@ -31,6 +33,8 @@ permission_query_conditions = {
     "Expense Claim": "verenigingen.permissions.get_expense_claim_permission_query",
     "Event Contact Campaign": "verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.get_permission_query_conditions",
     "Membership Application Submission": "verenigingen.permissions.get_application_permission_query",
+    "Organization Document": "verenigingen.verenigingen.doctype.organization_document.organization_document.get_permission_query_conditions",
+    "File": "verenigingen.verenigingen.doctype.organization_document.organization_document.get_file_permission_query_conditions",
 }
 
 # Document-level permission checkers
@@ -48,6 +52,8 @@ has_permission = {
     "Membership": "verenigingen.permissions.has_membership_permission",
     "Membership Termination Request": "verenigingen.permissions.has_membership_termination_request_permission",
     "Address": "verenigingen.permissions.has_address_permission",
+    "Contact": "verenigingen.permissions.has_contact_permission",
+    "Sales Invoice": "verenigingen.permissions.has_sales_invoice_permission",
     "Donor": "verenigingen.permissions.has_donor_permission",
     "SEPA Mandate": "verenigingen.permissions.has_sepa_mandate_permission",
     "Payment Plan": "verenigingen.permissions.has_payment_plan_permission",
@@ -57,7 +63,10 @@ has_permission = {
     "Chapter": "verenigingen.verenigingen.doctype.chapter.chapter.has_chapter_permission",
     "Membership Dues Schedule": "verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule.has_permission",
     "Project": "verenigingen.utils.project_permissions.has_project_permission_via_team",
+    "Movement": "verenigingen.services.movement.movement_rights.has_movement_permission",
     "Expense Claim": "verenigingen.permissions.has_expense_claim_permission",
     "Event Contact Campaign": "verenigingen.verenigingen.doctype.event_contact_campaign.event_contact_campaign.has_permission",
     "Membership Application Submission": "verenigingen.permissions.has_application_permission",
+    "Organization Document": "verenigingen.verenigingen.doctype.organization_document.organization_document.has_permission",
+    "File": "verenigingen.verenigingen.doctype.organization_document.organization_document.has_file_permission",
 }

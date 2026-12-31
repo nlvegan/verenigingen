@@ -18,9 +18,7 @@ from verenigingen.utils.security.api_security_framework import (
 from verenigingen.utils.settings_utils import populate_income_calculator_context
 from verenigingen.utils.status_transition_guard import AMENDMENT_FORCE_APPLY, server_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
-
-# Default fallback fee amount in EUR
-DEFAULT_STANDARD_FEE = 15.0
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 def get_context(context):
@@ -65,15 +63,7 @@ def get_context(context):
     # Get standard fee for template display
     template = load_template_for_membership_type(membership_type)
 
-    # Get standard fee with proper fallback chain
-    standard_fee = (
-        template.dues_rate
-        or template.suggested_amount
-        or membership_type.minimum_amount
-        or DEFAULT_STANDARD_FEE
-    )
-    # Ensure standard_fee is never None/empty for template rendering
-    context.standard_fee = float(standard_fee) if standard_fee else DEFAULT_STANDARD_FEE
+    context.standard_fee = get_standard_fee(template, membership_type)
 
     # Determine billing frequency from active dues schedule (not string matching)
     billing_frequency = "Monthly"  # Default
@@ -237,6 +227,11 @@ def get_effective_fee_for_member(member, membership):
             f"Error getting effective fee for member {member.name}: {str(e)}", "Fee Calculation Error"
         )
         return {"amount": 0, "source": "error"}
+
+
+def get_standard_fee(template, membership_type):
+    """The ordinary price of this type; 0 for a free type (#4975)."""
+    return flt(template.dues_rate or template.suggested_amount or membership_type.minimum_amount)
 
 
 def get_minimum_fee(member, membership_type, membership=None):
@@ -495,7 +490,14 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
                     apply_result = amendment.apply_amendment()
                 if apply_result.get("status") == "success":
                     amendment.reload()  # Reload to get updated status
+            except NON_RESUMABLE_DB_ERRORS:
+                raise  # the rate can be written already: only the end of the transaction undoes it
             except Exception as e:
+                reraise_if_job_timeout(e)
+                if not frappe.db.exists(amendment.doctype, amendment.name):
+                    # A deadlock deeper down: the server dropped the whole transaction, this request too.
+                    frappe.db.rollback()  # what was still written after that
+                    frappe.throw(_("Your request was not saved. Please try again"))
                 # Use shorter title to avoid truncation issues
                 error_msg = str(e)
                 if len(error_msg) > 100:
@@ -521,7 +523,10 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
                 "message": _("Unable to process your request: {0}").format(error_msg),
                 "validation_error": True,
             }
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         # Handle unexpected errors
         frappe.log_error(f"Error creating fee adjustment amendment: {str(e)}", "Fee Adjustment Error")
         frappe.throw(_("An unexpected error occurred. Please try again or contact support."))
@@ -532,7 +537,7 @@ def submit_fee_adjustment_request(new_amount, reason="", effective_date=None):
         needs_approval = False
     elif amendment.status == "Approved" or amendment.status == "Auto-Approved":
         if effective_date == getdate(today()):
-            message = _("Your fee adjustment has been approved and applied immediately")
+            message = _("Your fee adjustment has been approved and will be applied automatically")
         else:
             message = _("Your fee adjustment has been approved and will take effect on {0}").format(
                 frappe.utils.formatdate(amendment.effective_date)
@@ -603,16 +608,7 @@ def get_fee_calculation_info():
     # Calculate fees using new priority system
     template = load_template_for_membership_type(membership_type)
 
-    # Get standard fee with proper fallback chain
-    standard_fee = (
-        template.dues_rate
-        or template.suggested_amount
-        or membership_type.minimum_amount
-        or DEFAULT_STANDARD_FEE
-    )
-
-    # Ensure standard_fee is never None/empty for template rendering
-    standard_fee = float(standard_fee) if standard_fee else DEFAULT_STANDARD_FEE
+    standard_fee = get_standard_fee(template, membership_type)
     minimum_fee = get_minimum_fee(member_doc, membership_type)
     current_fee = get_effective_fee_for_member(member_doc, membership)
 

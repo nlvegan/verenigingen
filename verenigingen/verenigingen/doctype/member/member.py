@@ -394,6 +394,7 @@ class Member(
         is_csv_import=False,
         approval_fields=None,
         system_follow_on=False,
+        agreed_amount=None,
     ):
         """
         Create membership record when application is approved.
@@ -414,6 +415,7 @@ class Member(
             is_csv_import=is_csv_import,
             approval_fields=approval_fields,
             system_follow_on=system_follow_on,
+            agreed_amount=agreed_amount,
         )
 
     # Member.reject_application removed in T4.1, same reasoning as
@@ -426,11 +428,13 @@ class Member(
         EXTRACTED: Moved to MemberValidationService.execute_validation()
         for service layer separation.
         """
+        from verenigingen.services.member.validation.member_user_link_guard import validate_user_link_change
         from verenigingen.services.member.validation.member_validation_service import (
             get_member_validation_service,
         )
 
         refuse_unowned_member_status_change(self)
+        validate_user_link_change(self)
         get_member_validation_service().execute_validation(self)
 
     def on_update(self):
