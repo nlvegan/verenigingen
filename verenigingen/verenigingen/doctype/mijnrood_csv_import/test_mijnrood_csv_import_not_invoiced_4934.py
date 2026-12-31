@@ -13,7 +13,6 @@ from frappe.utils import today
 
 from verenigingen.services.billing.eligibility_checker import EligibilityChecker, EligibilityResult
 from verenigingen.services.csv_import.member_import_service import MemberImportService
-from verenigingen.services.csv_import.mollie_sync_service import MollieSyncService
 from verenigingen.tests.support.next_period_invoice import invoice_next_period, only_dues_schedule
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.verenigingen.doctype.mijnrood_csv_import.mijnrood_csv_import import (
@@ -414,7 +413,9 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
         return {"Lidnr": number, "E-mailadres": f"csv{number}@example.org", **values}
 
     def _full_log_4934(self, doc):
-        name = frappe.db.get_value("File", {"attached_to_name": doc.name, "file_name": ["like", "import_errors%"]})
+        name = frappe.db.get_value(
+            "File", {"attached_to_name": doc.name, "file_name": ["like", "import_errors%"]}
+        )
         self.assertTrue(name, "no full log attached")
         return frappe.get_doc("File", name).get_content()
 
@@ -439,21 +440,28 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
     def test_the_report_and_mollie_are_not_cut_off_by_many_rows(self):
         mtype = self._type_4934("A")
         below = {"Lidmaatschapstype": mtype, "Contributiebedrag": "1", "Betaalperiode": "Maandelijks"}
+        self._import_4934(below)
+        # Dead, with a subscription at Mollie still running: a critical issue for the next import
+        member = frappe.get_doc("Member", self._member_4934())
+        member.db_set("status", "Deceased")
+        customer = member.customer or self.factory.create_test_customer().name
+        member.db_set("customer", customer)
+        frappe.db.set_value("Customer", customer, "custom_mollie_subscription_id", "sub_madeup")
+
         raising = [self._other_row_4934(n) for n in range(100, 155)]
         outcomes = {row["Lidnr"]: frappe.ValidationError(f"error of {row['Lidnr']};") for row in raising}
-        critical = "[CRITICAL] Member X: Active Mollie subscription sub_madeup on Quit member"
-        # Mock justified: which member has the subscription does not matter
-        mollie = patch.object(
-            MollieSyncService,
-            "validate_mollie_data_preservation",
-            return_value=([critical], [], [critical]),
-        )
-        with self._row_outcomes_4934(outcomes), mollie:
-            doc = self._import_4934(below, *raising)
+        with self._row_outcomes_4934(outcomes):
+            doc = self._import_4934(below, self._other_row_4934(1, **below), *raising)
 
         full = self._full_log_4934(doc)
         for text in (doc.error_log, full):
-            for part in ("no invoices will be made", "CRITICAL MOLLIE ISSUES", "sub_madeup", "Validation Warnings"):
+            parts = (
+                "no invoices will be made",
+                "status was not changed",
+                "CRITICAL MOLLIE ISSUES",
+                "sub_madeup",
+            )
+            for part in (*parts, "Validation Warnings"):
                 self.assertEqual(text.count(part), 1, f"{part!r} in:\n{text}")
         self.assertIn("more errors", doc.error_log)
         self.assertNotIn(f"error of {raising[-1]['Lidnr']};", doc.error_log)
