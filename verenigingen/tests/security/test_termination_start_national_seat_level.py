@@ -44,6 +44,7 @@ class TestTerminationStartNationalSeatLevel(MemberOwnershipProbeMixin, EnhancedT
             "x": self._member_in_nsl("TargetX", self.chapter_x),
             "y": self._member_in_nsl("TargetY", self.chapter_y),
             "national": self._member_in_nsl("TargetN", self.national),
+            "none": self.create_test_member(first_name="TargetNone", status="Active").name,
         }
         seat = self.create_test_board_member
         self.users = {
@@ -126,34 +127,61 @@ class TestTerminationStartNationalSeatLevel(MemberOwnershipProbeMixin, EnhancedT
 
     def test_national_basic_seat_does_not_reach_members_of_other_chapters(self):
         self.assertEqual(
-            self._decisions_nsl("national_basic"), {"x": False, "y": False, "national": True}
+            self._decisions_nsl("national_basic"), {"x": False, "y": False, "national": True, "none": False}
         )
 
     def test_national_financial_and_admin_seats_reach_every_member(self):
         for persona in ("national_financial", "national_admin"):
             with self.subTest(persona=persona):
                 self.assertEqual(
-                    self._decisions_nsl(persona), {"x": True, "y": True, "national": True}
+                    self._decisions_nsl(persona), {"x": True, "y": True, "national": True, "none": True}
                 )
 
     def test_admin_seat_on_another_chapter_does_not_lift_a_national_basic_seat(self):
         self.assertEqual(
-            self._decisions_nsl("x_admin_national_basic"), {"x": True, "y": False, "national": True}
+            self._decisions_nsl("x_admin_national_basic"), {"x": True, "y": False, "national": True, "none": False}
         )
 
     def test_chapter_seats_keep_their_own_chapter_only(self):
         for persona in ("x_basic", "x_admin"):
             with self.subTest(persona=persona):
                 self.assertEqual(
-                    self._decisions_nsl(persona), {"x": True, "y": False, "national": False}
+                    self._decisions_nsl(persona), {"x": True, "y": False, "national": False, "none": False}
                 )
 
     def test_staff_and_treasurer_start_none_and_administrator_any(self):
         for persona, expected in (("staff", False), ("treasurer", False), ("administrator", True)):
             with self.subTest(persona=persona):
                 self.assertEqual(
-                    self._decisions_nsl(persona), {"x": expected, "y": expected, "national": expected}
+                    self._decisions_nsl(persona), {t: expected for t in self.targets}
                 )
+
+    # --- the national chapter setting, and a lookup that fails ---------------
+
+    def test_without_a_national_chapter_no_seat_reaches_beyond_its_own_chapters(self):
+        """Unset, and naming a chapter that does not exist: a plain False, no error."""
+        for value in ("", "No Such Chapter NSL"):
+            frappe.db.set_single_value("Verenigingen Settings", "national_board_chapter", value)
+            frappe.clear_cache(doctype="Verenigingen Settings")
+            for persona in ("national_basic", "national_financial", "national_admin"):
+                with self.subTest(setting=value, persona=persona):
+                    self.assertEqual(
+                        self._decisions_nsl(persona),
+                        {"x": False, "y": False, "national": True, "none": False},
+                    )
+
+    def test_a_failing_seat_level_lookup_raises_instead_of_answering(self):
+        """A refusal by error, not a False that reads like a decision (and never a True)."""
+        import MySQLdb
+
+        from verenigingen.tests.fixtures.driver_lock_fault import driver_fault
+
+        with driver_fault(
+            1205, frames={"get_seat_permission_levels"}, match="`tabChapter Board Member`", persistent=True
+        ) as fired:
+            with self.assertRaises((MySQLdb.Error, frappe.QueryTimeoutError)):
+                can_terminate_member(self.targets["y"], self.users["national_admin"])
+        self.assertTrue(fired, "the injected fault never fired: the lookup under test did not run")
 
     # --- the real entries ----------------------------------------------------
 
@@ -161,7 +189,9 @@ class TestTerminationStartNationalSeatLevel(MemberOwnershipProbeMixin, EnhancedT
         cases = (
             ("national_basic", "y", "scope refusal"),
             ("national_basic", "x", "scope refusal"),
+            ("national_basic", "none", "scope refusal"),
             ("national_basic", "national", "inserted"),
+            ("national_financial", "none", "inserted"),
             ("national_financial", "y", "inserted"),
             ("national_admin", "x", "inserted"),
             ("x_admin_national_basic", "y", "scope refusal"),

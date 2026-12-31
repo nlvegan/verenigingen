@@ -1838,7 +1838,8 @@ def can_terminate_member(member_name, user=None):
 
     # Beyond its own chapters a seat reaches other members only from the national board chapter, and
     # only at level Financial or Admin; a national seat of level Basic has what any chapter seat has
-    # (the branch above). No national chapter answers False; a failing lookup raises, as above.
+    # (the branch above). No national chapter answers False. A failing lookup here raises, as the seat
+    # lookup above does (the older Chapter Member lookup above still answers False on an error).
     if _holds_national_financial_or_admin_seat(user):
         return True
 
