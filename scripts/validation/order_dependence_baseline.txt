@@ -416,6 +416,7 @@ COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_direct_edit_3699.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_rollback_manager.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_settlement_job_overlap_4816.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_settlement_link_step_4822.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_shipped_template_context_2018_2020.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_termination_stops_mollie_subscription_4861.py::3  # order-dep-exempt
