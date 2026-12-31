@@ -233,7 +233,7 @@ class TestOrchestratorLockErrors3013(OrchestratorBase):
             result = self.orch.process_orphaned_payment_with_invoice(self.pid, orphan_payment_stub(self.pid, AMOUNT, "orphan 3013", customer_id=None))
         self.assertTrue(hits)
         self.assertEqual(result.status, "error")
-        self.assertEqual(result.error, "Failed to create orphan invoice")
+        self.assertTrue(result.error.startswith("Failed to create orphan invoice: "), result.error)
 
     # -- bt-only: handler driven from the read that precedes the (swallowed-below) write -----------
 
