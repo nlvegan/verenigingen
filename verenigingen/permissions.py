@@ -1788,10 +1788,11 @@ def can_terminate_member(member_name, user=None):
     if _has_admin_access(user_roles, Roles.ADMIN_PAIR):
         return True
 
-    # Get the member being terminated
-    try:
-        member_doc = frappe.get_doc("Member", member_name)
-    except Exception:
+    # The member being terminated: only the name is needed. An existence check, not a load: a
+    # failed load queues a "not found" message for the caller, which a refusal for a member the
+    # caller may not terminate does not, so the two could be told apart. Filtered on the name: the
+    # bare form answers "exists" for the doctype's own name.
+    if not frappe.db.exists("Member", {"name": member_name}):
         frappe.logger().error(f"Member {member_name} not found")
         return False
 
@@ -1819,12 +1820,12 @@ def can_terminate_member(member_name, user=None):
         # board members of the member's other chapters.
         member_chapters = frappe.get_all(
             "Chapter Member",
-            filters={"member": member_doc.name, "enabled": 1},
+            filters={"member": member_name, "enabled": 1},
             fields=["parent"],
             order_by="chapter_join_date desc",
         )
     except Exception as e:
-        frappe.logger().error(f"Permission evaluation query failed for member {member_doc.name}: {str(e)}")
+        frappe.logger().error(f"Permission evaluation query failed for member {member_name}: {str(e)}")
         return False
     # Seats on a deactivated Chapter Role confer nothing (#3286, #3183 class), which
     # Chapter.is_board_member does not look at.
@@ -1835,14 +1836,12 @@ def can_terminate_member(member_name, user=None):
     if seat_chapters.intersection(mc.parent for mc in member_chapters):
         return True
 
-    # Check if user is a board member of the national chapter (if configured)
-    try:
-        settings = frappe.get_single("Verenigingen Settings")
-        if getattr(settings, "national_board_chapter", None) in seat_chapters:
-            frappe.logger().debug(f"User {user} has board access in national chapter")
-            return True
-    except Exception as e:
-        frappe.logger().debug(f"No national chapter configured or error checking: {str(e)}")
+    # Beyond its own chapters a seat reaches other members only from the national board chapter, and
+    # only at level Financial or Admin; a national seat of level Basic has what any chapter seat has
+    # (the branch above). No national chapter answers False. A failing lookup here raises, as the seat
+    # lookup above does (the older Chapter Member lookup above still answers False on an error).
+    if _holds_national_financial_or_admin_seat(user):
+        return True
 
     frappe.logger().debug(f"User {user} does not have termination permission for member {member_name}")
     return False

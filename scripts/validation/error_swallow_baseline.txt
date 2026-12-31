@@ -95,7 +95,7 @@ verenigingen/patches/v2_0/remove_membership_legacy_fields.py::create_default_due
 verenigingen/permissions.py::_get_board_chapters_for_member::1
 verenigingen/permissions.py::_make_member_linked_permission.has_permission::1
 verenigingen/permissions.py::assign_chapter_board_role::1
-verenigingen/permissions.py::can_terminate_member::2
+verenigingen/permissions.py::can_terminate_member::1
 verenigingen/permissions.py::can_view_financial_info::1
 verenigingen/permissions.py::get_user_chapter_board_positions::1
 verenigingen/permissions.py::has_membership_termination_request_permission::1
