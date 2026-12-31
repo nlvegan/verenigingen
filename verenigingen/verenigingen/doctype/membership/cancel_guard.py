@@ -74,9 +74,7 @@ def cancel_all_linked_docs(
     root_name: str | None = None,
 ):
     """Frappe's "Cancel All", after every Membership in it has been checked."""
-    names = [
-        doc.get("name") for doc in frappe.parse_json(docs) or [] if doc.get("doctype") == "Membership"
-    ]
+    names = [doc.get("name") for doc in frappe.parse_json(docs) or [] if doc.get("doctype") == "Membership"]
     if root_doctype == "Membership":
         names.append(root_name)
     for name in names:

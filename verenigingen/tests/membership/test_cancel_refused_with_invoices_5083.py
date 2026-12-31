@@ -15,6 +15,7 @@ from frappe.utils import add_days, today
 
 from verenigingen.services.member.lifecycle.member_cleanup_service import get_member_cleanup_service
 from verenigingen.services.termination.termination_integration import cancel_membership_safe
+from verenigingen.tests.support.attr_patching import patch_db_attr
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
 from verenigingen.verenigingen.doctype.membership.membership import cancel_membership
@@ -65,11 +66,11 @@ class _Case5083(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
         email = f"u5083-{frappe.generate_hash(length=8).lower()}@example.com"
         user = frappe.get_doc(
             {"doctype": "User", "email": email, "first_name": "U5083", "enabled": 1}
-        ).insert(ignore_permissions=True)
+        ).insert()
         self.track_doc("User", user.name)
         user.set("role_profiles", [{"role_profile": profile}])
         user.role_profile_name = profile
-        user.save(ignore_permissions=True)
+        user.save()
         return user.name
 
     def _state(self, membership):
@@ -181,11 +182,14 @@ class TestRefusedWithInvoices5083(_Case5083):
         name = self._membership()
         self._invoice(name)
         before = self._state(name)
-        # The list commits or rolls back each document itself.
-        frappe.db.commit()
+        user = self._user("Verenigingen Treasurer")
 
-        with self.as_user(self._user("Verenigingen Treasurer")):
-            failed = submit_cancel_or_update_docs("Membership", [name], action="cancel")
+        # The list commits or rolls back each document itself: both stay inside this test's transaction.
+        frappe.db.savepoint("bulk5083")
+        rollback = frappe.db.rollback
+        with self.as_user(user), patch_db_attr("commit", lambda: None):
+            with patch_db_attr("rollback", lambda: rollback(save_point="bulk5083")):
+                failed = submit_cancel_or_update_docs("Membership", [name], action="cancel")
 
         self.assertEqual(failed, [name])
         self.assertEqual(self._state(name), before)

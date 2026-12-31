@@ -8,7 +8,6 @@ from frappe.exceptions import QueryDeadlockError, QueryTimeoutError
 from frappe.model.document import Document
 from frappe.utils import add_months, add_to_date, getdate, nowdate, today
 
-from verenigingen.verenigingen.doctype.membership.cancel_guard import refuse_cancel_of_billed_membership
 from verenigingen.repositories.dues_schedule_repository import DuesScheduleRepository
 from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
 from verenigingen.services.billing.billing_period_calculator import (
@@ -39,6 +38,7 @@ from verenigingen.utils.transaction_errors import (
     safe_savepoint_name,
 )
 from verenigingen.utils.validation_utilities import DateRangeValidator
+from verenigingen.verenigingen.doctype.membership.cancel_guard import refuse_cancel_of_billed_membership
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 # How often, and how many seconds apart, a membership row that another session holds is tried.
