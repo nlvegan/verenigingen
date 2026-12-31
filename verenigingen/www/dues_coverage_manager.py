@@ -37,6 +37,8 @@ def get_context(context):
             pass
 
     context.csrf_token = csrf_token
+    # generate_catchup_invoices refuses anybody else; Staff see the gaps and read invoices only
+    context.can_generate_invoices = bool(frappe.has_permission("Sales Invoice", "create"))
 
     return context
 

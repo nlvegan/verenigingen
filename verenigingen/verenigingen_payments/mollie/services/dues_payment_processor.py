@@ -23,6 +23,7 @@ from verenigingen.services.billing.coverage_overlap_detector import check_covera
 from verenigingen.services.billing.invoice_matcher import INVOICE_AMOUNT_TOLERANCE_EUR, find_matching_invoice
 from verenigingen.utils.bank_account_creation import create_party_bank_account, find_bank_account_by_iban
 from verenigingen.utils.retry_utilities import execute_with_deadlock_retry
+from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
@@ -38,6 +39,7 @@ from verenigingen.verenigingen_payments.mollie.services.unified_idempotency_mana
 from verenigingen.verenigingen_payments.mollie.utils.validators import validate_iban
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import get_bank_transaction_creator
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
+from verenigingen.verenigingen_payments.services.payment.booking_preflight import refuse_unless_user_may_book
 from verenigingen.verenigingen_payments.services.payment.payment_entry_creation_service import (
     payment_entry_service,
 )
@@ -686,6 +688,8 @@ class DuesPaymentProcessor:
             # clears them when the target DocType uses non-standard naming.
             invoice.flags.ignore_links = True
             # One unit: a submit that fails after docstatus 1 is written must leave no invoice (#5016)
+            # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+            invoice.flags.ignore_permissions = follow_on_ignore_permissions()
             insert_and_submit_atomically(invoice)
             return invoice.name
 
@@ -715,7 +719,8 @@ class DuesPaymentProcessor:
             item.item_group = "Services"
             item.stock_uom = "Unit"
             item.is_stock_item = 0
-            item.insert(ignore_if_duplicate=True)
+            # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+            item.insert(ignore_permissions=follow_on_ignore_permissions(), ignore_if_duplicate=True)
             return item_name
         except NON_RESUMABLE_DB_ERRORS:
             # Not an item problem: the generic name below would put a wrong item on the invoice (#3001).
@@ -905,6 +910,10 @@ class DuesPaymentProcessor:
                 and bool(invoice_name)
                 and idempotency_check.get("docstatus") != 0
             )
+
+            if invoice_name:
+                # Before the first write: a refusal after the Bank Transaction would leave it half booked
+                refuse_unless_user_may_book(invoice_name)
 
             # Extract and save consumer bank data from Mollie payment
             # This populates Member.iban and creates Bank Account links for future matching
@@ -1235,7 +1244,8 @@ class DuesPaymentProcessor:
             bt_doc.allocate_payment_entries()
             bt_doc.update_allocated_amount()
             bt_doc.set_status()
-            bt_doc.save()
+            # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+            bt_doc.save(ignore_permissions=follow_on_ignore_permissions())
             frappe.logger().info(f"[Mollie] Reconciled BT {bt_name} with PE {pe_name}")
             return True
         except frappe.QueryDeadlockError:
@@ -1588,6 +1598,8 @@ class DuesPaymentProcessor:
         )
         # One unit: a failed submit must not leave a draft or a half-posted row holding
         # this payment's reference and idempotency key (#2406).
+        # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+        payment_entry.flags.ignore_permissions = follow_on_ignore_permissions()
         insert_and_submit_atomically(payment_entry)
         return payment_entry
 

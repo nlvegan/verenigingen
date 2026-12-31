@@ -36,7 +36,10 @@ from urllib.parse import urlparse
 
 import frappe
 from mollie.api.error import BadRequestError
+from werkzeug.test import EnvironBuilder
+from werkzeug.wrappers import Request
 
+from verenigingen.templates.pages.mollie_payments_debug import run_webhook_processing
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.mollie_settings import (
     pin_mollie_clearing_account,
@@ -446,7 +449,10 @@ class TestDonationSubscriptionActivation(EnhancedTestCase):
         return donation.name
 
     # --------------------------------------------------------------- patching
-    def _run_webhook(self, *, sequence_type="first", subscription_setup=True, interval="3 months", sdk=None):
+    def _run_webhook(
+        self, *, sequence_type="first", subscription_setup=True, interval="3 months", sdk=None, deliver=None
+    ):
+        """`deliver`: another way in than the webhook service, called as the user of the test."""
         fake_payment = _FakePayment(
             self.payment_id,
             f"{self.amount:.2f}",
@@ -481,10 +487,44 @@ class TestDonationSubscriptionActivation(EnhancedTestCase):
             ),
             patch("mollie.api.client.Client", return_value=fake_sdk),
         ):
+            if deliver:
+                return deliver()
             with self.set_user("Administrator"):
                 return self.service.process_payment_webhook(self.payment_id, {"id": self.payment_id})
 
     # ------------------------------------------------------------------ tests
+    def test_the_treasurer_books_a_missed_donation_with_process_webhook(self):
+        """The debug page, "Process Webhook" with the tr_ ID: what the Treasurer is told to use (#5017)."""
+        email = f"subact-{frappe.generate_hash(length=8)}0@example.com"
+        frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": email,
+                "first_name": "Treasurer",
+                "send_welcome_email": 0,
+                "role_profiles": [{"role_profile": "Verenigingen Treasurer"}],
+            }
+        ).insert()
+
+        pin_mollie_test_mode(self, 0)  # as on the live site; test mode asks for a developer site
+
+        def process_webhook():
+            # the browser posts the ID; the webhook handler reads the body of the request
+            request = Request(EnvironBuilder(method="POST", data={"payment_id": self.payment_id}).get_environ())
+            request.get_data()  # Frappe reads and keeps the body before it calls the endpoint
+            with self.as_user(email), patch.object(frappe.local, "request", request, create=True):
+                return run_webhook_processing(self.payment_id)
+
+        result = self._run_webhook(sequence_type="oneoff", subscription_setup=False, deliver=process_webhook)
+        self.assertEqual((result["status"], result["webhook_called"]), ("success", True), result)
+        self.assertEqual(frappe.db.get_value("Donation", self.donation_name, "paid"), 1, result)
+        self.assertTrue(
+            frappe.db.exists("Payment Entry", {"reference_no": self.payment_id, "docstatus": 1})
+            or frappe.db.exists("Bank Transaction", {"reference_number": self.payment_id, "docstatus": 1})
+            or frappe.db.exists("Journal Entry", {"cheque_no": self.payment_id, "docstatus": 1}),
+            result,
+        )
+
     def test_first_payment_with_subscription_setup_creates_mollie_subscription(self):
         """THE regression: a paid recurring first payment must yield a subscription."""
         result = self._run_webhook(interval="3 months")

@@ -315,7 +315,7 @@
       "link_fieldname": "donation_campaign"
     }
   ],
-  "modified": "2025-01-07 10:00:00.000000",
+  "modified": "2026-12-30 12:00:00.000000",
   "modified_by": "Administrator",
   "module": "Verenigingen",
   "name": "Donation Campaign",
@@ -340,6 +340,12 @@
       "read": 1,
       "report": 1,
       "role": "Accounts User",
+      "write": 1
+    },
+    {
+      "read": 1,
+      "report": 1,
+      "role": "Verenigingen Staff Accounts",
       "write": 1
     },
     {

@@ -242,6 +242,11 @@ def get_incomplete_payments(payment_ids: Union[List[str], str, None] = None) -> 
             "incomplete_payments": list[dict]
         }
     """
+    return find_incomplete_payments(payment_ids)
+
+
+def find_incomplete_payments(payment_ids: Union[List[str], str, None] = None) -> Dict[str, any]:
+    """The work of `get_incomplete_payments`, without its access tier: the caller checks who asks."""
     if isinstance(payment_ids, str):
         import json
 
@@ -347,6 +352,20 @@ def complete_partial_payments(
             )
             frappe.throw(error_message, title="Permission Denied")
 
+    return run_payment_recovery(payment_ids, dry_run, max_payments, process_orphans)
+
+
+def run_payment_recovery(
+    payment_ids: Union[List[str], str, None],
+    dry_run: bool,
+    max_payments: int = None,
+    process_orphans: bool = False,
+) -> Dict[str, any]:
+    """The work of `complete_partial_payments`, without its access tier and rights check.
+
+    Not whitelisted. The caller checks who asks. The writes below still ask the user's own rights, unless the
+    caller runs them inside `authorised_follow_on_steps` (the Mollie payments page does).
+    """
     if isinstance(payment_ids, str):
         import json
 
@@ -374,7 +393,7 @@ def complete_partial_payments(
     # If no payment_ids provided, find incomplete payments automatically
     if not payment_ids:
         frappe.logger().info("No payment_ids provided, finding incomplete payments automatically...")
-        incomplete_result = get_incomplete_payments()
+        incomplete_result = find_incomplete_payments()
 
         if incomplete_result["incomplete_payments"]:
             payment_ids = [p["payment_id"] for p in incomplete_result["incomplete_payments"]]
@@ -495,6 +514,11 @@ def analyze_payment_gaps() -> Dict[str, any]:
 
     Returns comprehensive statistics about missing documents.
     """
+    return find_payment_gaps()
+
+
+def find_payment_gaps() -> Dict[str, any]:
+    """The work of `analyze_payment_gaps`, without its access tier: the caller checks who asks."""
     # Get all BT payment IDs (oldest first for consistent processing order)
     bt_payment_ids = frappe.db.sql_list(
         """

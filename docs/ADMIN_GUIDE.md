@@ -43,6 +43,7 @@ The following custom roles are defined in fixtures and deployed with the app:
 |------|---------|
 | Verenigingen Administrator | Full association management access |
 | Verenigingen Staff | Day-to-day operational access |
+| Verenigingen Staff Accounts | Read access to the accounts; carried by the Staff profile only |
 | Verenigingen Governance Auditor | Read-only audit and compliance access |
 | Verenigingen Chapter Board Member | Chapter-level management |
 | Verenigingen Member | Member portal self-service |
@@ -58,8 +59,8 @@ Role profiles bundle multiple roles for assignment to users. These are defined i
 | Verenigingen Administrator | Verenigingen Administrator, Verenigingen Staff, System Manager, Accounts Manager, Sales Manager, Purchase Manager, Projects User, Employee, Verenigingen Member | Association administrators |
 | Verenigingen Treasurer | Verenigingen Staff, Accounts Manager, Purchase Manager, Sales Manager, Stock Manager, Projects Manager, Expense Approver, Dashboard Manager, Verenigingen Financial Manager, Verenigingen Chapter Board Member, Verenigingen National Board Member, Employee, Employee Self Service, Verenigingen Member | Financial operations |
 | Verenigingen National Board Member | Verenigingen Staff, Verenigingen Chapter Board Member, Verenigingen Volunteer, Projects User, Projects Manager, Expense Approver, Website Manager, Auditor, Employee, Employee Self Service, Verenigingen Member | National board oversight |
-| Verenigingen Chapter Board Member | Verenigingen Chapter Board Member, Verenigingen Volunteer, Projects User, Projects Manager, Expense Approver, Accounts User, Sales User, Purchase User, Employee, Employee Self Service, Verenigingen Member | Chapter-level management |
-| Verenigingen Staff | Verenigingen Staff, Support Team, Accounts User, Sales User, Purchase User, Projects User, Employee, Employee Self Service, Verenigingen Member | Office staff |
+| Verenigingen Chapter Board Member | Verenigingen Chapter Board Member, Verenigingen Volunteer, Projects User, Expense Approver, Employee, Employee Self Service, Verenigingen Member | Chapter-level management |
+| Verenigingen Staff | Verenigingen Staff, Verenigingen Staff Accounts, Support Team, Sales User, Purchase User, Projects User, Expense Approver, Employee, Employee Self Service, Verenigingen Member | Office staff; reads the accounts, does not book in them |
 | Verenigingen Team Leader | Verenigingen Volunteer, Projects User, Expense Approver, Employee, Employee Self Service, Verenigingen Member | Volunteer team leads |
 | Verenigingen Volunteer | Verenigingen Volunteer, Projects User, Employee, Employee Self Service, Verenigingen Member | Active volunteers |
 | Verenigingen Auditor | Verenigingen Volunteer, Auditor, Employee, Verenigingen Member | Governance auditors |
@@ -148,7 +149,7 @@ The following admin dashboards are served as web pages from `vereinigingen/www/`
 |---|---|---|---|
 | `/dues-invoice-manager` | `dues-invoice-manager.html` | Production interface for managing membership dues invoicing and SEPA batch processing. Shows current billing period, member status, and invoice generation controls. | System Manager or Vereinigingen Staff |
 | `/dues-invoice-debugger` | `dues-invoice-debugger.html` | Debugging interface for checking individual member dues status and diagnosing invoicing issues. | System Manager |
-| `/dues-coverage-manager` | `dues-coverage-manager.html` | Interactive coverage gap analysis tool. Identifies members with missing dues periods and generates catch-up invoices. | System Manager or Vereinigingen Staff |
+| `/dues-coverage-manager` | `dues-coverage-manager.html` | Interactive coverage gap analysis tool. Identifies members with missing dues periods and generates catch-up invoices (that button only for who may create invoices: the treasurer and administrators). | System Manager or Vereinigingen Staff |
 | `/batch-optimizer` | `batch-optimizer.html` | Interface for creating optimized SEPA Direct Debit batches. Allows selecting invoices, previewing batches, and submitting for processing. | Users with Direct Debit Batch create permission |
 | `/e-boekhouden-dashboard` | `e-boekhouden-dashboard.html` | Migration dashboard for the e-Boekhouden accounting integration. Shows migration progress (accounts, cost centers, customers, suppliers), connection status, and data synchronization state. | Logged-in users (guest blocked) |
 | `/e-boekhouden-status` | `e-boekhouden-status.html` | Simpler status view for e-Boekhouden connection and sync status. Uses direct API calls for data retrieval. | Logged-in users |

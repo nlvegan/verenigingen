@@ -30,11 +30,13 @@ from types import SimpleNamespace
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase, ensure_selling_price_list
+from verenigingen.tests.support.attr_patching import patch_module_attr
 from verenigingen.tests.support.sepa_test_company import (
     ensure_membership_dues_item,
     get_eur_bank_account,
     get_eur_test_company,
 )
+from verenigingen.verenigingen_payments.services import mollie_payment_orchestrator
 from verenigingen.verenigingen_payments.services.bank_transaction_creator import BankTransactionCreator
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
     MolliePaymentOrchestrator,
@@ -437,6 +439,13 @@ class TestProcessOrphanedPaymentCustomerLinked(EnhancedTestCase):
 class TestProcessOrphanedPaymentWithInvoice(unittest.TestCase):
     """Drives the SI->BT->PE->link sequence; the already-tested DB-writing
     helpers are faked, mirroring how the flow_unit module fakes find_matching_invoice."""
+
+    def setUp(self):
+        # The check before the first write reads the Mollie settings of the site; it is tested on real
+        # documents in test_mollie_page_books_for_staff and taken as passed here
+        self.enterContext(
+            patch_module_attr(mollie_payment_orchestrator, "refuse_unless_user_may_book", lambda *args: None)
+        )
 
     def _orch_with_helpers(
         self,

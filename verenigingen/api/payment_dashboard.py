@@ -21,6 +21,7 @@ from verenigingen.utils.security.api_security_framework import (
     get_security_framework,
 )
 from verenigingen.utils.security.audit_emitter import get_audit_emitter
+from verenigingen.utils.security.staff_operation_gate import holds_staff_profile
 from verenigingen.utils.security.types import SecurityLevel
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
@@ -772,7 +773,8 @@ def _retry_failed_payment(invoice_id):
     try:
         member = get_member_from_user()
         has_write = frappe.has_permission("Sales Invoice", "write")
-        may_act_for_members = has_write and bool(
+        # Staff read invoices without write and may still retry: a retry writes its own record, not the invoice
+        may_act_for_members = (has_write or holds_staff_profile()) and bool(
             Roles.PAYMENT_RETRY_ON_BEHALF_ROLES & set(frappe.get_roles())
         )
 

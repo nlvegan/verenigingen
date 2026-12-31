@@ -23,6 +23,7 @@ import frappe
 from frappe import _
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.secure_operations import follow_on_ignore_permissions
 from verenigingen.utils.settings_utils import resolve_company
 
 
@@ -111,7 +112,8 @@ class MollieConfigurationService:
         # Using role-based check instead of frappe.has_permission() because
         # has_permission() doesn't work correctly for service accounts (webhook users)
         user_roles = set(frappe.get_roles())
-        if not user_roles.intersection(cls.ALLOWED_ROLES):
+        # Inside authorised_follow_on_steps (#1930) the caller already decided that this user may run the step
+        if not (follow_on_ignore_permissions() or user_roles.intersection(cls.ALLOWED_ROLES)):
             frappe.logger().warning(
                 f"Unauthorized Mollie configuration access attempt by {frappe.session.user} "
                 f"(roles: {user_roles})"

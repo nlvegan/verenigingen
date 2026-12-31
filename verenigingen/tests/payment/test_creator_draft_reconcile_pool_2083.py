@@ -30,8 +30,8 @@ class TestCreatorDraftInReconcilePool(BTRBase):
 
         That profile carries Verenigingen Staff (so the creator may escalate the CREATE)
         but no role with Bank Transaction submit, which makes it the stock profile that
-        really produces creator drafts. Staff and Treasurer profiles carry Accounts User
-        and submit, so they never leave one.
+        really produces creator drafts. The Treasurer profile carries submit, so it never
+        leaves one.
         """
         email = f"nbm2083.{frappe.generate_hash(length=8)}@test.invalid"
         user = frappe.get_doc(

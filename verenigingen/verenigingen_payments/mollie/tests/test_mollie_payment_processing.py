@@ -426,11 +426,10 @@ class TestPaymentRecovery(_PageTest):
             captured["dry_run"] = dry_run
             return {"results": []}
 
-        # execute_payment_recovery imports complete_partial_payments from the
-        # re-export module (verenigingen.utils.payment_processing_recovery) at
-        # call time, so that is the binding to patch.
+        # execute_payment_recovery calls complete_partial_payments on the module
+        # itself (after the page's own check), so that is the binding to patch.
         with patch(
-            "verenigingen.utils.payment_processing_recovery.complete_partial_payments",
+            "verenigingen.verenigingen_payments.utils.payment_processing_recovery.complete_partial_payments",
             side_effect=_fake_complete,
         ):
             result = pp.execute_payment_recovery(max_payments=9999)
@@ -519,14 +518,12 @@ class TestBulkProcessBatching(_PageTest):
         self.assertEqual(result["total_payments"], 250)
         self.assertEqual(mock_enqueue.call_count, 3)
         # Verify the worker function and batch sizes passed to enqueue.
-        # ``bulk_process_member_payments`` now delegates to the consolidated
-        # bulk_payment_admin_service, so the enqueue target is the service's
-        # dotted path rather than this page's (a back-compat shim still lives
-        # at the old path for in-flight jobs queued before this refactor).
+        # The service splits the request, but the job is this page's own: it checks the
+        # user again and books in the page's scope, which the service's job does not.
         first_call = mock_enqueue.call_args_list[0]
         self.assertEqual(
             first_call.args[0],
-            "verenigingen.verenigingen_payments.mollie.services.bulk_payment_admin_service.process_payment_batch_job",
+            "verenigingen.templates.pages.mollie_payment_processing.process_payment_batch_job",
         )
         self.assertEqual(len(first_call.kwargs["payment_ids"]), 100)
         last_call = mock_enqueue.call_args_list[-1]

@@ -73,6 +73,7 @@ from verenigingen.utils.security.api_security_framework import (
     high_security_api,
     standard_api,
 )
+from verenigingen.utils.security.staff_operation_gate import holds_staff_profile
 from verenigingen.utils.transaction_errors import (
     NON_RESUMABLE_DB_ERRORS,
     release_savepoint_if_present,
@@ -1116,10 +1117,9 @@ def can_create_dd_batches():
     required_roles = list(Roles.ADMIN_PAIR) + [
         "Accounts Manager",
         "SEPA Administrator",
-        "Accounts User",
     ]
 
-    return any(role in user_roles for role in required_roles)
+    return any(role in user_roles for role in required_roles) or holds_staff_profile()
 
 
 def calculate_eligibility_score(invoice):

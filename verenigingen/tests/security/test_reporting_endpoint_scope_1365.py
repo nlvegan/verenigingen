@@ -26,7 +26,7 @@ definition is written:
 - get_mt940_import_status (verenigingen_payments/utils/mt940_import.py) listed
   the 20 most recent Bank Transactions -- amounts and bank descriptions, which
   carry counterparty names and IBANs. Bank Transaction's DocPerm grants read
-  to Accounts User/Manager and System Manager only; the Volunteer and Auditor
+  to Accounts User/Manager, System Manager and Verenigingen Staff Accounts; the Volunteer and Auditor
   profiles hold none of those, the Chapter Board Member profile holds Accounts
   User. So Volunteer/Auditor are refused and a board member keeps what the
   Bank Transaction list view already shows them.
@@ -140,8 +140,7 @@ class TestAutoCreatedDonorListingScope(MemberOwnershipProbeMixin, EnhancedTestCa
 
 class TestMt940ImportStatusScope(MemberOwnershipProbeMixin, EnhancedTestCase):
     """Bank Transaction rows reach only callers whose roles can read Bank
-    Transaction: board member (Accounts User via the profile) and staff yes,
-    Volunteer and Auditor no."""
+    Transaction: staff yes (read only); board member, Volunteer and Auditor no."""
 
     def setUp(self):
         super().setUp()

@@ -15,6 +15,9 @@ class Roles:
     SYSTEM_MANAGER = "System Manager"
     VERENIGINGEN_ADMIN = "Verenigingen Administrator"
     VERENIGINGEN_STAFF = "Verenigingen Staff"
+    # What Staff may do with the accounts: read. Only the Staff PROFILE carries it; the role above also comes
+    # with the national board, treasurer and administrator profiles.
+    STAFF_ACCOUNTS = "Verenigingen Staff Accounts"
     # NOTE: the real role is "Verenigingen Financial Manager". A long-standing bug
     # hard-coded the non-existent "Finance Manager", silently denying access.
     # Reference this constant rather than re-typing the literal.

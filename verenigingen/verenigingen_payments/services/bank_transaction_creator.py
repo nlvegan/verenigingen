@@ -10,7 +10,10 @@ from typing import Dict, List, Optional, Tuple
 import frappe
 from frappe.utils import getdate
 
-from verenigingen.utils.secure_operations import is_duplicate_key_error as _is_duplicate_key_error
+from verenigingen.utils.secure_operations import (
+    follow_on_ignore_permissions,
+    is_duplicate_key_error as _is_duplicate_key_error,
+)
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.bank_transaction_reference_key import SYSTEM_ISSUED_FIELDNAME
@@ -474,7 +477,12 @@ class BankTransactionCreator:
 
         try:
             bank_transaction = frappe.get_doc("Bank Transaction", bt_name)
-            if not frappe.has_permission("Bank Transaction", "submit", bank_transaction):
+            # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+            bank_transaction.flags.ignore_permissions = follow_on_ignore_permissions()
+            if not (
+                bank_transaction.flags.ignore_permissions
+                or frappe.has_permission("Bank Transaction", "submit", bank_transaction)
+            ):
                 frappe.logger().info(
                     f"⏭️ Existing draft Bank Transaction {bt_name} (ref: {reference_number}) "
                     "still lacks submit permission"
@@ -1152,7 +1160,8 @@ class BankTransactionCreator:
             bt_doc.allocate_payment_entries()  # Calculates actual allocation
             bt_doc.update_allocated_amount()
             bt_doc.set_status()
-            bt_doc.save()
+            # Security: True only inside authorised_follow_on_steps (#1930), else None (the normal check)
+            bt_doc.save(ignore_permissions=follow_on_ignore_permissions())
 
             # Reload to get updated status after save hooks run
             bt_doc.reload()

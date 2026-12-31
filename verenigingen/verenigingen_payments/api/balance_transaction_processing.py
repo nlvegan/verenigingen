@@ -20,6 +20,7 @@ from frappe import _
 from verenigingen.utils.security.api_security_framework import critical_api
 from verenigingen.utils.security.types import OperationType
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.mollie.utils.common_helpers import refuse_without_mollie_debug_access
 from verenigingen.verenigingen_payments.services.balance_transaction_processor import (
     BalanceTransactionProcessor,
 )
@@ -61,6 +62,7 @@ def process_balance_transactions(
             verenigingen.verenigingen_payments.api.balance_transaction_processing.process_balance_transactions \\
             --kwargs "{'from_date': '2024-01-01', 'until_date': '2024-12-31', 'limit': 250}"
     """
+    refuse_without_mollie_debug_access()
     try:
         processor = BalanceTransactionProcessor()
 
@@ -154,6 +156,7 @@ def process_historical_data(months_back: int = 12, batch_size: int = 250) -> Dic
             verenigingen.verenigingen_payments.api.balance_transaction_processing.process_historical_data \\
             --kwargs "{'months_back': 24, 'batch_size': 500}"
     """
+    refuse_without_mollie_debug_access()
     try:
         # Validate months_back
         try:
@@ -205,6 +208,7 @@ def get_primary_balance_info() -> Dict:
         bench --site dev.veganisme.net execute \\
             verenigingen.verenigingen_payments.api.balance_transaction_processing.get_primary_balance_info
     """
+    refuse_without_mollie_debug_access()
     try:
         processor = BalanceTransactionProcessor()
         primary_balance = processor.balances_client.get_primary_balance()
@@ -257,6 +261,7 @@ def check_transaction_status(transaction_id: str, include_mollie_data: bool = Fa
             verenigingen.verenigingen_payments.api.balance_transaction_processing.check_transaction_status \\
             --kwargs "{'transaction_id': 'baltr_QM24bwP3Ur', 'include_mollie_data': true}"
     """
+    refuse_without_mollie_debug_access()
     try:
         if not transaction_id:
             return {"status": "error", "error": "transaction_id is required"}
@@ -447,6 +452,7 @@ def search_transactions_by_description(search_term: str, limit: int = 50) -> Dic
             verenigingen.verenigingen_payments.api.balance_transaction_processing.search_transactions_by_description \\
             --kwargs "{'search_term': 'Bestelling', 'limit': 20}"
     """
+    refuse_without_mollie_debug_access()
     try:
         if not search_term:
             return {"status": "error", "error": "search_term is required"}
@@ -543,6 +549,7 @@ def fetch_recent_transactions_for_search(limit: int = 100) -> Dict:
             verenigingen.verenigingen_payments.api.balance_transaction_processing.fetch_recent_transactions_for_search \\
             --kwargs "{'limit': 100}"
     """
+    refuse_without_mollie_debug_access()
     try:
         # Validate limit
         try:
@@ -639,6 +646,7 @@ def get_processing_statistics(days: int = 30) -> Dict:
             verenigingen.verenigingen_payments.api.balance_transaction_processing.get_processing_statistics \\
             --kwargs "{'days': 30}"
     """
+    refuse_without_mollie_debug_access()
     try:
         from datetime import timedelta
 

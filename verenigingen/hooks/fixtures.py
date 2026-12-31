@@ -98,6 +98,7 @@ fixtures = [
                 [
                     "Verenigingen Administrator",
                     "Verenigingen Staff",
+                    "Verenigingen Staff Accounts",
                     "Verenigingen Governance Auditor",
                     "Verenigingen Chapter Board Member",
                     "Verenigingen Member",

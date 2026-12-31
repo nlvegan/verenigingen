@@ -28,8 +28,10 @@ import frappe
 from frappe.utils import add_days, getdate, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.support.attr_patching import patch_module_attr
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
+from verenigingen.verenigingen_payments.mollie.services import dues_payment_processor
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import (
     BATCH_PAYMENT_LIMIT,
     DuesPaymentProcessor,
@@ -201,6 +203,13 @@ class TestProcessDuesPaymentBankTransaction(DuesProcessorTestBase):
         frappe.db.commit()
         return member
 
+    def _pass_the_booking_check(self):
+        """The invoice named here does not exist, and the check before the first write reads the Mollie settings
+        of the site. It is tested on real documents in test_mollie_page_books_for_staff."""
+        self.enterContext(
+            patch_module_attr(dues_payment_processor, "refuse_unless_user_may_book", lambda *args: None)
+        )
+
     def _stub_bt(self, bt_name="BT-STUB-001"):
         """Replace only the BT-document-creation boundary with a recorded name."""
         calls = []
@@ -237,6 +246,7 @@ class TestProcessDuesPaymentBankTransaction(DuesProcessorTestBase):
         # Regression for the duplicate-BT bug: when a Bank Transaction already
         # exists but no Payment Entry, the processor must only create the missing
         # Payment Entry and reference the existing BT — NOT create a second BT.
+        self._pass_the_booking_check()
         customer_id = "cst_dues_idem"
         member = self._matched_member(customer_id)
         # Unique reference so re-runs on the persistent test DB don't collide.
@@ -282,6 +292,7 @@ class TestProcessDuesPaymentBankTransaction(DuesProcessorTestBase):
         # The partial branch must reconcile the newly-created Payment Entry against
         # the EXISTING Bank Transaction (the full-creation path reconciles too).
         # Previously the partial path left the BT and the new PE unlinked.
+        self._pass_the_booking_check()
         customer_id = "cst_dues_recon"
         self._matched_member(customer_id)
         ref = f"tr_bt_recon_{frappe.generate_hash(length=8)}"

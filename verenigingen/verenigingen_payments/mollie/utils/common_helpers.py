@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import frappe
 from frappe import _
 
+from verenigingen.utils.constants import Roles
+
 
 def mollie_signature_date() -> str:
     """Return today's date (UTC) as a Y-m-d string for a Mollie SEPA mandate.
@@ -846,3 +848,16 @@ def read_payment_metadata(payment: Any) -> Dict[str, Any]:
     """
     metadata = read_payment_field(payment, "metadata")
     return metadata if isinstance(metadata, dict) else {}
+
+
+def has_mollie_debug_access() -> bool:
+    """The Mollie debug page and its endpoints are for administrators and the Treasurer (maintainer, 2026-12-30).
+
+    By role: the Staff role also comes with other profiles, so it does not open the page.
+    """
+    return user_has_any_role(Roles.ADMIN_PAIR | {Roles.TREASURER})
+
+
+def refuse_without_mollie_debug_access() -> None:
+    if not has_mollie_debug_access():
+        frappe.throw(_("Access denied"), frappe.PermissionError)

@@ -29,6 +29,12 @@ from verenigingen.utils.transaction_errors import (
     insert_and_submit_atomically,
     reraise_if_connection_lost,
 )
+from verenigingen.verenigingen_payments.services.payment.booking_preflight import (
+    customer_of_payer,
+    refuse_unless_payer_invoice,
+    refuse_unless_user_may_book,
+    refuse_unless_user_may_read_new_invoice,
+)
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -489,6 +495,16 @@ class MolliePaymentOrchestrator:
 
             result.member = member_name
 
+            # Everything that can refuse the Payment Entry is asked before the first write: a refusal
+            # after the Bank Transaction would leave the payment half booked.
+            if not status.has_payment_entry:
+                customer = customer_of_payer(member_name)
+                if invoice_name:
+                    refuse_unless_payer_invoice(invoice_name, customer)
+                refuse_unless_user_may_book(invoice_name)
+                if create_missing_invoice and not invoice_name:
+                    refuse_unless_user_may_read_new_invoice(member_name, customer, resolve_company())
+
             # A draft Bank Transaction stops the run BEFORE anything is written (#822): an invoice
             # created first would be created again on every refused retry.
             if self._draft_bank_transaction_blocks(payment_id, status, result):
@@ -503,14 +519,18 @@ class MolliePaymentOrchestrator:
             payment_amount = extractor.extract_amount(payment)
             payment_date = extractor.extract_date(payment, field_name="paid_at")
 
-            # Extract and save consumer bank data (IBAN, etc.)
-            self.dues_processor._extract_and_save_consumer_bank_data(member_name, payment)
-
             # Step 1: Find or create invoice
             invoice_name = invoice_name or self._resolve_invoice(
                 status, member_name, payment_date, payment_amount, create_missing_invoice, result
             )
             result.sales_invoice = invoice_name
+            if invoice_name and not status.has_payment_entry:
+                # The invoice that was matched here is known only now
+                refuse_unless_payer_invoice(invoice_name, customer)
+                refuse_unless_user_may_book(invoice_name)
+
+            # Extract and save consumer bank data (IBAN, etc.)
+            self.dues_processor._extract_and_save_consumer_bank_data(member_name, payment)
 
             # Step 2: Create Bank Transaction (if not exists)
             if not status.has_bank_transaction:
@@ -1143,6 +1163,9 @@ class MolliePaymentOrchestrator:
             # exists, so an invoice made before this stop would be made again on every refused retry.
             if self._draft_bank_transaction_blocks(payment_id, status, result):
                 return result
+
+            # Before the first write, as in process_payment
+            refuse_unless_user_may_book()
 
             result.actions_taken.append("WARNING: Processing as ORPHANED payment - no member match found")
 

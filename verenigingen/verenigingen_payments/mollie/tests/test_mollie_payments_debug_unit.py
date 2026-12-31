@@ -52,10 +52,10 @@ class TestDebugAccessAndContext(EnhancedTestCase):
     def setUp(self):
         super().setUp()
         # A real privileged (non-superuser) account: debug access is granted to
-        # Verenigingen Staff. Testing the real role boundary instead of switching
+        # Verenigingen Treasurer. Testing the real role boundary instead of switching
         # to the Administrator superuser.
         self.privileged_user = self.create_test_user(
-            f"mpd-priv-{frappe.generate_hash(length=6)}@test.com", roles=["Verenigingen Staff"]
+            f"mpd-priv-{frappe.generate_hash(length=6)}@test.com", roles=["Verenigingen Treasurer"]
         )
 
     def tearDown(self):
@@ -73,7 +73,7 @@ class TestDebugAccessAndContext(EnhancedTestCase):
     def test_customer_deletion_access_requires_verenigingen_admin(self):
         # Customer deletion is a dangerous cascade and is gated on the
         # Verenigingen Administrator role specifically — strictly tighter than the
-        # debug-page gate. Assert the full boundary: admin granted, a Staff user
+        # debug-page gate. Assert the full boundary: admin granted, a Treasurer
         # who CAN open the debug page is still denied deletion, and Guest denied.
         admin_user = self.create_test_user(
             f"mpd-admin-{frappe.generate_hash(length=6)}@test.com", roles=["Verenigingen Administrator"]
@@ -81,7 +81,7 @@ class TestDebugAccessAndContext(EnhancedTestCase):
         with self.set_user(admin_user.name):
             self.assertTrue(mpd.has_customer_deletion_access())
 
-        # privileged_user (Verenigingen Staff) passes has_mollie_debug_access but
+        # privileged_user (Verenigingen Treasurer) passes has_mollie_debug_access but
         # must NOT be allowed to delete customers.
         with self.set_user(self.privileged_user.name):
             self.assertTrue(mpd.has_mollie_debug_access())
