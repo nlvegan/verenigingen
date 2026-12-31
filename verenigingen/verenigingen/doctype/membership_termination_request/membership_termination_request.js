@@ -108,7 +108,10 @@ const TERMINATION_CONFIG = {
 	}),
 
 	/** @type {string[]} Roles authorized to override secondary approval requirements */
-	ADMIN_ROLES: Object.freeze(['System Manager', 'Verenigingen Administrator'])
+	ADMIN_ROLES: Object.freeze(['System Manager', 'Verenigingen Administrator']),
+
+	/** @type {string[]} Roles shown the Approve / Reject buttons for any request; the server decides (TerminationApprovalService) */
+	APPROVER_ROLES: Object.freeze(['System Manager', 'Verenigingen Administrator', 'Verenigingen Staff'])
 };
 
 /**
@@ -142,10 +145,10 @@ function isDisciplinaryType(termination_type) {
  * @returns {boolean} True if user has approval authority
  */
 function canUserApprove(user_roles, secondary_approver) {
-	// Admin roles can always approve
-	const has_admin_role = TERMINATION_CONFIG.ADMIN_ROLES.some((role) => user_roles.includes(role));
+	// Approver roles can always approve
+	const has_approver_role = TERMINATION_CONFIG.APPROVER_ROLES.some((role) => user_roles.includes(role));
 
-	if (has_admin_role) {
+	if (has_approver_role) {
 		return true;
 	}
 
