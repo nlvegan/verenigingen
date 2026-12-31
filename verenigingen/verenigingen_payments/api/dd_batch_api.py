@@ -84,6 +84,7 @@ from verenigingen.verenigingen_payments.utils.collection_rows import (
     refuse_invoices_with_more_than_one_row,
 )
 from verenigingen.verenigingen_payments.utils.mandate_candidates import unambiguous_active_mandate
+from verenigingen.verenigingen_payments.utils.sepa_batch_file import refuse_if_batch_has_file
 from verenigingen.verenigingen_payments.utils.sepa_constants import (
     non_locking_batch_sql_condition,
     row_left_out_of_file,
@@ -308,6 +309,8 @@ def get_batch_conflicts(batch_id):
 
     conflicts = []
 
+    batch = frappe.db.get_value("Direct Debit Batch", batch_id, ["sepa_file_generated"], as_dict=True)
+
     # Get entries with errors
     failed_entries = frappe.get_all(
         "Direct Debit Batch Invoice",
@@ -337,7 +340,9 @@ def get_batch_conflicts(batch_id):
         }
 
         # Suggest resolution options based on error type
-        if row_left_out_of_file(entry.status, entry.result_code):
+        if batch.sepa_file_generated:
+            pass  # A batch with a file refuses every change of a row (#4918).
+        elif row_left_out_of_file(entry.status, entry.result_code):
             # Not a refill: see _refuse_refill_of_row_not_in_file.
             conflict["resolution_options"].append(
                 {"action": "exclude_entry", "label": "Exclude from batch"},
@@ -766,6 +771,7 @@ def _resolution_outcome(batch_id, resolution):
         # this resolution then REFILLS the row from the member's Active mandate.
         entry = _batch_child_row(batch_id, resolution["entry_id"])
         _refuse_refill_of_row_not_in_file(entry)
+        refuse_if_batch_has_file(batch_id)  # before any advice about a mandate
         _refill_row_from_active_mandate(entry)
         entry.status = "Pending"
         entry.result_message = ""
@@ -784,10 +790,12 @@ def _resolution_outcome(batch_id, resolution):
         # row that was never in the batch -- the same false report as an
         # unimplemented action (#615), reached through an implemented one.
         entry = _batch_child_row(batch_id, resolution["entry_id"])
+        refuse_if_batch_has_file(batch_id)
         frappe.delete_doc("Direct Debit Batch Invoice", entry.name)
         return {"success": True, "message": _("Entry excluded from batch")}
 
     if action == "consolidate_entries":
+        refuse_if_batch_has_file(batch_id)
         return _remove_duplicate_invoice_rows(batch_id, resolution)
 
     if action == "manual_review":
@@ -809,9 +817,9 @@ def _resolution_outcome(batch_id, resolution):
 def _refuse_refill_of_row_not_in_file(entry):
     """A refill makes the row Pending, as if the bank was asked for it (#4900).
 
-    The advice for a draft is to take the row out: with it, the batch cannot be submitted once the mandate has
-    another IBAN or a new batch has the invoice. In a submitted batch the row can stay, but one that is
-    not marked as left out keeps the invoice out of a new batch until the batch is marked as processed.
+    Only for a batch with a file, which cannot be changed (#4918). A row that is marked as left out can stay:
+    it does not stop the batch and does not keep its invoice out of a new one. A row without that mark does
+    keep it, until the batch is marked as processed.
     """
     batch = frappe.db.get_value(
         "Direct Debit Batch",
@@ -826,15 +834,17 @@ def _refuse_refill_of_row_not_in_file(entry):
     )
     if entry.result_message:
         message += " {2}"
-    if batch.docstatus == 0:
-        message += " " + _(
-            "Take the row out of this batch ('Exclude from batch'), solve the reason, for example by "
-            "correcting the member's mandate, and collect the invoice in a new batch."
-        )
-    elif row_left_out_of_file(entry.status, entry.result_code):
+    if row_left_out_of_file(entry.status, entry.result_code):
         message += " " + _(
             "Solve the reason, for example by correcting the member's mandate, and collect the invoice in a "
             "new batch. The row can stay in this batch."
+        )
+    elif batch.docstatus == 0:
+        message += " " + _(
+            "If the file was sent to the bank, submit this batch and, when the bank has collected the file, "
+            "mark it as processed: that does not book this invoice. After that, collect it in a new batch. "
+            "If the file was not sent, a treasurer can choose 'The file was not sent to the bank' on the "
+            "batch. Then take the row out of the batch and collect the invoice in a new batch."
         )
     else:
         message += " " + _(
