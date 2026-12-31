@@ -12,8 +12,11 @@ The profiles are asserted, never the literal roles of the same name (#1512: the
 National Board Member profile does not grant its namesake role).
 """
 
+from unittest import mock
+
 import frappe
 
+from verenigingen.services.member.account import user_role_profile_calculator as calculator
 from verenigingen.services.member.account.user_role_profile_calculator import (
     PROFILE_BOARD_MEMBER,
     get_user_role_profiles,
@@ -29,6 +32,11 @@ MAPPED_PROFILE = "Verenigingen Auditor"  # neither national nor the board defaul
 class TestNationalBoardProfiles(VereningingenTestCase):
     def setUp(self):
         super().setUp()
+        # A Verenigingen Settings save commits, so a live worker would see this test's rows and
+        # run the queued board-change jobs against them while the test still uses them (#3834).
+        # The Chapter save syncs the seat holders' profiles itself; no test here needs the jobs.
+        self.addCleanup(setattr, frappe.flags, "bulk_chapter_operations", frappe.flags.bulk_chapter_operations)
+        frappe.flags.bulk_chapter_operations = True
         self.national = self.create_test_chapter(
             chapter_name=f"National {frappe.generate_hash(length=6)}", postal_codes="1000-1999", published=1
         )
@@ -632,11 +640,79 @@ class TestNationalBoardProfiles(VereningingenTestCase):
             frappe.db.get_single_value("Verenigingen Settings", "national_board_chapter"), self.other.name
         )
 
+    # ---- #3834: the change and the recalculation are one unit of work
+
+    def _committed_national_chapter(self):
+        """What another connection sees: only what has been committed."""
+        conf = frappe.conf
+        other = frappe.database.get_db(
+            socket=conf.db_socket,
+            host=conf.db_host,
+            port=conf.db_port,
+            user=conf.db_user or conf.db_name,
+            password=conf.db_password,
+            cur_db_name=conf.db_name,
+        )
+        try:
+            # raw SQL: get_single_value may answer from a cache
+            return other.sql(
+                "select value from `tabSingles` where doctype=%s and field=%s",
+                ("Verenigingen Settings", "national_board_chapter"),
+            )[0][0]
+        finally:
+            other.close()
+
+    def _change_national_chapter_while(self, during):
+        """Change it, calling ``during(synced)`` just before each seat holder's User is saved."""
+        record = calculator.record_sync_granted_profiles
+        synced = []
+
+        def record_then(user_doc, granted):
+            record(user_doc, granted)
+            synced.append(user_doc.name)
+            during(synced)
+
+        # Mock justified: timing injection only; the real function runs
+        with mock.patch.object(calculator, "record_sync_granted_profiles", side_effect=record_then):
+            self._change_national_chapter(self.other.name)
+        return synced
+
+    def test_the_new_national_chapter_is_not_committed_before_the_seat_holders_are_recalculated(self):
+        self._hold_a_board_seat(self.national, "Secretary")
+        self._hold_a_board_seat(self.other, "Secretary")
+        seen = []
+
+        synced = self._change_national_chapter_while(
+            lambda _: seen.append(self._committed_national_chapter())
+        )
+
+        self.assertEqual(len(synced), 2)
+        self.assertNotIn(self.other.name, seen)
+        self.assertEqual(self._committed_national_chapter(), self.other.name, "control: the save commits")
+
+    def test_a_seat_holder_saved_in_between_aborts_the_national_chapter_change(self):
+        self._hold_a_board_seat(self.national, "Secretary")
+        self._hold_a_board_seat(self.other, "Secretary")
+
+        def save_the_second_user_in_between(synced):
+            if len(synced) == 2:
+                # a permission check later in the request caches the first user's new roles
+                frappe.get_roles(synced[0])
+                self.assertIsNotNone(frappe.cache.hget("roles", synced[0]), "fixture: cached")
+                frappe.db.set_value("User", synced[1], "bio", "saved in between")
+                self.first_synced = synced[0]
+
+        self.expectErrorLog()
+        with self.assertRaises(frappe.TimestampMismatchError):
+            self._change_national_chapter_while(save_the_second_user_in_between)
+
+        self.assertNotEqual(self._committed_national_chapter(), self.other.name)
+        frappe.db.rollback()  # what the request handler does with the error
+        self.assertIsNone(frappe.cache.hget("roles", self.first_synced))
+
     # ---- MEDIUM-4: a failed resync is not silent
 
     def test_a_failed_resync_after_a_national_chapter_change_is_logged_and_shown(self):
-        from unittest import mock
-
         holder = self._hold_a_board_seat(self.national, "Secretary")
         before = frappe.db.count("Error Log", {"method": "National board chapter change: role profile resync failed"})
 

@@ -22,6 +22,7 @@ Last Updated: 2025-10-09
 import json
 from contextlib import contextmanager
 from datetime import timedelta
+from functools import partial
 from typing import Optional
 
 import frappe
@@ -1294,7 +1295,13 @@ def _sync_failed(user: str, e: Exception) -> dict:
         message=f"Error syncing role profile for {user}: {e}",
         title="Role Profile Sync Failed",
     )
-    return {"success": False, "error": str(e), "user": user, "failed": True}
+    return {
+        "success": False,
+        "error": str(e),
+        "user": user,
+        "failed": True,
+        "concurrent_write": isinstance(e, frappe.TimestampMismatchError),
+    }
 
 
 def _direct_roles(user: str, old_profiles: list) -> list:
@@ -1329,6 +1336,8 @@ def resync_chapter_seat_holders(chapter_name: str) -> list:
     Returns the users that could not be synced; an ordinary failure never stops the rest.
     A deadlock/lock-wait (1213/1205) does: it propagates (#1888), so a caller such as the
     Verenigingen Settings save is aborted rather than left on a discarded transaction.
+    So does a User saved by another transaction meanwhile (#3834): what was derived here
+    may be out of date, so the change must be made again, not half applied.
     """
     seats = frappe.db.get_all(
         "Chapter Board Member", filters={"parent": chapter_name, "is_active": 1}, pluck="volunteer"
@@ -1339,7 +1348,11 @@ def resync_chapter_seat_holders(chapter_name: str) -> list:
         user = frappe.db.get_value("Member", member, "user") if member else None
         if not user:
             continue
+        # A later holder may abort the caller: no cache may keep roles that are rolled back.
+        frappe.db.after_rollback.add(partial(frappe.clear_cache, user=user))
         result = sync_user_role_profile(user)
+        if result.get("concurrent_write"):
+            raise frappe.TimestampMismatchError(result["error"])
         if not result.get("success"):
             failed.append(user)
     return failed

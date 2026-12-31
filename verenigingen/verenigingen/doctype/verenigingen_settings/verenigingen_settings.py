@@ -86,8 +86,10 @@ class VerenigingenSettings(Document):
     def on_update(self):
         from verenigingen.utils.document_categories import sync_category_options_to_doctypes
 
-        sync_category_options_to_doctypes()
+        # #3834: the resync first. The category sync commits, and the new national chapter
+        # must not be committed before the seat holders' profiles go with it.
         self._resync_national_board_seat_holders()
+        sync_category_options_to_doctypes()
 
     def validate_national_board_chapter_change(self):
         """Choosing the national chapter decides whose seats grant the national profiles.
