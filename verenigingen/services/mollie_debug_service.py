@@ -31,7 +31,6 @@ from verenigingen.verenigingen_payments.mollie.utils.common_helpers import (
     format_mollie_response_amount,
     validate_mollie_amount,
 )
-from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 from verenigingen.verenigingen_payments.utils.mollie_customer_id_list import (
     names_listing_customer_id,
 )
@@ -68,19 +67,11 @@ class MollieDebugService(StatelessService):
         super().__init__(service_name="MollieDebugService")
         self.mollie_client = MollieClient()
         self.audit_trail = get_audit_trail()
-        self._config = None  # Lazy-loaded configuration service
-
-    @property
-    def config(self):
-        """Lazy-load configuration service."""
-        if self._config is None:
-            self._config = get_mollie_config()
-        return self._config
 
     @property
     def test_mode(self):
-        """Get test mode from configuration service."""
-        return self.config.is_test_mode()
+        """The test mode, for every role that reaches this service (the configuration service refuses some)."""
+        return self.mollie_client.is_test_mode()
 
     @staticmethod
     def _sanitize_limit(limit, max_val=250, default=20):

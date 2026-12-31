@@ -619,7 +619,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         raise RuntimeError(result["error"])
                     return result
 
-                retry_api_call(cancel_operation, max_attempts=3)
+                cancel_result = retry_api_call(cancel_operation, max_attempts=3)
 
             except Exception as e:
                 results.append(
@@ -629,6 +629,20 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "status": "error",
                         "error": f"Failed to cancel old subscription: {str(e)}",
                         "details": "The old subscription could not be cancelled. No changes were made.",
+                    }
+                )
+                continue
+
+            # A new one only for one that this run cancelled. "warning" is Mollie not knowing the id, or the
+            # subscription having ended already (by an earlier run, the same row twice, or somebody else).
+            if cancel_result.get("status") != "success":
+                results.append(
+                    {
+                        "customer_id": customer_id,
+                        "old_subscription_id": old_subscription_id,
+                        "status": "error",
+                        "error": "The old subscription was not cancelled by this run, so no new one was made",
+                        "details": "Mollie does not have it or it had ended already. Check at Mollie before creating a subscription by hand.",
                     }
                 )
                 continue
@@ -671,7 +685,8 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         raise RuntimeError(result["error"])
                     return result
 
-                create_result = retry_api_call(create_operation, max_attempts=3)
+                # Once: a create that got no answer may have arrived, and another try would make a second one
+                create_result = create_operation()
 
                 new_subscription_id = create_result.get("subscription_id")
 
@@ -695,7 +710,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
                         "error": f"Failed to create new subscription: {str(e)}",
-                        "details": "The old subscription was cancelled but the new subscription could not be created. You can manually create a new subscription for this customer.",
+                        "details": "The old subscription was cancelled and the new one was not confirmed. Check at Mollie whether it exists before creating one by hand.",
                     }
                 )
 

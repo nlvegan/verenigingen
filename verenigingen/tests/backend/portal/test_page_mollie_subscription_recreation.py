@@ -359,7 +359,7 @@ class TestPageMollieSubscriptionRecreation(EnhancedTestCase):
         create_subscription returns a new id.
         """
         fake = make_fake(
-            admin_cancel_return={},
+            admin_cancel_return={"status": "success"},
             debug_subscription_return={"error": "not found"},
             create_subscription_return={"subscription_id": "sub_new"},
         )
