@@ -102,16 +102,18 @@ class TestOnTeamLeadChange(EnhancedTestCase):
         return doc
 
     @patch("verenigingen.utils.team_role_profile_hooks._sync_team_lead_role")
+    @patch("verenigingen.utils.user_role_profile_calculator.withdraw_access_sync")
     @patch("verenigingen.utils.user_role_profile_calculator.auto_sync_on_role_change")
-    def test_syncs_old_and_new_lead(self, mock_auto_sync, mock_role_sync):
-        """Calls auto_sync and _sync_team_lead_role for both old and new lead."""
+    def test_syncs_old_and_new_lead(self, mock_auto_sync, mock_withdraw, mock_role_sync):
+        """The old lead (a seat taken away) goes through withdraw_access_sync, the new lead through
+        auto_sync; _sync_team_lead_role runs for both."""
         from verenigingen.utils.team_role_profile_hooks import on_team_lead_change
 
         doc = self._make_doc(old_lead="old@example.com", new_lead="new@example.com")
         on_team_lead_change(doc, "on_update")
 
-        mock_auto_sync.assert_any_call("old@example.com")
-        mock_auto_sync.assert_any_call("new@example.com")
+        mock_withdraw.assert_called_once_with("old@example.com", team=doc.name)
+        mock_auto_sync.assert_called_once_with("new@example.com")
         mock_role_sync.assert_any_call("old@example.com")
         mock_role_sync.assert_any_call("new@example.com")
 
@@ -181,8 +183,9 @@ class TestOnTeamMembersChange(EnhancedTestCase):
 
     @patch("verenigingen.utils.team_role_profile_hooks.frappe")
     @patch("verenigingen.utils.user_role_profile_calculator.auto_sync_on_role_change")
-    def test_syncs_removed_member(self, mock_sync, mock_frappe):
-        """Syncs role profile when an active member is removed."""
+    @patch("verenigingen.utils.user_role_profile_calculator.withdraw_access_sync")
+    def test_syncs_removed_member(self, mock_withdraw, mock_sync, mock_frappe):
+        """Withdraws via withdraw_access_sync (not the log-and-continue sync) when an active member is removed."""
         from verenigingen.utils.team_role_profile_hooks import on_team_members_change
 
         mock_frappe.db.get_value.side_effect = lambda dt, name, field: (
@@ -195,7 +198,8 @@ class TestOnTeamMembersChange(EnhancedTestCase):
         )
         on_team_members_change(doc, "on_update")
 
-        mock_sync.assert_called_once_with("user@example.com")
+        mock_withdraw.assert_called_once_with("user@example.com", team=doc.name)
+        mock_sync.assert_not_called()
 
     @patch("verenigingen.utils.team_role_profile_hooks.frappe")
     @patch("verenigingen.utils.user_role_profile_calculator.auto_sync_on_role_change")

@@ -204,7 +204,7 @@ COMMIT tests/security/test_permissions_coverage.py::4  # order-dependence
 COMMIT tests/security/test_permissions_doc_checks_coverage.py::1  # order-dependence
 COMMIT tests/security/test_security_modules.py::1  # order-dependence
 COMMIT tests/security/test_security_penetration.py::1  # order-dependence
-COMMIT tests/sepa/test_dd_batch_scheduler.py::3  # order-dependence
+COMMIT tests/sepa/test_dd_batch_scheduler.py::2  # order-dependence
 COMMIT tests/sepa/test_ponto_betaalverzoek_client_unit.py::2  # order-dependence
 COMMIT tests/sepa/test_ponto_client.py::2  # order-dependence
 COMMIT tests/sepa/test_ponto_oauth2_service.py::4  # order-dependence
@@ -386,6 +386,7 @@ COMMIT_EXEMPT tests/member/test_account_creation_request_cancel.py::2  # order-d
 COMMIT_EXEMPT tests/member/test_bulk_account_creation.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/member/test_member_merge.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/membership/test_member_check_then_insert_4630.py::3  # order-dep-exempt
+COMMIT_EXEMPT tests/membership/test_membership_expiry_lock_errors_4783.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/patches/test_clear_stale_membership_payment_history_links.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/patches/test_remove_cor_alert_on_execution_1652.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_balance_transaction_processor_coverage.py::1  # order-dep-exempt
@@ -410,12 +411,15 @@ COMMIT_EXEMPT tests/payment/test_ponto_link_payment_entry_guard_4711.py::2  # or
 COMMIT_EXEMPT tests/payment/test_ponto_paused_executed_payment_2125_unit.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_payment_request_paid_after_pe.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_submitted_documents.py::5  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_ponto_webhook_redelivery.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_recurring_donation_charge.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_retry_now_outcome_4659.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_retry_stuck_after_lock_error_4732.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_direct_edit_3699.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_rollback_manager.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_settlement_job_overlap_4816.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_shipped_template_context_2018_2020.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_termination_stops_mollie_subscription_4861.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/repositories/test_dues_schedule_repository.py::3  # order-dep-exempt
@@ -430,11 +434,13 @@ COMMIT_EXEMPT tests/security/test_open_count_name_oracle_3296.py::2  # order-dep
 COMMIT_EXEMPT tests/security/test_permissions_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_modules.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_security_penetration.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/security/test_session_kept_after_own_user_switch_4955.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_session_kept_after_user_switch_4942.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_cross_batch_invoice_1222.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_pipeline_coverage.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/sepa/test_no_second_debit_4741.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_bank_reconciliation_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_batch_processor_returns_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_mandate_retry_report_coverage.py::1  # order-dep-exempt

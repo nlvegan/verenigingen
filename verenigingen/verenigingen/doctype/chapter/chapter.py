@@ -571,7 +571,11 @@ class Chapter(Document):
     def _validate_mapped_board_profiles(self):
         """Board members edit this mapping, and it decides their own roles (#1616)."""
         from verenigingen.services.member.account.role_profile_mapping_guard import validate_mapped_profiles
+        from verenigingen.services.member.account.role_profile_mapping_row_guard import (
+            refuse_rows_of_other_parents,
+        )
 
+        refuse_rows_of_other_parents(self, "board_role_specific_profiles")
         mapped = {("default", self.default_board_role_profile)} | {
             (row.chapter_role, row.role_profile) for row in self.board_role_specific_profiles or []
         }
