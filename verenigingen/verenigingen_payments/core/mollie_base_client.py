@@ -70,6 +70,12 @@ class IncompleteListError(frappe.ValidationError):
     """Raised when a paginated list could not be read completely (#4776)"""
 
 
+class MollieOutage:
+    """What the clients of one page load share: ``error`` is set once Mollie could not be reached."""
+
+    error: Optional[Exception] = None
+
+
 class MollieBaseClient:
     """
     Base client for Mollie backend API operations
@@ -91,6 +97,9 @@ class MollieBaseClient:
     # Whether a list that is longer than the pagination safety limit raises (True) or is
     # returned cut off with a warning in the log (False).
     PAGE_LIMIT_IS_ERROR = False
+
+    # Set by limit_waiting()
+    _outage: Optional[MollieOutage] = None
 
     def __init__(
         self,
@@ -184,6 +193,13 @@ class MollieBaseClient:
 
         # Set authentication header
         self.http_client.session.headers.update({"Authorization": f"Bearer {self.api_key}"})
+
+    def limit_waiting(self, timeout, outage: MollieOutage):
+        """For a page that somebody waits for: a short time limit, no retries, and no more requests by any
+        client that got the same ``outage`` once Mollie could not be reached (#4824). Not for code that
+        pays or books: there a retry is worth the wait."""
+        self.http_client.limit_waiting(timeout)
+        self._outage = outage
 
     def _get_api_key_from_settings(self, test_mode: bool) -> str:
         """
@@ -318,6 +334,9 @@ class MollieBaseClient:
         Returns:
             API response data
         """
+        if self._outage and self._outage.error:
+            raise self._outage.error  # already logged
+
         try:
             # Validate request data if present
             if data:
@@ -341,6 +360,8 @@ class MollieBaseClient:
                 return response
 
         except requests.RequestException as e:
+            if self._outage and isinstance(e, (requests.ConnectionError, requests.Timeout)):
+                self._outage.error = e
             self._handle_request_error(e, method, endpoint)
         except Exception as e:
             self._handle_general_error(e, method, endpoint)
