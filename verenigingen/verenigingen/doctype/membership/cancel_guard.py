@@ -20,6 +20,10 @@ def refuse_cancel_of_billed_membership(membership):
     """Throw when the Membership (a document or a row with the same fields) has an invoice."""
     if in_server_context(MEMBERSHIP_CANCEL_FOR_DELETION, membership.name) or not _has_invoices(membership):
         return
+    way_out = _(
+        "If it was made by mistake: first have its invoices cancelled by somebody who may do that, "
+        "for example the treasurer."
+    )
     if membership.status in _ENDED:
         message = _(
             "Membership {0} has ended and has invoices, so it cannot be cancelled. "
@@ -31,7 +35,7 @@ def refuse_cancel_of_billed_membership(membership):
             "Membership {0} has invoices and cannot be cancelled. To end it, open the member and use "
             "{1} > {2}. Cancel is only for a membership that was made by mistake and has no invoices."
         ).format(membership.name, _("Member Actions"), _("Terminate Membership"))
-    frappe.throw(message, title=_("Cancel not possible"))
+    frappe.throw(f"{message} {way_out}", title=_("Cancel not possible"))
 
 
 def _has_invoices(membership):
@@ -56,14 +60,30 @@ def _has_invoices(membership):
         rows = frappe.get_all(
             "Sales Invoice",
             {**live, **source, "membership": ["is", "not set"]},
-            ["custom_coverage_start_date", "posting_date"],
+            ["member", "membership_dues_schedule_display", "custom_coverage_start_date", "posting_date"],
         )
         if any(
             getdate(row.custom_coverage_start_date or row.posting_date) >= getdate(membership.start_date)
+            and not _is_of_another_member(row, membership.member, customer)
             for row in rows
         ):
             return True
     return False
+
+
+def _is_of_another_member(invoice, member, customer):
+    """Whether an invoice without the link is surely somebody else's: members can share a Customer.
+
+    The dues schedule says whose it is. `Sales Invoice.member` is fetched from `Customer.member`, so on a
+    shared Customer that name can stand on anybody's invoice: it does not say it is another's.
+    """
+    schedule = invoice.membership_dues_schedule_display
+    scheduled = schedule and frappe.db.get_value("Membership Dues Schedule", schedule, "member")
+    if scheduled:
+        return scheduled != member
+    if not invoice.member or invoice.member == member:
+        return False
+    return invoice.member != frappe.db.get_value("Customer", customer, "member")
 
 
 @frappe.whitelist()

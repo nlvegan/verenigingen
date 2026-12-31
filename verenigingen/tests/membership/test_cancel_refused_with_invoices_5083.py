@@ -422,7 +422,7 @@ class TestTheWayOut5083(_Case5083):
 
 
 class TestFailedApproval5083(_Case5083):
-    def test_the_approver_does_not_read_about_the_membership_that_is_undone(self):
+    def test_the_approver_gets_no_cancel_advice_about_an_undone_membership(self):
         ensure_payment_modes_exist()
         mtype = self.create_test_membership_type(amount=24.0)
         member = self.create_test_member(

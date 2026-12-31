@@ -57,6 +57,7 @@ from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.service_error_handler import create_service_result, handle_service_error
 from verenigingen.utils.status_transition_guard import (
     MEMBER_SYSTEM_UPDATE,
+    MEMBERSHIP_CANCEL_FOR_DELETION,
     MEMBERSHIP_CSV_IMPORT,
     server_context,
 )
@@ -1090,7 +1091,9 @@ class MembershipCreationService(StatelessService):
         self.logger.info(
             f"MembershipCreationService: Saving member {member_doc.name} with rollback protection"
         )
-        with server_context(MEMBER_SYSTEM_UPDATE, subject=member_doc.name):
+        # The rollback below may cancel a billed membership: the caller undoes the whole approval (#5083).
+        undo = server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=membership.name)
+        with server_context(MEMBER_SYSTEM_UPDATE, subject=member_doc.name), undo:
             save_with_rollback(
                 member_doc,
                 rollback_docs=[membership],  # Cancel membership if member save fails
