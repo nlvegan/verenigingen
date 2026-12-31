@@ -29,10 +29,8 @@ field carrying a DocField-level `"default"` and on nothing upstream skipping tha
 step (`frappe.flags.in_import`, `ignore_validate`, ...) -- both are call-site
 details a static check cannot see. Requiring it always, regardless of which
 persistence path a given call site happens to use today, is the position this gate
-takes: the two sites that already set it explicitly
-(`verenigingen_payments/api/sepa_mandate_management.py`,
-`verenigingen_payments/services/sepa_mandate_member_integration_service.py`) did
-so before this gate existed, for exactly this reason.
+takes: `verenigingen_payments/services/sepa_mandate_member_integration_service.py`
+already set it explicitly before this gate existed, for exactly this reason.
 
 ## Scope, deliberately
 

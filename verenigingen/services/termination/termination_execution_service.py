@@ -211,7 +211,13 @@ class TerminationExecutionService(StatelessService):
         except NON_RESUMABLE_DB_ERRORS as e:
             self.logger.error(f"Savepoint rolled back for {termination_request.name} due to error: {str(e)}")
             self._rollback_savepoint(savepoint_name)
-            self._record_failure_for_retry(termination_request, str(e))
+            # Said here, because the error itself reaches staff as an SQL error or not at all (#4846).
+            message = _(
+                "The termination was not carried out: another user or process was changing the same records."
+                " This attempt changed nothing. If the status of the request is Approved, execute it again."
+            )
+            self._record_failure_for_retry(termination_request, f"{message} ({e})")
+            frappe.msgprint(message, title=_("Termination not carried out"), indicator="red")
             raise
 
         except Exception as e:  # non-resumable-ok: does not swallow -- _handle_error re-raises
@@ -251,6 +257,7 @@ class TerminationExecutionService(StatelessService):
         - Update customer records
         - Cancel outstanding and future invoices
         - Cancel dues schedules
+        - Create a task for staff about dues that the bank may still collect
         - Update member status (final commit point)
 
         Order matters: preparatory operations first, member status update last.
@@ -277,6 +284,7 @@ class TerminationExecutionService(StatelessService):
             CancelMembershipsOperation,
             CancelOutstandingInvoicesOperation,
             CancelSEPAMandatesOperation,
+            CreateRefundTasksOperation,
             DeactivateUserAccountOperation,
             DisableChapterMembershipsOperation,
             EndBoardPositionsOperation,
@@ -338,6 +346,7 @@ class TerminationExecutionService(StatelessService):
             CancelOutstandingInvoicesOperation(member, termination_request),
             CancelFutureInvoicesOperation(member, termination_request),
             CancelDuesSchedulesOperation(member, termination_request),
+            CreateRefundTasksOperation(member, termination_request),
             # Phase 2: Final commit point (member status change)
             UpdateMemberStatusOperation(member, termination_request),
         ]

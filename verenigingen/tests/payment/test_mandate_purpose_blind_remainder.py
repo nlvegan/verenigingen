@@ -249,68 +249,6 @@ class TestDonationMandateDoesNotSuppressMembershipMandateCreation(DonationOnlyMa
         )
         self.assertNotIn("existing_mandate", result)
 
-    def test_the_missing_mandate_sweep_finds_this_member(self):
-        from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
-            create_missing_sepa_mandates,
-        )
-
-        found = create_missing_sepa_mandates(dry_run=True)["results"]["mandates"]
-        self.assertIn(
-            self.member.name,
-            [row["member"] for row in found],
-            "the repair sweep skips members whose only Active mandate is for donations",
-        )
-
-        # The negative half: without it this asserts nothing about the filter --
-        # a sweep that listed every member on the site would pass too.
-        self._insert_active_mandate(
-            iban=DONATION_IBAN, sign_date=today(), used_for_memberships=1, used_for_donations=0
-        )
-        still_found = create_missing_sepa_mandates(dry_run=True)["results"]["mandates"]
-        self.assertNotIn(
-            self.member.name,
-            [row["member"] for row in still_found],
-            "a member WITH a membership mandate must not be listed as needing one",
-        )
-
-    def test_fixing_one_member_creates_their_membership_mandate(self):
-        from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
-            fix_specific_member_sepa_mandate,
-        )
-
-        result = fix_specific_member_sepa_mandate(self.member.name)
-
-        self.assertTrue(result["success"], result.get("message"))
-        created = frappe.get_all(
-            "SEPA Mandate",
-            filters={"member": self.member.name, "status": "Active", "used_for_memberships": 1},
-            fields=["name", "iban"],
-        )
-        self.assertEqual(len(created), 1, f"expected one new membership mandate, got {created}")
-
-    def test_fixing_one_member_touches_only_that_member(self):
-        """`fix_specific_member_sepa_mandate` ran the whole-site creation sweep.
-
-        It then filtered the results for the member named in the request, so it
-        reported correctly while creating mandates for every other eligible member
-        on the site as a side effect of one operator clicking "fix this member".
-        """
-        from verenigingen.verenigingen_payments.api.sepa_mandate_management import (
-            fix_specific_member_sepa_mandate,
-        )
-
-        before = {row.name for row in frappe.get_all("SEPA Mandate", fields=["name"])}
-        fix_specific_member_sepa_mandate(self.member.name)
-        after = frappe.get_all(
-            "SEPA Mandate", filters={"name": ["not in", list(before) or [""]]}, fields=["name", "member"]
-        )
-
-        self.assertEqual(
-            [row.member for row in after],
-            [self.member.name],
-            "mandates were created for members the request did not name",
-        )
-
 
 class TestDuesEligibilityIsNotAnsweredByADonationMandate(DonationOnlyMandateFixture):
     """"Can we collect this member's dues by direct debit?" was answered by any mandate.

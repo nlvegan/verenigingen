@@ -10,6 +10,8 @@ Asserts EXACT multipliers / suggested dues and exercises boundary conditions
 (invalid config, income below threshold, above reference, validation throws).
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from verenigingen.services.billing.progressive_dues_service import (
@@ -112,6 +114,35 @@ class TestProgressiveDuesCalculation(EnhancedTestCase):
         result = self.service.calculate_progressive_dues(sched, monthly_income=1000, base_dues=100)
         self.assertEqual(result.multiplier, 0.3333)  # rounded to 4 places
         self.assertEqual(result.suggested_dues, 33.33)
+
+    def test_exactly_half_a_cent_goes_up(self):
+        """#5008. The same cases as in contribution-calculator.test.js: page and server must agree.
+
+        Also on a site that rounds to even, which would give 7.12, 0.28 and 0.28 for the monthly cases.
+        """
+        cases = [
+            (2500, 0.285, "Monthly", 7.13),
+            (2500, 0.285, "Quarterly", 21.38),
+            (100, 0.285, "Monthly", 0.29),
+            (100, 0.285, "Quarterly", 0.86),
+            (57, 0.5, "Monthly", 0.29),
+            (57, 0.5, "Quarterly", 0.86),
+            (1, 0.5, "Quarterly", 0.02),
+            (2500, 0.28, "Monthly", 7.0),
+        ]
+        for income, percentage, frequency, expected in cases:
+            sched = _schedule(income_calculation_type="Percentage", income_percentage=percentage)
+            with (
+                self.subTest(income=income, percentage=percentage, frequency=frequency),
+                patch("frappe.get_system_settings", return_value="Banker's Rounding"),
+            ):
+                result = self.service.calculate_income_suggestion(sched, income, frequency)
+                self.assertEqual(result.amount, expected)
+
+    def test_half_a_cent_of_the_base_dues_goes_up(self):
+        sched = _schedule(progressive_reference_income=3000, progressive_lower_threshold=1000)
+        result = self.service.calculate_progressive_dues(sched, monthly_income=2000, base_dues=0.57)
+        self.assertEqual(result.suggested_dues, 0.29)
 
 
 class TestProgressiveValidation(EnhancedTestCase):
