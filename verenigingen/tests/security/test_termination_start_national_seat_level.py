@@ -240,3 +240,9 @@ class TestTerminationStartNationalSeatLevel(MemberOwnershipProbeMixin, EnhancedT
         frappe.clear_messages()
         self.assertEqual(observed["forbidden"], {"answer": False, "messages": [], "error_logs": 0})
         self.assertEqual(observed["unknown"], observed["forbidden"])
+
+    def test_a_name_that_is_no_member_is_refused_for_a_seat_that_reaches_everyone(self):
+        """The doctype's own name is the one value a bare existence check answers for."""
+        for name in ("Member", "", UNKNOWN_MEMBER):
+            with self.subTest(name=name):
+                self.assertFalse(can_terminate_member(name, self.users["national_admin"]))

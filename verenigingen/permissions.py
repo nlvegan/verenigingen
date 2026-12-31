@@ -1790,8 +1790,9 @@ def can_terminate_member(member_name, user=None):
 
     # The member being terminated: only the name is needed. An existence check, not a load: a
     # failed load queues a "not found" message for the caller, which a refusal for a member the
-    # caller may not terminate does not, so the two could be told apart.
-    if not frappe.db.exists("Member", member_name):
+    # caller may not terminate does not, so the two could be told apart. Filtered on the name: the
+    # bare form answers "exists" for the doctype's own name.
+    if not frappe.db.exists("Member", {"name": member_name}):
         frappe.logger().error(f"Member {member_name} not found")
         return False
 
