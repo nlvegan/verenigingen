@@ -50,6 +50,7 @@ def execute_safe_termination(
         from verenigingen.services.termination.refund_task import create_refund_tasks_safe, task_action
         from verenigingen.services.termination.termination_integration import (
             MEMBER_TERMINATED_REASON,
+            report_unwithdrawn_access,
             termination_user_protection,
         )
         from verenigingen.utils.termination_integration import (
@@ -162,11 +163,13 @@ def execute_safe_termination(
             results["errors"].extend(board_failures)
 
             # 4. Suspend team memberships
+            unwithdrawn_access = []
             teams_suspended = suspend_team_memberships_safe(
                 member_name,
                 termination_date,
                 f"{MEMBER_TERMINATED_REASON} Request: {request_name or 'Direct'}",
                 failures=results["errors"],
+                unwithdrawn=unwithdrawn_access,
             )
             if teams_suspended > 0:
                 results["actions_taken"].append(f"Suspended {teams_suspended} team membership(s)")
@@ -178,7 +181,11 @@ def execute_safe_termination(
 
             user_failures = []
             if deactivate_user_account_safe(
-                member_name, termination_type, termination_reason, failures=user_failures
+                member_name,
+                termination_type,
+                termination_reason,
+                failures=user_failures,
+                unwithdrawn=unwithdrawn_access,
             ):
                 results["actions_taken"].append("Deactivated user account")
             else:
@@ -203,6 +210,9 @@ def execute_safe_termination(
                 results["actions_taken"].append("Updated customer record")
             else:
                 results["errors"].append("Failed to update customer record")
+
+        # The teams are handled before the account is disabled: judge the rights that stayed on the final state
+        report_unwithdrawn_access(unwithdrawn_access, member_name)
 
         # Final assessment
         if results["errors"]:

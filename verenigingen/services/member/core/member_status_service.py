@@ -17,6 +17,8 @@ import logging
 
 import frappe
 
+from verenigingen.services.billing.billing_period_calculator import membership_type_has_no_dues_schedule
+
 # Import member utils for active membership lookup
 from verenigingen.utils.member_utils import get_active_membership_for_member
 from verenigingen.utils.operation_result import OperationResult
@@ -128,11 +130,18 @@ def update_member_membership_status(member_doc):
             filters={"member": member_doc.name, "docstatus": 1},  # Submitted memberships
             fields=["name", "membership_type", "status", "renewal_date", "start_date"],
             order_by="renewal_date desc",
-            limit=1,
         )
+        # The renewal date of a Lifetime membership says nothing about a cancelled one (#5033)
+        dated = [
+            m
+            for m in memberships
+            if m.status != "Cancelled" or not membership_type_has_no_dues_schedule(m.membership_type)
+        ]
 
-        if memberships:
-            membership = memberships[0]
+        if memberships and not dated:
+            membership_status = "Expired"
+        elif memberships:
+            membership = dated[0]
             # Check if membership is actually active or expired
             renewal_date = getdate(membership.get("renewal_date", today()))
             if renewal_date >= getdate(today()):
