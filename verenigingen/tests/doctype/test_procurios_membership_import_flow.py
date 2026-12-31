@@ -330,6 +330,20 @@ class TestMembershipImportFlow(NoWorkerDispatch, EnhancedTestCase):
         self.assertFalse(m[0].cancellation_date, "Expired rows must not carry a cancellation_date")
         self.assertFalse(frappe.db.exists("Membership Dues Schedule", {"member": member.name}))
 
+    def test_expired_row_of_a_lifetime_type_is_expired_since_its_end_date(self):
+        """A Lifetime membership does not expire by itself (#5033), so the end date comes from the file."""
+        member = self.create_test_member(procurios_id="900033")
+        lifetime = self.create_test_membership_type("ProcLifetime", amount=20.0)
+        frappe.db.set_value("Membership Type", lifetime.name, "billing_period", "Lifetime")
+        frappe.clear_document_cache("Membership Type", lifetime.name)
+        doc = self._run_import(
+            ["900033,Test L,Levenslang,1 Jaar,2018-01-01,,2024-03-01,20,900033"],
+            {"Levenslang": lifetime.name},
+        )
+        self.assertEqual(doc.memberships_created, 1, msg=doc.error_log)
+        rows = frappe.get_all("Membership", {"member": member.name}, ["status", "renewal_date"])
+        self.assertEqual([(m.status, str(m.renewal_date)) for m in rows], [("Expired", "2024-03-01")])
+
     def test_admin_elevation_lets_short_cancelled_row_import(self):
         """The per-row Administrator elevation is load-bearing.
 

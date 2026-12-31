@@ -341,7 +341,7 @@ class Donation(Document):
 
 
 def queue_payment_receipt(donation_id):
-    """Queue the "payment received" receipt; shared by on_update and manual confirmation (#4403)."""
+    """Queue the "payment received" receipt."""
     frappe.enqueue(
         "verenigingen.verenigingen.doctype.donation.donation.send_payment_confirmation_email",
         donation_id=donation_id,

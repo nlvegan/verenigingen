@@ -22458,13 +22458,6 @@
         "category": "admin_functions_unprotected"
       },
       {
-        "file": "/home/frappe/frappe-bench/apps/verenigingen/verenigingen/verenigingen_payments/utils/payment_gateways.py",
-        "line": 1849,
-        "function": "manual_payment_confirmation",
-        "has_validation": true,
-        "category": "missing_permission_checks"
-      },
-      {
         "file": "/home/frappe/frappe-bench/apps/verenigingen/verenigingen/verenigingen_payments/utils/sepa_retry_manager.py",
         "line": 684,
         "function": "reset_retry_circuit_breaker",
