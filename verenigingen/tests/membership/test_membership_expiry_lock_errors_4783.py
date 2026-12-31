@@ -40,7 +40,8 @@ class TestMembershipExpiryLockErrors4783(EnhancedTestCase):
 
     def _create_due_memberships_4783(self):
         """Three past their renewal date, with a dues schedule and an End-of-Period cancellation, so an
-        expiry writes the schedule first, then the Membership, then the Member."""
+        expiry writes the schedule first, then the Membership, then the Member. It locks the member's
+        memberships before that (#4864)."""
         membership_type = self.create_test_membership_type(membership_type_name="Expiry 4783")
         names = []
         for _i in range(3):
