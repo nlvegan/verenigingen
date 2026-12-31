@@ -42,6 +42,7 @@ class TestIngSecretMakesSignatureMandatory4712(_GuestWebhookCase):
         for key in (WARNING_KEY, UNREADABLE_KEY):
             frappe.cache.delete_value(key)
             self.addCleanup(frappe.cache.delete_value, key)
+        self.addCleanup(frappe.cache.delete_keys, "ing_signature_failed:")
         self.suffix = frappe.generate_hash(length=8)
 
     # -- one delivery per endpoint -------------------------------------------------------------

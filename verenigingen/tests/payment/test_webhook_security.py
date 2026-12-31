@@ -37,6 +37,13 @@ def _settings(test_mode=False, webhook_secret="whsec_test_key"):
 
 
 class TestWebhookSecurity(VereningingenTestCase):
+    def setUp(self):
+        super().setUp()
+        # A bad signature is logged once an hour per address; another test may have opened that window (#5095).
+        for window in ("ing_signature_failed:", "mollie_signature_failed:"):
+            frappe.cache.delete_keys(window)
+            self.addCleanup(frappe.cache.delete_keys, window)
+
     def _patch_settings(self, settings, developer_mode=True):
         """Patch the config source and developer_mode flag together."""
         self._dev_orig = frappe.conf.get("developer_mode")
