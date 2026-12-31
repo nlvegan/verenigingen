@@ -112,6 +112,8 @@ DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION = "dues_schedule_skip_minimum_validation"
 MEMBERSHIP_CSV_IMPORT = "membership_csv_import"  # back-dated start date keeps the renewal date current
 AMENDMENT_FORCE_APPLY = "amendment_force_apply"
 AUTOMATED_BATCH_PROCESSING = "automated_batch_processing"
+# cancel a billed Membership only to delete it with its member, or in a test drain (#5083)
+MEMBERSHIP_CANCEL_FOR_DELETION = "membership_cancel_for_deletion"
 
 SERVER_CONTEXT_NAMES = frozenset(
     {
@@ -124,6 +126,7 @@ SERVER_CONTEXT_NAMES = frozenset(
         MEMBERSHIP_CSV_IMPORT,
         AMENDMENT_FORCE_APPLY,
         AUTOMATED_BATCH_PROCESSING,
+        MEMBERSHIP_CANCEL_FOR_DELETION,
     }
 )
 
@@ -137,6 +140,7 @@ SUBJECT_REQUIRED_NAMES = frozenset(
         MEMBER_SYSTEM_UPDATE,
         MEMBER_CSV_IMPORT,
         MEMBERSHIP_CSV_IMPORT,
+        MEMBERSHIP_CANCEL_FOR_DELETION,
         DUES_SCHEDULE_IGNORE_PERMISSIONS,
         DUES_SCHEDULE_SKIP_MEMBERSHIP_VALIDATION,
         DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION,

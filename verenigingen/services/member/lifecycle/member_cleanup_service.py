@@ -40,6 +40,7 @@ import frappe
 from frappe import _
 
 from verenigingen.services.infrastructure.base_service import StatelessService
+from verenigingen.utils.status_transition_guard import MEMBERSHIP_CANCEL_FOR_DELETION, server_context
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 if TYPE_CHECKING:
@@ -291,7 +292,9 @@ class MemberCleanupService(StatelessService):
                 membership = frappe.get_doc("Membership", membership_name)
                 # Cancel if submitted, then delete
                 if membership.docstatus == 1:  # Submitted
-                    membership.cancel()
+                    # Deleting the member is not the button: invoices do not stop this cancel (#5083).
+                    with server_context(MEMBERSHIP_CANCEL_FOR_DELETION, subject=membership_name):
+                        membership.cancel()
                 frappe.delete_doc("Membership", membership_name, force=True)
             except NON_RESUMABLE_DB_ERRORS:
                 # #3201: 1213/1205 are not resumable; let the transaction owner abandon the delete

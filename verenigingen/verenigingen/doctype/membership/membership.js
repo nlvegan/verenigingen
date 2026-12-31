@@ -87,6 +87,10 @@ frappe.ui.form.on('Membership', {
 	},
 
 	refresh(frm) {
+		// The server refuses Cancel for a membership with invoices (#5083). Do not offer to cancel
+		// those invoices along with it ("Cancel All").
+		frm.ignore_doctypes_on_cancel_all = ['Sales Invoice', 'Direct Debit Batch'];
+
 		// Set up dues schedule buttons
 		if (frm.doc.docstatus === 1) {
 			// Check for any active dues schedule for this member
