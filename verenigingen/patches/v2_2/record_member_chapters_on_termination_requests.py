@@ -10,9 +10,10 @@ the requests already stored:
   Chapter Member row: every writer that accepts a member sets `chapter_join_date` (add, approve), a
   join request leaves it empty and a request to come back clears it. The one writer that dates a row
   before acceptance is the membership application, so a chapter is recorded only when the Member's
-  application_status says the application was accepted (Approved or Active). A Member that never went
-  through an application (an import, a record made by hand) reads Pending or is empty there; those are
-  left empty too, on the safe side.
+  application_status says the application was accepted (Approved or Active). A Member made by
+  hand without an application reads Pending there; that one is left empty too, on the safe side. (An
+  existing Member with an empty status is given Approved by the app at its next save, and a termination
+  saves the Member.)
   A chapter that fails any of this is not recorded: its board does not get the request back. Rows written by older versions of
   these writers were not examined;
 - Rejected, Cancelled: left empty, they are never executed.

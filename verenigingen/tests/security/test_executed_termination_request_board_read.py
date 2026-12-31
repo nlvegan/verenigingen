@@ -290,10 +290,11 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
         rejected = self.create_test_member(first_name="RejectedY", status="Active")
         create_pending_chapter_membership(rejected, self.chapter_y.name)
         frappe.db.set_value("Member", rejected.name, "application_status", "Rejected")
-        # Accepted by X, dated row, application_status empty (PROBE SHORTCUT: a direct write).
+        # Accepted by X, dated row, application_status empty when the patch runs. PROBE SHORTCUT: emptied
+        # by a direct write AFTER the termination, because the app gives an existing Member with an
+        # empty status "Approved" on its next save, and a termination saves the Member.
         no_status = self.create_test_member(first_name="NoStatusX", status="Active").name
         self.assertTrue(frappe.get_doc("Chapter", self.chapter_x.name).add_member(no_status))
-        frappe.db.set_value("Member", no_status, "application_status", None)
         labels = {
             "rejected_application": rejected.name,
             "no_status": no_status,
@@ -304,6 +305,7 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
         }
         for label, member in labels.items():
             self.requests[label] = execute_real_termination(self, member, today()).name
+        frappe.db.set_value("Member", no_status, "application_status", None)
         return list(labels)
 
     def test_patch_records_only_chapters_that_accepted_the_member(self):
