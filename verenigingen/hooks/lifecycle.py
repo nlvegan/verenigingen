@@ -71,6 +71,13 @@ before_install = [
     "verenigingen.setup.patch_fragments.install",
 ]
 
+# `migrate --skip-failing` would otherwise log a failing patch as skipped and carry on. This one must
+# stop the migrate: it keeps members who were never invoiced from being billed for the past (#4023),
+# and a skipped run leaves the daily generation to bill them from their membership start.
+never_skip_patches = [
+    "verenigingen.patches.v2_2.anchor_uninvoiced_schedules_at_current_period_4023",
+]
+
 # Run after database migrations complete
 # Used for schema updates, index creation, and data backfills
 after_migrate = [

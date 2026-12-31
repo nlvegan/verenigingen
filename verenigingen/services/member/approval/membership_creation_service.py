@@ -219,6 +219,8 @@ class MembershipCreationService(StatelessService):
 
             # Step 4b: A Fixed date door plan starts the member's periods at its anchor (#3450)
             anchor = self._apply_fixed_date_anchor(member_doc, membership, membership_type)
+            if is_csv_import and not anchor:
+                self._anchor_import_at_current_period(member_doc, membership)
 
             # Step 5: Generate invoice (if needed). The invoice covers the period from the anchor. An anchor
             # still ahead never gets here: the approval caller turned create_invoice off for it (see
@@ -675,6 +677,46 @@ class MembershipCreationService(StatelessService):
         if anchor > getdate(membership.start_date):  # only a LATER anchor moves the renewal date
             self._move_renewal_date_to_anchor(membership, anchor)
         return anchor
+
+    def _anchor_import_at_current_period(self, member_doc, membership):
+        """Start an imported member's billing at the running period that contains today (#4023).
+
+        The start date gives the member's own day and month; nothing before the period that holds
+        the import date is billed, so a start date years back does not become years of catch-up
+        invoices. A schedule that already has an anchor (a rejoin) keeps it.
+        """
+        from verenigingen.services.billing.running_period_anchor import running_period_start_containing
+
+        schedule = frappe.db.get_value(
+            "Membership Dues Schedule",
+            {"member": member_doc.name, "is_template": 0, "status": ["!=", "Cancelled"]},
+            [
+                "name",
+                "billing_frequency",
+                "custom_frequency_number",
+                "custom_frequency_unit",
+                "coverage_anchor_date",
+            ],
+            as_dict=True,
+        )
+        if not schedule or schedule.coverage_anchor_date or not schedule.billing_frequency:
+            return
+        start = getdate(membership.start_date)
+        anchor = running_period_start_containing(
+            start,
+            today(),
+            schedule.billing_frequency,
+            schedule.custom_frequency_number,
+            schedule.custom_frequency_unit,
+        )
+        if anchor > start:
+            frappe.db.set_value(
+                "Membership Dues Schedule",
+                schedule.name,
+                "coverage_anchor_date",
+                anchor,
+                update_modified=False,
+            )
 
     @staticmethod
     def _move_renewal_date_to_anchor(membership, anchor):

@@ -337,6 +337,9 @@ class BulkInvoiceGenerationService(StatefulService):
                     )
                     continue
 
+                # The cutoff was checked: a draft's period counts as taken (#4023)
+                schedule.flags.step_over_drafts = True
+
                 # Run comprehensive eligibility checks
                 can_generate_result = schedule.can_generate_invoice()
 
@@ -622,6 +625,7 @@ class BulkInvoiceGenerationService(StatefulService):
                     continue
 
                 result.processed += 1
+                schedule.flags.step_over_drafts = True  # the cutoff was checked above (#4023)
 
                 try:
                     # One savepoint per schedule (#4074, as #4017 does in invoice_management):
@@ -1017,6 +1021,7 @@ def process_invoice_chunk(
                 continue
 
             result.processed += 1
+            schedule.flags.step_over_drafts = True  # the cutoff was checked above (#4023)
 
             try:
                 # One savepoint per schedule (#4074): see _process_sequential.

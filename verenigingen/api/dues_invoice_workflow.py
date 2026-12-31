@@ -169,7 +169,7 @@ def _member_dues_status(period_start: str = None, period_end: str = None) -> Ope
                 "members_without_membership": members_without_membership,
                 "members_without_schedule": members_without_schedule,
                 "invoice_breakdown": {
-                    **_blocking_draft_summary(filtered_members.get("duplicate_coverage", [])),
+                    **_stuck_draft_summary(),
                     "submitted_invoices": 0,  # Would require additional query
                     "total_invoices": 0,
                 },
@@ -754,45 +754,47 @@ def _coverage_scheduling_mismatches() -> OperationResult[Dict[str, Any]]:
         )
 
 
-def _blocking_draft_summary(duplicate_coverage_members: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Draft dues invoices that keep their schedule's period from being billed (#4056).
+# A dues draft is normally submitted in the run that makes it (or by staff within days). One that is
+# still a draft after this many days was forgotten: the daily run chains past it (#4023), so nothing
+# else would show that it was never submitted.
+STUCK_DRAFT_AGE_DAYS = 7
 
-    Since #4016 a draft counts as coverage, so it blocks its period until staff submit or
-    delete it, and the bulk run just files the member under duplicate_coverage. Only the
-    members already filed there can be draft-blocked, so look at those alone.
+
+def _stuck_draft_summary() -> Dict[str, Any]:
+    """Dues draft invoices older than STUCK_DRAFT_AGE_DAYS, for staff to submit or delete (#4056).
+
+    Since #4023 the daily run counts a draft's period as taken and goes on with the next period, so a
+    draft that nobody submits no longer stops billing and would never be noticed. Only drafts that carry
+    coverage dates (dues invoices) and name a member are listed; the member's active schedule is named
+    when there is one.
     """
     drafts = []
-    for entry in duplicate_coverage_members:
-        drafts.extend(_blocking_drafts_of_schedule(entry))
+    for invoice in frappe.get_all(
+        "Sales Invoice",
+        filters={
+            "docstatus": 0,
+            "custom_coverage_end_date": ["is", "set"],
+            "member": ["is", "set"],
+            "creation": ["<", add_days(today(), -STUCK_DRAFT_AGE_DAYS)],
+        },
+        fields=["name", "member", "creation"],
+        order_by="creation asc",
+    ):
+        drafts.append(
+            {
+                "invoice": invoice.name,
+                "member_id": invoice.member,
+                "schedule": frappe.db.get_value(
+                    "Membership Dues Schedule",
+                    {"member": invoice.member, "status": "Active", "is_template": 0},
+                    "name",
+                ),
+                "age_days": date_diff(today(), getdate(invoice.creation)),
+            }
+        )
     ages = [d["age_days"] for d in drafts]
     return {
         "draft_invoices": len(drafts),
         "oldest_draft_age_days": max(ages) if ages else 0,
-        "blocking_drafts": drafts,
+        "stuck_drafts": drafts,
     }
-
-
-def _blocking_drafts_of_schedule(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The draft invoices overlapping the period this schedule would bill next."""
-    from verenigingen.services.billing.coverage_overlap_detector import find_overlapping_invoices
-
-    schedule = frappe.get_doc("Membership Dues Schedule", entry["schedule"])
-    customer = frappe.db.get_value("Member", entry["member_id"], "customer")
-    if not customer:
-        return []
-    period_start, period_end = schedule.calculate_next_coverage_period()
-    overlapping = find_overlapping_invoices(customer, period_start, period_end)
-    drafts = []
-    for invoice in overlapping:
-        if invoice.docstatus != 0:
-            continue
-        created = getdate(frappe.db.get_value("Sales Invoice", invoice.name, "creation"))
-        drafts.append(
-            {
-                "invoice": invoice.name,
-                "member_id": entry["member_id"],
-                "schedule": entry["schedule"],
-                "age_days": date_diff(today(), created),
-            }
-        )
-    return drafts

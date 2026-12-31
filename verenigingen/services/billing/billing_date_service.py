@@ -96,8 +96,13 @@ class BillingDateService(StatelessService):
             # For daily billing or when we have coverage tracking, calculate next date from coverage end
             if schedule_doc.billing_frequency == "Daily" and schedule_doc.last_invoice_coverage_end:
                 # For daily: next invoice should be day after coverage ends
-                schedule_doc.next_invoice_date = self.calculate_next_invoice_date(
-                    schedule_doc, schedule_doc.last_invoice_coverage_end
+                # Never before the invoice just made: a late first invoice covers a day in the
+                # past, and a next date earlier than last_invoice_date fails validation (#4023).
+                schedule_doc.next_invoice_date = max(
+                    getdate(
+                        self.calculate_next_invoice_date(schedule_doc, schedule_doc.last_invoice_coverage_end)
+                    ),
+                    getdate(actual_invoice_date),
                 )
             else:
                 # For other frequencies: use posting date as before

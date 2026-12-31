@@ -41,6 +41,7 @@ from verenigingen.hooks.lifecycle import (
     before_migrate,
     before_tests,
     boot_session,
+    never_skip_patches,
     on_login,
     on_logout,
     on_startup,

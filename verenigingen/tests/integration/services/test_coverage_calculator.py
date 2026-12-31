@@ -124,7 +124,8 @@ class TestCoverageCalculator(EnhancedTestCase):
         # Verify metadata shows membership_start was used
         self.assertTrue(result.data.metadata.get("membership_start_used"))
         self.assertEqual(result.data.metadata.get("membership_start"), expected_start)
-        self.assertEqual(result.data.metadata.get("period_start"), date(2025, 1, 1))
+        # The calendar period around the reference date is no longer computed at all (#4023)
+        self.assertNotIn("period_start", result.data.metadata)
 
     def test_period_start_membership_uses_period_start(self):
         """
@@ -153,8 +154,8 @@ class TestCoverageCalculator(EnhancedTestCase):
         self.assertEqual(result.data.start_date, date(2025, 1, 1))
         self.assertEqual(result.data.end_date, date(2025, 12, 31))
 
-        # Verify metadata shows membership_start was NOT used (period_start was)
-        self.assertFalse(result.data.metadata.get("membership_start_used"))
+        # The membership start is always the source of the first period (#4023)
+        self.assertTrue(result.data.metadata.get("membership_start_used"))
 
     def test_sequential_coverage_builds_on_previous(self):
         """Test that sequential coverage starts day after previous invoice"""
@@ -199,10 +200,13 @@ class TestCoverageCalculator(EnhancedTestCase):
                 self.member, force_date=TEST_FORCE_DATE_DEC
             )
 
-            # Assert
+            # Assert - the first period starts at the membership start (Nov 15), not at the
+            # reference date (#4023: the calendar never sources a first period); a Daily period is
+            # one day, so start == end.
             self.assertTrue(result.success)
             self.assertEqual(result.data.start_date, result.data.end_date)  # Same day for daily billing
-            self.assertEqual(result.data.start_date, TEST_FORCE_DATE_DEC)
+            self.assertEqual(result.data.start_date, date(2025, 11, 15))
+            self.assertNotEqual(result.data.start_date, TEST_FORCE_DATE_DEC)
 
         finally:
             # Restore original frequency
@@ -374,10 +378,11 @@ class TestCoverageCalculator(EnhancedTestCase):
 
             # Assert
             self.assertTrue(result.success)
-            # For Monthly billing, force_date determines the period (Dec 1-31),
-            # Since membership_start (Nov 15) < period_start (Dec 1), coverage uses period_start
-            self.assertEqual(result.data.start_date, date(2025, 12, 1))  # Period start
-            self.assertEqual(result.data.end_date, date(2025, 12, 31))  # Period end
+            # The first period is the member's own running month from the membership start
+            # (Nov 15 - Dec 14); force_date no longer picks the calendar month (#4023).
+            self.assertEqual(result.data.start_date, date(2025, 11, 15))
+            self.assertEqual(result.data.end_date, date(2025, 12, 14))
+            self.assertTrue(result.data.metadata["membership_start_used"])
             self.assertEqual(result.data.metadata["force_date"], TEST_FORCE_DATE_DEC_MID)
             self.assertEqual(result.data.metadata["reference_date"], TEST_FORCE_DATE_DEC_MID)
         finally:

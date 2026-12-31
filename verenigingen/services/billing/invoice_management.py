@@ -209,7 +209,10 @@ def bulk_generate_dues_invoices(
                                 )
                             else:
                                 schedule_result["success"] = False
-                                schedule_result["error"] = "Invoice generation returned None"
+                                # An expected skip: say why when a draft of the member is the reason
+                                schedule_result["error"] = (
+                                    schedule.open_draft_refusal() or "Invoice generation returned None"
+                                )
                         except NON_RESUMABLE_DB_ERRORS:
                             # 1213/1205: the transaction is gone or half-applied; do not
                             # carry on with the next schedule, let the outer handler roll back.

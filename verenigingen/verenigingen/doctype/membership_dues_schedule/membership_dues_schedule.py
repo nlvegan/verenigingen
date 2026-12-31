@@ -508,7 +508,21 @@ class MembershipDuesSchedule(Document):
 
         return calculator.get_latest_coverage_end_date(member_doc)
 
-    def calculate_next_coverage_period(self, force_date=None):
+    def steps_over_drafts(self):
+        """True on a route that checked the cutoff first (scheduler, bulk run): the period of a draft
+        invoice counts as taken there and the next period follows it (#4023). Every other route
+        (manual button, forced run, first invoice of an application) refuses while a draft is open."""
+        return bool(self.flags.get("step_over_drafts"))
+
+    def open_draft_refusal(self):
+        """The sentence naming the draft that makes a route without a cutoff check refuse, or None."""
+        from verenigingen.services.billing.invoice_generation_orchestrator import (
+            InvoiceGenerationOrchestrator,
+        )
+
+        return InvoiceGenerationOrchestrator(self).open_draft_message()
+
+    def calculate_next_coverage_period(self, force_date=None, include_drafts=None):
         """
         Calculate next coverage period using sequential logic for gap-free coverage.
 
@@ -516,6 +530,10 @@ class MembershipDuesSchedule(Document):
 
         Args:
             force_date: Override date for coverage calculation (for testing/manual generation)
+            include_drafts: A draft invoice's period counts as taken, so the next period follows it (#4023).
+                None (the default) follows `steps_over_drafts()`: on for the routes that checked the
+                cutoff first, off elsewhere, where whoever creates an invoice and then asks again must
+                not see its own draft.
 
         Returns:
             tuple: (coverage_start, coverage_end) dates
@@ -525,7 +543,11 @@ class MembershipDuesSchedule(Document):
         member_doc = frappe.get_doc("Member", self.member)
         calculator = CoverageCalculator(self)
 
-        result = calculator.calculate_next_coverage_period(member_doc=member_doc, force_date=force_date)
+        if include_drafts is None:
+            include_drafts = self.steps_over_drafts()
+        result = calculator.calculate_next_coverage_period(
+            member_doc=member_doc, force_date=force_date, include_drafts=include_drafts
+        )
 
         # Validate result (now uses OperationResult pattern)
         if not result.success:

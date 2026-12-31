@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-#4056: follow-ups to #4016 (a dues DRAFT now blocks its period).
+#4056: follow-ups to #4016 (a dues DRAFT now holds its period).
 
-1. Staff must be able to SEE the drafts that block billing: the dues-status preview
-   reported ``draft_invoices: 0`` as a hard-coded stub.
+1. Staff must be able to SEE the drafts nobody submitted: the dues-status preview
+   reported ``draft_invoices: 0`` as a hard-coded stub. Since #4023 the daily run chains past a draft
+   instead of being blocked by it, so the view lists drafts older than the normal processing age
+   (STUCK_DRAFT_AGE_DAYS) rather than the drafts that block.
 2. "Duplicate coverage prevented" is an expected refusal, not an error: a direct
    ``schedule.generate_invoice()`` used to write one Error Log row per call.
 4. ``VereningingenTestCase.create_test_membership_type`` leaked the auto-created
@@ -62,10 +64,7 @@ class TestDraftBlockedPeriodIsVisibleToStaff4056(_BlockedPeriodMixin4056, Vereni
     def _status_4056(self):
         return _member_dues_status().data
 
-    def _blocked_members_4056(self, data):
-        return {m["member_id"] for m in data["member_categories"]["duplicate_coverage"]["members"]}
-
-    def test_draft_blocked_schedule_is_counted_with_its_age(self):
+    def test_a_forgotten_draft_is_counted_with_its_age(self):
         pin_setting(self, "auto_submit_membership_invoices", 0)
         member, schedule_name = self._make_dues_schedule_4056()
         draft = self._generate_4056(schedule_name)
@@ -76,49 +75,42 @@ class TestDraftBlockedPeriodIsVisibleToStaff4056(_BlockedPeriodMixin4056, Vereni
 
         data = self._status_4056()
 
-        self.assertIn(
-            member.name,
-            self._blocked_members_4056(data),
-            "precondition: the draft-blocked member shows up as duplicate coverage",
-        )
         breakdown = data["summary"]["invoice_breakdown"]
-        mine = [d for d in breakdown["blocking_drafts"] if d["invoice"] == draft.name]
-        self.assertEqual(len(mine), 1, f"the blocking draft must be listed, got {breakdown}")
+        mine = [d for d in breakdown["stuck_drafts"] if d["invoice"] == draft.name]
+        self.assertEqual(len(mine), 1, f"the forgotten draft must be listed, got {breakdown}")
         self.assertEqual(mine[0]["member_id"], member.name)
         self.assertEqual(mine[0]["schedule"], schedule_name)
         self.assertEqual(mine[0]["age_days"], 10)
         self.assertGreaterEqual(breakdown["draft_invoices"], 1)
-        self.assertEqual(breakdown["draft_invoices"], len(breakdown["blocking_drafts"]))
+        self.assertEqual(breakdown["draft_invoices"], len(breakdown["stuck_drafts"]))
         self.assertGreaterEqual(breakdown["oldest_draft_age_days"], 10)
 
-    def test_control_an_older_period_draft_of_a_blocked_member_is_not_listed(self):
-        """The member is blocked by a CURRENT draft and also still holds an older period's
-        draft (its coverage dates are set directly with db.set_value, a probe shortcut for
-        a draft forgotten from an earlier run; the second generate_invoice() is real). Only
-        the draft that overlaps the next period blocks it, so a wrong fix that lists every
-        draft of a blocked member would list the stale one too."""
+    def test_control_a_fresh_draft_and_a_submitted_invoice_are_not_listed(self):
+        """The same site holds a forgotten draft (listed), a draft made today (normal processing, under the
+        age limit) and a submitted invoice of another member (not a draft at all). Only the forgotten draft
+        may be listed, so a wrong fix that lists every draft, or every invoice, lists the others too."""
         pin_setting(self, "auto_submit_membership_invoices", 0)
-        member, schedule_name = self._make_dues_schedule_4056()
-        stale = self._generate_4056(schedule_name)
-        past_start = add_days(today(), -800)
+        _old_member, old_schedule = self._make_dues_schedule_4056()
+        forgotten = self._generate_4056(old_schedule)
         frappe.db.set_value(
-            "Sales Invoice",
-            stale.name,
-            {
-                "custom_coverage_start_date": past_start,
-                "custom_coverage_end_date": add_days(past_start, 364),
-            },
-            update_modified=False,
+            "Sales Invoice", forgotten.name, "creation", add_days(now_datetime(), -10), update_modified=False
         )
-        blocking = self._generate_4056(schedule_name)
-        self.assertIsNotNone(blocking, "precondition: the stale draft leaves the current period free")
+        _fresh_member, fresh_schedule = self._make_dues_schedule_4056()
+        fresh = self._generate_4056(fresh_schedule)
+        pin_setting(self, "auto_submit_membership_invoices", 1)
+        _paid_member, paid_schedule = self._make_dues_schedule_4056()
+        submitted = self._generate_4056(paid_schedule)
+        self.assertEqual(frappe.db.get_value("Sales Invoice", submitted.name, "docstatus"), 1)
+        frappe.db.set_value(
+            "Sales Invoice", submitted.name, "creation", add_days(now_datetime(), -10), update_modified=False
+        )
 
         data = self._status_4056()
 
-        self.assertIn(member.name, self._blocked_members_4056(data))
-        listed = [d["invoice"] for d in data["summary"]["invoice_breakdown"]["blocking_drafts"]]
-        self.assertIn(blocking.name, listed)
-        self.assertNotIn(stale.name, listed)
+        listed = [d["invoice"] for d in data["summary"]["invoice_breakdown"]["stuck_drafts"]]
+        self.assertIn(forgotten.name, listed)
+        self.assertNotIn(fresh.name, listed)
+        self.assertNotIn(submitted.name, listed)
 
 
 class TestDuplicateCoverageRefusalIsInfoNotError4056(_BlockedPeriodMixin4056, VereningingenTestCase):
@@ -131,6 +123,21 @@ class TestDuplicateCoverageRefusalIsInfoNotError4056(_BlockedPeriodMixin4056, Ve
             second = self._generate_4056(schedule_name)
 
         self.assertIsNone(second, "the blocked period must not be billed again")
+
+    def test_generate_over_a_draft_of_another_member_on_a_shared_customer_writes_no_error_log(self):
+        """The customer-wide refusal that is left once a member's own draft is chained past: another member's
+        draft of the same period on a Customer they share (the second member is put on it by a direct row
+        write, a probe shortcut). It protects the "duplicate coverage prevented" classification as info."""
+        pin_setting(self, "auto_submit_membership_invoices", 0)
+        member_a, schedule_a = self._make_dues_schedule_4056()
+        self.assertIsNotNone(self._generate_4056(schedule_a), "precondition: first run bills")
+        member_b, schedule_b = self._make_dues_schedule_4056()
+        frappe.db.set_value("Member", member_b.name, "customer", member_a.customer, update_modified=False)
+
+        with self.assertNoErrorLog():
+            second = self._generate_4056(schedule_b)
+
+        self.assertIsNone(second, "the period the other member's draft holds must not be billed again")
 
     def test_control_a_genuine_refusal_is_still_logged(self):
         pin_setting(self, "auto_submit_membership_invoices", 0)
