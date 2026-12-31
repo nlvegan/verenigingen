@@ -21,8 +21,8 @@ def refuse_cancel_of_billed_membership(membership):
     if in_server_context(MEMBERSHIP_CANCEL_FOR_DELETION, membership.name) or not _has_invoices(membership):
         return
     way_out = _(
-        "If it was made by mistake: first have its invoices cancelled by somebody who may do that, "
-        "for example the treasurer."
+        "If it was made by mistake: first have its invoices cancelled (a draft: deleted) by somebody who may "
+        "do that, for example the treasurer."
     )
     if membership.status in _ENDED:
         message = _(

@@ -28,7 +28,10 @@ from verenigingen.verenigingen.doctype.membership.membership import cancel_membe
 PROFILES = ("Verenigingen Treasurer", "Verenigingen Administrator")
 REFUSAL = "cannot be cancelled"
 TERMINATE = "Terminate Membership"
-WAY_OUT = "first have its invoices cancelled by somebody who may do that, for example the treasurer."
+WAY_OUT = (
+    "first have its invoices cancelled (a draft: deleted) by somebody who may do that, "
+    "for example the treasurer."
+)
 
 
 class _Case5083(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
