@@ -39,10 +39,11 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
+from verenigingen.utils.db_advisory_lock import advisory_lock
 from verenigingen.utils.security.api_security_framework import OperationType, public_api
 from verenigingen.utils.security.client_ip import get_client_ip
 from verenigingen.utils.single_check_defaults import is_check_unset
-from verenigingen.utils.webhook.logging import create_webhook_log
+from verenigingen.utils.webhook.logging import compute_webhook_hash, create_webhook_log, is_duplicate_webhook
 from verenigingen.utils.webhook_error_handler import WebhookErrorHandler
 from verenigingen.utils.webhook_rate_limiter import WebhookRateLimitExceeded, get_webhook_rate_limiter
 from verenigingen.verenigingen_payments.ponto.exceptions import PontoWebhookError
@@ -69,6 +70,32 @@ from .webhook_handlers import (
 
 # Import utilities from split module
 from .webhook_utils import extract_event_type
+
+# How long a delivery waits for another delivery of the same event to finish.
+DELIVERY_LOCK_WAIT_SECONDS = 5
+
+
+def _delivery_lock_name(webhook_id: str, raw_payload: str) -> str:
+    """One lock per recorded delivery: the same key the Webhook Processing Log row is unique on."""
+    return f"ponto_webhook_delivery:{compute_webhook_hash(webhook_id, raw_payload)}"
+
+
+def _already_processed(webhook_id: str, raw_payload: str) -> bool:
+    """Whether this delivery (event id and body) has a success row, read as of NOW.
+
+    The commit ends this request's read view, which began before it waited for the delivery
+    lock: without it a success row committed by the delivery it waited for stays invisible.
+    Nothing of this delivery has been written yet, so the commit persists none of its work.
+    Not a locking read: on a missing row that takes a gap lock, and two different events
+    arriving together would then deadlock on their log inserts.
+    """
+    frappe.db.commit()
+    return is_duplicate_webhook(webhook_id, raw_payload)
+
+
+def _rows_not_updated(result: Dict[str, Any]) -> list:
+    """The rows a handler rolled back and listed, so that the delivery can come again for them."""
+    return list(result.get("failed_requests") or []) + list(result.get("failed_links") or [])
 
 
 def _create_webhook_log(
@@ -365,17 +392,35 @@ def handle_ponto_webhook():
         # Log the webhook receipt
         error_handler.log_info(f"Processing webhook: {event_type}", {"webhook_id": webhook_id})
 
-        # Process the event
-        result = process_webhook_event(event_type, event_data)
+        # One delivery of an event at a time, and a processed one only once. An advisory lock,
+        # not a row lock: the handlers and the log commit, which would release a row lock early.
+        with advisory_lock(
+            _delivery_lock_name(webhook_id, raw_payload_str),
+            timeout=DELIVERY_LOCK_WAIT_SECONDS,
+            raise_on_timeout=False,
+        ) as acquired:
+            if not acquired:
+                # Still being handled elsewhere: do nothing, and ask for it again later.
+                frappe.local.response["http_status_code"] = 503
+                return webhook_ack(messages_before)
+            if _already_processed(webhook_id, raw_payload_str):
+                error_handler.log_info(f"Webhook already processed: {event_type}", {"webhook_id": webhook_id})
+                return webhook_ack(messages_before)
 
-        # Log successful processing
-        _create_webhook_log(
-            webhook_id=webhook_id,
-            webhook_type=_get_webhook_type_from_event(event_type),
-            raw_payload=raw_payload_str,
-            status="success",
-            processing_result=json.dumps(result, default=str),
-        )
+            # Process the event
+            result = process_webhook_event(event_type, event_data)
+
+            # Only a success row makes the next delivery a repeat, so a delivery whose handler
+            # rolled some rows back is recorded as an error and stays open for redelivery.
+            not_updated = _rows_not_updated(result)
+            _create_webhook_log(
+                webhook_id=webhook_id,
+                webhook_type=_get_webhook_type_from_event(event_type),
+                raw_payload=raw_payload_str,
+                status="error" if not_updated else "success",
+                processing_result=json.dumps(result, default=str),
+                error_details=f"Not updated: {not_updated}" if not_updated else None,
+            )
 
         error_handler.log_info(f"Webhook processed: {event_type}", result)
         return webhook_ack(messages_before)
