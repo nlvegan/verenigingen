@@ -197,6 +197,7 @@ from frappe.utils import getdate
 
 from verenigingen.tests.harness_logger import get_harness_logger
 from verenigingen.tests.utils.company_orphans import purge_company_orphans
+from verenigingen.tests.utils.dues_schedule_breaker_guard import reset_dues_schedule_breaker
 from verenigingen.tests.utils.error_log_guard import ErrorLogGuardMixin
 from verenigingen.tests.utils.force_delete import (
     delete_chapter_member_row,
@@ -2644,6 +2645,9 @@ class EnhancedTestCase(ErrorLogGuardMixin, FrappeTestCase):
         # sync step without going through apply_event. See mijnrood_alert_guard.
         discard_pending_mijnrood_alerts()
         self.addCleanup(discard_pending_mijnrood_alerts)
+        # Failed dues schedules counted by an earlier test. See dues_schedule_breaker_guard.
+        reset_dues_schedule_breaker()
+        self.addCleanup(reset_dues_schedule_breaker)
 
         # BATCH-QUEUE ISOLATION: reset the FinancialHistoryBatchProcessor's
         # PROCESS-GLOBAL, class-level payment/expense queues. They are drained

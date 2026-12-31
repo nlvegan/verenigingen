@@ -264,7 +264,7 @@ class TestServerPathsKeepTheirShortcuts(MemberOwnershipProbeMixin, EnhancedTestC
             "membership_type": membership_type.name,
             "dues_rate": 31.0,
             "member_since": add_days(today(), -1100),
-            "payment_period": "Maandelijks",
+            "payment_period": "Jaarlijks",  # as the type: an amount for another period is refused (#4908)
         }
 
     def _assert_imported_membership_is_current(self, member_name):

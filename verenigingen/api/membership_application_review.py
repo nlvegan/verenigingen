@@ -12,6 +12,7 @@ from frappe.utils import getdate, now_datetime, today
 from verenigingen.services.member.account.member_user_account_service import (
     create_secure_user_account_for_member,
 )
+from verenigingen.services.member.approval.approval_amount import agreed_amount_fields, amount_for_approval
 from verenigingen.services.member.approval.member_approval_service import (
     create_member_iban_history,
     resolve_membership_type,
@@ -758,6 +759,7 @@ def _approve_membership_application_locked(
     activate_as_volunteer,
     application_name=None,
     applied_chapter=None,
+    agreed_amount=None,
 ):
     """Core approval logic, run by approve_application while it holds the per-application advisory lock.
 
@@ -824,6 +826,8 @@ def _approve_membership_application_locked(
     activated_chapters = _activate_pending_rows_before_invoice(member, applied_chapter, chapter)
 
     approval_fields = _prepare_approval_fields(member, membership_type, notes)
+    if agreed_amount is not None:
+        approval_fields.update(agreed_amount_fields(member, membership_type, agreed_amount))
     # Honor the caller's create_invoice flag. Historically this was hardcoded to
     # True, silently ignoring create_invoice=False (e.g. historic CSV imports or
     # approvals where billing is handled separately). The bug was masked while
@@ -834,7 +838,10 @@ def _approve_membership_application_locked(
     # own DocPerms refuse them (#1930).
     create_invoice = _invoice_due_at_approval(member, create_invoice)
     membership = member.create_membership_on_approval(
-        create_invoice=create_invoice, approval_fields=approval_fields, system_follow_on=True
+        create_invoice=create_invoice,
+        approval_fields=approval_fields,
+        system_follow_on=True,
+        agreed_amount=agreed_amount,
     )
 
     # Assign the reviewer's chapter only now that the Member is saved as Active (#1797).
@@ -912,6 +919,7 @@ def approve_application(
     notes: str = None,
     create_invoice: bool = True,
     activate_as_volunteer: bool = False,
+    agreed_amount: str | float | int | None = None,
 ):
     """Approve a Membership Application Submission: create (or update) the Member, then run the approval core.
 
@@ -926,14 +934,29 @@ def approve_application(
     racing winner committed; a locking "current read" sees the latest committed status, so the loser is
     refused instead of approving the same application twice. (One Pending Review application per email can
     exist: a newer one supersedes the older, so the per-application lock also serialises the email.)
+
+    agreed_amount: what was agreed for the approved type, per billing period. Needed only if the applicant
+    chose an amount for another type or frequency (#4908). 0 counts; empty is "not filled in".
     """
     return _approve_application(
-        application_name, membership_type, chapter, notes, create_invoice, activate_as_volunteer
+        application_name,
+        membership_type,
+        chapter,
+        notes,
+        create_invoice,
+        activate_as_volunteer,
+        agreed_amount,
     )
 
 
 def _approve_application(
-    application_name, membership_type, chapter, notes, create_invoice, activate_as_volunteer
+    application_name,
+    membership_type,
+    chapter,
+    notes,
+    create_invoice,
+    activate_as_volunteer,
+    agreed_amount=None,
 ):
     """The body of approve_application, undecorated: chapter_dashboard_api.quick_approve_application
     calls this so one dashboard approval ticks one rate-limit bucket and writes one audit row (#2280).
@@ -953,18 +976,31 @@ def _approve_application(
             sanitized["notes"],
             create_invoice,
             activate_as_volunteer,
+            agreed_amount,
         )
 
 
 def _approve_application_locked(
-    application_name, membership_type, chapter, notes, create_invoice, activate_as_volunteer
+    application_name,
+    membership_type,
+    chapter,
+    notes,
+    create_invoice,
+    activate_as_volunteer,
+    agreed_amount=None,
 ):
-    from verenigingen.services.member.application.application_materialiser import materialise_member
+    from verenigingen.services.member.application.application_materialiser import (
+        application_data,
+        materialise_member,
+    )
 
     application = _lock_pending_review_application(
         application_name, _("This application cannot be approved in its current state")
     )
     _refuse_unless_approvable(application, chapter)
+    agreed_amount = amount_for_approval(
+        application, application_data(application), membership_type, agreed_amount
+    )
 
     savepoint = f"approve_{frappe.generate_hash(length=10)}"
     frappe.db.savepoint(savepoint)
@@ -993,6 +1029,7 @@ def _approve_application_locked(
             activate_as_volunteer,
             application_name=application.name,
             applied_chapter=application.chapter,
+            agreed_amount=agreed_amount,
         )
     except NON_RESUMABLE_DB_ERRORS:
         raise  # the server already discarded the transaction, and the savepoint with it

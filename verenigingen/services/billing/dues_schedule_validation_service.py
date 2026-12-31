@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any, Dict, TypedDict
 import frappe
 from frappe.utils import getdate, today
 
+from verenigingen.services.billing.template_configuration_service import rate_is_below_minimum
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.status_transition_guard import (
@@ -113,7 +114,7 @@ class DuesScheduleValidationService(StatelessService):
         )
         min_amount = template_values.get("minimum_amount", 0)
 
-        if schedule_doc.dues_rate < min_amount:
+        if rate_is_below_minimum(schedule_doc, min_amount):
             frappe.throw(f"Dues rate cannot be less than minimum contribution: €{min_amount:.2f}")
 
         return True
@@ -148,6 +149,7 @@ class DuesScheduleValidationService(StatelessService):
         # Only calculate dues_rate if not already explicitly set (None means not set)
         # Allow 0 as a valid value for free memberships
         if schedule_doc.dues_rate is None:
+            self._refuse_missing_fixed_rate(schedule_doc)
             if schedule_doc.contribution_mode == "Income-Based":
                 # Income-Based: calculate from suggested_amount * multiplier
                 # suggested_amount is optional - fall back to minimum_amount
@@ -178,6 +180,17 @@ class DuesScheduleValidationService(StatelessService):
                 schedule_doc.dues_rate = (
                     template_values.get("suggested_amount") or template_values.get("minimum_amount") or 0
                 )
+
+    def _refuse_missing_fixed_rate(self, schedule_doc: "Document") -> None:
+        """A Fixed schedule with no rate would be stored as 0, a free membership nobody chose (#4728).
+        The Income-Based and Flexible modes fill the rate in from the template right after this."""
+        if schedule_doc.contribution_mode in ("Income-Based", "Flexible"):
+            return
+        frappe.throw(
+            f"Dues rate is required for {schedule_doc.name or 'a new schedule'}: an empty rate is not the "
+            f"same as a rate of 0",
+            frappe.ValidationError,
+        )
 
     def validate_financial_constraints(self, schedule_doc: "Document") -> None:
         """
@@ -250,7 +263,7 @@ class DuesScheduleValidationService(StatelessService):
 
             # Validate against template constraints if available
             if hasattr(schedule_doc, "minimum_amount") and schedule_doc.minimum_amount:
-                if float(schedule_doc.dues_rate) < float(schedule_doc.minimum_amount):
+                if rate_is_below_minimum(schedule_doc, schedule_doc.minimum_amount):
                     frappe.throw(
                         f"Dues rate (€{schedule_doc.dues_rate:.2f}) cannot be less than minimum amount (€{schedule_doc.minimum_amount:.2f})",
                         frappe.ValidationError,
@@ -442,7 +455,7 @@ class DuesScheduleValidationService(StatelessService):
             )
             min_amount = template_values.get("minimum_amount", 0)
 
-            if schedule_doc.dues_rate < min_amount:
+            if rate_is_below_minimum(schedule_doc, min_amount):
                 # For existing schedules, allow the rate to remain as-is when changing membership type
                 if not schedule_doc.is_new():
                     # Only show warning, don't block the change
