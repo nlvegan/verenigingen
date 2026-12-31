@@ -35,7 +35,7 @@ class _Case5083(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
             self.member, "Monthly", "Monthly", start_date=add_days(today(), -30)
         ).name
 
-    def _invoice(self, membership, docstatus=1, **fields):
+    def _invoice5083(self, membership, docstatus=1, **fields):
         template = frappe.db.get_value("Membership Type", self._type_of(membership), "membership_type_name")
         invoice = self.create_test_sales_invoice(
             customer=self.member.customer,
@@ -123,10 +123,10 @@ class _Case5083(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
 class TestRefusedWithInvoices5083(_Case5083):
     def test_cancel_all_leaves_paid_open_and_draft_invoices_alone(self):
         name = self._membership()
-        paid = self._invoice(name)
+        paid = self._invoice5083(name)
         payment = self._pay(paid)
-        self._invoice(name)
-        self._invoice(name, docstatus=0)
+        self._invoice5083(name)
+        self._invoice5083(name, docstatus=0)
         before = self._state(name)
         self.assertEqual(sorted(i.docstatus for i in before["invoices"]), [0, 1, 1], "precondition")
 
@@ -139,7 +139,7 @@ class TestRefusedWithInvoices5083(_Case5083):
 
     def test_cancel_all_refuses_before_it_cancels_an_invoice(self):
         name = self._membership()
-        invoice = self._invoice(name)
+        invoice = self._invoice5083(name)
         before = self._state(name)
 
         with self.assertRaises(frappe.ValidationError):
@@ -151,7 +151,7 @@ class TestRefusedWithInvoices5083(_Case5083):
 
     def test_the_other_routes_refuse(self):
         name = self._membership()
-        self._invoice(name)
+        self._invoice5083(name)
         before = self._state(name)
         routes = {
             "button": self._button,
@@ -168,7 +168,7 @@ class TestRefusedWithInvoices5083(_Case5083):
     def test_values_sent_with_the_document_do_not_open_it(self):
         """`client.save` takes the document from the request, with any start date or member."""
         name = self._membership()
-        invoice = self._invoice(name)
+        invoice = self._invoice5083(name)
         frappe.db.set_value("Sales Invoice", invoice, "membership", None, update_modified=False)
         values = frappe.get_doc("Membership", name).as_dict()
         values.update(start_date=add_days(today(), 400), docstatus=2)
@@ -180,7 +180,7 @@ class TestRefusedWithInvoices5083(_Case5083):
 
     def test_bulk_cancel_in_the_list_refuses(self):
         name = self._membership()
-        self._invoice(name)
+        self._invoice5083(name)
         before = self._state(name)
         user = self._user("Verenigingen Treasurer")
 
@@ -205,7 +205,7 @@ class TestRefusedWithInvoices5083(_Case5083):
         }.items():
             with self.subTest(link=label):
                 frappe.db.savepoint("link5083")
-                invoice = self._invoice(name)
+                invoice = self._invoice5083(name)
                 for field, value in {"membership": None, **fields}.items():
                     # PROBE SHORTCUT: an invoice of an import or of before the link existed.
                     frappe.db.set_value("Sales Invoice", invoice, field, value, update_modified=False)
@@ -214,7 +214,7 @@ class TestRefusedWithInvoices5083(_Case5083):
 
     def test_an_ended_membership_keeps_its_invoices_too(self):
         name = self._membership()
-        self._invoice(name)
+        self._invoice5083(name)
         self.assertTrue(cancel_membership_safe(name), "precondition")
         before = self._state(name)
 
@@ -248,7 +248,7 @@ class TestStillPossible5083(_Case5083):
 
     def test_a_cancelled_invoice_does_not_count(self):
         name = self._membership()
-        frappe.get_doc("Sales Invoice", self._invoice(name)).cancel()
+        frappe.get_doc("Sales Invoice", self._invoice5083(name)).cancel()
 
         self._button(name)
 
@@ -256,7 +256,7 @@ class TestStillPossible5083(_Case5083):
 
     def test_an_older_invoice_of_the_member_does_not_count(self):
         name = self._membership()
-        invoice = self._invoice(name)
+        invoice = self._invoice5083(name)
         start = frappe.db.get_value("Membership", name, "start_date")
         # PROBE SHORTCUT: an invoice of an earlier membership, before the invoices had the link.
         frappe.db.set_value(
@@ -275,7 +275,7 @@ class TestStillPossible5083(_Case5083):
             with self.subTest(route=label):
                 self.member = self._create_schedule_test_member("Ending")
                 name = self._membership()
-                invoice = self._invoice(name)
+                invoice = self._invoice5083(name)
 
                 end(name)
 
@@ -285,7 +285,7 @@ class TestStillPossible5083(_Case5083):
 
     def test_deleting_the_member_may_still_cancel_the_membership(self):
         name = self._membership()
-        invoice = self._invoice(name)
+        invoice = self._invoice5083(name)
         # An unlinked invoice: the deletion's cancel went through before #5083 and still must.
         frappe.db.set_value("Sales Invoice", invoice, "membership", None, update_modified=False)
 
