@@ -18,6 +18,9 @@ from verenigingen.services.csv_import.membership_import_service import (
     MembershipImportService,
 )
 
+# No other test may make this type: with a real one, the amount and period of a row are checked too (#4908).
+NO_SUCH_TYPE_5095 = "TEST-No-Such-Type-5095"
+
 
 class TestMembershipImportPaymentPeriod(FrappeTestCase):
     """Tests for payment period → dues schedule template resolution."""
@@ -35,7 +38,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": "Maandelijks"}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -55,7 +58,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": "Kwartaal"}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -76,7 +79,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": "Jaarlijks"}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -99,7 +102,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": "Maandelijks"}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -123,7 +126,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": "Onbekend"}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -144,7 +147,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"member_since": "2024-01-01"}  # no payment_period
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -162,7 +165,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": ""}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -180,7 +183,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
         row_data = {"payment_period": None}
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
@@ -227,7 +230,7 @@ class TestMembershipImportPaymentPeriod(FrappeTestCase):
             return "Monthly Template"
 
         with patch.object(
-            self.service, "determine_membership_type", return_value="Regular"
+            self.service, "determine_membership_type", return_value=NO_SUCH_TYPE_5095
         ), patch(
             "verenigingen.services.csv_import.membership_import_service"
             ".get_dues_schedule_template_from_payment_period",
