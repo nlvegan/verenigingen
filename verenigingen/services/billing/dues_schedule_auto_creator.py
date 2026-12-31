@@ -20,6 +20,7 @@ from verenigingen.services.billing.billing_period_calculator import (
     membership_type_has_no_dues_schedule,
     no_dues_schedule_message,
 )
+from verenigingen.services.billing.dues_currency import dues_invoice_currency
 from verenigingen.services.billing.dues_schedule_lifecycle_service import live_schedule_statuses_sql
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.email_addresses import split_email_addresses
@@ -119,7 +120,8 @@ def _standard_terms(membership_type_doc):
     A template that cannot be read is an error for this member. Going on with Monthly could bill the amount
     of a year every month.
     """
-    terms = frappe._dict(template_rate=0, currency="EUR")
+    # No template to take a currency from: the one the invoice is made in (#5009)
+    terms = frappe._dict(template_rate=0, currency=dues_invoice_currency() or "EUR")
     if membership_type_doc.dues_schedule_template:
         template = frappe.get_doc("Membership Dues Schedule", membership_type_doc.dues_schedule_template)
         terms.update(currency=template.currency or "EUR", template_rate=_get_template_dues_rate(template))
