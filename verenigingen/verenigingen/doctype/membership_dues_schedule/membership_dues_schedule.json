@@ -113,7 +113,8 @@
    "in_standard_filter": 1,
    "label": "Member",
    "mandatory_depends_on": "eval:!doc.is_template",
-   "options": "Member"
+   "options": "Member",
+   "search_index": 1
   },
   {
    "depends_on": "eval:!doc.is_template",
@@ -574,7 +575,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-03 09:00:00.000000",
+ "modified": "2026-12-31 16:30:00.000000",
  "modified_by": "Administrator",
  "module": "Verenigingen",
  "name": "Membership Dues Schedule",

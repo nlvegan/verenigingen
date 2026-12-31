@@ -912,3 +912,19 @@ class TestTwoSessions4864(_TwoMemberships4864):
                         self.assertIsInstance(cancelled.error, self.REFUSALS, repr(cancelled.error))
                         self._create_committed_4864(cancelling)
                         self.assertEqual([s.status for s in self._schedules() if s.status != "Cancelled"], left)
+
+
+class TestMemberIndexStays4864(VereningingenTestCase):
+    def test_a_schema_sync_as_after_a_custom_field_keeps_the_index_that_the_locks_force(self):
+        """Frappe drops a single-column index that the field does not ask for; a later migrate does not remake it."""
+        from verenigingen.verenigingen.doctype.membership import membership
+        from verenigingen.verenigingen.doctype.membership_dues_schedule import membership_dues_schedule
+
+        for module, doctype in ((membership, "Membership"), (membership_dues_schedule, SCHEDULE)):
+            with self.subTest(doctype=doctype):
+                self.addCleanup(module.on_doctype_update)
+                module.on_doctype_update()
+
+                frappe.db.updatedb(doctype)
+
+                self.assertTrue(frappe.db.has_index(f"tab{doctype}", "member_index"))

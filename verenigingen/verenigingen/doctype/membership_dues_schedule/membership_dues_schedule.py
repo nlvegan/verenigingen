@@ -1126,7 +1126,8 @@ class MembershipDuesSchedule(Document):
 def on_doctype_update():
     """The locking reads of a cancellation force this index (#4864).
 
-    ``search_index`` on the field would not do: it is skipped where another index starts with ``member``.
+    ``search_index`` on the field keeps it: without that, the next schema sync (a Custom Field) drops it. That
+    alone would not do: it makes no index where another one starts with ``member``.
     """
     frappe.db.add_index("Membership Dues Schedule", ["member"], "member_index")
 
