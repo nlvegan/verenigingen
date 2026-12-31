@@ -960,22 +960,6 @@ class TestMijnroodCSVImportRealIntegration(EnhancedTestCase):
         member.status = "Suspended"
         self.assertFalse(doc._should_create_membership(member, {"dues_rate": 25}))
 
-    def test_append_to_error_log_truncation(self):
-        """error_log truncates when exceeding max_size while keeping a header."""
-        doc = self._new_unsaved_doc()
-        doc.error_log = "=== Import Errors ===\n" + ("x" * 100)
-        doc._append_to_error_log("NEW ENTRY", max_size=120)
-        self.assertIn("=== Import Errors ===", doc.error_log)
-        self.assertIn("truncated", doc.error_log)
-        self.assertIn("NEW ENTRY", doc.error_log)
-
-    def test_append_to_error_log_appends_when_small(self):
-        doc = self._new_unsaved_doc()
-        doc.error_log = None
-        doc._append_to_error_log("first")
-        doc._append_to_error_log("second")
-        self.assertEqual(doc.error_log, "first\nsecond")
-
     def test_categorize_skipped_members(self):
         """Skip strings are bucketed by error type; unparseable ones go to 'Other'."""
         doc = self._new_unsaved_doc()

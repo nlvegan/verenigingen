@@ -18,6 +18,7 @@ from frappe.utils import cint, cstr, flt, getdate, today
 
 from verenigingen.services.approval import TerminationApprovalService
 from verenigingen.services.chapter.chapter_membership_manager import ChapterMembershipManager
+from verenigingen.services.csv_import.membership_import_service import billed_otherwise, why_not_invoiced
 from verenigingen.services.csv_import.open_member_records import (
     left_for_staff,
     left_in_chapter_or_employed,
@@ -106,6 +107,8 @@ class ImportRun:
     """
 
     def __init__(self):
+        # Rows because of which the result is not a success: reported, or failed and so in the error list
+        self.rows_to_look_at: set = set()
         self.problems: Dict[str, List[Tuple[str, str]]] = {}  # per kind of problem: (member, text)
         self.joined_again: List[Tuple[Dict, str]] = []  # (row, member) of who was Quit
         # Rows of members who left, for whom no request ends the chapter membership and employee record
@@ -115,6 +118,7 @@ class ImportRun:
 
     def report(self, problem: str, row_data: Dict, text: str) -> None:
         """Remember a problem of one row for the result of the import."""
+        self.rows_to_look_at.add(row_data.get("row_number"))
         self.problems.setdefault(problem, []).append((staff_name_of(row_data), text))
 
 
@@ -392,19 +396,22 @@ class MijnroodCSVImport(Document):
                     and self.REQUEST_OPEN not in dict(to_report)
                 ):
                     run.left_without_request.append((row, member_name))
-                related_failures = self._create_related_records_via_services(member_name, row)
-                if related_failures:
-                    self._append_to_error_log(
+                related_failures = self._create_related_records_via_services(member_name, row, run)
+                # A failed membership is in the report already, with the reason and the member number
+                other_failures = [step for step in related_failures if step != "membership"]
+                if other_failures:
+                    error_log.append(
                         f"Member {member_name} {result} but with related record issues: "
-                        f"{', '.join(related_failures)}"
+                        f"{', '.join(other_failures)}"
                     )
             elif result.startswith("failed"):
+                run.rows_to_look_at.add(row.get("row_number"))
                 # The service returns "failed: <reason>", but the batch processor
                 # only buckets non-created/updated statuses into skipped_count and
                 # discards the string — so without this the reason dies one frame
                 # above where it was produced, and a genuine failure is
                 # indistinguishable from a legitimate duplicate skip.
-                self._append_to_error_log(f"Row {row.get('row_number', '?')}: {result}")
+                error_log.append(f"Row {row.get('row_number', '?')}: {result}")
 
             return result, member_name
         except NON_RESUMABLE_DB_ERRORS:
@@ -417,6 +424,7 @@ class MijnroodCSVImport(Document):
         except frappe.ValidationError as ve:
             reraise_if_job_timeout(ve)
             # Enhanced error message with row number and field values for debugging
+            run.rows_to_look_at.add(row.get("row_number"))
             row_num = row.get("row_number", "?")
             member_id = row.get("member_id", "N/A")
             first_name = row.get("first_name", "N/A")
@@ -452,6 +460,7 @@ class MijnroodCSVImport(Document):
             return "skipped", f"Lidnr {member_id}: {first_name} {last_name} - {str(ve)[:100]}"
         except frappe.DuplicateEntryError as de:
             reraise_if_job_timeout(de)
+            run.rows_to_look_at.add(row.get("row_number"))
             member_id = row.get("member_id", "N/A")
             skip_msg = f"Row {row.get('row_number', '?')}: Duplicate entry - {str(de)}"
             error_log.append(skip_msg)
@@ -459,6 +468,7 @@ class MijnroodCSVImport(Document):
             return "skipped", f"Lidnr {member_id}: Duplicate - {str(de)[:100]}"
         except Exception as e:
             reraise_if_job_timeout(e)
+            run.rows_to_look_at.add(row.get("row_number"))
             member_id = row.get("member_id", "N/A")
             skip_msg = f"Row {row.get('row_number', '?')}: Unexpected error - {str(e)}"
             error_log.append(skip_msg)
@@ -537,6 +547,7 @@ class MijnroodCSVImport(Document):
 
         # Validate Mollie subscription data preservation (via MollieSyncService)
         mollie_validation_summary = ""
+        mollie_details = ""
         if processed_members:
             from verenigingen.services.csv_import.mollie_sync_service import (
                 get_mollie_sync_service,
@@ -553,8 +564,8 @@ class MijnroodCSVImport(Document):
                     f"MOLLIE CRITICAL: {len(critical_issues)} members have active subscriptions "
                     "but are terminated/banned/deceased"
                 )
-                self._append_to_error_log(
-                    f"\n=== CRITICAL MOLLIE ISSUES ({len(critical_issues)}) ===\n"
+                mollie_details = (
+                    f"=== CRITICAL MOLLIE ISSUES ({len(critical_issues)}) ===\n"
                     + "\n".join(critical_issues[:20])
                     + ("\n... and more" if len(critical_issues) > 20 else "")
                 )
@@ -592,27 +603,20 @@ class MijnroodCSVImport(Document):
             self.error_log += "\n".join(validation_warnings[:50])  # Limit to 50
 
         self.import_status = "Completed"
-        base_summary = f"Import completed successfully. Created: {created_count}, Updated: {updated_count}, Skipped: {skipped_count}"
+        # Before the first line: this adds what is only read at the end of the run
+        report_summary, report_details = self._staff_report_texts(run)
+        result = "Import completed successfully"
+        if run.rows_to_look_at:
+            result = f"Import completed, but {len(run.rows_to_look_at)} need attention, see Error Log"
+        base_summary = (
+            f"{result}. Created: {created_count}, Updated: {updated_count}, Skipped: {skipped_count}"
+        )
 
         self.import_summary = f"{base_summary}{user_account_summary}{volunteer_summary}{mollie_validation_summary}{validation_warnings_summary}"
 
-        if error_log:
-            # Persist full error log as File attachment before truncating for UI
-            from verenigingen.utils.import_helpers import (
-                persist_full_error_log,
-                truncate_error_log_for_display,
-            )
-
-            filename = persist_full_error_log(error_log, self.doctype, self.name)
-            # Truncate for UI display (full log available as attachment)
-            self.error_log = truncate_error_log_for_display(
-                error_log, max_lines=50, full_log_filename=filename
-            )
-
-        report_summary, report_details = self._staff_report_texts(run)
         if report_details:
             self.import_summary += report_summary
-            self.error_log = f"{self.error_log}\n\n{report_details}" if self.error_log else report_details
+        self.error_log = self._completed_error_log(error_log, report_details, mollie_details)
 
         # Update account creation tracking from Bulk Operation Tracker
         if self.create_user_accounts and processed_members:
@@ -641,6 +645,28 @@ class MijnroodCSVImport(Document):
         frappe.logger().info("Notes field set with itemized member lists")
 
         self.save()
+
+    def _completed_error_log(self, row_errors: List[str], report_details: str, mollie_details: str) -> str:
+        """The Error Log of a completed import: what is on it already, together with the errors of the rows.
+
+        What staff has to act on comes first and is never cut off. A long list of row errors is cut on the
+        form; the attached file then has everything.
+        """
+        # On it already: the errors of the volunteer records and the validation warnings
+        first = [text for text in (report_details, mollie_details, self.error_log) if text]
+        rows = "\n".join(row_errors)
+        if row_errors:
+            from verenigingen.utils.import_helpers import (
+                persist_full_error_log,
+                truncate_error_log_for_display,
+            )
+
+            # The report is escaped for the form, the file is plain text
+            filename = persist_full_error_log(
+                row_errors, self.doctype, self.name, preamble=[html.unescape(text) for text in first]
+            )
+            rows = truncate_error_log_for_display(row_errors, max_lines=50, full_log_filename=filename)
+        return "\n\n".join(text for text in [*first, rows] if text)
 
     def _process_user_account_creation(self, processed_members: List[str]) -> str:
         """
@@ -1244,7 +1270,9 @@ class MijnroodCSVImport(Document):
 
         return warnings
 
-    def _create_related_records_via_services(self, member_name: str, row_data: Dict) -> List[str]:
+    def _create_related_records_via_services(
+        self, member_name: str, row_data: Dict, run: Optional[ImportRun] = None
+    ) -> List[str]:
         """Create related records using extracted services.
 
         This method orchestrates service calls for related record creation,
@@ -1397,12 +1425,41 @@ class MijnroodCSVImport(Document):
             except Exception as e:
                 reraise_if_job_timeout(e)
                 failed_operations.append("membership")
+                self._report_dues(run, self.NOT_INVOICED, row_data, member_name, str(e))
                 frappe.log_error(
                     f"Membership creation failed for {member_name}: {e}",
                     "CSV Import - Membership Error",
                 )
 
+        # Who has left by the file, but stays Active until the termination is done, needs no membership
+        elif (
+            member_doc.status == "Active"
+            and not row_data.get("has_left")
+            and {"dues_rate", "membership_type"} & row_data.keys()
+        ):
+            reason = why_not_invoiced(member_name)
+            if reason and "dues_rate" not in row_data:
+                reason = _("{0}, and the file has no column Contributiebedrag").format(reason)
+            if reason:
+                self._report_dues(run, self.NOT_INVOICED, row_data, member_name, reason)
+            elif difference := billed_otherwise(member_name, row_data):
+                advice = _("Check what was agreed, and correct the dues schedule by hand if needed")
+                self._report_dues(
+                    run, self.BILLED_OTHERWISE, row_data, member_name, f"{difference}. {advice}"
+                )
+
         return failed_operations
+
+    @staticmethod
+    def _report_dues(
+        run: Optional[ImportRun], problem: str, row_data: Dict, member_name: str, reason: str
+    ) -> None:
+        """The member was imported, but is not invoiced as the row says (#4934)."""
+        if run is None:
+            return
+        # Without a member number the report names the row, so name the member here
+        where = f"Row {row_data.get('row_number', '?')}" if row_data.get("member_id") else member_name
+        run.report(problem, row_data, f"{where}: {sanitize_error_for_audit(reason)}")
 
     def _has_address_data(self, row_data: Dict) -> bool:
         """Check if row_data has meaningful address data."""
@@ -1752,6 +1809,8 @@ class MijnroodCSVImport(Document):
     LEFT_SOMETHING = "{0} member(s) who left with a chapter membership or employee record"
     JOINED_AGAIN = "{0} member(s) active again after leaving"
     PHONE_PROBLEM = "{0} phone number(s) to check"
+    NOT_INVOICED = "{0} member(s) for whom no invoices will be made"
+    BILLED_OTHERWISE = "{0} member(s) billed otherwise than the file says, nothing was changed in the dues"
 
     @staticmethod
     def _what_to_check_after_joining_again(member_name: str) -> str:
@@ -1804,34 +1863,6 @@ class MijnroodCSVImport(Document):
                 "\n".join([f"=== {title} ===", *(f"{member}: {text}" for member, text in entries)])
             )
         return html.escape(summary, quote=False), html.escape("\n\n".join(details), quote=False)
-
-    def _append_to_error_log(self, message: str, max_size: int = 50000):
-        """Append message to error_log field with size management.
-
-        Prevents the error_log field from growing unboundedly by truncating
-        old entries when the log exceeds max_size.
-
-        Args:
-            message: Message to append to the error log
-            max_size: Maximum size in characters before truncation (default 50KB)
-        """
-        current_log = self.error_log or ""
-
-        if len(current_log) + len(message) + 1 > max_size:
-            # Truncate old entries, keeping the header if present
-            lines = current_log.split("\n")
-            header = lines[0] if lines and lines[0].startswith("===") else ""
-
-            # Keep only the header and add truncation notice
-            if header:
-                self.error_log = f"{header}\n\n... (earlier entries truncated) ...\n\n{message}"
-            else:
-                self.error_log = f"... (earlier entries truncated) ...\n\n{message}"
-        else:
-            if current_log:
-                self.error_log = f"{current_log}\n{message}"
-            else:
-                self.error_log = message
 
     def _link_tracker_atomically(self, tracker_name: str):
         """Link the bulk operation tracker to this import under a row lock.
@@ -2159,6 +2190,7 @@ def validate_import_file(import_doc_name: str) -> dict:
                 )
 
             doc.import_status = "Ready for Import"
+            doc.error_log = ""
             doc.preview_data = json.dumps(mapped_data[:5], indent=2, default=str)
             doc.descriptive_name = f"Member Import {doc.import_date} ({len(mapped_data)} records)"
             doc.save()
@@ -2347,6 +2379,8 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
     try:
         # Load the import document
         import_doc = frappe.get_doc("Mijnrood CSV Import", import_doc_name)
+        # What an earlier check or run wrote here does not belong to this one
+        import_doc.error_log = ""
 
         # Read and validate CSV data
         csv_data = import_doc._read_csv_file()

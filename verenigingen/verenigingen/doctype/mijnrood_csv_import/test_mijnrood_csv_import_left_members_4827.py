@@ -173,6 +173,15 @@ class _LeftMembersCase(_BaseMijnroodPipelineTest):
         frappe.db.set_value(MTR, request.name, {"status": status, **fields})
         return request.name
 
+    def assertOnlyNotInvoiced(self, doc, row, row_number):
+        """The file has no amount column, so the one active member without a membership is reported (#4934)."""
+        self.assertEqual(
+            doc.error_log,
+            "=== 1 member(s) for whom no invoices will be made ===\n"
+            f"Lidnr {row['Lidnr.']}: Row {row_number}: the member has no active membership, "
+            "and the file has no column Contributiebedrag",
+        )
+
     def assertReported(self, doc, title, row, text):
         self.assertIn(f"{title}: Lidnr {row['Lidnr.']}", doc.import_summary)
         self.assertIn(f"Lidnr {row['Lidnr.']}: {text}", doc.error_log)
@@ -287,7 +296,7 @@ class TestStatusOfLeftMembers4827(_LeftMembersCase):
         self.assertEqual(
             [self._member_status(row) for row in (new, quit_member, banned)], ["Active", "Quit", "Banned"]
         )
-        self.assertFalse(doc.error_log)
+        self.assertOnlyNotInvoiced(doc, new, 2)
 
     def test_the_name_of_a_membership_type_is_an_active_member(self):
         row = self._file_row(self.create_test_membership_type().name)
@@ -747,7 +756,7 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         new, known, current = (self._file_row(t, Groep=chapter) for t in ("Opgezegd", "Opgezegd", "Lid"))
         self._known_member(known, "Quit")
         doc = self._import_rows(new, known, current)
-        self.assertFalse(doc.error_log)
+        self.assertOnlyNotInvoiced(doc, current, 4)
         self.assertEqual(
             frappe.get_all("Chapter Member", {"parent": chapter}, pluck="member"), [self._name_of(current)]
         )
@@ -770,6 +779,15 @@ class TestLeftMembersWithSomethingOpen4827(_LeftMembersCase):
         doc = self._import_rows(row, board_row)
         self.assertIn(f"end them by hand: SEPA Mandate {mandate}", doc.error_log)
         self.assertIn(f"end them by hand: Board seat in {seat.chapter}", doc.error_log)
+
+    def test_who_has_left_but_keeps_the_status_for_now_is_not_reported_as_not_invoiced(self):
+        """The termination still has to be done; a membership is not what staff has to make (#4934)."""
+        row = self._file_row("Geroyeerd")
+        self._user_of(self._known_member(row))
+        doc = self._import_rows(row)
+        self.assertEqual(self._member_status(row), "Active")
+        self.assertIn("1 termination request(s) to finish", doc.import_summary)
+        self.assertNotIn("no invoices", doc.error_log + doc.import_summary)
 
     def test_an_expulsion_waits_for_approval(self):
         row = self._file_row("Geroyeerd", Contributiebedrag="25.00", Betaalperiode="Jaarlijks")
@@ -1117,10 +1135,10 @@ class TestAFailedTerminationRequestIsReported4827(_LeftMembersCase):
         # The errors of other rows are written to the same field and may not replace the report
         related = MijnroodCSVImport._create_related_records_via_services
 
-        def break_last_row(doc, member_name, row_data):
+        def break_last_row(doc, member_name, row_data, run):
             if row_data["member_id"] == broken["Lidnr."]:
                 raise ValueError("broken row")
-            return related(doc, member_name, row_data)
+            return related(doc, member_name, row_data, run)
 
         with (
             patch.object(MijnroodCSVImport, "_create_related_records_via_services", break_last_row),

@@ -30,6 +30,11 @@
 // Copyright (c) 2025, Frappe Technologies and contributors
 // For license information, please see license.txt
 
+// The result is in the summary. The import writes to the Error Log what staff has to look at (#4934).
+function set_completed_intro(frm) {
+	frm.set_intro(__('Import completed. See the summary.'), frm.doc.error_log ? 'orange' : 'green');
+}
+
 frappe.ui.form.on('Mijnrood CSV Import', {
 	refresh(frm) {
 		// Add custom buttons based on status
@@ -237,7 +242,7 @@ frappe.ui.form.on('Mijnrood CSV Import', {
 				);
 			}
 		} else if (frm.doc.import_status === 'Completed') {
-			frm.set_intro(__('Import completed successfully!'), 'green');
+			set_completed_intro(frm);
 		}
 
 		// Auto-refresh status for long-running imports
@@ -289,7 +294,7 @@ frappe.ui.form.on('Mijnrood CSV Import', {
 		} else if (frm.doc.import_status === 'Ready for Import') {
 			frm.set_intro(__('Ready to import. Review preview data below.'), 'green');
 		} else if (frm.doc.import_status === 'Completed') {
-			frm.set_intro(__('Import completed successfully!'), 'green');
+			set_completed_intro(frm);
 		}
 	}
 });

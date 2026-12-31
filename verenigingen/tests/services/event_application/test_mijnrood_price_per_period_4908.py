@@ -143,9 +143,13 @@ class TestMijnRoodPricePerPeriod4908(MijnRoodApplicationCase):
         )
 
     def _update_4908(self, member, **row):
+        """MijnRood changes the amount from what the schedule bills to that of the row."""
         orchestrator = get_related_records_orchestrator()
+        cents = [int(amount * 100) for amount in (self._schedule_4908(member)[0], row["dues_rate"])]
+        change = {"field": "contribution_per_period_in_cents", "old": cents[0], "new": cents[1]}
+        event = frappe._dict(name="test", event_type="Changed", changed_fields=frappe.as_json([change]))
         with patch.object(orchestrator, "alert_step_failed") as alert:
-            orchestrator._ensure_membership_and_dues(member, row)
+            orchestrator._ensure_membership_and_dues(member, row, event)
         return [call.args[:2] for call in alert.call_args_list]
 
     def test_a_later_change_only_updates_the_amount_of_the_same_frequency_and_type(self):
