@@ -2,7 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, today
 
-from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+from verenigingen.utils.member_read_scope import keep_readable_members
 from verenigingen.utils.member_utils import get_member_chapters
 from verenigingen.utils.validation_utilities import QueryBuilder
 
@@ -127,8 +127,8 @@ def get_data(filters):
     if not recent_changes:
         return []
 
-    # Apply user-based access filtering
-    user_chapters = get_user_accessible_chapters()
+    # Only members the caller may read, whichever chapter they were moved from or to.
+    recent_changes = keep_readable_members(recent_changes)
 
     data = []
     for member in recent_changes:
@@ -139,27 +139,6 @@ def get_data(filters):
         # Apply current chapter filter if specified
         if filters and filters.get("current_chapter"):
             if filters.get("current_chapter") not in current_chapters:
-                continue
-
-        # Apply user access filtering
-        if user_chapters is not None:  # None means see all
-            # Check if user can see this member's current or previous chapter
-            can_see_current = not primary_chapter or primary_chapter in user_chapters
-            can_see_previous = not member.previous_chapter or member.previous_chapter in user_chapters
-
-            # If user has national access, they can see all
-            has_national_access = False
-            try:
-                settings = frappe.get_single("Verenigingen Settings")
-                if (
-                    hasattr(settings, "national_board_chapter")
-                    and settings.national_board_chapter in user_chapters
-                ):
-                    has_national_access = True
-            except Exception:
-                pass
-
-            if not has_national_access and not (can_see_current or can_see_previous):
                 continue
 
         # Calculate days ago

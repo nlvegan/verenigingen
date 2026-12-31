@@ -5,7 +5,10 @@ from frappe import _
 from frappe.utils import today
 
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
-from verenigingen.utils.security.permission_existence_guard import require_record_permission
+from verenigingen.utils.security.permission_existence_guard import (
+    require_record_permission,
+    scope_condition_for_alias,
+)
 from verenigingen.utils.validation_utilities import QueryBuilder
 
 
@@ -44,8 +47,16 @@ def get_columns():
 
 
 def get_data(filters):
+    filters = filters or {}
     conditions = []
     values = {}
+
+    # Raw SQL skips the doctype's list rule, so apply it here: every caller of this report (the report
+    # itself, the export, the statistics) gets the requests their own Membership Termination Request
+    # list shows, and no others.
+    scope = scope_condition_for_alias("Membership Termination Request", "mtr")
+    if scope:
+        conditions.append(scope)
 
     # Apply date filters
     if filters.get("from_date"):

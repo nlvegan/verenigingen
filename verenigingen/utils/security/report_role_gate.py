@@ -31,3 +31,11 @@ def ensure_report_role_access(report_name, denied_message):
     """
     if not frappe.get_doc("Report", report_name).is_permitted():
         frappe.throw(denied_message, frappe.PermissionError)
+
+
+def ensure_page_role_access(page_name, denied_message):
+    """The same for a whitelisted data method of a Page: refuse the caller unless they hold at least
+    one role from the Page document's own role list (Page.is_permitted(), which Desk asks before it
+    opens the page and which also honours a Custom Role override)."""
+    if not frappe.get_doc("Page", page_name).is_permitted():
+        frappe.throw(denied_message, frappe.PermissionError)

@@ -1,7 +1,7 @@
 import frappe
 from frappe import _
 
-from verenigingen.services.chapter.chapter_utils import get_user_accessible_chapters
+from verenigingen.utils.member_read_scope import keep_readable_members
 
 
 def validate_doctype_fields(doctype, required_fields):
@@ -159,11 +159,11 @@ def get_data(filters):
         order_by="creation desc",
     )
 
+    # Only members the caller may read: for a chapter board seat that is its own chapters' applicants.
+    members = keep_readable_members(members)
+
     if not members:
         return []
-
-    # Apply user-based chapter filtering
-    user_chapters = get_user_accessible_chapters()
 
     # Batch load data to avoid N+1 queries
     member_names = [member.name for member in members]
@@ -290,24 +290,6 @@ def get_data(filters):
             suggested_chapter = suggest_chapter_for_member_optimized(
                 member, address_info, chapters_for_suggestion
             )
-
-        # Apply user access filtering if needed
-        if user_chapters is not None:  # None means see all
-            # For members without chapters, only show if user has national access
-            # or if the suggested chapter is in user's accessible chapters
-            if suggested_chapter and suggested_chapter not in user_chapters:
-                # Check if user has national access
-                try:
-                    settings = frappe.get_single("Verenigingen Settings")
-                    if (
-                        hasattr(settings, "national_board_chapter")
-                        and settings.national_board_chapter in user_chapters
-                    ):
-                        pass  # User has national access
-                    else:
-                        continue  # Skip this member
-                except Exception:
-                    continue
 
         # Build row data
         row = {

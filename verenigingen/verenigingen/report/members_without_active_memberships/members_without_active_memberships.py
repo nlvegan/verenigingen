@@ -236,6 +236,8 @@ def get_data(filters):
 @standard_api(operation_type=OperationType.MEMBER_DATA)
 def get_report_summary(filters: dict | None = None):
     """Generate summary statistics for the report"""
+    # Outside the try below: a refusal is a refusal, not an {"error": ...} answer.
+    _require_report_role()
     try:
         if filters is None:
             filters = {}
@@ -273,6 +275,15 @@ def get_report_summary(filters: dict | None = None):
     except Exception as e:
         frappe.log_error(f"Error generating Members Without Active Memberships summary: {str(e)}")
         return {"error": str(e)}
+
+
+def _require_report_role():
+    """The summary reads the same rows as the report, so it answers the same roles: the report's own."""
+    from verenigingen.utils.security.report_role_gate import ensure_report_role_access
+
+    ensure_report_role_access(
+        "Members Without Active Memberships", _("You do not have permission to view this report")
+    )
 
 
 def enhance_with_dues_schedule_info(data):

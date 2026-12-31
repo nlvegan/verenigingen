@@ -4,6 +4,8 @@
 import frappe
 from frappe import _
 
+from verenigingen.utils.member_read_scope import keep_readable_members
+
 
 def execute(filters=None):
     """Generate Members Without Payment Info Report"""
@@ -107,6 +109,7 @@ def get_data(filters):
         ],
         order_by="member_since desc",
     )
+    members = keep_readable_members(members)
 
     if not members:
         return []

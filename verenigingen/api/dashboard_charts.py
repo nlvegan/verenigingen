@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import date_diff, today
 
+from verenigingen.utils.member_read_scope import member_scope_sql
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 
@@ -23,13 +24,16 @@ def get_member_age_distribution_chart() -> OperationResult[Dict[str, Any]]:
     """
     try:
         # Query members with birth dates and status
+        scope = member_scope_sql("`tabMember`.`name`")
         members = frappe.db.sql(
-            """
+            f"""
             SELECT birth_date, status
             FROM `tabMember`
             WHERE birth_date IS NOT NULL
             AND status IN ('Active', 'Pending')
+            {"AND " + scope if scope else ""}
         """,
+            {},
             as_dict=True,
         )
 

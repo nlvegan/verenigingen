@@ -79,6 +79,7 @@ def get_dashboard_data(
     filters: dict | str | None = None,
 ):
     """Get all dashboard data for membership analytics"""
+    require_analytics_page_role()
     if not year:
         # Site-tz calendar throughout this module: every year/month below becomes a
         # SQL bound against site-clock columns, so a process-clock year selects the
@@ -163,6 +164,7 @@ def _dates_of_change(start_date, end_date, filters):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_summary_metrics(year, period="year", filters: dict | None = None):
     """Get summary metrics for the dashboard header"""
+    require_analytics_page_role()
     filters = filters or {}
 
     # Ensure year is an integer
@@ -601,6 +603,7 @@ def _get_error_response(error_message):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_growth_trend(year, period="year", filters: dict | None = None):
     """Get member growth trend data for charts: a year in months, a quarter in weeks, a month in days"""
+    require_analytics_page_role()
     year = int(year)
     dates = _dates_of_change(*_period_range(year, period), filters or {})
 
@@ -657,6 +660,7 @@ def get_revenue_projection(year, filters: dict | None = None):
     Calculates actual revenue from invoices for the selected year,
     grouped by membership type.
     """
+    require_analytics_page_role()
     filter_conditions, filter_params = build_filter_conditions(filters or {})
 
     # Ensure year is an integer
@@ -711,6 +715,7 @@ def get_membership_breakdown(year, filters: dict | None = None):
     - Members who hadn't yet terminated before the year started
     - In a past year also the last type of members who left after it
     """
+    require_analytics_page_role()
     filter_conditions, filter_params = build_filter_conditions(filters or {})
     year_start, year_end = get_year_date_range(int(year))
     left_later, left_params = left_later_sql(year_end)
@@ -740,6 +745,7 @@ def get_membership_breakdown(year, filters: dict | None = None):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_goals_progress(year):
     """Get progress on membership goals"""
+    require_analytics_page_role()
 
     # Ensure year is an integer
     year = int(year)
@@ -772,6 +778,7 @@ def get_goals_progress(year):
 @standard_api(operation_type=OperationType.REPORTING)
 def get_top_insights(year, filters: dict | None = None):
     """Get AI-like insights based on data analysis"""
+    require_analytics_page_role()
 
     # Ensure year is an integer
     year = int(year)
@@ -865,6 +872,7 @@ def create_goal(goal_data):
 @high_security_api(operation_type=OperationType.MEMBER_DATA)
 def get_segmentation_data(year, period="year", filters: dict | None = None):
     """Get detailed segmentation data"""
+    require_analytics_page_role()
     filters = filters or {}
 
     # Ensure year is an integer
@@ -893,18 +901,10 @@ def get_segmentation_data(year, period="year", filters: dict | None = None):
 def build_filter_conditions(filters):
     """Build SQL conditions on Member (m) from filters, see MEMBER_FILTERS.
 
-    The filters follow the rights of the user: they need a role of the page.
-
     Returns:
         tuple: (conditions_string, params_list) where conditions_string uses %s placeholders
                and params_list contains the corresponding parameter values.
     """
-    if (
-        any(filters.get(name) for name in MEMBER_FILTERS)
-        and not frappe.get_doc("Page", "membership-analytics").is_permitted()
-    ):
-        frappe.throw(_("You are not permitted to use these filters"), frappe.PermissionError)
-
     conditions = []
     params = []
 
@@ -1247,6 +1247,7 @@ def get_cohort_analysis(year=None, cohort_interval="monthly", filters: dict | No
         cohort_interval: 'monthly', 'quarterly' or 'yearly' cohort grouping
         filters: Only the members that match, see MEMBER_FILTERS
     """
+    require_analytics_page_role()
     filter_conditions, filter_params = build_filter_conditions(filters or {})
     members = frappe.db.sql(
         f"""
@@ -1305,6 +1306,7 @@ def export_dashboard_data(
     filters: dict | str | None = None,
 ):
     """Export the figures of the page, for the same choices, as a file"""
+    require_analytics_page_role()
     if format == "pdf":
         # The page opens this in a tab, where an exception shows only "Uncaught Exception".
         return frappe.respond_as_web_page(
@@ -1499,3 +1501,16 @@ def prepare_cohort_sheet(data):
         )
 
     return rows
+
+
+def require_analytics_page_role():
+    """Refuse a caller who holds none of the roles listed on the Membership Analytics page.
+
+    Every whitelisted data method of the page starts with it (also the one in predictive_analytics): the
+    security tier on such a method says what kind of user may call it and is wider than the page's own
+    role list, which is what Desk checks before it opens the page."""
+    from verenigingen.utils.security.report_role_gate import ensure_page_role_access
+
+    ensure_page_role_access(
+        "membership-analytics", _("You do not have permission to view the membership analytics")
+    )
