@@ -915,6 +915,10 @@ class TestTwoSessions4864(_TwoMemberships4864):
 
 
 class TestMemberIndexStays4864(VereningingenTestCase):
+    def _create_schema_as_a_custom_field_does(self, doctype):
+        """What Frappe does after a Custom Field is added. A schema change commits; nothing was made before it."""
+        frappe.db.updatedb(doctype)
+
     def test_a_schema_sync_as_after_a_custom_field_keeps_the_index_that_the_locks_force(self):
         """Frappe drops a single-column index that the field does not ask for; a later migrate does not remake it."""
         from verenigingen.verenigingen.doctype.membership import membership
@@ -925,6 +929,6 @@ class TestMemberIndexStays4864(VereningingenTestCase):
                 self.addCleanup(module.on_doctype_update)
                 module.on_doctype_update()
 
-                frappe.db.updatedb(doctype)
+                self._create_schema_as_a_custom_field_does(doctype)
 
                 self.assertTrue(frappe.db.has_index(f"tab{doctype}", "member_index"))
