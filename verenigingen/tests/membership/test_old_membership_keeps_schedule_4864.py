@@ -121,7 +121,7 @@ class _TwoMemberships4864(ScheduleFrequencyFixtureMixin, VereningingenTestCase):
         with mock.patch.object(scheduler.frappe, "get_all", only_this_one):
             self.assertEqual(scheduler._process_expired_memberships_impl(), 1)
 
-    def _messages(self):
+    def _messages_4864(self):
         return " ".join(str(m.get("message")) for m in frappe.get_message_log())
 
     def _assert_billed(self, membership):
@@ -220,7 +220,7 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
 
                 getattr(self, route)(old)
 
-                message = self._messages()
+                message = self._messages_4864()
                 for part in (self._schedule().name, new, "17.35", "Monthly", "different types"):
                     self.assertIn(part, message)
 
@@ -228,7 +228,7 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
         only = self._membership()
         frappe.clear_messages()
         self._button(only)
-        self.assertNotIn(self._schedule().name, self._messages())
+        self.assertNotIn(self._schedule().name, self._messages_4864())
 
     def test_the_amount_stays_when_the_remaining_membership_has_another_type(self):
         """The newer one, of another type, is cancelled: the schedule follows the older one again."""
@@ -366,7 +366,7 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
                 getattr(self, route)(ordinary)
 
                 self.assertEqual(self._schedule().status, "Cancelled")
-                self.assertNotIn(self._schedule().name, self._messages())
+                self.assertNotIn(self._schedule().name, self._messages_4864())
                 self.assertEqual(frappe.db.get_value("Membership", lifetime, "status"), "Active")
 
     def test_cancelling_the_lifetime_membership_keeps_the_schedule_of_the_other_one(self):
@@ -414,11 +414,11 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
                     comment = frappe.db.get_value(
                         "Comment", {"reference_name": before.name, "comment_type": "Comment"}, "content"
                     )
-                    for text in (self._messages(), comment):
+                    for text in (self._messages_4864(), comment):
                         self.assertIn(first, text)
                         self.assertIn("set the status to Active", text)
                     reason = "no suggested amount" if fault == "free" else "cannot be less than"
-                    self.assertEqual(self._messages().count(reason), 1, "the refusal is not shown on its own")
+                    self.assertEqual(self._messages_4864().count(reason), 1, "the refusal is not shown on its own")
 
                     getattr(self, route)(first)
                     self.assertEqual(self._schedule().status, "Cancelled")
@@ -479,8 +479,8 @@ class TestOldMembershipKeepsSchedule4864(_TwoMemberships4864):
         frappe.db.set_value("Membership", first, "membership_type", self._type_of(second))
         frappe.clear_messages()
         self._button(second)
-        self.assertIn("was not cancelled", self._messages())
-        self.assertNotIn("different types", self._messages())
+        self.assertIn("was not cancelled", self._messages_4864())
+        self.assertNotIn("different types", self._messages_4864())
 
     def test_a_lock_error_while_handing_over_reaches_the_caller(self):
         for code, error in ((1213, frappe.QueryDeadlockError), (1205, frappe.QueryTimeoutError)):
