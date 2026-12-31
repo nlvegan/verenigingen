@@ -8,11 +8,14 @@ This module provides utilities for ensuring data integrity during imports:
 """
 
 import copy
+import json
 import re
 from typing import Any, Dict, Optional, Tuple
 
 import frappe
 from frappe.exceptions import DuplicateEntryError, UniqueValidationError
+
+from verenigingen.utils.error_handling import redact_ibans
 
 
 def insert_with_duplicate_handling(
@@ -186,6 +189,70 @@ PII_FIELDS = frozenset(
 )
 
 
+# Text that somebody typed or that a bank sent: it can start with the IBAN and the name of the account
+# holder, and a name in a free text cannot be recognised (#4878)
+FREE_TEXT_FIELDS = (
+    "description",
+    "omschrijving",
+    "reference",
+    "referentie",
+    "remark",
+    "opmerking",
+    "toelichting",
+    "memo",
+    "comment",
+    "notes",
+    "notitie",
+)
+
+
+def _is_free_text_field(field_name: str) -> bool:
+    """Check if a field holds free text, which is not logged."""
+    return any(field in field_name.lower() for field in FREE_TEXT_FIELDS)
+
+
+def withhold_free_text(value: Any) -> Any:
+    """What a log may say about a free text: only its length. An empty one stays as it is (#4878)."""
+    return f"[{len(str(value))} characters, not logged]" if value else value
+
+
+def _free_texts(data: Any, key: str = "") -> set:
+    """Every free text in a mutation, at any level."""
+    if isinstance(data, dict):
+        return set().union(*(_free_texts(value, name) for name, value in data.items()))
+    if isinstance(data, list):
+        return set().union(*(_free_texts(item, key) for item in data))
+    return {data.strip()} if isinstance(data, str) and _is_free_text_field(key) else set()
+
+
+def redact_error_text(text: Any, mutation: Any, *other_texts: Optional[str]) -> str:
+    """
+    An error text for the Error Log: the free texts of the mutation that it repeats are replaced by their
+    length, and every IBAN in the rest is masked (#4878).
+
+    Args:
+        text: The error, or a message that contains it
+        mutation: The mutation, or a list or dictionary of mutations
+        other_texts: Parts of a free text that the error can repeat, such as a name that was read from it
+    """
+    text = str(text)
+    # A text without a letter stays: it can be the number of the mutation
+    known = {t for t in _free_texts(mutation) | set(other_texts) if t and re.search(r"[^\W\d]", t)}
+    written = {}
+    for free_text in known:
+        # As it is, and as it is written inside a dictionary or JSON
+        for form in (free_text, repr(free_text)[1:-1], json.dumps(free_text)[1:-1]):
+            written[form] = withhold_free_text(free_text)
+    if written:
+        longest_first = sorted(written, key=len, reverse=True)
+        # A short text only as a separate word, so that it does not break up other words
+        pattern = "|".join(
+            re.escape(form) if len(form) > 8 else rf"(?<!\w){re.escape(form)}(?!\w)" for form in longest_first
+        )
+        text = re.sub(pattern, lambda found: written[found.group(0)], text)
+    return redact_ibans(text)
+
+
 def _should_mask_field(field_name: str) -> bool:
     """Check if a field name indicates PII content."""
     field_lower = field_name.lower().replace("_", "").replace("-", "")
@@ -216,24 +283,23 @@ def _mask_value(value: Any) -> Any:
     return f"{value[:2]}***{value[-2:]}"
 
 
+def _mask_field(key: str, value: Any, depth: int, max_depth: int) -> Any:
+    """Mask one value of a dictionary, or every value of a list under the same field name."""
+    if isinstance(value, dict | list) and depth > max_depth:
+        return "***"
+    if isinstance(value, dict):
+        return _mask_dict_recursive(value, depth, max_depth)
+    if isinstance(value, list):
+        return [_mask_field(key, item, depth + 1, max_depth) for item in value]
+    if _is_free_text_field(key):
+        return withhold_free_text(value)
+    return _mask_value(value) if _should_mask_field(key) else value
+
+
 def _mask_dict_recursive(data: Dict[str, Any], depth: int = 0, max_depth: int = 10) -> Dict[str, Any]:
     """Recursively mask PII fields in a dictionary."""
-    if depth > max_depth:
-        return data
-
     for key in list(data.keys()):
-        value = data[key]
-
-        if isinstance(value, dict):
-            data[key] = _mask_dict_recursive(value, depth + 1, max_depth)
-        elif isinstance(value, list):
-            data[key] = [
-                _mask_dict_recursive(item, depth + 1, max_depth) if isinstance(item, dict) else item
-                for item in value
-            ]
-        elif _should_mask_field(key):
-            data[key] = _mask_value(value)
-
+        data[key] = _mask_field(key, data[key], depth + 1, max_depth)
     return data
 
 
@@ -247,6 +313,9 @@ def mask_pii_in_mutation(mutation: Dict[str, Any]) -> Dict[str, Any]:
     - Physical addresses
     - Bank account numbers
     - Names
+
+    Free text (description, reference, ...) is replaced by its length. The number of the mutation stays, so
+    that staff can look the text up in e-Boekhouden.
 
     The masked version preserves the structure and partial content for debugging
     while preventing exposure of sensitive data in logs.
@@ -366,14 +435,14 @@ def safe_log_mutation_error(
     message_parts = []
 
     if additional_context:
-        message_parts.append(additional_context)
+        message_parts.append(redact_error_text(additional_context, mutation))
 
     if error:
-        message_parts.append(f"Error: {type(error).__name__}: {str(error)}")
+        message_parts.append(f"Error: {type(error).__name__}: {redact_error_text(error, mutation)}")
 
     message_parts.append(f"Mutation (PII masked):\n{frappe.as_json(masked_mutation, indent=2)}")
 
     frappe.log_error(
         title=title,
-        message="\n\n".join(message_parts),
+        message=redact_ibans("\n\n".join(message_parts)),
     )

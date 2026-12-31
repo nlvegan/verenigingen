@@ -3511,7 +3511,12 @@ def parse_pain002_file(file_content, strict=False):
         Returns an empty list when the document contains no transaction blocks
         (so callers can iterate safely instead of crashing on None).
     """
-    import xml.etree.ElementTree as ET
+    from verenigingen.utils.secure_xml import (
+        MAX_SEPA_RETURN_SIZE_BYTES,
+        XMLSecurityError,
+        XMLSizeError,
+        parse_xml_safely,
+    )
 
     def localname(tag):
         # Strip the namespace prefix ({urn:...}TxSts -> TxSts) so the parser is
@@ -3540,10 +3545,22 @@ def parse_pain002_file(file_content, strict=False):
                     return code
         return None
 
+    # The file comes from outside the app, so it is read with the guarded reader and the
+    # size limit of the other return-file route (plain XML only, no declared entities).
     try:
-        root = ET.fromstring(file_content)
-    except ET.ParseError as e:
+        root = parse_xml_safely(
+            file_content,
+            max_size=MAX_SEPA_RETURN_SIZE_BYTES,
+            source_description="pain.002 return file",
+        )
+    except (XMLSecurityError, ValueError) as e:
         _log_error_with_traceback("SEPA Return File Parsing", f"Failed to parse pain.002 file: {str(e)}")
+        if strict and isinstance(e, XMLSizeError):
+            frappe.throw(
+                _("The return file is larger than the maximum of {0} MB").format(
+                    MAX_SEPA_RETURN_SIZE_BYTES // (1024 * 1024)
+                )
+            )
         if strict:
             frappe.throw(_("The return file is not a valid pain.002 XML document"))
         return []
