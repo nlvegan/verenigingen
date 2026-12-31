@@ -111,6 +111,7 @@ def cancel_membership_safe(
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to cancel membership {membership_name}: {str(e)}")
         return False
 
@@ -170,6 +171,7 @@ def cancel_dues_schedule_safe(dues_schedule_name):
         except NON_RESUMABLE_DB_ERRORS:
             raise
         except Exception as cancel_error:
+            reraise_if_job_timeout(cancel_error)
             frappe.logger().warning(
                 f"Standard cancellation failed for {dues_schedule_name}: {str(cancel_error)}"
             )
@@ -189,6 +191,7 @@ def cancel_dues_schedule_safe(dues_schedule_name):
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as fallback_error:
+                reraise_if_job_timeout(fallback_error)
                 frappe.logger().error(
                     f"Fallback cancellation also failed for {dues_schedule_name}: {str(fallback_error)}"
                 )
@@ -197,6 +200,7 @@ def cancel_dues_schedule_safe(dues_schedule_name):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to cancel dues schedule {dues_schedule_name}: {str(e)}")
         return False
 
@@ -265,6 +269,7 @@ def cancel_sepa_mandate_safe(mandate_id, reason=None, cancellation_date=None):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to cancel SEPA mandate {mandate_id}: {str(e)}")
         return False
 
@@ -307,6 +312,7 @@ def update_customer_safe(customer_name, termination_note, disable_for_disciplina
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to update customer {customer_name}: {str(e)}")
         return False
 
@@ -343,6 +349,7 @@ def update_invoice_safe(invoice_name, termination_note):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to update invoice {invoice_name}: {str(e)}")
         return False
 
@@ -390,6 +397,7 @@ def cancel_outstanding_invoices_safe(customer_name, termination_reason=None, mem
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to cancel outstanding invoices for {customer_name}: {str(e)}")
         return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)], "left_alone": []}
 
@@ -490,9 +498,16 @@ def _reason_to_leave_invoice_alone(invoice_data, member_name):
 
 def _batch_reason(invoice_name):
     try:
+        from verenigingen.services.termination.refund_task import batch_the_bank_may_collect
         from verenigingen.verenigingen_payments.api.sepa_batch_ui import get_open_batch_invoice_names
 
         if get_open_batch_invoice_names(invoice=invoice_name):
+            batch = batch_the_bank_may_collect(invoice_name)
+            if batch:
+                return (
+                    f"it is in Direct Debit Batch {batch}, and the bank may still collect it; it stays in that "
+                    "batch, and staff get a task about it"
+                )
             return (
                 "it is in an open Direct Debit Batch; remove it from the batch if the batch is still a "
                 "draft, then cancel it by hand"
@@ -500,6 +515,7 @@ def _batch_reason(invoice_name):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         # Fail safe: when the batch check itself errors, the invoice is left alone
         return f"could not check for an open Direct Debit Batch ({_plain(e)})"
     return None
@@ -534,6 +550,7 @@ def _cancel_one_invoice(invoice_name, termination_reason):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         rollback_to_savepoint(savepoint_name)
         frappe.log_error(
             title="Termination: invoice not cancelled",
@@ -582,6 +599,7 @@ def cancel_future_invoices_safe(customer_name, termination_date, member_name=Non
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to cancel future invoices for {customer_name}: {str(e)}")
         return {"invoices_cancelled": 0, "invoices_deleted": 0, "errors": [str(e)], "left_alone": []}
 
@@ -694,6 +712,7 @@ def update_member_status_safe(
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.log_error(
                         f"Failed member termination status update: {str(e)}", "Member Termination Security"
                     )
@@ -706,6 +725,7 @@ def update_member_status_safe(
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to update member {member_name}: {str(e)}")
         _note_status_update_failure(failures, str(e))
         return False
@@ -728,6 +748,7 @@ def _live_staff_check(user_email):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         return True, e
 
 
@@ -748,6 +769,7 @@ def classify_termination_user(member_name):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         return {"*": e}
 
 
@@ -869,6 +891,7 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None, ignor
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     frappe.logger().error(f"Failed to end board position {position.name}: {str(e)}")
                     _record_board_position_failure(
                         failures,
@@ -912,6 +935,7 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None, ignor
                 # Ahead of the rollback: a 1213 has already destroyed the savepoint.
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 rollback_to_savepoint(savepoint_name)
                 frappe.logger().error(f"Failed to save Chapter {chapter_name}: {str(e)}")
                 _record_board_position_failure(
@@ -926,6 +950,7 @@ def end_board_positions_safe(member_name, end_date, reason, failures=None, ignor
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to end board positions for {member_name}: {str(e)}")
         _record_board_position_failure(
             failures,
@@ -1024,6 +1049,7 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(f"Failed to disable chapter membership {membership.name}: {str(e)}")
                 _record_termination_failure(
                     failures,
@@ -1065,6 +1091,7 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
                 # catch-all then swallows THAT, losing both. There is nothing left to undo.
                 raise
             except Exception as e:  # failed-write-ok: reported-elsewhere
+                reraise_if_job_timeout(e)
                 rollback_to_savepoint(savepoint_name)
                 frappe.logger().error(f"Failed to save Chapter {chapter_name}: {str(e)}")
                 _record_termination_failure(
@@ -1097,6 +1124,7 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 frappe.logger().error(
                     f"Failed to update chapter membership history for {member_name} in {update['chapter_name']}: {str(e)}"
                 )
@@ -1113,6 +1141,7 @@ def disable_chapter_memberships_safe(member_name, leave_date, reason, failures=N
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to disable chapter memberships for {member_name}: {str(e)}")
         _record_termination_failure(
             failures,
@@ -1648,6 +1677,7 @@ def _refuse_staff_deactivation(
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(
             title=f"{step}: staff-account ToDo not created",
             message=f"Member {member_name}, user {user_email}: {e}\n{frappe.get_traceback()}",
@@ -1739,6 +1769,7 @@ def deactivate_user_account_safe(member_name, termination_type, reason, suspend_
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to deactivate user account for {member_name}: {str(e)}")
         return False
 
@@ -1797,6 +1828,7 @@ def reactivate_user_account_safe(member_name, reason):
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to reactivate user account for {member_name}: {str(e)}")
         return False
 
@@ -2146,6 +2178,7 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as save_error:  # failed-write-ok: reported-elsewhere
+                    reraise_if_job_timeout(save_error)
                     rollback_to_savepoint(savepoint_name)
                     _record_termination_failure(
                         results["errors"],
@@ -2199,6 +2232,7 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
                         except NON_RESUMABLE_DB_ERRORS:
                             raise
                         except Exception as claim_error:
+                            reraise_if_job_timeout(claim_error)
                             results["errors"].append(
                                 f"Failed to flag expense claim {claim.name}: {str(claim_error)}"
                             )
@@ -2206,6 +2240,7 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as volunteer_error:
+                reraise_if_job_timeout(volunteer_error)
                 results["errors"].append(
                     f"Failed to update volunteer record {volunteer_data.name}: {str(volunteer_error)}"
                 )
@@ -2256,6 +2291,7 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
                 except NON_RESUMABLE_DB_ERRORS:
                     raise
                 except Exception as sync_error:
+                    reraise_if_job_timeout(sync_error)
                     sync_result = {"success": False, "error": str(sync_error)}
                 if sync_result.get("changed"):
                     results["actions_taken"].append(
@@ -2272,6 +2308,7 @@ def terminate_volunteer_records_safe(member_name, termination_type, termination_
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to terminate volunteer records for {member_name}: {str(e)}")
         return {
             "volunteers_terminated": 0,
@@ -2402,6 +2439,7 @@ def terminate_employee_records_safe(member_name, termination_type, termination_d
             except NON_RESUMABLE_DB_ERRORS:
                 raise
             except Exception as employee_error:
+                reraise_if_job_timeout(employee_error)
                 results["errors"].append(
                     f"Failed to update employee record {employee_data.name}: {str(employee_error)}"
                 )
@@ -2414,6 +2452,7 @@ def terminate_employee_records_safe(member_name, termination_type, termination_d
     except NON_RESUMABLE_DB_ERRORS:
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.logger().error(f"Failed to terminate employee records for {member_name}: {str(e)}")
         return {"employees_terminated": 0, "actions_taken": [], "errors": [str(e)]}
 

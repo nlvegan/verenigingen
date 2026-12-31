@@ -9,8 +9,8 @@ Complements test_webhook_security.py by hitting branches it does not:
   (#1764: the old assertions here encoded the spoofable leftmost-XFF / X-Real-IP behaviour).
 - fetch_paynl_ip_addresses: fresh cache hit (no HTTP), dict {"ipAddresses": [...]}
   and {"data": [...]} response shapes.
-- verify_ing_checkout_webhook: secret configured but no signature AND IP not
-  validated -> "Missing webhook signature".
+- verify_ing_checkout_webhook: secret configured but no signature -> refused like a wrong
+  signature, whatever the address (#4712).
 """
 
 from datetime import timedelta
@@ -83,11 +83,11 @@ class TestVerifyWebhookMissingSignatureBranch(FrappeTestCase):
     def test_missing_signature_with_secret_and_unvalidated_ip(
         self, mock_verify_ip, mock_get_ip, mock_get_secret
     ):
-        """Secret configured, no signature, IP not validated -> Missing signature error."""
+        """Secret configured, no signature, IP not validated -> refused like a wrong signature."""
         mock_get_ip.return_value = "9.9.9.9"
         mock_verify_ip.return_value = False
         mock_get_secret.return_value = "configured_secret"
 
         with self.assertRaises(INGCheckoutWebhookError) as ctx:
             verify_ing_checkout_webhook(b'{"x": 1}', signature=None)
-        self.assertIn("missing", ctx.exception.message.lower())
+        self.assertIn("invalid webhook signature", ctx.exception.message.lower())

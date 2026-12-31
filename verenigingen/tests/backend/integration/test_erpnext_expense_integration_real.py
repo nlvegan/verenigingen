@@ -688,6 +688,34 @@ class TestERPNextExpenseIntegrationReal(EnhancedTestCase):
         expense_claim = frappe.get_doc("Expense Claim", expense_claim_name)
         self.assertEqual(expense_claim.total_claimed_amount, 9999.99)
 
+    def test_volunteer_files_a_claim_while_contact_access_is_limited_to_own(self):
+        """The volunteer profile carries the HR self-service role. Contact lists are scoped to the
+        caller's own Contact for that profile; filing an expense claim must still work for it.
+        The control: a Contact that is not the caller's is not listed in the same session."""
+        portal_user = self._provision_portal_filer_4202b()
+        other_contact = frappe.get_doc(
+            {"doctype": "Contact", "first_name": f"ZqExp{frappe.generate_hash(length=6)}"}
+        ).insert()
+        self.factory.track_document("Contact", other_contact.name, priority=2)
+        expense_data = {
+            "category": "Travel",
+            "organization_type": "National",
+            "amount": 11.25,
+            "description": "Claim filed under own-contact scope",
+            "expense_date": today(),
+        }
+        with self.as_user(portal_user):
+            self.assertIn("Employee Self Service", frappe.get_roles(portal_user))
+            self.assertNotIn(
+                other_contact.name,
+                frappe.get_list("Contact", filters={"name": other_contact.name}, pluck="name"),
+            )
+            result = submit_expense(expense_data)
+
+        self.assertTrue(result.get("success"), f"claim was not filed: {result}")
+        claim = frappe.get_doc("Expense Claim", result.get("expense_claim_name"))
+        self.assertEqual(claim.total_claimed_amount, 11.25)
+
     def test_unicode_description_real_database(self):
         """Test Unicode character handling in expense descriptions"""
         

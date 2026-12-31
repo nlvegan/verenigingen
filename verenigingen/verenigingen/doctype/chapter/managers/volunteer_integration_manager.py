@@ -5,6 +5,9 @@ from typing import Dict, List
 import frappe
 from frappe.utils import getdate, now, today
 
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
+
 from .base_manager import BaseManager
 
 
@@ -66,7 +69,10 @@ class VolunteerIntegrationManager(BaseManager):
 
             return success
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.log_action(
                 "Error adding volunteer assignment history",
                 {"volunteer": volunteer_id, "role": role, "error": str(e)},
@@ -125,7 +131,10 @@ class VolunteerIntegrationManager(BaseManager):
 
             return success
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.log_action(
                 "Error updating volunteer assignment history",
                 {"volunteer": volunteer_id, "role": role, "error": str(e)},
@@ -185,7 +194,10 @@ class VolunteerIntegrationManager(BaseManager):
                             if result:
                                 sync_stats["assignments_updated"] += 1
 
+                except NON_RESUMABLE_DB_ERRORS:
+                    raise
                 except Exception as e:
+                    reraise_if_job_timeout(e)
                     sync_stats["errors"].append(
                         f"Error processing volunteer {board_member.volunteer}: {str(e)}"
                     )
@@ -194,7 +206,10 @@ class VolunteerIntegrationManager(BaseManager):
 
             return {"success": True, "stats": sync_stats}
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             self.log_action("Critical error in volunteer system sync", {"error": str(e)}, "error")
             return {
                 "success": False,

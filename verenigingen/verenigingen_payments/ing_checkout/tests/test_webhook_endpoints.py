@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from verenigingen.tests.support.webhook_service_user import ensure_webhook_service_user
 from verenigingen.utils.transaction_errors import safe_savepoint_name
 from verenigingen.verenigingen_payments.ing_checkout.api import webhook as wh
 
@@ -33,6 +34,7 @@ MODULE = "verenigingen.verenigingen_payments.ing_checkout.api.webhook"
 class WebhookEndpointTestBase(FrappeTestCase):
     def setUp(self):
         super().setUp()
+        ensure_webhook_service_user()  # the handlers switch to it after the signature check (#4712)
         # Reset response and form_dict, install a request-like object.
         self.addCleanup(setattr, frappe.local, "response", getattr(frappe.local, "response", None))
         frappe.local.response = frappe._dict({})
