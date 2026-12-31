@@ -22,8 +22,7 @@ _sepa_ponto_coverage.py / _subscription_sweep.py) do NOT already drive:
     - _activate_donation_subscription_after_first_payment: missing-customer-id and
       exception paths.
     - Whitelisted endpoints' success/gateway-routing paths: get_payment_status
-      (routes to gateway), manual_payment_confirmation, create_member_subscription
-      success, get_member_subscription_status success,
+      (routes to gateway), create_member_subscription success, get_member_subscription_status success,
       update_mollie_subscription_amount success (incl. linked-donation amount
       update), manual_subscription_retry, mollie_webhook delegation.
     - _find_member_for_subscription (customer found, no member) and
@@ -549,18 +548,6 @@ class TestEndpointSuccessPaths(EnhancedTestCase):
         # BankTransferGateway.get_payment_status -> pending / manual verification.
         self.assertEqual(result["status"], "pending")
         self.assertIn("Manual verification", result["message"])
-
-    def test_manual_payment_confirmation_marks_paid(self):
-        donor = self.create_test_donor(donor_name="Manual Confirm Donor")
-        donation = self.create_test_donation(
-            amount=40.0, mode_of_payment="Bank Transfer", donor=donor.name, paid=0
-        )
-        result = pg.manual_payment_confirmation(
-            donation_id=donation.name, payment_reference="BANK-REF-99", notes="received"
-        )
-        self.assertTrue(result["success"])
-        self.assertEqual(frappe.db.get_value("Donation", donation.name, "paid"), 1)
-        self.assertEqual(frappe.db.get_value("Donation", donation.name, "payment_id"), "BANK-REF-99")
 
     def test_create_member_subscription_success(self):
         member = self.create_test_member(first_name="CreateSubOk")

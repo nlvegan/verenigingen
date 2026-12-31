@@ -16,6 +16,7 @@ import frappe
 from frappe.utils import getdate
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
+from verenigingen.tests.fixtures.singleton_backup import committing_singleton_backup
 from verenigingen.verenigingen_payments.api import dd_batch_scheduler as sched
 
 
@@ -168,12 +169,14 @@ class TestDDBatchSchedulerEndpoints(EnhancedTestCase):
         super().tearDown()
 
     def test_get_batch_creation_schedule_shape(self):
+        # Its own days (uncommitted): blank days now show as no day, not as [1] (#4689).
+        frappe.db.set_single_value("Verenigingen Payments Settings", "batch_creation_days", "15,1")
+        frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
         result = sched.get_batch_creation_schedule()
         # Real return shape consumed by the admin page.
         for key in ("enabled", "schedule", "configured_days", "next_run", "config", "last_run"):
             self.assertIn(key, result)
-        self.assertIsInstance(result["configured_days"], list)
-        self.assertTrue(result["configured_days"])  # always at least [1]
+        self.assertEqual(result["configured_days"], [1, 15])
 
     def test_validate_batch_creation_days_endpoint(self):
         # Same logic as the unit tests but exercised through the decorated entry.
@@ -182,15 +185,13 @@ class TestDDBatchSchedulerEndpoints(EnhancedTestCase):
         self.assertEqual(result["parsed_days"], [1, 15])
 
     def test_toggle_auto_batch_creation_persists(self):
-        # Capture original so we leave settings as we found them.
-        original = bool(
-            getattr(
-                frappe.get_single("Verenigingen Payments Settings"),
-                "enable_auto_batch_creation",
-                False,
-            )
-        )
-        try:
+        # Its own days: switching on is refused when none are stored (#4689), and this must
+        # not depend on another class having committed some. The backup restores and commits.
+        with committing_singleton_backup("Verenigingen Payments Settings"):
+            frappe.db.set_single_value("Verenigingen Payments Settings", "enable_auto_batch_creation", 0)
+            frappe.db.set_single_value("Verenigingen Payments Settings", "batch_creation_days", "1")
+            frappe.clear_document_cache("Verenigingen Payments Settings", "Verenigingen Payments Settings")
+
             on = sched.toggle_auto_batch_creation(True)
             self.assertTrue(on["success"])
             self.assertTrue(on["enabled"])
@@ -204,12 +205,6 @@ class TestDDBatchSchedulerEndpoints(EnhancedTestCase):
             off = sched.toggle_auto_batch_creation(False)
             self.assertTrue(off["success"])
             self.assertFalse(off["enabled"])
-        finally:
-            settings = frappe.get_single("Verenigingen Payments Settings")
-            settings.enable_auto_batch_creation = original
-            settings.flags.ignore_validate = True
-            settings.save()
-            frappe.db.commit()
 
     def test_toggle_auto_batch_creation_coerces_unknown_string_to_false(self):
         # cbool() coerces an unrecognized string to 0 (False) rather than raising,

@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import add_days, add_months, getdate, today
 
 from verenigingen.services.billing.billing_period_calculator import (
+    BILLING_PERIOD_TO_FREQUENCY,
     UnknownBillingFrequency,
     calculate_billing_period,
     calculate_coverage_end,
@@ -36,6 +37,9 @@ from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.test_data_factory import ensure_membership_type_exists
 from verenigingen.tests.utils.base import VereningingenTestCase
 from verenigingen.tests.utils.schedule_frequency_fixture import ScheduleFrequencyFixtureMixin
+from verenigingen.verenigingen.doctype.membership_dues_schedule.membership_dues_schedule_hooks import (
+    delete_dues_schedule_with_backlink_cleanup,
+)
 from verenigingen.verenigingen.report.membership_dues_coverage_analysis import (
     membership_dues_coverage_analysis as report,
 )
@@ -217,6 +221,8 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
 
     The measure is the amount PER YEAR (rate x periods per year) before and after the rebuild:
     a rate must not change what the member pays in a year because the type names another period.
+    When the period of an agreed amount is unknown, or is not the one the type bills now, no schedule
+    is made and staff decide (#4903); before that, an unknown period became Monthly.
     """
 
     TYPE_NAME = "Frequency Source Membership"
@@ -227,21 +233,26 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
         self.manager = DuesScheduleHealthManager()
 
     def _type_bills(self, period, minimum_amount):
-        """The type bills `period` and its minimum amount is `minimum_amount`; its templates agree
-        (a template below the type's minimum is refused). Restored after the test."""
+        """The type bills `period` and its minimum amount is `minimum_amount`; its templates agree, on
+        the period too (a template below the type's minimum is refused). Restored after the test."""
         templates = frappe.get_all(
             "Membership Dues Schedule",
             filters={"is_template": 1, "membership_type": self.TYPE_NAME},
             pluck="name",
         )
         rate_fields = ["dues_rate", "suggested_amount", "minimum_amount"]
+        template_terms = {
+            **dict.fromkeys(rate_fields, minimum_amount),
+            "billing_frequency": BILLING_PERIOD_TO_FREQUENCY[period],
+        }
         saved = [
             ("Membership Type", self.TYPE_NAME, frappe.db.get_value(
-                "Membership Type", self.TYPE_NAME, ["billing_period", "minimum_amount"], as_dict=True
+                "Membership Type", self.TYPE_NAME, ["billing_period", "billing_period_in_months", "minimum_amount", "dues_schedule_template"],
+                as_dict=True
             ))
         ] + [
             ("Membership Dues Schedule", t, frappe.db.get_value(
-                "Membership Dues Schedule", t, rate_fields, as_dict=True
+                "Membership Dues Schedule", t, list(template_terms), as_dict=True
             ))
             for t in templates
         ]
@@ -249,7 +260,7 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
             "Membership Type", self.TYPE_NAME, {"billing_period": period, "minimum_amount": minimum_amount}
         )
         for template in templates:
-            frappe.db.set_value("Membership Dues Schedule", template, dict.fromkeys(rate_fields, minimum_amount))
+            frappe.db.set_value("Membership Dues Schedule", template, template_terms)
         frappe.clear_document_cache("Membership Type", self.TYPE_NAME)
         self.addCleanup(self._restore_type_terms, saved)
 
@@ -258,10 +269,12 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
             frappe.db.set_value(doctype, name, dict(values))
         frappe.clear_document_cache("Membership Type", self.TYPE_NAME)
 
-    def _member_with_one_rate_source(self, source, rate, history_frequency=None):
-        """A member whose ONLY rate source is `source`, and no live schedule."""
-        # Back to the type's creation-friendly terms: an earlier subtest may have changed them.
-        self._type_bills("Monthly", 5.0)
+    def _member_with_one_rate_source(self, source, rate, history_frequency=None, period="Monthly"):
+        """A member whose ONLY rate source is `source`: the first schedule is deleted, because an ended
+        one says itself what was agreed (test_missing_schedule_agreed_amount_4903)."""
+        # Back to the type's creation-friendly terms: an earlier subtest may have changed them. `period` is
+        # the one of the moment on which an amount of an application was agreed.
+        self._type_bills(period, 5.0)
         member = self.create_test_member(first_name="FreqSource", last_name="Test", birth_date="1990-01-01")
         self.create_test_membership(member.name, self.TYPE_NAME)
         for name in frappe.get_all(
@@ -269,7 +282,7 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
             filters={"member": member.name, "status": "Active", "is_template": 0},
             pluck="name",
         ):
-            frappe.db.set_value("Membership Dues Schedule", name, "status", "Cancelled")
+            delete_dues_schedule_with_backlink_cleanup(name, member.name)
         frappe.db.set_value(
             "Member",
             member.name,
@@ -296,54 +309,236 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
         self.assertIsNotNone(schedule_name, self.manager.results["errors"])
         return frappe.get_doc("Membership Dues Schedule", schedule_name)
 
+    def _assert_staff_must_decide(self, member, reason):
+        self.manager = DuesScheduleHealthManager()
+        self.assertIsNone(self.manager.reconstruct_dues_schedule(member.name))
+        self.assertIn(reason, " ".join(self.manager.results["errors"]))
+        self.assertFalse(
+            frappe.db.exists("Membership Dues Schedule", {"member": member.name, "is_template": 0}),
+            "a schedule with a guessed period would be invoiced",
+        )
+
     @staticmethod
     def _per_year(rate, frequency, number=None, unit=None):
         return rate * get_periods_per_year(frequency, number, unit)
 
     def test_the_amount_per_year_survives_a_rebuild_for_every_rate_source(self):
-        # (source, rate, frequency the source carries, amount per year it stands for)
-        # Member.dues_rate and application_custom_fee carry no period: they keep Monthly.
-        # The type's minimum is priced for the type's own period. Rates differ from every
-        # fixture default (5.0, 15.0) so a hardcoded value cannot pass.
+        # (source, rate, frequency the source carries, period of the type, amount per year it stands for)
+        # An application is for a template, so its amount has the period that the template had then; here it
+        # did not change. Rates differ from every fixture default (5.0, 15.0) so a hardcoded value cannot pass.
         cases = [
-            ("member_dues_rate_field", 10.0, None, "Monthly", 120.0),
             ("application_custom_fee", 7.0, None, "Monthly", 84.0),
+            ("application_custom_fee", 7.0, None, "Annual", 7.0),
             ("fee_change_history", 25.0, "Quarterly", "Quarterly", 100.0),
-            ("fee_change_history", 6.0, "Weekly", "Weekly", 312.0),
+            ("fee_change_history", 25.0, "Annual", "Annual", 25.0),
             ("membership_type_minimum", 60.0, None, "Annual", 60.0),
             ("membership_type_minimum", 7.0, None, "Monthly", 84.0),
         ]
-        for type_period in ("Annual", "Monthly"):
-            for source, rate, carried, expected_frequency, per_year in cases:
-                with self.subTest(source=source, rate=rate, type_period=type_period):
-                    if source == "membership_type_minimum" and type_period != expected_frequency:
-                        continue  # the type's minimum is priced for the type's own period
-                    member = self._member_with_one_rate_source(source, rate, carried)
-                    # The type is changed AFTER the member's first schedule exists. The other
-                    # sources keep the type's own minimum (5.0), which must NOT be used.
-                    self._type_bills(type_period, rate if source == "membership_type_minimum" else 5.0)
+        for source, rate, carried, type_period, per_year in cases:
+            with self.subTest(source=source, rate=rate, type_period=type_period):
+                member = self._member_with_one_rate_source(source, rate, carried, period=type_period)
+                # The other sources keep the type's own minimum (5.0), which must NOT be used.
+                standard = source == "membership_type_minimum"
+                if source != "application_custom_fee":  # for that one the template must stay as it was
+                    self._type_bills(type_period, rate if standard else 5.0)
 
-                    schedule = self._rebuilt(member)
+                schedule = self._rebuilt(member)
 
-                    self.assertIn(source, schedule.notes)
-                    self.assertEqual(schedule.dues_rate, rate)
-                    self.assertEqual(schedule.billing_frequency, expected_frequency)
-                    self.assertEqual(self._per_year(schedule.dues_rate, schedule.billing_frequency), per_year)
+                self.assertIn("membership_type_standard" if standard else source, schedule.notes)
+                self.assertEqual(schedule.dues_rate, rate)
+                self.assertEqual(schedule.billing_frequency, type_period)
+                self.assertEqual(self._per_year(schedule.dues_rate, schedule.billing_frequency), per_year)
 
-    def test_a_blank_frequency_in_a_history_row_gives_monthly_whatever_the_types_period(self):
-        """A history row with no frequency says nothing about the period: develop's Monthly."""
-        member = self._member_with_one_rate_source("fee_change_history", 42.0, "")
-        self._type_bills("Annual", 5.0)
+    CANNOT_BE_SHOWN = "it cannot be shown how often the agreed amount"
 
-        schedule = self._rebuilt(member)
+    def _template_of_the_type(self):
+        return frappe.db.get_value("Membership Type", self.TYPE_NAME, "dues_schedule_template")
 
-        self.assertEqual(schedule.billing_frequency, "Monthly")
-        self.assertEqual(getdate(schedule.next_invoice_date), add_months(getdate(today()), 1))
+    def _staff_change(self, doctype, name, **terms):
+        doc = frappe.get_doc(doctype, name)
+        doc.update(terms)
+        doc.save(ignore_version=False)  # a test run writes no Version by itself, a site does
+
+    def _staff_change_the_template(self, **terms):
+        self._staff_change("Membership Dues Schedule", self._template_of_the_type(), **terms)
+
+    def _another_template(self, frequency):
+        return self.ensure_dues_schedule_template(
+            f"Other {frappe.generate_hash(length=6)}",
+            {
+                "membership_type": self.TYPE_NAME,
+                "dues_rate": 5,
+                "suggested_amount": 5,
+                "minimum_amount": 5,
+                "billing_frequency": frequency,
+            },
+        ).name
+
+    def _member_who_applied_for_7_a_month(self):
+        """The change log goes back to before the application, as on a site that never cleared it."""
+        self._type_bills("Monthly", 5.0)
+        self._staff_change_the_template(suggested_amount=5.5)
+        self._staff_change("Membership Type", self.TYPE_NAME, description=frappe.generate_hash(length=6))
+        return self._member_with_one_rate_source("application_custom_fee", 7.0)
+
+    def test_an_amount_of_an_application_is_not_billed_on_a_later_period_of_the_template(self):
+        """Agreed on 7 a month. The template is Annual now: neither 7 a year nor 84 a year was agreed."""
+        member = self._member_who_applied_for_7_a_month()
+        self._staff_change_the_template(billing_frequency="Annual")
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_the_standard_amount_does_not_hide_that_the_period_changed(self):
+        member = self._member_who_applied_for_7_a_month()
+        self._staff_change_the_template(billing_frequency="Annual", dues_rate=7.0, suggested_amount=7.0)
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_a_change_after_which_the_log_was_cleared(self):
+        """Admin Tools can clear the whole change log, or its older part (version_cleanup.py)."""
+        for case in ("everything", "older part"):
+            with self.subTest(case=case):
+                member = self._member_who_applied_for_7_a_month()
+                self._staff_change_the_template(billing_frequency="Annual")
+                frappe.db.delete("Version", {"ref_doctype": "Membership Dues Schedule"})
+                if case == "older part":
+                    self._staff_change_the_template(suggested_amount=6.0)
+                self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_a_change_that_is_not_in_the_log(self):
+        """A row about an earlier save does not explain the last one."""
+        member = self._member_who_applied_for_7_a_month()
+        self._staff_change_the_template(suggested_amount=6.0)
+        frappe.db.set_value(
+            "Membership Dues Schedule", self._template_of_the_type(), "billing_frequency", "Annual"
+        )
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_another_template_became_the_standard(self):
+        for old_one_is_deleted in (False, True):
+            with self.subTest(old_one_is_deleted=old_one_is_deleted):
+                self._type_bills("Monthly", 5.0)
+                other = self._another_template("Annual")
+                old = self._template_of_the_type()
+                member = self._member_who_applied_for_7_a_month()
+                self._staff_change("Membership Type", self.TYPE_NAME, dues_schedule_template=other)
+                # Shortcut: a template that was Annual long before, so that only the type can tell
+                frappe.db.set_value(
+                    "Membership Dues Schedule",
+                    other,
+                    {"billing_frequency": "Annual", "modified": member.creation},
+                    update_modified=False,
+                )
+                if old_one_is_deleted:
+                    frappe.db.delete("Membership Dues Schedule", {"name": old})
+                self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_the_template_that_the_applicant_chose_is_deleted(self):
+        member = self._member_who_applied_for_7_a_month()
+        frappe.db.set_value("Member", member.name, "application_dues_schedule", "Deleted template")
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_an_amount_that_was_chosen_for_another_type(self):
+        """Without a chosen template, the type that was applied for says the period, not the type of today."""
+        yearly = self.create_test_membership_type("Applied For Yearly", minimum_amount=5)
+        frappe.db.set_value(
+            "Membership Dues Schedule", yearly.dues_schedule_template, "billing_frequency", "Annual"
+        )
+        member = self._member_who_applied_for_7_a_month()
+        frappe.db.set_value("Member", member.name, "selected_membership_type", yearly.name)
+        self._assert_staff_must_decide(member, "is billed Annual, but the new dues schedule would be billed Monthly")
+
+    def test_a_type_that_had_no_template_at_the_application(self):
+        """The applicant was billed on the period of the type itself; the new template says nothing about it."""
+        member = self._member_who_applied_for_7_a_month()
+        frappe.db.set_value(
+            "Membership Type",
+            self.TYPE_NAME,
+            {"billing_period": "Annual", "dues_schedule_template": None},
+            update_modified=False,
+        )
+        frappe.clear_document_cache("Membership Type", self.TYPE_NAME)
+        self._staff_change(
+            "Membership Type", self.TYPE_NAME, dues_schedule_template=self._another_template("Monthly")
+        )
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_a_period_that_came_back_is_not_certain(self):
+        """An import does not say when it was: it can have been between the two changes."""
+        member = self._member_who_applied_for_7_a_month()
+        frappe.db.set_value(
+            "Member",
+            member.name,
+            {"application_custom_fee": 0, "dues_rate": 7.0, "csv_import_custom_fee": 7.0},
+        )
+        self._staff_change_the_template(billing_frequency="Annual")
+        self._staff_change_the_template(billing_frequency="Monthly")
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_a_custom_period_that_became_longer(self):
+        member = self._member_who_applied_for_7_a_month()
+        custom = {"billing_frequency": "Custom", "custom_frequency_unit": "Months"}
+        self._staff_change_the_template(**custom, custom_frequency_number=2)
+        frappe.db.set_value("Member", member.name, "application_date", frappe.utils.now())
+        self._staff_change_the_template(**custom, custom_frequency_number=3)
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_a_save_that_leaves_no_trace_on_the_template(self):
+        """A save that changes nothing gives the log no row, just as a direct write that did change something."""
+        member = self._member_who_applied_for_7_a_month()
+        self._staff_change_the_template()
+        self._assert_staff_must_decide(member, self.CANNOT_BE_SHOWN)
+
+    def test_other_changes_send_nobody_to_staff(self):
+        """Controls: another amount or description, and a change of the period before the application."""
+        for case in (
+            "amount of the template",
+            "text of the type",
+            "type and template",
+            "period before the application",
+        ):
+            with self.subTest(case=case):
+                member = self._member_who_applied_for_7_a_month()
+                period = "Monthly"
+                if case == "amount of the template":
+                    self._staff_change_the_template(suggested_amount=6.0, dues_rate=6.0)
+                elif case == "text of the type":  # does not save the template since #4972
+                    self._staff_change("Membership Type", self.TYPE_NAME, description="Another text")
+                elif case == "type and template":
+                    self._staff_change("Membership Type", self.TYPE_NAME, description="Another text")
+                    self._staff_change_the_template(suggested_amount=6.0)
+                else:
+                    period = "Annual"
+                    self._staff_change_the_template(billing_frequency=period)
+                    frappe.db.set_value("Member", member.name, "application_date", frappe.utils.now())
+
+                schedule = self._rebuilt(member)
+
+                self.assertEqual((schedule.dues_rate, schedule.billing_frequency), (7.0, period))
+
+    def test_an_amount_whose_period_is_unknown_or_another_one_is_left_to_staff(self):
+        """Neither Monthly nor the type's period is guessed: each would change the amount per year."""
+        unknown, another = "it is not known how often", "but the new dues schedule would be billed"
+        cases = [
+            ("member_dues_rate_field", 10.0, None, "Monthly", unknown),
+            ("member_dues_rate_field", 10.0, None, "Annual", unknown),
+            ("fee_change_history", 42.0, "", "Monthly", unknown),
+            ("fee_change_history", 42.0, "", "Annual", unknown),
+            ("fee_change_history", 25.0, "Quarterly", "Annual", another),
+            ("fee_change_history", 6.0, "Weekly", "Monthly", another),
+        ]
+        for source, rate, carried, type_period, reason in cases:
+            with self.subTest(source=source, carried=carried, type_period=type_period):
+                member = self._member_with_one_rate_source(source, rate, carried)
+                self._type_bills(type_period, 5.0)
+                self._assert_staff_must_decide(member, reason)
 
     def test_the_types_minimum_with_a_custom_period_keeps_its_interval(self):
+        """Without a template the rate is the type's own minimum, priced for the type's own period."""
         member = self._member_with_one_rate_source("membership_type_minimum", 30.0)
         self._type_bills("Custom", 30.0)
-        frappe.db.set_value("Membership Type", self.TYPE_NAME, "billing_period_in_months", 3)
+        frappe.db.set_value(
+            "Membership Type", self.TYPE_NAME, {"billing_period_in_months": 3, "dues_schedule_template": None}
+        )
+        frappe.clear_document_cache("Membership Type", self.TYPE_NAME)
 
         schedule = self._rebuilt(member)
 
@@ -356,6 +551,7 @@ class TestHealthManagerFrequencyDefault(EnhancedTestCase):
     def test_a_named_frequency_in_the_source_is_kept(self):
         """Control with a real row for a wrong 'always Monthly' fix to find."""
         member = self._member_with_one_rate_source("fee_change_history", 42.0, "Quarterly")
+        self._type_bills("Quarterly", 5.0)
 
         schedule = self._rebuilt(member)
 
@@ -396,26 +592,6 @@ class TestTemplateBuilderFrequencyDefault(ScheduleFrequencyFixtureMixin, Verenin
                     schedule = self._schedule_built_from_template_with(blank, billing_period=period)
                     results[(period, blank)] = schedule.billing_frequency
         self.assertEqual(len(set(results.values())), 1, results)
-
-    def test_the_auto_created_template_keeps_annual_and_its_fixed_amount_whatever_the_types_period(self):
-        for period in ("Daily", "Monthly", "Quarterly"):
-            with self.subTest(billing_period=period):
-                membership_type = self.create_test_membership_type(billing_period=period)
-                template = frappe.db.get_value(
-                    "Membership Dues Schedule",
-                    {"is_template": 1, "membership_type": membership_type.name},
-                    ["billing_frequency", "suggested_amount"],
-                    as_dict=True,
-                )
-                self.assertEqual((template.billing_frequency, template.suggested_amount), ("Annual", 15.0))
-
-    def test_the_default_template_keeps_its_annual_frequency_whatever_the_types_period(self):
-        for period in ("Daily", "Monthly", "Biannual"):
-            with self.subTest(billing_period=period):
-                membership_type = self.create_test_membership_type()
-                frappe.db.set_value("Membership Type", membership_type.name, "billing_period", period)
-                template = get_template_creation_service().create_default_template(membership_type.name)
-                self.assertEqual((template.billing_frequency, template.suggested_amount), ("Annual", 15.0))
 
     def test_a_named_template_frequency_is_kept(self):
         """Control with a real row for an 'always Monthly' wrong fix to find."""

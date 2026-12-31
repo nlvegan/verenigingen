@@ -18,13 +18,17 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
-from frappe.utils import getdate
+from frappe.utils import getdate, strip_html
 
 from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, find_matching_invoice
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import resolve_company
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    insert_and_submit_atomically,
+    reraise_if_connection_lost,
+)
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -127,6 +131,7 @@ class PaymentProcessingResult:
         failed_step: Which processing step failed (for diagnostics)
         exception_type: Type of exception that caused failure
         link_error: Specific error if BT-PE linking failed
+        invoice_error: Why a missing invoice could not be created (recovery mode)
     """
 
     payment_id: str
@@ -142,6 +147,7 @@ class PaymentProcessingResult:
     failed_step: Optional[str] = None
     exception_type: Optional[str] = None
     link_error: Optional[str] = None
+    invoice_error: Optional[str] = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for API responses."""
@@ -159,6 +165,7 @@ class PaymentProcessingResult:
             "failed_step": self.failed_step,
             "exception_type": self.exception_type,
             "link_error": self.link_error,
+            "invoice_error": self.invoice_error,
         }
 
 
@@ -523,7 +530,8 @@ class MolliePaymentOrchestrator:
                     member_name,
                     payment,
                     invoice_name=invoice_name,
-                    allow_invoice_creation=create_missing_invoice,
+                    # Step 1 already matched or created: None is its answer, not a reason to try again
+                    allow_invoice_creation=False,
                     # In recovery mode, require invoice - don't create orphaned PEs
                     require_invoice=create_missing_invoice,
                 )
@@ -536,8 +544,11 @@ class MolliePaymentOrchestrator:
                     # Recovery mode but no invoice - this is a failure, not a success
                     result.actions_taken.append(
                         f"FAILED: Cannot create Payment Entry - no valid invoice for payment {payment_id}. "
-                        f"Invoice creation may have failed due to coverage overlap, missing membership type, "
-                        f"or other validation issue."
+                        + (
+                            f"Reason: {result.invoice_error}"
+                            if result.invoice_error
+                            else "The steps above say why no invoice was used."
+                        )
                     )
                     result.failed_step = "create_payment_entry"
             else:
@@ -574,6 +585,7 @@ class MolliePaymentOrchestrator:
             # reporting it as a normal result lets the caller carry on and count work that is gone.
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
             result.status = "error"
             result.error = str(e)
             result.exception_type = type(e).__name__
@@ -642,6 +654,8 @@ class MolliePaymentOrchestrator:
         if result.failed_step:
             result.status = "partial"
             result.error = f"Processing incomplete: failed at step '{result.failed_step}'"
+            if result.invoice_error:
+                result.error += f": {result.invoice_error}"
         elif result.bank_transaction and result.payment_entry:
             result.status = "success"
         elif result.bank_transaction or result.payment_entry:
@@ -901,9 +915,13 @@ class MolliePaymentOrchestrator:
             return None
 
         # Safe to create
-        return self.dues_processor._get_or_create_historical_invoice(
-            member_name, payment_date, payment_amount
+        problems = []
+        invoice_name = self.dues_processor._get_or_create_historical_invoice(
+            member_name, payment_date, payment_amount, problems=problems
         )
+        if problems:
+            result.invoice_error = "; ".join(problems)
+        return invoice_name
 
     def _link_bt_to_pe(self, bt_name: str, pe_name: str) -> bool:
         """
@@ -1147,12 +1165,14 @@ class MolliePaymentOrchestrator:
             if invoice_name:
                 result.actions_taken.append(f"Reusing existing orphan Sales Invoice: {invoice_name}")
             else:
+                problems = []
                 invoice_name = self._create_orphan_invoice(
                     payment_id=payment_id,
                     customer=orphan_customer,
                     amount=payment_amount,
                     payment_date=payment_date,
                     payment_description=getattr(payment, "description", None),
+                    problems=problems,
                 )
 
             if invoice_name:
@@ -1161,7 +1181,7 @@ class MolliePaymentOrchestrator:
                     result.actions_taken.append(f"Created orphan Sales Invoice: {invoice_name}")
             else:
                 result.status = "error"
-                result.error = "Failed to create orphan invoice"
+                result.error = ": ".join(["Failed to create orphan invoice", *problems])
                 return result
 
             # Create Bank Transaction (status was fetched once, up front)
@@ -1212,6 +1232,7 @@ class MolliePaymentOrchestrator:
             # reporting it as a normal result lets the caller carry on and count work that is gone.
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
             result.status = "error"
             result.error = str(e)
             frappe.log_error(
@@ -1292,8 +1313,12 @@ class MolliePaymentOrchestrator:
         amount: float,
         payment_date: date,
         payment_description: Optional[str] = None,
+        problems: Optional[List[str]] = None,
     ) -> Optional[str]:
-        """Create a Sales Invoice for an orphaned payment."""
+        """Create a Sales Invoice for an orphaned payment.
+
+        On a failure nothing stays behind, None is returned and the reason is added to ``problems`` (#5022).
+        """
         try:
             from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
             from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
@@ -1374,8 +1399,8 @@ class MolliePaymentOrchestrator:
             )
 
             # Security: System creates orphan invoice for unmatched payment during authenticated webhook - enables financial reconciliation
-            invoice.insert(ignore_permissions=True)
-            invoice.submit()
+            invoice.flags.ignore_permissions = True
+            insert_and_submit_atomically(invoice)
 
             return invoice.name
 
@@ -1384,6 +1409,9 @@ class MolliePaymentOrchestrator:
             # reporting it as a normal result lets the caller carry on and count work that is gone.
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
+            if problems is not None:
+                problems.append(strip_html(str(e)))
             frappe.log_error(
                 title="Orphan Invoice Creation Error",
                 message=f"Failed to create orphan invoice for {payment_id}: {e}",

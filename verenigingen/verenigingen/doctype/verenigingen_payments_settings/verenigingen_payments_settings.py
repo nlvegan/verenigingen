@@ -4,8 +4,10 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import cint
 
 from verenigingen.utils.constants import Roles
+from verenigingen.utils.email_addresses import check_email_addresses
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.validation.iban_validator import normalize_iban, validate_iban
 
@@ -15,7 +17,9 @@ class VerenigingenPaymentsSettings(Document):
         """Validate payment settings configuration"""
         self._validate_webhook_user()
         self._validate_sepa_configuration()
+        self._validate_batch_creation_days()
         self._validate_ing_checkout_configuration()
+        check_email_addresses(self, "financial_admin_emails")
 
     def _validate_webhook_user(self):
         """Validate webhook user has appropriate role and security requirements"""
@@ -87,6 +91,32 @@ class VerenigingenPaymentsSettings(Document):
             if not result.get("valid"):
                 frappe.throw(_("Invalid Company IBAN: {0}").format(result.get("message")))
             self.company_iban = normalize_iban(self.company_iban)
+
+    def _validate_batch_creation_days(self):
+        """Turning automatic creation on, or changing the days while it is on, needs readable days:
+        the jobs have no fallback day (#4689).
+
+        Only a save that changes one of the two fields is checked. A state stored before this
+        rule must not block unrelated saves (the webhook user is set through this document on
+        every migrate); the daily jobs keep telling staff about it.
+        """
+        if not self.enable_auto_batch_creation or not self._batch_creation_fields_changed():
+            return
+        from verenigingen.verenigingen_payments.utils.sepa_config_manager import batch_creation_days_refusal
+
+        refusal = batch_creation_days_refusal(self.batch_creation_days)
+        if refusal:
+            frappe.throw(refusal)
+
+    def _batch_creation_fields_changed(self):
+        before = self.get_doc_before_save()
+        if before is None:
+            return True
+        # None, "" and whitespace are the same stored blank; has_value_changed would call them different.
+        return (
+            cint(before.enable_auto_batch_creation) != cint(self.enable_auto_batch_creation)
+            or (before.batch_creation_days or "").strip() != (self.batch_creation_days or "").strip()
+        )
 
     def _validate_ing_checkout_configuration(self):
         """Validate ING Checkout (Pay.nl) configuration"""

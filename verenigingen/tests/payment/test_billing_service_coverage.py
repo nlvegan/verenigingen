@@ -635,7 +635,8 @@ class TestTemplateCreationService(EnhancedTestCase):
 
         self.assertTrue(template.is_template)
         self.assertEqual(template.membership_type, self.membership_type.name)
-        self.assertEqual(template.billing_frequency, "Annual")
+        self.assertEqual(self.membership_type.billing_period, "Monthly", "precondition")
+        self.assertEqual(template.billing_frequency, "Monthly")
         self.assertEqual(template.contribution_mode, "Income-Based")
         self.assertEqual(template.status, "Active")
         self.assertEqual(float(template.suggested_amount), 15.0)

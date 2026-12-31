@@ -35,6 +35,7 @@ from verenigingen.services.member.lifecycle.member_status_notification_service i
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.termination_request import execute_real_termination
+from verenigingen.tests.utils.account_job_hold import hold_account_creation_jobs
 from verenigingen.tests.utils.application_door_fixture import ApplicationDoorMixin
 from verenigingen.tests.utils.reminder_mail_state import ensure_outgoing_email_account
 from verenigingen.utils.security.guest_return_tokens import generate_guest_return_token
@@ -55,6 +56,8 @@ OTHER_IBAN = "NL02ABNA0123456789"
 class ApprovalCase(ApplicationDoorMixin, EnhancedTestCase):
     def setUp(self):
         super().setUp()
+        # A local worker would run the job before the approval is committed and log a refusal (#2786, #3809).
+        hold_account_creation_jobs(self)
         self.set_home_country()
         run = frappe.generate_hash(length=6)
         self.chapter = self.factory.ensure_test_chapter(

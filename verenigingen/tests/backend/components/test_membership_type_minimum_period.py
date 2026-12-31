@@ -191,9 +191,9 @@ class TestMembershipTypeMinimumPeriod(EnhancedTestCase):
         )
         membership1.insert()
 
-        # With enforcement, lifetime gets 1 year initial period
-        expected_enforced = add_months(getdate(today()), 12)
-        self.assertEqual(getdate(membership1.renewal_date), expected_enforced)
+        # With enforcement, lifetime does not expire either; the year is in the commitment (#5033)
+        self.assertEqual(getdate(membership1.renewal_date), getdate(add_months(today(), 50 * 12)))
+        self.assertEqual(getdate(membership1.commitment_end_date), add_months(getdate(today()), 12))
 
         # Without enforcement
         member2 = self.create_test_member()

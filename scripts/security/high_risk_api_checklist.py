@@ -9,42 +9,6 @@ with exact file paths, line numbers, and required decorators.
 from typing import Dict, List, Any
 
 HIGH_RISK_APIS = {
-    'verenigingen/api/sepa_mandate_management.py': {
-        'file_path': 'verenigingen/api/sepa_mandate_management.py',
-        'risk_level': 'CRITICAL',
-        'status': 'SECURED',  # Already has @critical_api decorators
-        'functions': [
-            {
-                'name': 'create_missing_sepa_mandates',
-                'line': 17,
-                'applied_decorator': '@critical_api(operation_type=OperationType.FINANCIAL)',
-                'decorator_required': False,
-                'decorator_status': 'already_secured',
-                'risk_level': 'CRITICAL',
-                'reason': 'Creates financial instruments - already secured',
-                'validation_requirements': [
-                    '✅ Has financial permissions check',
-                    '✅ Has audit logging',
-                    '✅ Has IBAN/BIC validation',
-                    '✅ Has duplicate prevention'
-                ]
-            },
-            {
-                'name': 'fix_specific_member_sepa_mandate', 
-                'line': 152,
-                'applied_decorator': '@critical_api(operation_type=OperationType.FINANCIAL)',
-                'decorator_required': False,
-                'decorator_status': 'already_secured',
-                'risk_level': 'HIGH',
-                'reason': 'Individual mandate creation - already secured',
-                'validation_requirements': [
-                    '✅ Has critical API decorator',
-                    '✅ Has error handling',
-                    '✅ Has validation checks'
-                ]
-            }
-        ]
-    },
     'verenigingen/api/payment_processing.py': {
         'file_path': 'verenigingen/api/payment_processing.py',
         'risk_level': 'CRITICAL',
