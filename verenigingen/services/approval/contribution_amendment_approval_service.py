@@ -708,12 +708,10 @@ class ContributionAmendmentApprovalService(StatefulService):
         """(frequency, custom number, custom unit) for the schedule that the amendment bills on (#1937).
 
         The amendment's explicit request wins, then the member's own cadence. The Membership Type only decides
-        when there is no schedule. Never a guess, and never another one than was approved (#4933).
+        when there is no schedule. Never a guess, and never another one than was approved (#4933), also if
+        somebody filled in another one after the approval.
         """
-        period = period_to_bill(self.request)
-        if self.request.replacement_billing_frequency:
-            return period
-        return require_approved_period(self.request, period)
+        return require_approved_period(self.request, period_to_bill(self.request))
 
     # ====== Conflict Handling ======
 

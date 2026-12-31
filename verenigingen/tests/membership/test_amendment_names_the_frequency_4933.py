@@ -548,6 +548,26 @@ class TestAmendmentNamesTheFrequency4933(ScheduleFrequencyFixtureMixin, Verening
         self.assertEqual(self._live_4933(), before)
         self.assertEqual(frappe.db.get_value(CAR, doc.name, "status"), "Approved")
 
+    def test_a_frequency_that_is_filled_in_after_the_approval_is_not_billed(self):
+        monthly = {"replacement_billing_frequency": "Monthly"}
+        for approved, custom, words in (
+            (monthly, False, ("per month", "per year")),
+            ({"amendment_type": "Fee Change", **monthly}, False, ("per month", "per year")),
+            ({}, True, ("every 2 months", "per year")),  # Custom leaves the field empty
+        ):
+            for status in ("Active", "Grace Period"):  # a schedule in arrears is changed, not replaced
+                with self.subTest(approved=approved, custom=custom, status=status):
+                    self._new_member_4933()
+                    if custom:
+                        self._every_two_months_4933()
+                    doc = self._insert_4933(**approved)
+                    if doc.status != "Approved":
+                        doc.approve_amendment()
+                    self._set_schedule_4933(status=status)
+                    # Shortcut: what a save of the approved request leaves
+                    frappe.db.set_value(CAR, doc.name, "replacement_billing_frequency", "Annual")
+                    self.assert_not_applied_4933(doc, *words)
+
     def test_a_custom_frequency_that_changed_after_the_approval_is_not_billed(self):
         self._every_two_months_4933()
         doc = self._insert_4933()
