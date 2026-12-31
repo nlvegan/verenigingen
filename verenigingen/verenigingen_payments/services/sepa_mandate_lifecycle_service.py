@@ -405,6 +405,7 @@ class SEPAMandateLifecycleService:
                 # would let the caller claim success (#2869, rule from #2700).
                 raise
             except Exception as e:
+                reraise_if_job_timeout(e)
                 cancellation_result["warnings"].append(f"Failed to send notification: {str(e)}")
 
             if not sync_failed:
@@ -416,6 +417,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Lifecycle", message=f"Error in process_mandate_cancellation: {str(e)}"
             )
@@ -477,6 +479,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["errors"].append(f"Activation error: {str(e)}")
             result["success"] = False
 
@@ -520,6 +523,7 @@ class SEPAMandateLifecycleService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             result["errors"].append(f"Expiration error: {str(e)}")
             result["success"] = False
 
