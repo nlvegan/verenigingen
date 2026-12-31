@@ -285,7 +285,18 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
         unset = self.create_test_member(first_name="UnsetStatusX", status="Active").name
         self.assertTrue(frappe.get_doc("Chapter", self.chapter_x.name).add_member(unset))
         self.assertEqual(frappe.db.get_value("Member", unset, "application_status"), "Pending")
+        # Application rejected (PROBE SHORTCUT: the status by a direct write), the row from the
+        # application's writer still there and dated.
+        rejected = self.create_test_member(first_name="RejectedY", status="Active")
+        create_pending_chapter_membership(rejected, self.chapter_y.name)
+        frappe.db.set_value("Member", rejected.name, "application_status", "Rejected")
+        # Accepted by X, dated row, application_status empty (PROBE SHORTCUT: a direct write).
+        no_status = self.create_test_member(first_name="NoStatusX", status="Active").name
+        self.assertTrue(frappe.get_doc("Chapter", self.chapter_x.name).add_member(no_status))
+        frappe.db.set_value("Member", no_status, "application_status", None)
         labels = {
+            "rejected_application": rejected.name,
+            "no_status": no_status,
             "only_asked": only_asked,
             "asked_back": asked_back,
             "applying": applying.name,
@@ -321,6 +332,8 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
                 "asked_back": [],
                 "applying": [],
                 "unset_status": [],
+                "rejected_application": [],
+                "no_status": [],
                 "open_in_x": [x],  # still open: where the member is now
                 "rejected_gone": [],  # never executed
                 "executed_moved": [y],  # had rows: untouched

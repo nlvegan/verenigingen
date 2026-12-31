@@ -9,9 +9,10 @@ the requests already stored:
   chapter the member had only asked to join exactly like a real one. What tells them apart is the
   Chapter Member row: every writer that accepts a member sets `chapter_join_date` (add, approve), a
   join request leaves it empty and a request to come back clears it. The one writer that dates a row
-  before acceptance is the membership application, so nothing is recorded while the Member's
-  application_status reads Pending. That is also what the field reads on a Member that never went
-  through an application and was never given another value; those are left empty too, on the safe side.
+  before acceptance is the membership application, so a chapter is recorded only when the Member's
+  application_status says the application was accepted (Approved or Active). A Member that never went
+  through an application (an import, a record made by hand) reads Pending or is empty there; those are
+  left empty too, on the safe side.
   A chapter that fails any of this is not recorded: its board does not get the request back. Rows written by older versions of
   these writers were not examined;
 - Rejected, Cancelled: left empty, they are never executed.
@@ -25,6 +26,9 @@ from frappe.utils import getdate, today
 REQUEST = "Membership Termination Request"
 CHILD = "Membership Termination Request Chapter"
 OPEN_STATUSES = ("Draft", "Pending", "Approved")
+# Member.application_status values that say the application was accepted. Every other value, an empty
+# one included, leaves an executed request empty.
+ACCEPTED_APPLICATION = ("Approved", "Active")
 
 
 def execute():
@@ -75,7 +79,7 @@ def _chapters_for(request):
         get_chapters_at_termination,
     )
 
-    if frappe.db.get_value("Member", request.member, "application_status") == "Pending":
+    if frappe.db.get_value("Member", request.member, "application_status") not in ACCEPTED_APPLICATION:
         return []
     ran_on = (request.execution_date and getdate(request.execution_date)) or request.termination_date or today()
     return [
