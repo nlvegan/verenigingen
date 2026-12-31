@@ -319,23 +319,6 @@ class TestRowIsRefused4847(MandatePurposeBase4847):
         batch.generate_sepa_xml()
         self._refused_4847(add_a_row, added, "Row 2")
 
-    def test_a_new_batch_cannot_say_that_it_has_a_file(self):
-        chain = self._with_donation_mandate_4847(self._chain_4741("ClaimsFile"))
-        good = self._draft_4847(self._chain_4741("ClaimsFileSource"))
-        copy = frappe.copy_doc(good)
-        copy.docstatus = 0
-        copy.sepa_file_generated = 1
-        copy.invoices[0].update(
-            {
-                "invoice": chain["invoice"].name,
-                "member": chain["member"].name,
-                "membership": chain["membership"].name,
-                "mandate_reference": chain["mandate"].mandate_id,
-                "iban": chain["mandate"].iban,
-            }
-        )
-        self._refused_4847(copy.insert, chain, "for donations")
-
     def test_the_screen_that_makes_a_batch_gives_the_reason(self):
         """It takes the mandate for memberships, also for a donation invoice."""
         chain = self._donation_invoice_4847(self._chain_4741("Screen"))

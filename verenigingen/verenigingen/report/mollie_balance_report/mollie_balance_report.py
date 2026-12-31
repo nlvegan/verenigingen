@@ -6,9 +6,11 @@ Provides balance information from Mollie in Frappe report format.
 
 import frappe
 from frappe import _
-from frappe.utils import flt, formatdate, getdate
+from frappe.utils import escape_html, flt, formatdate, getdate
 
 from verenigingen.utils.security.client_ip import get_client_ip_or_none
+from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.dashboards.financial_dashboard import FinancialDashboard
 from verenigingen.verenigingen_payments.services.mollie_configuration_service import get_mollie_config
 
@@ -39,7 +41,16 @@ def get_columns():
 
 
 def get_data(filters=None):
-    """Get balance data from Mollie dashboard"""
+    """Get balance data from Mollie dashboard.
+
+    A failure is not an empty or zero result (#4797). In a web request it is thrown, because a Number
+    Card shows no messages and would add an empty result up to 0. In a background job it is one row
+    without amounts: frappe's ``send_monthly`` sends every monthly report in one unguarded loop, so
+    an exception here would roll back the mails of the other reports too.
+
+    Neither consumer works at present: the shipped report has an empty ``ref_doctype``, so frappe
+    cannot run it for anyone.
+    """
     data = []
 
     try:
@@ -76,6 +87,8 @@ def get_data(filters=None):
         summary = dashboard.get_dashboard_summary()
 
         balance_overview = summary.get("balance_overview", {})
+        if "error" in balance_overview:
+            raise frappe.ValidationError(balance_overview["error"])
 
         if balance_overview.get("balances"):
             for balance in balance_overview["balances"]:
@@ -108,8 +121,23 @@ def get_data(filters=None):
                 }
             )
 
+    except NON_RESUMABLE_DB_ERRORS:
+        raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"Mollie Balance Report error: {str(e)}", "Mollie Balance Report")
-        frappe.msgprint(_("Error loading Mollie balance data: {0}").format(str(e)))
+        reason = escape_html(str(e))
+        if frappe.request:
+            frappe.throw(_("Error loading Mollie balance data: {0}").format(reason))
+        return [
+            {
+                "currency": None,
+                "available": None,
+                "pending": None,
+                "total": None,
+                "status": _("Not available: {0}").format(reason),
+                "last_updated": None,
+            }
+        ]
 
     return data

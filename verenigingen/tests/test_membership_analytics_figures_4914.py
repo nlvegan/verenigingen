@@ -425,7 +425,7 @@ class TestFilters4914(AnalyticsFigures4914):
             "lost": 2,
             "net growth": 1,
             "projected revenue": dues,
-            "previous members": 1,
+            "previous members": 2,  # one of them left this year
             "previous new": 2,
             "revenue": dues * 0.75,
             "invoiced": dues / 2,
@@ -499,8 +499,8 @@ class TestFilters4914(AnalyticsFigures4914):
         for _ in range(2):
             self._member_4914([chapter])
         filters = {"chapter": chapter}
-        self.assertEqual(analytics.get_summary_metrics(getdate().year, "year", filters)["growth_rate"], 50)
-        self.assertEqual(analytics.calculate_retention_rate(getdate().year, filters), 75)
+        self.assertEqual(analytics.get_summary_metrics(getdate().year, "year", filters)["growth_rate"], 40)
+        self.assertEqual(analytics.calculate_retention_rate(getdate().year, filters), 80)
 
     def test_the_insight_about_retention_follows_the_filter(self):
         chapter = self._chapter_4914()
@@ -514,7 +514,7 @@ class TestFilters4914(AnalyticsFigures4914):
             self._member_4914([chapter], member_since=f"{year - 3}-03-10"), on=f"{year - 1}-06-01"
         )
         insights = str(analytics.get_top_insights(year, {"chapter": chapter}))
-        self.assertIn("retention improved by 25.0%", insights)
+        self.assertIn("retention improved by 20.0%", insights)
 
     def test_one_chosen_chapter_is_not_compared_with_others(self):
         chapter, other = self._chapter_4914(), self._chapter_4914("Other")
@@ -615,7 +615,7 @@ class TestFilters4914(AnalyticsFigures4914):
                 self.assertEqual(
                     trend,
                     [
-                        (p["period"], p["new_members"], p["lost_members"], p["net_growth"])
+                        (p["period"], p["new_members"], p["lost_members"], p["deceased_members"], p["net_growth"])
                         for p in page["growth_trend"]
                     ],
                 )

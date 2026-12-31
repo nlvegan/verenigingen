@@ -89,7 +89,7 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
         member = self._member_aged(20)  # 20 on the site date, 19 by the DB clock
         with self._site_clock_3832():
             self.assertEqual(calculate_member_age(member.birth_date), 20)
-        self.assertIn(member.name, self._filter_names("20-25"))
+        self.assertIn(member.name, self._filter_names("20-24"))
         self.assertNotIn(member.name, self._filter_names("Under 20"))
 
     def test_control_page_age_filter_day_before_the_birthday(self):
@@ -97,7 +97,7 @@ class TestMembershipAnalyticsAgeOwner3832(EnhancedTestCase):
         with self._site_clock_3832():
             self.assertEqual(calculate_member_age(member.birth_date), 19)
         self.assertIn(member.name, self._filter_names("Under 20"))
-        self.assertNotIn(member.name, self._filter_names("20-25"))
+        self.assertNotIn(member.name, self._filter_names("20-24"))
 
     def test_snapshot_band_edges_34_35_64_65(self):
         """Each edge member's age is read from the owner (birthday today by the site clock); the

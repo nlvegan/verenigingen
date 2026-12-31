@@ -702,7 +702,8 @@ def _submit_built_schedule_result(
 ):
     """Success entry for a schedule the membership's own on_submit built (#4456).
 
-    That hook always uses the type's template, which is Annual (#4450), so say
+    That hook always uses the type's template, which staff can bill on another
+    period than the type names (#4450, #5054), so say
     plainly when the schedule's frequency is not the membership type's.
     """
     schedule_frequency = frappe.db.get_value("Membership Dues Schedule", schedule_name, "billing_frequency")
