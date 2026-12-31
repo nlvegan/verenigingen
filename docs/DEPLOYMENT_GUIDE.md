@@ -426,7 +426,7 @@ Mollie does not support automatic API key rotation, and the app does not schedul
 
 1. Create a second live API key for the profile in the Mollie dashboard. Keep the old key for now.
 2. In **Mollie Settings**, choose **Credentials > Set API Keys** and enter it under **Live Secret Key**. Save the dialog, then save the document.
-3. Restart the web and worker processes. A running process can keep using the old key.
+3. A restart is not needed: every new request or job uses the new key. One that is already running can still use the old key, so wait until it is finished.
 4. Check that a payment still works. Only then remove the old key in the Mollie dashboard.
 
 ### 4. Webhook Security

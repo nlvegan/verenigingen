@@ -38,6 +38,7 @@ from verenigingen.tests.fixtures.sepa_test_factory import SEPATestDataFactory
 from verenigingen.tests.support.error_log_assertions import assert_error_log
 from verenigingen.tests.support.mollie_bank_scope import pin_mollie_bank_account
 from verenigingen.tests.support.sepa_test_company import get_eur_bank_account, get_eur_test_company
+from verenigingen.tests.support.mollie_client_test_isolation import isolate_mollie_client
 from verenigingen.verenigingen_payments.utils import payment_processing_recovery as rec
 
 
@@ -98,26 +99,9 @@ class RecoveryBase(EnhancedTestCase):
         # in_test "both keys empty" bypass in MollieClient._get_api_key and makes
         # construction raise "Mollie test API key not configured". We never do
         # real Mollie I/O here, so force the api-key getter to hand back a dummy
-        # for the duration of each test, and reset the orchestrator singleton so a
-        # client built under polluted settings is not reused.
-        self._isolate_mollie_client()
-
-    def _isolate_mollie_client(self):
-        """Make MollieClient construction independent of ambient Mollie Settings."""
-        from verenigingen.verenigingen_payments.mollie.core import client as client_mod
-        from verenigingen.verenigingen_payments.services import (
-            mollie_payment_orchestrator as orch_mod,
-        )
-
-        real_get_key = client_mod.MollieClient._get_api_key
-        client_mod.MollieClient._get_api_key = lambda self: "test_dummy_key_for_tests"
-        self.addCleanup(setattr, client_mod.MollieClient, "_get_api_key", real_get_key)
-
-        # The orchestrator is a module-level singleton; a stale instance built
-        # under polluted settings would otherwise be reused across tests/shards.
-        prev = orch_mod._orchestrator_instance
-        orch_mod._orchestrator_instance = None
-        self.addCleanup(setattr, orch_mod, "_orchestrator_instance", prev)
+        # for the duration of each test, and drop the orchestrator this run already
+        # has, so a client built under polluted settings is not reused.
+        isolate_mollie_client(self)
 
     # --- fixture builders -------------------------------------------------
 

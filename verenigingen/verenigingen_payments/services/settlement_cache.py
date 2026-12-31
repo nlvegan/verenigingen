@@ -230,30 +230,17 @@ class SettlementCache:
         self._refresh_cache(days=days)
 
 
-# Global cache instance (singleton pattern)
-_settlement_cache: Optional[SettlementCache] = None
-
-
 def get_settlement_cache() -> SettlementCache:
+    """The settlement cache of this run (one request or job), shared by all calls in it.
+
+    It holds the site's organisation token and settlements, so it lives in `frappe.local`: the next run of
+    this process can be for another site, or come after the token was replaced elsewhere (#4841).
     """
-    Get global settlement cache instance
-
-    Returns:
-        SettlementCache singleton
-    """
-    global _settlement_cache
-
-    if _settlement_cache is None:
-        _settlement_cache = SettlementCache()
-
-    return _settlement_cache
+    if getattr(frappe.local, "mollie_settlement_cache", None) is None:
+        frappe.local.mollie_settlement_cache = SettlementCache()
+    return frappe.local.mollie_settlement_cache
 
 
 def clear_settlement_cache():
-    """
-    Clear global settlement cache
-
-    Useful for testing or when cache becomes inconsistent
-    """
-    if _settlement_cache:
-        _settlement_cache.clear_cache()
+    """Let the next get_settlement_cache() of this run build a new one."""
+    frappe.local.mollie_settlement_cache = None

@@ -27,7 +27,6 @@ from frappe.utils import getdate
 
 from verenigingen.utils.settings_utils import resolve_company
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
-from verenigingen.verenigingen_payments.clients.settlements_client import SettlementsClient
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.mollie.services.dues_payment_processor import DuesPaymentProcessor
 from verenigingen.verenigingen_payments.services.settlement_cache import get_settlement_cache
@@ -46,8 +45,9 @@ class SettlementBankTransactionProcessor:
     """
 
     def __init__(self):
-        self.settlements_client = SettlementsClient()
         self.settlement_cache = get_settlement_cache()
+        # One client, so that a run uses one token and asks for the settlements once (#4841)
+        self.settlements_client = self.settlement_cache.settlements_client
         self.dues_processor = DuesPaymentProcessor()
 
         # Use centralized Bank Transaction creator

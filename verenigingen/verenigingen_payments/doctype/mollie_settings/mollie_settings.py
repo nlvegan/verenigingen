@@ -132,9 +132,8 @@ class MollieSettings(Document):
         serving the values a test had written. Registering this in
         `CACHE_CLEARING_METHODS` is what makes a Mollie Settings restore complete.
 
-        Also resets MolliePaymentOrchestrator's own cached bank-account config
-        (#867): that cache is one layer above MollieConfigurationService's and is
-        not cleared by MollieConfigurationService.clear_cache() alone.
+        Also drops this run's payment orchestrator (#867) and settlement cache (#4841),
+        which hold the key, the token and the bank account.
         """
         from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
             MollieConfigurationService,
@@ -142,9 +141,11 @@ class MollieSettings(Document):
         from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
             reset_payment_orchestrator,
         )
+        from verenigingen.verenigingen_payments.services.settlement_cache import clear_settlement_cache
 
         MollieConfigurationService.clear_cache()
         reset_payment_orchestrator()
+        clear_settlement_cache()
 
     def validate(self):
         """Validate the document before saving"""
@@ -156,19 +157,8 @@ class MollieSettings(Document):
 
     def on_update(self):
         """Called after document is saved"""
-        # Clear MollieConfigurationService cache, and MolliePaymentOrchestrator's
-        # own cached bank-account config one layer above it (#867), to ensure
-        # fresh config
         try:
-            from verenigingen.verenigingen_payments.services.mollie_configuration_service import (
-                MollieConfigurationService,
-            )
-            from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
-                reset_payment_orchestrator,
-            )
-
-            MollieConfigurationService.clear_cache()
-            reset_payment_orchestrator()
+            self.clear_configuration_cache()
             frappe.logger().info("Cleared MollieConfigurationService cache after settings update")
         except ImportError:
             frappe.logger().warning("Could not import MollieConfigurationService for cache clearing")

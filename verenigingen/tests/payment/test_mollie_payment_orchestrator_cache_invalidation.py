@@ -2,21 +2,12 @@
 # For license information, please see license.txt
 
 """
-Tests for cache invalidation on MolliePaymentOrchestrator's singleton
-bank-config cache (#867).
+Tests for dropping the MolliePaymentOrchestrator of a run (#867, #4841).
 
-MolliePaymentOrchestrator._get_bank_account_config() populates
-self._bank_config_cache from BankTransactionCreator.get_mollie_bank_account_config()
-exactly once and reuses it forever after, because get_payment_orchestrator()
-returns a module-level singleton that survives for the life of a worker
-process. Before this fix there was no reset/clear method at all -- unlike the
-sibling caches in this app (sepa_config_manager, sepa_xml_adapter).
-
-These tests exercise only the cache lifecycle (construction, per-instance
-caching, clear_bank_config_cache, reset_payment_orchestrator, and the
-hooks/doc_events.py wiring) -- not the Mollie HTTP-calling payment-processing
-flow. That flow is covered by verenigingen_payments/mollie/tests/, which is
-explicitly out of scope for this change (#874/#876 territory).
+get_payment_orchestrator() returns one object per run (request or job). It holds the
+Mollie key and, after first use, the bank-account configuration, so a save of a doctype
+these come from must make the next call build a new one: reset_payment_orchestrator and
+its hooks/doc_events.py wiring.
 """
 
 import frappe
@@ -24,7 +15,6 @@ import frappe
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.doc_events_test_helpers import get_doc_event_handlers
 from verenigingen.tests.support.mollie_client_test_isolation import isolate_mollie_client
-from verenigingen.verenigingen_payments.services import mollie_payment_orchestrator as orch_mod
 from verenigingen.verenigingen_payments.services.mollie_payment_orchestrator import (
     MolliePaymentOrchestrator,
     get_payment_orchestrator,
@@ -47,43 +37,16 @@ class TestBankConfigCacheClearing(_OrchestratorTestBase):
         orchestrator._bank_config_cache = {"bank_account": "SENTINEL", "company": "SENTINEL Co"}
         self.assertEqual(orchestrator._get_bank_account_config()["bank_account"], "SENTINEL")
 
-    def test_clear_bank_config_cache_resets_to_none(self):
-        orchestrator = MolliePaymentOrchestrator()
-        orchestrator._bank_config_cache = {"bank_account": "STALE"}
+    def test_calls_in_one_run_share_the_orchestrator(self):
+        self.assertIs(get_payment_orchestrator(), get_payment_orchestrator())
 
-        orchestrator.clear_bank_config_cache()
-
-        self.assertIsNone(orchestrator._bank_config_cache)
-
-    def test_reset_payment_orchestrator_clears_singleton_cache(self):
-        orchestrator = get_payment_orchestrator()
-        orchestrator._bank_config_cache = {"bank_account": "STALE"}
-
-        reset_payment_orchestrator()
-
-        self.assertIsNone(get_payment_orchestrator()._bank_config_cache)
-        # Same singleton instance -- reset must not replace it wholesale (that
-        # would re-run the expensive __init__, including a fresh MollieClient
-        # and DuesPaymentProcessor, for every subsequent caller).
-        self.assertIs(get_payment_orchestrator(), orchestrator)
-
-    def test_reset_payment_orchestrator_is_a_noop_before_first_use(self):
-        """No orchestrator built yet -> nothing to clear, must not construct one."""
-        orch_mod._orchestrator_instance = None
-
-        reset_payment_orchestrator()  # must not raise
-
-        self.assertIsNone(orch_mod._orchestrator_instance)
-
-    def test_reset_payment_orchestrator_accepts_doc_events_signature(self):
+    def test_reset_accepts_doc_events_signature_and_drops_the_orchestrator(self):
         """doc_events calls handlers as fn(doc, method=None)."""
         orchestrator = get_payment_orchestrator()
-        orchestrator._bank_config_cache = {"bank_account": "STALE"}
 
-        fake_doc = frappe._dict({"doctype": "Mollie Settings"})
-        reset_payment_orchestrator(fake_doc, method="on_update")
+        reset_payment_orchestrator(frappe._dict({"doctype": "Bank Account"}), method="on_update")
 
-        self.assertIsNone(orchestrator._bank_config_cache)
+        self.assertIsNot(get_payment_orchestrator(), orchestrator)
 
 
 class TestBankConfigCacheHookWiring(EnhancedTestCase):
