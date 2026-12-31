@@ -640,6 +640,8 @@ class TestGoalScoring4734(EnhancedTestCase):
                 "status": "Executed",
             }
         ).insert()
+        # What carrying it out does: the rates count from the date of leaving (#4938).
+        frappe.db.set_value("Member", member.name, {"status": "Quit", "member_end_date": "1950-06-01"})
 
     def test_ended_churn_goal_is_scored_as_lower_is_better(self):
         for value, target, percentage, status in (
@@ -661,6 +663,16 @@ class TestGoalScoring4734(EnhancedTestCase):
         self.assertEqual(self._scored_4734("Retention Rate", 95, 90).status, "Achieved")
         below = self._scored_4734("Retention Rate", 45, 90)
         self.assertEqual((below.achievement_percentage, below.status), (50, "Missed"))
+
+    def test_a_rate_exactly_at_the_target_is_achieved(self):
+        """The rate is a division: 3 of 125 members gives 2.4000000000000057, not 2.4 (#4938)."""
+        for goal_type, value, target in (
+            ("Churn Reduction", 100 - 122 / 125 * 100, 2.4),
+            ("Retention Rate", 23 / 40 * 100, 57.5),
+        ):
+            with self.subTest(goal_type):
+                goal = self._scored_4734(goal_type, value, target)
+                self.assertEqual((goal.achievement_percentage, goal.status), (100, "Achieved"))
 
     def test_only_churn_and_retention_wait_for_the_end_of_the_period(self):
         for goal_type in self.RATE_METHOD:
@@ -692,7 +704,6 @@ class TestGoalScoring4734(EnhancedTestCase):
         """Without remaining members the rate has no denominator; that must not read as zero churn."""
         member = self._old_member_4734()
         self._terminated_in_old_period_4734(member)
-        frappe.db.set_value("Member", member.name, "status", "Quit")
         before = {"status": "Active", "member_since": ["<", self.OLD_PERIOD[0]]}
         self.assertEqual(frappe.db.count("Member", before), 0)
 
@@ -721,7 +732,7 @@ class TestGoalScoring4734(EnhancedTestCase):
                 self.assertEqual(self._dashboard_4734(goal, 90), ("In Progress", 90))
 
     def test_dashboard_keeps_the_final_status_of_an_ended_rate_goal(self):
-        """The rates count today's members, so they drift after the period; the final status may not."""
+        """Someone can be registered as left after the period, which changes the rate; not the final status."""
         for goal_type, drifted in (("Churn Reduction", 99), ("Retention Rate", 10)):
             with self.subTest(goal_type=goal_type):
                 goal = self._inserted_4734(goal_type, 90, 90, end=-1)

@@ -37,6 +37,7 @@ from verenigingen.services.member.application.application_record import (
     update_pending_application,
 )
 from verenigingen.services.member.application.short_application_confirm import _type_is_active
+from verenigingen.utils.csv.data_transformers import map_payment_period_to_billing_frequency
 from verenigingen.utils.service_logger import get_service_logger
 
 logger = get_service_logger("verenigingen.mijnrood_sync", prefix="event_application.application_sync")
@@ -142,6 +143,9 @@ class MijnRoodApplicationSyncService:
             template = self._dues_template(row_data)
             if template:
                 payload["selected_dues_schedule"] = template
+            frequency = map_payment_period_to_billing_frequency(row_data.get("payment_period"), unknown=None)
+            if frequency:  # the amount belongs to it, also when no template is set for it (#4908)
+                payload["custom_amount_frequency"] = frequency
         return payload
 
     def _dues_template(self, row_data: dict):
@@ -372,6 +376,7 @@ class MijnRoodApplicationSyncService:
     def _approve_pending_application(self, application_name, old_data, new_data, row_data, event) -> dict:
         """{"member": name} once the application is approved, or {"failure": message}."""
         from verenigingen.api.membership_application_review import approve_application
+        from verenigingen.services.billing.agreed_dues import AgreedDuesUnclear
         from verenigingen.utils.csv.data_transformers import determine_membership_type_for_csv_import
 
         application = frappe.get_doc(SUBMISSION, application_name, for_update=True)
@@ -391,7 +396,12 @@ class MijnRoodApplicationSyncService:
             f"Approved via MijnRood (event {event.name}). "
             f"Application id {old_data.get('id')} → member_id {new_data.get('id')}."
         )
-        result = approve_application(application_name, membership_type=membership_type, notes=notes)
+        try:
+            result = approve_application(application_name, membership_type=membership_type, notes=notes)
+        except AgreedDuesUnclear as unclear:
+            # Raised before the approval writes anything. The event keeps this text and stays Approved: once a
+            # reviewer has approved the application with the right amount, applying it again finishes it (#4908).
+            return {"failure": _("{0} Then apply this event again.").format(unclear)}
         if not result.get("success"):
             return {"failure": result.get("message") or _("Approval of {0} failed").format(application_name)}
         return {"member": result["member"]}

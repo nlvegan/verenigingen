@@ -169,11 +169,12 @@ class TestOrchestratorStepsLockAlert4540(EnhancedTestCase):
         if step == "membership":
             self._default_membership_type_4540()
             frappe.db.set_value("Member", self.member.name, "status", "Active", update_modified=False)
-            return self._dues_event_at_rate(rate_cents=15000)
+            # Yearly, as the type: an amount for another frequency is refused before the first write (#4908)
+            return self._dues_event_at_rate(rate_cents=15000, period=2)
         if step == "dues_backfill":
             self._member_with_membership_in_schedule_state(with_schedule=False)
             with patch(RESOLVER_4540, return_value=self._template_4540()):
-                return self._dues_event_at_rate(rate_cents=15000)
+                return self._dues_event_at_rate(rate_cents=15000, period=2)
         # the volunteer-account step: an existing volunteer, no user, a team mapping
         self.create_test_volunteer(self.member.name)
         frappe.db.set_value("Member", self.member.name, "user", None, update_modified=False)

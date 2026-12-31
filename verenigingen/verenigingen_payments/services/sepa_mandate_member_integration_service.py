@@ -14,6 +14,7 @@ from frappe.utils import now
 from verenigingen.utils.error_handling import sanitize_error_for_audit
 from verenigingen.utils.history_manager_utils import safe_child_table_update
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 class SEPAMandateMemberIntegrationService:
@@ -60,6 +61,7 @@ class SEPAMandateMemberIntegrationService:
             # would let the caller claim success (#2869, rule from #2700).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             frappe.log_error(
                 title="SEPA Mandate Member Integration Error",
                 message=f"Error updating member SEPA mandates table: {str(e)}",
@@ -206,9 +208,7 @@ class SEPAMandateMemberIntegrationService:
                 # sepa_mandate is a Dynamic Link whose target doctype is read from
                 # sepa_mandate_doctype; it must be set explicitly or link validation
                 # throws "SEPA Mandate DocType must be set first" on the next
-                # Member.save() (the same note sits on the append in
-                # verenigingen_payments/api/sepa_mandate_management.py). The raw
-                # INSERT this replaces omitted the column entirely and so inherited
+                # Member.save(). The raw INSERT this replaces omitted the column entirely and so inherited
                 # the table's DB-level DEFAULT 'SEPA Mandate'; an ORM append writes
                 # NULL there instead, because init_valid_columns() fills missing
                 # columns with None rather than the DocField default.
@@ -408,6 +408,7 @@ class SEPAMandateMemberIntegrationService:
             # failed this INSERT and falls through to the best-effort log below (#2869).
             raise
         except Exception as e:
+            reraise_if_job_timeout(e)
             # Log audit creation errors but don't fail the main operation
             # SECURITY: Don't log full audit_data as it may contain sensitive information
             frappe.log_error(
