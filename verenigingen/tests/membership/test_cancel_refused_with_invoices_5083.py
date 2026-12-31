@@ -268,9 +268,10 @@ class TestRefusedWithInvoices5083(_Case5083):
         name = self._membership()
         self._invoice5083(name)
 
+        # Straight to the override: the desk's list of linked documents already needs read access.
         with self.as_user(self._user("Verenigingen Member")):
             with self.assertRaises(frappe.PermissionError):
-                self._cancel_all(name)
+                cancel_all_linked_docs("[]", root_doctype="Membership", root_name=name)
 
 
 class TestStillPossible5083(_Case5083):
