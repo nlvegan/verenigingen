@@ -668,8 +668,7 @@ class TestTerminationCancelsOpenDuesInvoices4648(TerminatedMembersBase4648):
         # Shortcut: a new member may not quit in the first year; the import does not lift that rule
         frappe.db.set_value("Membership", {"member": who.member}, "commitment_end_date", add_days(today(), -1))
         frappe.new_doc("Mijnrood CSV Import")._create_termination_record(
-            frappe.get_doc("Member", who.member),
-            {"membership_type": "opgezegd", "member_since": None, "termination_reason": "Opgezegd"},
+            frappe.get_doc("Member", who.member), "Voluntary", "Opgezegd"
         )
         self.execute_only_request_4648(who)
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
