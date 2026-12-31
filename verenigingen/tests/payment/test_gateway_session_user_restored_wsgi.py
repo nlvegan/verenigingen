@@ -218,9 +218,11 @@ SCRIPT = textwrap.dedent(
         with mock.patch.object(ponto_webhook, "verify_ponto_webhook", return_value={{"sub": "x"}}), mock.patch.object(
             ponto_webhook, "process_webhook_event", side_effect=flush_a_buffer_holding_another_users_entry
         ):
+            # An event of its own: a repeat of the event of (5) is acknowledged without being handled.
+            flush_event = {{"data": dict(ponto_event["data"], id="evt-2515-" + uuid.uuid4().hex[:8])}}
             out["audit_flush"] = post(
                 "/api/method/verenigingen.verenigingen_payments.ponto.api.webhook.handle_ponto_webhook",
-                ponto_event,
+                flush_event,
                 headers={{"Signature": "x"}},
             )
         out["audit_flush"]["around_flush"] = flushed

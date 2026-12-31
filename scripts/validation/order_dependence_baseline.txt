@@ -204,7 +204,7 @@ COMMIT tests/security/test_permissions_coverage.py::4  # order-dependence
 COMMIT tests/security/test_permissions_doc_checks_coverage.py::1  # order-dependence
 COMMIT tests/security/test_security_modules.py::1  # order-dependence
 COMMIT tests/security/test_security_penetration.py::1  # order-dependence
-COMMIT tests/sepa/test_dd_batch_scheduler.py::3  # order-dependence
+COMMIT tests/sepa/test_dd_batch_scheduler.py::2  # order-dependence
 COMMIT tests/sepa/test_ponto_betaalverzoek_client_unit.py::2  # order-dependence
 COMMIT tests/sepa/test_ponto_client.py::2  # order-dependence
 COMMIT tests/sepa/test_ponto_oauth2_service.py::4  # order-dependence
@@ -410,6 +410,7 @@ COMMIT_EXEMPT tests/payment/test_ponto_link_payment_entry_guard_4711.py::2  # or
 COMMIT_EXEMPT tests/payment/test_ponto_paused_executed_payment_2125_unit.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_payment_request_paid_after_pe.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_ponto_submitted_documents.py::5  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_ponto_webhook_redelivery.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_recurring_donation_charge.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_retry_now_outcome_4659.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  # order-dep-exempt
