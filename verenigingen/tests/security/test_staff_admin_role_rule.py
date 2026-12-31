@@ -78,7 +78,7 @@ class StaffAdminRoleRuleBase(EnhancedTestCase):
             return self._staffadmin_user("target", roles=[MEMBER_PROFILE] + ([holding] if holding else []))
         return self._staffadmin_user("target", profile=PROFILE_OF[holding] if holding else MEMBER_PROFILE)
 
-    def _held(self, user):
+    def _roles_on_the_user(self, user):
         return set(frappe.get_all("Has Role", filters={"parent": user, "parenttype": "User"}, pluck="role"))
 
     # What an application endpoint does after its own checks: write with ignore_permissions. The rule must
@@ -196,15 +196,15 @@ class TestOnlyAdministratorsSetAdministrators(StaffAdminRoleRuleBase):
                     target = self._target(via="role") if via == "role" else self._target()
                     went_through = self._try(actor, route(target))
                     self.assertEqual(went_through, persona in allowed, persona)
-                    self.assertEqual(role in self._held(target), persona in allowed, persona)
+                    self.assertEqual(role in self._roles_on_the_user(target), persona in allowed, persona)
         for label, (route, via) in takes.items():
             for persona, actor in self.personas.items():
                 with self.subTest(change="take", route=label, persona=persona):
                     target = self._target(holding=role, via=via)
-                    self.assertIn(role, self._held(target), "control: the target holds the role")
+                    self.assertIn(role, self._roles_on_the_user(target), "control: the target holds the role")
                     went_through = self._try(actor, route(target))
                     self.assertEqual(went_through, persona in allowed, persona)
-                    self.assertEqual(role not in self._held(target), persona in allowed, persona)
+                    self.assertEqual(role not in self._roles_on_the_user(target), persona in allowed, persona)
 
     def test_administrator_is_given_and_taken_by_administrators_only(self):
         self._matrix(ADMIN, CAN_GIVE_ADMIN)
@@ -223,10 +223,10 @@ class TestOnlyAdministratorsSetAdministrators(StaffAdminRoleRuleBase):
                 with self.subTest(persona=persona, route=label):
                     target = self._target(via="role")
                     self.assertEqual(self._try(actor, give(role)(target)), allowed, persona)
-                    self.assertEqual(role in self._held(target), allowed, persona)
+                    self.assertEqual(role in self._roles_on_the_user(target), allowed, persona)
                     held = self._target(holding=role, via="role")
                     self.assertEqual(self._try(actor, take(role)(held)), allowed, persona)
-                    self.assertEqual(role not in self._held(held), allowed, persona)
+                    self.assertEqual(role not in self._roles_on_the_user(held), allowed, persona)
 
     def test_a_new_user_is_created_with_either_role_by_those_allowed_only(self):
         for role, allowed in ((STAFF, CAN_GIVE_STAFF), (ADMIN, CAN_GIVE_ADMIN)):
@@ -291,7 +291,7 @@ class TestOnlyAdministratorsSetAdministrators(StaffAdminRoleRuleBase):
             self._save_as_app_code(doc)
 
         self.assertFalse(self._try(staff, drop_it))
-        self.assertIn(ADMIN, self._held(target))
+        self.assertIn(ADMIN, self._roles_on_the_user(target))
 
         def edit_something_else():
             doc = frappe.get_doc("User", target)
@@ -300,7 +300,7 @@ class TestOnlyAdministratorsSetAdministrators(StaffAdminRoleRuleBase):
 
         self.assertTrue(self._try(staff, edit_something_else), "control: a save that keeps the roles is not refused")
         self.assertEqual(frappe.db.get_value("User", target, "bio"), "edited by staff")
-        self.assertIn(ADMIN, self._held(target))
+        self.assertIn(ADMIN, self._roles_on_the_user(target))
 
     def test_the_resource_and_client_routes_stay_refused_to_staff(self):
         """Controls: Frappe's own check already refuses these; the rule must not open them."""
@@ -318,7 +318,7 @@ class TestOnlyAdministratorsSetAdministrators(StaffAdminRoleRuleBase):
         for label, route in routes.items():
             with self.subTest(route=label):
                 self.assertFalse(self._try(staff, route))
-                self.assertNotIn(ADMIN, self._held(target))
+                self.assertNotIn(ADMIN, self._roles_on_the_user(target))
 
     def test_an_administrator_may_give_the_role_through_the_resource_route(self):
         """Control for the refusals above: the same route works for an administrator."""
@@ -329,7 +329,7 @@ class TestOnlyAdministratorsSetAdministrators(StaffAdminRoleRuleBase):
                 target, {"role_profiles": [{"role_profile": MEMBER_PROFILE}, {"role_profile": PROFILE_OF[ADMIN]}]}
             ),
         )
-        self.assertIn(ADMIN, self._held(target))
+        self.assertIn(ADMIN, self._roles_on_the_user(target))
 
 
 class TestStaffGiveAndTakeStaff(StaffAdminRoleRuleBase):
@@ -351,32 +351,32 @@ class TestStaffGiveAndTakeStaff(StaffAdminRoleRuleBase):
                     self._give(actor, target)
                 except frappe.PermissionError:
                     pass
-                self.assertEqual(STAFF in self._held(target), persona in CAN_USE_ACTIONS, persona)
+                self.assertEqual(STAFF in self._roles_on_the_user(target), persona in CAN_USE_ACTIONS, persona)
 
                 held = self._target(holding=STAFF)
                 try:
                     self._take(actor, held)
                 except frappe.PermissionError:
                     pass
-                self.assertEqual(STAFF not in self._held(held), persona in CAN_USE_ACTIONS, persona)
+                self.assertEqual(STAFF not in self._roles_on_the_user(held), persona in CAN_USE_ACTIONS, persona)
 
     def test_the_actions_change_only_the_staff_role(self):
         target = self._target()
-        before = self._held(target)
+        before = self._roles_on_the_user(target)
         self._give(self.personas["staff"], target)
-        gained = self._held(target) - before
+        gained = self._roles_on_the_user(target) - before
         self.assertIn(STAFF, gained)
         self.assertFalse(gained & {ADMIN, "System Manager"}, gained)
         self._take(self.personas["staff"], target)
-        self.assertNotIn(STAFF, self._held(target))
-        self.assertTrue(before <= self._held(target) or MEMBER_PROFILE in self._held(target))
+        self.assertNotIn(STAFF, self._roles_on_the_user(target))
+        self.assertTrue(before <= self._roles_on_the_user(target) or MEMBER_PROFILE in self._roles_on_the_user(target))
 
     def test_staff_cannot_take_staff_from_someone_who_holds_it_another_way(self):
         """An administrator holds Staff through the Administrator profile: detaching the Staff profile does nothing."""
         admin_target = self._target(holding=ADMIN)
         with self.assertRaises(frappe.ValidationError):
             self._take(self.personas["staff"], admin_target)
-        self.assertLessEqual({STAFF, ADMIN}, self._held(admin_target))
+        self.assertLessEqual({STAFF, ADMIN}, self._roles_on_the_user(admin_target))
 
     def test_staff_cannot_use_the_action_to_hand_out_administrator(self):
         """If the Staff profile ever carried an administrator role, the action would hand it out: refused for non-administrators."""
@@ -395,7 +395,7 @@ class TestStaffGiveAndTakeStaff(StaffAdminRoleRuleBase):
             target = self._target()
             with self.assertRaises(frappe.PermissionError):
                 self._give(self.personas["staff"], target)
-            self.assertNotIn(ADMIN, self._held(target))
+            self.assertNotIn(ADMIN, self._roles_on_the_user(target))
         finally:
             frappe.delete_doc("Has Role", row.name, ignore_permissions=True, force=True)
 
@@ -409,7 +409,7 @@ class TestStaffGiveAndTakeStaff(StaffAdminRoleRuleBase):
         target = self._target()
         with self.assertRaises(frappe.PermissionError):
             self._give(self.personas["volunteer"], target)
-        self.assertEqual(self._held(target), {MEMBER_PROFILE})
+        self.assertEqual(self._roles_on_the_user(target), {MEMBER_PROFILE})
 
 
 class TestRoleChangesAreRecorded(StaffAdminRoleRuleBase):
@@ -475,7 +475,7 @@ class TestRoleChangesAreRecorded(StaffAdminRoleRuleBase):
             SEPAAuditLogger.log_event = original
             # what the request's own rollback does after the refusal
             frappe.db.rollback(save_point="sar_unrecorded")
-        self.assertNotIn(STAFF, self._held(target))
+        self.assertNotIn(STAFF, self._roles_on_the_user(target))
 
 
 class TestSystemFlowsKeepWorking(StaffAdminRoleRuleBase):
@@ -505,14 +505,14 @@ class TestSystemFlowsKeepWorking(StaffAdminRoleRuleBase):
             {"volunteer": volunteer.name, "team_role": "Team Member", "from_date": today(), "status": "Active"},
         )
         team.save()
-        self.assertNotIn(ADMIN, self._held(email), "the Team save, even as an administrator, leaves it out")
+        self.assertNotIn(ADMIN, self._roles_on_the_user(email), "the Team save, even as an administrator, leaves it out")
 
         self._call_as_user(self.personas["volunteer"], lambda: sync_user_role_profile(email))
-        self.assertNotIn(ADMIN, self._held(email), "a sync by someone below administrator level does not give it")
+        self.assertNotIn(ADMIN, self._roles_on_the_user(email), "a sync by someone below administrator level does not give it")
         self._call_as_user(self.personas["admin"], lambda: sync_user_role_profile(email))
-        self.assertNotIn(ADMIN, self._held(email), "a plain sync by an administrator does not either")
+        self.assertNotIn(ADMIN, self._roles_on_the_user(email), "a plain sync by an administrator does not either")
         self._confirm_and_grant(self.personas["admin"], email)
-        self.assertIn(ADMIN, self._held(email))
+        self.assertIn(ADMIN, self._roles_on_the_user(email))
         recorded = [
             e
             for e in TestRoleChangesAreRecorded._events(self, email)
@@ -555,7 +555,7 @@ class TestTheSystemFlowFlag(StaffAdminRoleRuleBase):
             with system_role_flow():
                 1 / 0
         self.assertFalse(self._try(self.personas["staff"], route))
-        self.assertNotIn(ADMIN, self._held(target))
+        self.assertNotIn(ADMIN, self._roles_on_the_user(target))
 
 
 class TestTakingStaffFromSomeoneWhoHoldsItAnotherWay(StaffAdminRoleRuleBase):
@@ -568,7 +568,7 @@ class TestTakingStaffFromSomeoneWhoHoldsItAnotherWay(StaffAdminRoleRuleBase):
         target = self._staffadmin_user("nbmheld", profile="Verenigingen National Board Member")
         with self.assertRaises(frappe.ValidationError):
             self._take(target)
-        self.assertIn(STAFF, self._held(target))
+        self.assertIn(STAFF, self._roles_on_the_user(target))
 
     def test_staff_the_sync_would_give_again_is_not_taken(self):
         """Staff through an association-wide team: detaching the profile would be undone by the next sync."""
@@ -591,13 +591,13 @@ class TestTakingStaffFromSomeoneWhoHoldsItAnotherWay(StaffAdminRoleRuleBase):
             {"volunteer": volunteer.name, "team_role": "Team Member", "from_date": today(), "status": "Active"},
         )
         team.save()
-        self.assertIn(STAFF, self._held(email), "control: the team made the user Staff")
+        self.assertIn(STAFF, self._roles_on_the_user(email), "control: the team made the user Staff")
         with self.assertRaises(frappe.ValidationError):
             self._take(email)
-        self.assertIn(STAFF, self._held(email))
+        self.assertIn(STAFF, self._roles_on_the_user(email))
         team.set("team_members", [])
         team.save()
-        self.assertNotIn(STAFF, self._held(email), "control: the sync withdrew it with the membership")
+        self.assertNotIn(STAFF, self._roles_on_the_user(email), "control: the sync withdrew it with the membership")
 
 
 class TestTheActionsKeepWhatIsHeldOutsideProfiles(StaffAdminRoleRuleBase):
@@ -617,19 +617,19 @@ class TestTheActionsKeepWhatIsHeldOutsideProfiles(StaffAdminRoleRuleBase):
                 target = self._staffadmin_user("direct", roles=[MEMBER_PROFILE, role])
                 with self.assertRaises(frappe.ValidationError):
                     self._give(target)
-                self.assertLessEqual({MEMBER_PROFILE, role}, self._held(target))
-                self.assertNotIn(STAFF, self._held(target))
+                self.assertLessEqual({MEMBER_PROFILE, role}, self._roles_on_the_user(target))
+                self.assertNotIn(STAFF, self._roles_on_the_user(target))
 
     def test_a_role_held_next_to_a_profile_is_not_dropped_by_giving_or_taking_staff(self):
         from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
         target = self._staffadmin_user("beside", profile=MEMBER_PROFILE)
         ensure_role_survives_profile_resync(target, "Verenigingen Auditor")
-        self.assertIn("Verenigingen Auditor", self._held(target), "control: the direct role is held")
+        self.assertIn("Verenigingen Auditor", self._roles_on_the_user(target), "control: the direct role is held")
         with self.assertRaises(frappe.ValidationError):
             self._give(target)
-        self.assertIn("Verenigingen Auditor", self._held(target))
-        self.assertNotIn(STAFF, self._held(target))
+        self.assertIn("Verenigingen Auditor", self._roles_on_the_user(target))
+        self.assertNotIn(STAFF, self._roles_on_the_user(target))
 
         staffed = self._staffadmin_user("beside2", profile=STAFF)
         doc = frappe.get_doc("User", staffed)
@@ -638,21 +638,21 @@ class TestTheActionsKeepWhatIsHeldOutsideProfiles(StaffAdminRoleRuleBase):
         ensure_role_survives_profile_resync(staffed, "Verenigingen Auditor")
         with self.assertRaises(frappe.ValidationError):
             self._take(staffed)
-        self.assertIn(STAFF, self._held(staffed))
-        self.assertIn("Verenigingen Auditor", self._held(staffed))
+        self.assertIn(STAFF, self._roles_on_the_user(staffed))
+        self.assertIn("Verenigingen Auditor", self._roles_on_the_user(staffed))
 
     def test_control_a_user_with_only_profile_roles_is_given_and_loses_nothing(self):
         target = self._target()
-        before = self._held(target)
+        before = self._roles_on_the_user(target)
         self.assertTrue(self._give(target)["changed"])
-        self.assertLessEqual(before, self._held(target))
+        self.assertLessEqual(before, self._roles_on_the_user(target))
 
     def test_a_disabled_user_is_not_given_staff(self):
         target = self._target()
         frappe.db.set_value("User", target, "enabled", 0)
         with self.assertRaises(frappe.ValidationError):
             self._give(target)
-        self.assertNotIn(STAFF, self._held(target))
+        self.assertNotIn(STAFF, self._roles_on_the_user(target))
 
     def test_the_confirmation_says_when_a_website_user_gains_desk_access(self):
         target = self._target()
