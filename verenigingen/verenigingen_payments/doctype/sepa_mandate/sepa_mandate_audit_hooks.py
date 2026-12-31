@@ -38,6 +38,7 @@ status-change details carry only the masked IBAN.
 import frappe
 
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.doctype.sepa_audit_log.sepa_audit_log import SEPAAuditLog
 
 
@@ -63,6 +64,7 @@ def log_mandate_created(doc, method=None):
         # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         # Audit logging must never break mandate creation.
         frappe.log_error(f"SEPA mandate creation audit logging failed for {doc.name}: {str(e)}")
 
@@ -107,4 +109,5 @@ def log_mandate_status_change(doc, method=None):
         # #4699: a 1213/1205 is not resumable; let the transaction owner abandon the unit of work
         raise
     except Exception as e:
+        reraise_if_job_timeout(e)
         frappe.log_error(f"SEPA mandate status-change audit logging failed for {doc.name}: {str(e)}")
