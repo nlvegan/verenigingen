@@ -8,6 +8,8 @@ uses too. Idempotent.
 
 import frappe
 
+from verenigingen.setup.critical_operation_rules_setup import carry_patched_values_into_snapshot
+
 STAFF = "Verenigingen Staff"
 RULES = (
     "admin_cancel_payment",
@@ -47,3 +49,5 @@ def execute():
         if STAFF in roles:
             kept = "\n".join(role for role in roles if role != STAFF)
             frappe.db.set_value("Critical Operation Rule", rule.name, "required_roles", kept)
+            # or the restore at the end of this same migrate puts the old text back
+            carry_patched_values_into_snapshot(rule.name, {"required_roles": kept})

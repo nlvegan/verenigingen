@@ -9,6 +9,10 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from verenigingen.patches.v2_2.mollie_debug_page_rules_without_staff import execute
+from verenigingen.setup.critical_operation_rules_setup import (
+    restore_site_critical_operation_rules,
+    snapshot_critical_operation_rules,
+)
 from verenigingen.templates.pages import mollie_payments_debug as page
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.verenigingen_payments.api import balance_transaction_processing as balance_api
@@ -156,6 +160,16 @@ class TestMollieDebugPageProfiles(EnhancedTestCase):
         )
         shared = frappe.db.get_value("Critical Operation Rule", "bulk_retrieve_all_member_payments", fields)
         self.assertEqual(shared, (roles, 7), "the Mollie payments page has an endpoint of this name")
+
+    def test_the_migrate_that_runs_the_patch_does_not_undo_it(self):
+        """after_migrate puts back every rule as it was before the migrate."""
+        roles = "System Manager\nVerenigingen Staff"
+        frappe.db.set_value("Critical Operation Rule", "list_customers", "required_roles", roles)
+        snapshot_critical_operation_rules()
+        execute()
+        restore_site_critical_operation_rules()
+        kept = frappe.db.get_value("Critical Operation Rule", "list_customers", "required_roles")
+        self.assertEqual(kept, "System Manager")
 
     def test_the_two_buttons_of_the_member_form_stay_as_they_were(self):
         for profile in (STAFF, NATIONAL, *ADMITTED):
