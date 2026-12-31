@@ -238,7 +238,7 @@ class TestProcessSettlementDeposit(unittest.TestCase):
             "exists": bool(existing_bt),
             "name": existing_bt,
         }
-        proc._link_payment_entries = lambda *a, **k: 0
+        proc._link_payment_entries = lambda *a, **k: {"linked_payment_entries": 0}
         return proc
 
     def _no_commit(self):

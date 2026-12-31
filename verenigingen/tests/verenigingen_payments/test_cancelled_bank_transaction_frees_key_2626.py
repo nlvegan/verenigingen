@@ -206,7 +206,8 @@ class TestCancelledBankTransactionFreesItsKey(_BankTxnFixtureMixin, EnhancedTest
         amount = SimpleNamespace(value="100.00", currency="EUR", decimal_value=Decimal("100.00"))
         settlement = SimpleNamespace(id=settlement_id, reference="1234.5678.90", amount=amount, settled_at=today())
         processor._get_settlement = MagicMock(return_value=settlement)
-        processor._reconcile_settlement_from_object = MagicMock(return_value={})
+        processor._reconcile_settlement_from_object = MagicMock(return_value={"payments": []})
+        processor.settlements_client = MagicMock()
         processor._validate_configuration = MagicMock(
             return_value={"status": "ok", "bank_account": self.bank_account, "company": COMPANY}
         )

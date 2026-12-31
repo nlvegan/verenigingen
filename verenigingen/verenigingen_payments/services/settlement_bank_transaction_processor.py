@@ -79,7 +79,10 @@ class SettlementBankTransactionProcessor:
                 "settlement_id": str,
                 "settlement_reference": str (bank reference),
                 "amount": float,
-                "linked_payment_entries": int (count of linked PEs),
+                "linked_payment_entries": int (Payment Entries that got the settlement note in this call),
+                "unlinked_payments": int (payments whose Payment Entry could not get the note; call again
+                    to retry). A payment without a submitted Payment Entry is in neither number.
+                "link_errors": list of str (why),
                 "reconciliation_details": dict with counts,
                 "message": str (if already processed or error),
                 "error": str (if error occurred)
@@ -87,8 +90,13 @@ class SettlementBankTransactionProcessor:
 
         Raises:
             frappe.ValidationError: If configuration is missing or invalid
+            A lock error or job timeout: this settlement is then not booked by this call (#4822)
+
+        Commits before the booking and after it, and rolls back when the booking fails, so call it
+        without uncommitted work of your own.
         """
         result = {"status": "pending", "settlement_id": None, "bank_transaction": None}
+        booking_started = False
 
         try:
             # Step 1: Lookup settlement by bank reference or ID
@@ -127,12 +135,18 @@ class SettlementBankTransactionProcessor:
             # Step 4: Check for duplicate processing
             existing_check = self._check_existing_bank_transaction(settlement.id)
             if existing_check["exists"]:
+                # Notes an earlier call could not add are added now (#4822)
+                links = self._link_payment_entries(existing_check["name"], settlement.id, reconciliation)
+                # Also without a new note: a note that failed keeps its Payment Entry locked until here,
+                # and in a batch the calls to Mollie for the next settlement follow.
+                frappe.db.commit()
                 return {
                     "status": "already_processed",
                     "bank_transaction": existing_check["name"],
                     "settlement_id": settlement.id,
                     "settlement_reference": settlement.reference,
                     "message": f"Bank Transaction {existing_check['name']} already exists for this settlement",
+                    **links,
                 }
 
             # Step 5: Extract settlement financial data using centralized extractor
@@ -150,6 +164,9 @@ class SettlementBankTransactionProcessor:
             # Step 6: Create Bank Transaction using centralized service
             description = self._build_settlement_description(settlement, reconciliation)
 
+            # Keeps the audit rows of the Mollie client if the booking fails and is rolled back (#4822)
+            frappe.db.commit()
+            booking_started = True
             bank_transaction_name = self.bank_tx_creator.create_from_settlement(
                 settlement=settlement,
                 bank_account=bank_account,
@@ -161,6 +178,7 @@ class SettlementBankTransactionProcessor:
             )
 
             if not bank_transaction_name:
+                frappe.db.rollback()
                 return {
                     "status": "error",
                     "error": "Failed to create Bank Transaction",
@@ -168,9 +186,7 @@ class SettlementBankTransactionProcessor:
                 }
 
             # Step 7: Link underlying Payment Entries
-            payment_entries_linked = self._link_payment_entries(
-                bank_transaction_name, settlement.id, reconciliation
-            )
+            links = self._link_payment_entries(bank_transaction_name, settlement.id, reconciliation)
 
             # Step 8: Commit transaction to database
             frappe.db.commit()
@@ -178,7 +194,7 @@ class SettlementBankTransactionProcessor:
             # Step 9: Log success
             frappe.logger().info(
                 f"✅ Created Bank Transaction {bank_transaction_name} for settlement {settlement.id} "
-                f"(amount: {currency} {settlement_amount}, linked PEs: {payment_entries_linked})"
+                f"(amount: {currency} {settlement_amount}, linked PEs: {links['linked_payment_entries']})"
             )
 
             return {
@@ -188,7 +204,7 @@ class SettlementBankTransactionProcessor:
                 "settlement_reference": settlement.reference,
                 "amount": settlement_amount,
                 "currency": currency,
-                "linked_payment_entries": payment_entries_linked,
+                **links,
                 "reconciliation_details": {
                     "payments_count": reconciliation["components"]["payments"]["count"],
                     "payments_total": reconciliation["components"]["payments"]["total"],
@@ -205,6 +221,10 @@ class SettlementBankTransactionProcessor:
             raise
         except Exception as e:
             reraise_if_job_timeout(e)
+            if booking_started:
+                # "error" means not booked, but the caller commits after a normal return (#4822). An
+                # earlier error has no booking to undo, and a rollback would drop the audit rows.
+                frappe.db.rollback()
             error_msg = str(e)
             frappe.log_error(
                 title="Settlement Bank Transaction Processing Error",
@@ -318,6 +338,8 @@ class SettlementBankTransactionProcessor:
             "revenue": float(settlement.get_total_revenue()),
             "costs": float(settlement.get_total_costs()),
             "reconciled_at": frappe.utils.now(),
+            # For the notes: asking Mollie again after the booking would keep others waiting for it (#4822)
+            "payments": payments,
         }
 
         # Log discrepancy if exists
@@ -436,7 +458,7 @@ class SettlementBankTransactionProcessor:
 
     def _link_payment_entries(
         self, bank_transaction_name: str, settlement_id: str, reconciliation: Dict
-    ) -> int:
+    ) -> Dict:
         """
         Find Payment Entries from this settlement and add settlement metadata.
 
@@ -444,62 +466,105 @@ class SettlementBankTransactionProcessor:
         requires manual matching, but we add metadata to Payment Entry remarks
         to help with the reconciliation process.
 
+        A note that cannot be added does not undo the booking: it is counted and explained in the
+        result, and the next call for this settlement tries again (#4822).
+
         Args:
-            bank_transaction_name: Created Bank Transaction name
+            bank_transaction_name: Bank Transaction of the settlement
             settlement_id: Mollie settlement ID
-            reconciliation: Settlement reconciliation details
+            reconciliation: Settlement reconciliation details, with the payments of the settlement
 
         Returns:
-            int: Count of Payment Entries that were linked
+            dict: linked_payment_entries, unlinked_payments and link_errors, as described at
+            process_settlement_deposit
+
+        Raises:
+            Lock errors and job timeouts, because the Bank Transaction may be rolled back
+            frappe.ValidationError: If the Bank Transaction is gone
         """
-        linked_count = 0
+        # Code that runs on every document can drop a deadlock, which rolls back the booking too.
+        if not frappe.db.exists("Bank Transaction", bank_transaction_name):
+            raise frappe.ValidationError(
+                f"The booking of settlement {settlement_id} was rolled back by the database. Please try again."
+            )
 
-        try:
-            # Get all payment IDs in this settlement
-            settlement_payments = self.settlements_client.list_settlement_payments(settlement_id)
+        linked, errors = 0, []
+        note = f"[Mollie Settlement: {settlement_id}, Bank Transaction: {bank_transaction_name}]"
+        for payment in reconciliation["payments"]:
+            payment_id = payment.get("id")
+            try:
+                linked += self._add_settlement_note(payment_id, note)
+            except NON_RESUMABLE_DB_ERRORS:
+                raise
+            except Exception as e:
+                reraise_if_job_timeout(e)
+                errors.append(f"Payment {payment_id}: {e}")
 
-            for payment in settlement_payments:
-                payment_id = payment.get("id")
+        if errors:
+            frappe.log_error(
+                title="Settlement Notes Missing",
+                message=f"Settlement {settlement_id}, Bank Transaction {bank_transaction_name}: "
+                f"{len(errors)} of {len(reconciliation['payments'])} payments did not get the settlement note "
+                "on their Payment Entry. Process the settlement again to retry.\n" + "\n".join(errors),
+            )
 
-                # Find Payment Entry with this Mollie payment reference
-                pe_name = frappe.db.get_value(
-                    "Payment Entry", {"reference_no": payment_id, "docstatus": 1}, "name"
-                )
+        return {"linked_payment_entries": linked, "unlinked_payments": len(errors), "link_errors": errors}
 
-                if pe_name:
-                    try:
-                        # Add remark noting which settlement and Bank Transaction it belongs to
-                        pe = frappe.get_doc("Payment Entry", pe_name)
+    def _add_settlement_note(self, payment_id: str, note: str) -> bool:
+        """Add the note to the submitted Payment Entry of this payment; False if there is nothing to add."""
+        entry = frappe.db.get_value(
+            "Payment Entry", {"reference_no": payment_id, "docstatus": 1}, ["name", "remarks"], as_dict=True
+        )
+        if not entry or note in (entry.remarks or ""):
+            return False
 
-                        existing_remark = pe.remarks or ""
-                        settlement_note = f"\n[Mollie Settlement: {settlement_id}, Bank Transaction: {bank_transaction_name}]"
+        # Read again under a lock and write one column: during the calls to Mollie a colleague may have
+        # cleared or cancelled this entry, and saving the whole document would undo that (#4822).
+        entry = frappe.db.get_value(
+            "Payment Entry",
+            {"name": entry.name, "docstatus": 1},
+            ["name", "remarks"],
+            as_dict=True,
+            for_update=True,
+        )
+        if not entry or note in (entry.remarks or ""):
+            return False
 
-                        # Only add if not already present
-                        if settlement_note not in existing_remark:
-                            pe.remarks = existing_remark + settlement_note
-                            pe.db_update()
-                            linked_count += 1
+        frappe.db.set_value(
+            "Payment Entry", entry.name, "remarks", f"{entry.remarks or ''}\n{note}", update_modified=False
+        )
+        return True
 
-                            frappe.logger().info(
-                                f"✅ Linked Payment Entry {pe_name} to settlement {settlement_id}"
-                            )
-                    except Exception as link_error:
-                        frappe.logger().warning(
-                            f"⚠️ Could not link Payment Entry {pe_name} to settlement: {link_error}"
-                        )
-                        # Continue processing other payments even if one fails
+    def _log_stopped_batch(self, settlement_ids: List[str], results: List[Dict], error: Exception) -> None:
+        """Log what a stopped batch did (#4822).
 
-        except Exception as e:
-            frappe.logger().warning(f"⚠️ Error linking Payment Entries for settlement {settlement_id}: {e}")
-            # Don't fail the entire settlement processing just because linking failed
-
-        return linked_count
+        Error Log is a MyISAM table, so the row survives the rollback of the caller. No commit here: the
+        settlement the batch stopped at may be half booked.
+        """
+        done, not_done = [], []
+        for settlement_id, result in zip(settlement_ids, results):
+            (not_done if result["status"] == "error" else done).append(
+                f"{settlement_id} ({result['status']})"
+            )
+        rest = settlement_ids[len(results) :]
+        frappe.log_error(
+            title="Settlement Batch Stopped",
+            message=f"The batch stopped {f'at settlement {rest[0]}' if rest else 'after the last settlement'}: "
+            f"{type(error).__name__}: {error}\n"
+            f"Done: {', '.join(done) or 'none'}\n"
+            f"Not done: {', '.join(not_done + rest) or 'none'}\n"
+            "Run the batch again to continue.",
+        )
 
     def batch_process_recent_settlements(self, days: int = 7) -> Dict:
         """
         Batch process all recent settlements into Bank Transactions.
 
         Useful for catching up on settlements that weren't processed automatically.
+
+        Each settlement is committed before the next one starts. A lock error or job timeout stops the
+        batch: the settlements before it stay booked, the current one and the rest are not booked, and
+        running the batch again continues with those (#4822). The Error Log then says which are which.
 
         Args:
             days: Number of days to look back (default: 7)
@@ -519,30 +584,39 @@ class SettlementBankTransactionProcessor:
             "processed": 0,
             "already_processed": 0,
             "errors": 0,
+            "unlinked_payments": 0,
             "results": [],
         }
 
-        for settlement in settlements:
-            # Only process settled (paid out) settlements
-            if settlement.status != "paidout":
-                continue
+        # Only process settled (paid out) settlements
+        paid_out = [settlement.id for settlement in settlements if settlement.status == "paidout"]
+        try:
+            for settlement_id in paid_out:
+                process_result = self.process_settlement_deposit(settlement_id=settlement_id)
 
-            process_result = self.process_settlement_deposit(settlement_id=settlement.id)
+                result["results"].append(process_result)
+                result["unlinked_payments"] += process_result.get("unlinked_payments", 0)
 
-            result["results"].append(process_result)
-
-            if process_result["status"] == "success":
-                result["processed"] += 1
-            elif process_result["status"] == "already_processed":
-                result["already_processed"] += 1
-            elif process_result["status"] == "error":
-                result["errors"] += 1
+                if process_result["status"] == "success":
+                    result["processed"] += 1
+                elif process_result["status"] == "already_processed":
+                    result["already_processed"] += 1
+                elif process_result["status"] == "error":
+                    result["errors"] += 1
+        except Exception as e:
+            try:
+                self._log_stopped_batch(paid_out, result["results"], e)
+            except Exception:
+                # The caller needs the error that stopped the batch, not this one
+                frappe.logger().error("The stopped settlement batch could not be reported", exc_info=True)
+            raise
 
         frappe.logger().info(
             f"✅ Batch settlement processing complete: "
             f"{result['processed']} processed, "
             f"{result['already_processed']} already processed, "
-            f"{result['errors']} errors"
+            f"{result['errors']} errors, "
+            f"{result['unlinked_payments']} payments without a note"
         )
 
         return result
