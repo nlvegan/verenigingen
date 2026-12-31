@@ -28,6 +28,8 @@ from verenigingen.tests.support.sepa_test_company import create_test_supplier
 # `select` with a refusal for every row; the four list routes are the ones that follow the scope.
 LIST_ROUTES_LS = ("get_list", "client.get_list", "reportview", "search_link")
 ROUTES_LS = (*LIST_ROUTES_LS, "get_value")
+# One stock role per doctype whose row gives `select` and nothing else.
+SELECT_ONLY_ROLE_LS = {"Customer": "Projects User", "Supplier": "Delivery User"}
 
 
 class TestCustomerSupplierLookupScope(EnhancedTestCase):
@@ -130,8 +132,10 @@ class TestCustomerSupplierLookupScope(EnhancedTestCase):
         self.assertEqual(
             [(row.read, row.permlevel, row.if_owner) for row in rows], [(1, permlevel, if_owner)]
         )
-        user = self._new_user_ls(label, role="Projects User" if doctype == "Customer" else "Employee Self Service")
+        user = self._new_user_ls(label, role=SELECT_ONLY_ROLE_LS[doctype])
         frappe.get_doc("User", user).add_roles(role.name)
+        with self.as_user(user):
+            self.assertTrue(frappe.has_permission(doctype, "select", user=user))
         return user
 
     def _owned_by_ls(self, doctype, name, user):
@@ -314,6 +318,19 @@ class TestCustomerSupplierLookupScope(EnhancedTestCase):
                 self.assertTrue(frappe.has_permission(doctype, "read", doc=own, user=user))
             for other in others:
                 self.assertFalse(self._may_select_ls(user, doctype, other))
+
+    def test_owning_a_row_without_an_owner_restricted_read_row_adds_nothing(self):
+        """Control for the test above: ownership alone keeps nothing; the read row has to say so."""
+        for doctype, own in (("Customer", self.plain_customer), ("Supplier", self.supplier)):
+            user = self._new_user_ls(f"owner{doctype.lower()}", role=SELECT_ONLY_ROLE_LS[doctype])
+            self._owned_by_ls(doctype, own, user)
+            self.assertEqual(frappe.db.get_value(doctype, own, "owner"), user)
+            with self.as_user(user):
+                self.assertTrue(frappe.has_permission(doctype, "select", user=user))
+            for route in LIST_ROUTES_LS:
+                with self.subTest(doctype=doctype, route=route):
+                    self.assertEqual(self._seen_ls(user, doctype, route), set())
+            self.assertFalse(self._may_select_ls(user, doctype, own))
 
     def test_read_row_at_a_higher_permlevel_does_not_lift_the_scope(self):
         for doctype in ("Customer", "Supplier"):

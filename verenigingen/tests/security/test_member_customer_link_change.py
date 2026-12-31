@@ -81,10 +81,13 @@ class TestMemberCustomerLinkChange(EnhancedTestCase):
                 frappe.client.set_value("Member", self.member.name, "customer", self.other_customer)
         self.assertEqual(self._stored_customer_mc(), self.first_customer)
 
-    def test_board_seat_cannot_fill_or_clear_the_link(self):
-        with self.assertRaises(frappe.PermissionError):
-            self._save_link_as_mc(self.seat, None)
+    def test_board_seat_saving_a_form_without_the_link_keeps_the_stored_link(self):
+        """A form loaded before the Customer was linked sends an empty value. The seat changed
+        nothing on purpose: the save goes through and the stored link stays."""
+        self._save_link_as_mc(self.seat, None)
         self.assertEqual(self._stored_customer_mc(), self.first_customer)
+
+    def test_board_seat_cannot_fill_an_empty_link(self):
         self.member.db_set("customer", None)
         with self.assertRaises(frappe.PermissionError):
             self._save_link_as_mc(self.seat, self.other_customer)
