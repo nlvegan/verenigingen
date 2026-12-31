@@ -802,10 +802,11 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
             getdate(sched["next_invoice_date"]),
             getdate(calculate_next_invoice_date(template_freq)),
         )
-        # Currency is populated (mandatory field) and is EUR for the association.
+        # Currency is the one the invoice is made in: the settings company's (#5009), whatever
+        # the template was sent with ("EUR" in _make_membership_type).
         self.assertEqual(
             frappe.db.get_value("Membership Dues Schedule", sched["name"], "currency"),
-            "EUR",
+            self._company_currency_5009(),
         )
 
         # Member fields are synced.
@@ -976,11 +977,20 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
     # without a second connection. The positive path is covered above.
 
     # ==================================================================
-    # create_dues_schedules_for_members — currency inherited from template
+    # create_dues_schedules_for_members — currency is the company's, not the template's
     # ==================================================================
-    def test_create_for_members_inherits_template_currency(self):
+    def _company_currency_5009(self):
+        company = frappe.db.get_single_value("Verenigingen Settings", "company")
+        currency = frappe.db.get_value("Company", company, "default_currency")
+        # On a company in EUR or USD the old behaviour (copy the template's) would pass these tests.
+        self.assertNotIn(currency, (None, "EUR", "USD"))
+        return currency
+
+    def test_create_for_members_does_not_inherit_another_currency_from_the_template(self):
+        """Was `..._inherits_template_currency` and asserted "USD". The currency cannot be chosen any
+        more (#5009): the invoice was always made in the company's currency with the same number."""
         mt = self._make_membership_type(minimum_amount=17.0)
-        # Give the template a non-default currency and verify it propagates.
+        # A template row from before #5009 (no save can write this any more).
         frappe.db.set_value("Membership Dues Schedule", mt.dues_schedule_template, "currency", "USD")
         frappe.db.commit()
         member = self._make_member()
@@ -991,7 +1001,10 @@ class TestDuesScheduleAutoCreator(EnhancedTestCase):
         self._track_created_schedules_for(member.name)
         self.assertEqual(result["created_count"], 1)
         sched = self._schedule_for(member.name)
-        self.assertEqual(frappe.db.get_value("Membership Dues Schedule", sched["name"], "currency"), "USD")
+        self.assertEqual(
+            frappe.db.get_value("Membership Dues Schedule", sched["name"], "currency"),
+            self._company_currency_5009(),
+        )
 
     # ==================================================================
     # create_dues_schedules_for_members — mixed success/error aggregation
