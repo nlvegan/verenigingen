@@ -92,11 +92,17 @@ def get_context(context):
             _("Verenigingen Settings not configured. Please run app installation setup."),
             frappe.ValidationError,
         )
+    from verenigingen.services.donation.public_donation_service import get_online_donation_limits
+
+    online_minimum, online_maximum = get_online_donation_limits()
     context.settings = {
         "company_name": frappe.get_value("Company", settings.company, "company_name"),
         "enable_chapter_management": is_chapter_management_enabled(),
         "organization_email_domain": getattr(settings, "organization_email_domain", ""),
         "anbi_minimum_reportable_amount": flt(getattr(settings, "anbi_minimum_reportable_amount", 500)),
+        # Same values the server enforces in PublicDonationService.submit
+        "online_donation_minimum_amount": online_minimum,
+        "online_donation_maximum_amount": online_maximum,
     }
 
     # Get chapters for earmarking
