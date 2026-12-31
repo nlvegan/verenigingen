@@ -109,7 +109,7 @@ class TestTerminationRefundTask(terminated.TerminatedMembersBase4648):
     def test_the_row_and_the_invoice_stay_and_the_request_says_why(self):
         who = self.member_with_dues_invoice_4648("RefStays")
         batch = self.sent_refund(who)
-        request = self.terminate_4648(who, "Quit")
+        request = self.terminate_4648(who, "Quit", cancel_outstanding_invoices=1)
         self.assertEqual(self.invoice_state_4648(who.invoice).docstatus, 1)
         self.assertEqual(frappe.get_doc("Direct Debit Batch", batch.name).invoices[0].invoice, who.invoice)
         self.assertIn(

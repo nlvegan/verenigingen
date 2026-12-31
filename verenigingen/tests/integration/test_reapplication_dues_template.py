@@ -254,14 +254,10 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         The earlier membership, its invoice and the real termination happen 200 days in the
         past (freezegun); the reapplication and approval happen now.
 
-        The termination runs with "Cancel Outstanding Invoices" explicitly OFF: since #4648 the
-        box defaults to ON (maintainer ruling 2026-12-22, Q11: termination cancels open dues
-        invoices by default) and that would cancel this unpaid invoice, leaving nothing for the
-        coverage sequence to chain onto. The default is pinned by the next test.
+        The box "Cancel Outstanding Invoices" is not set: the default keeps the unpaid invoice (#5046),
+        and the coverage sequence could chain onto it. The next test ticks the box.
         """
-        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago(
-            cancel_outstanding_invoices=0
-        )
+        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago()
         self.assertEqual(
             frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
             1,
@@ -269,20 +265,17 @@ class TestReapplicationDuesTemplate(ApprovalCase):
         )
         self._assert_billed_from_the_rejoin(email, member, schedule_name, old_coverage_end)
 
-    def test_quit_rejoiner_whose_open_invoice_the_default_termination_cancelled_is_billed_from_the_rejoin(
-        self,
-    ):
-        """Maintainer ruling 2026-12-22 (Q11), #4648: termination cancels open dues invoices by default.
-
-        The box is NOT set here, so this takes the DocType default. The unpaid earlier invoice is
-        an open dues invoice and is cancelled; the rejoiner is still billed from the rejoin.
-        """
-        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago()
+    def test_quit_rejoiner_whose_open_invoice_the_termination_cancelled_is_billed_from_the_rejoin(self):
+        """With the box ticked the unpaid earlier invoice is cancelled; the rejoiner is still billed from
+        the rejoin."""
+        email, member, schedule_name, first, old_coverage_end = self._quit_after_invoicing_long_ago(
+            cancel_outstanding_invoices=1
+        )
         self.assertGreater(flt(first.outstanding_amount), 0, "precondition: the invoice was open (unpaid)")
         self.assertEqual(
             frappe.db.get_value("Sales Invoice", first.name, "docstatus"),
             2,
-            "the default termination cancels the member's open dues invoice",
+            "a ticked box cancels the member's open dues invoice",
         )
         self._assert_billed_from_the_rejoin(email, member, schedule_name, old_coverage_end)
 
