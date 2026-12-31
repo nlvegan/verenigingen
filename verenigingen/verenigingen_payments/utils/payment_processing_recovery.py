@@ -11,6 +11,11 @@ import frappe
 
 from verenigingen.utils.boolean_utils import is_dry_run
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    atomic_status_transition,
+    reraise_if_connection_lost,
+)
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -549,6 +554,9 @@ def repair_invoices_missing_gl_entries(
     The function ensures the fiscal year exists, then cancels and re-submits
     the invoice to regenerate proper GL entries.
 
+    All or nothing per invoice: if the new invoice cannot be made, the old one is not cancelled, the
+    result says why and the next invoice goes on (#5022). A 1213/1205 or a lost connection stops the run.
+
     Args:
         invoice_names: List of Sales Invoice names to repair. If None, finds all problematic invoices.
         dry_run: If True, only report what would be done without making changes.
@@ -639,26 +647,27 @@ def repair_invoices_missing_gl_entries(
             original_coverage_start = invoice.custom_coverage_start_date
             original_coverage_end = invoice.custom_coverage_end_date
 
-            # Cancel the invoice
-            invoice.cancel()
+            with atomic_status_transition("invoice_repair"):
+                # Cancel the invoice
+                invoice.cancel()
+
+                # Amend (create new version from cancelled)
+                amended_invoice = frappe.copy_doc(invoice)
+                amended_invoice.docstatus = 0
+                amended_invoice.amended_from = invoice.name
+
+                # Restore dates (they might be reset during copy)
+                amended_invoice.posting_date = original_posting_date
+                amended_invoice.due_date = original_due_date
+                amended_invoice.set_posting_time = 1
+                amended_invoice.custom_coverage_start_date = original_coverage_start
+                amended_invoice.custom_coverage_end_date = original_coverage_end
+
+                # Insert and submit
+                amended_invoice.insert()
+                amended_invoice.submit()
+
             inv_result["actions"].append("Cancelled invoice")
-
-            # Amend (create new version from cancelled)
-            amended_invoice = frappe.copy_doc(invoice)
-            amended_invoice.docstatus = 0
-            amended_invoice.amended_from = invoice.name
-
-            # Restore dates (they might be reset during copy)
-            amended_invoice.posting_date = original_posting_date
-            amended_invoice.due_date = original_due_date
-            amended_invoice.set_posting_time = 1
-            amended_invoice.custom_coverage_start_date = original_coverage_start
-            amended_invoice.custom_coverage_end_date = original_coverage_end
-
-            # Insert and submit
-            amended_invoice.insert()
-            amended_invoice.submit()
-
             inv_result["actions"].append(f"Created amended invoice: {amended_invoice.name}")
             inv_result["new_invoice"] = amended_invoice.name
             inv_result["status"] = "repaired"
@@ -671,13 +680,16 @@ def repair_invoices_missing_gl_entries(
             )
             inv_result["actions"].append(f"New invoice has {new_gl_count} GL entries")
 
+        except NON_RESUMABLE_DB_ERRORS:
+            raise
         except Exception as e:
+            reraise_if_connection_lost(e)
             inv_result["status"] = "error"
-            inv_result["error"] = str(e)
+            inv_result["error"] = frappe.utils.strip_html(str(e))
             result["errors"] += 1
             frappe.log_error(
-                f"Error repairing invoice {invoice_name}: {e}",
-                "Invoice Repair Error",
+                title="Invoice Repair Error",
+                message=f"Error repairing invoice {invoice_name}: {e}",
             )
 
         result["results"].append(inv_result)

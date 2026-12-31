@@ -171,7 +171,7 @@ class PartlyPaidBase4741(ReleasesWhatTheBatcherCommitted, TwoActiveMembershipsFi
         (name,) = self._optimizer_batches_4741()
         batch = frappe.get_doc("Direct Debit Batch", name)
         self.assertEqual({r.invoice for r in batch.invoices}, {c["invoice"].name for c in chains})
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         return batch
@@ -311,12 +311,22 @@ class TestMarkedAsPaidReportsADifference4718(PartlyPaidBase4741):
         frappe.clear_messages()
 
     def _reports_4718(self, batch_name, chain):
-        """Every place staff can read about this invoice: on screen, batch log, row, Error Log."""
+        """Every place staff can read about this invoice: on screen, batch log, row, Error Log.
+
+        These batches have no file. That notice (#4900) is not a difference, so it is not counted.
+        """
         invoice = chain["invoice"].name
+        no_file = "it was not checked that the file asks"
         batch_log = frappe.db.get_value("Direct Debit Batch", batch_name, "batch_log") or ""
         return {
-            "screen": [m["message"] for m in frappe.get_message_log() if invoice in m["message"]],
-            "batch_log": [line for line in batch_log.splitlines() if invoice in line],
+            "screen": [
+                m["message"]
+                for m in frappe.get_message_log()
+                if invoice in m["message"] and no_file not in m["message"]
+            ],
+            "batch_log": [
+                line for line in batch_log.splitlines() if invoice in line and no_file not in line
+            ],
             "row": self._row_4741(batch_name, chain).result_message,
             "error_log": [
                 e
@@ -520,7 +530,7 @@ class TestAStaleRowNeverCollectsTheFullAmount4741(PartlyPaidBase4741):
     def test_a_draft_whose_file_exists_can_still_be_submitted(self):
         """Its file may be at the bank already: refusing would keep the collection out of the books."""
         _chain, batch = self._draft_with_stale_row_4741("StaleFile")
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.submit()
         self.assertEqual(batch.docstatus, 1)
 

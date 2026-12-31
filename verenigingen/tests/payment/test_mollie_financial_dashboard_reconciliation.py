@@ -167,15 +167,15 @@ class TestPaymentReconciliationRate(FinancialDashboardTestBase):
         self.assertEqual(status["total_payments"], 0)
         self.assertEqual(status["reconciled_payments"], 0)
 
-    def test_unavailable_payments_client_reports_zero_percent_not_a_fake_hundred(self):
+    def test_unavailable_payments_client_reports_no_rate_at_all(self):
         """When the client failed to construct, the dashboard must not claim a
-        clean reconciliation - it has no data at all."""
+        clean reconciliation, nor 0 of 0 payments - it has no data at all (#4797)."""
         self.dashboard.payments_client = None
 
         status = self.dashboard._get_reconciliation_status()
 
-        self.assertEqual(status["success_rate_30d"], 0)
-        self.assertEqual(status["total_payments"], 0)
+        self.assertIsNone(status["success_rate_30d"])
+        self.assertIsNone(status["total_payments"])
         self.assertIn("PaymentsClient not available", status["error"])
 
 

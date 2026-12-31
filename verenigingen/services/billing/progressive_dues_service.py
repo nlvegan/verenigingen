@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
 import frappe
+from frappe.utils import flt
 
 from verenigingen.services.infrastructure.base_service import StatelessService
 
@@ -59,6 +60,16 @@ class InvalidProgressiveConfiguration(ValueError):
 # that amount = income * pct * months stays a small finite number a browser can print (a guest can send
 # "1e308"; "inf" and "nan" are refused as non-finite).
 MAX_MONTHLY_INCOME = 1_000_000
+
+
+def _to_cents(amount: float) -> float:
+    """Round a suggested amount to cents; exactly half a cent goes up (#5008).
+
+    ``toCents`` in public/js/contribution_calculator.js must give the same amount. The rule is fixed
+    instead of the site's rounding method, which the page does not know. The first rounding removes
+    the float error: 2500 * 0.285 / 100 is 7.124999999999999.
+    """
+    return flt(round(amount, 8), 2, "Commercial Rounding")
 
 
 @dataclass
@@ -151,7 +162,7 @@ class ProgressiveDuesService(StatelessService):
         # Floor at 0 (no negative dues), no ceiling (higher earners pay more)
         multiplier = max(0, multiplier)
 
-        suggested_dues = round(base_dues * multiplier, 2)
+        suggested_dues = _to_cents(base_dues * multiplier)
 
         return ProgressiveDuesResult(
             multiplier=round(multiplier, 4),
@@ -198,7 +209,7 @@ class ProgressiveDuesService(StatelessService):
 
         return IncomeSuggestion(
             percentage=percentage,
-            amount=round(income * percentage / 100 * months, 2),
+            amount=_to_cents(income * percentage / 100 * months),
             position=position,
             months=months,
             billing_frequency=frequency,
