@@ -117,6 +117,14 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     row_left_out_of_file,
     row_returned_by_bank,
 )
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
+    DOUBTFUL,
+    NOT_CHECKED,
+    NOT_IN_FILE,
+    check_rows_against_file,
+    not_checked_message,
+    why_not_booked,
+)
 
 # ========================
 # PHASE 1: CONSERVATIVE APPROACH
@@ -416,8 +424,8 @@ def _process_sepa_transaction_conservative_internal(bank_transaction_name, sepa_
             result = reconcile_full_sepa_batch(
                 bank_transaction, sepa_batch, before_commit=save_full_reconciliation
             )
-            if result.get("reason") == "already_booked_by_mark_as_processed":
-                # #2937: nothing was written; leave the Bank Transaction as it was (unsaved).
+            if result.get("reason") in ("already_booked_by_mark_as_processed", "rows_not_in_file"):
+                # #2937, #4900: nothing was written; leave the Bank Transaction as it was (unsaved).
                 return {"success": False, "error": result["error"], "processing_result": result}
             if outcome["update_failed"]:
                 # The Bank Transaction could not carry the result, so reconcile_full_sepa_batch
@@ -643,6 +651,35 @@ def _refuse_batch_booked_by_mark_as_processed(batch_name, batch_items, booked_in
     }
 
 
+def _refuse_batch_with_rows_not_in_file(sepa_batch, batch_items, verdicts) -> Dict[str, Any] | None:
+    """The deposit equals the total of the batch, but the bank was not asked for every row (#4900).
+
+    So it is not clear what the deposit paid, and nothing is booked.
+    """
+    errors = [
+        {"invoice": item.invoice, "error": why_not_booked(sepa_batch.name, item.invoice, verdicts[item.name])}
+        for item in batch_items
+        if verdicts[item.name] in (NOT_IN_FILE, DOUBTFUL)
+    ]
+    if not errors:
+        return None
+    message = _(
+        "Nothing was booked for batch {0}, because the deposit equals a total that has invoices the bank "
+        "may not have been asked for. {1} Compare the deposit with the SEPA file. Then use Mark as Processed "
+        "for the invoices in the file, and link the Bank Transaction to their Payment Entries by hand."
+    ).format(sepa_batch.name, " ".join(error["error"] for error in errors))
+    return {
+        "type": "validation_failed",
+        "reason": "rows_not_in_file",
+        "total_items": len(batch_items),
+        "reconciled_count": 0,
+        "failed_count": len(errors),
+        "error": message,
+        "validation_errors": errors,
+        "details": errors,
+    }
+
+
 def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) -> Dict[str, Any]:
     """
     Reconcile all items in SEPA batch atomically with transaction boundaries.
@@ -699,6 +736,11 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) 
     booked = get_invoices_booked_by_mark_as_processed(sepa_batch.name, [i.invoice for i in batch_items])
     if booked:
         return _refuse_batch_booked_by_mark_as_processed(sepa_batch.name, batch_items, booked)
+
+    verdicts = check_rows_against_file(sepa_batch, batch_items)
+    refusal = _refuse_batch_with_rows_not_in_file(sepa_batch, batch_items, verdicts)
+    if refusal:
+        return refusal
 
     validation_errors = _validate_batch_reconciliation(batch_items, bank_transaction)
 
@@ -820,6 +862,11 @@ def reconcile_full_sepa_batch(bank_transaction, sepa_batch, before_commit=None) 
         # #4369: the Bank Transaction is updated before the commit, never after it.
         if before_commit:
             before_commit(reconciled_items)
+
+        # #4900: in the same transaction, so it is never booked without the comment.
+        not_checked = [item.invoice for item in batch_items if verdicts[item.name] == NOT_CHECKED]
+        if not_checked:
+            bank_transaction.add_comment("Comment", not_checked_message(sepa_batch.name, not_checked))
 
         # All items processed successfully - commit the transaction
         frappe.db.commit()
