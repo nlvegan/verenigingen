@@ -2374,6 +2374,8 @@ def process_import_background(import_doc_name: str, test_mode: bool = False):
     try:
         # Load the import document
         import_doc = frappe.get_doc("Mijnrood CSV Import", import_doc_name)
+        # What an earlier check or run wrote here does not belong to this one
+        import_doc.error_log = ""
 
         # Read and validate CSV data
         csv_data = import_doc._read_csv_file()

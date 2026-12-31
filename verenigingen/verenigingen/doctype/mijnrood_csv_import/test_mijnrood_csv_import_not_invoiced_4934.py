@@ -485,3 +485,14 @@ class TestCsvRowNotInvoiced4934(_BaseMijnroodPipelineTest):
                 stored = frappe.db.get_value("Mijnrood CSV Import", doc.name, "error_log") or ""
                 self.assertNotIn("earlier", stored)
                 self.assertIn(log, stored) if log else self.assertEqual(stored, "")
+
+    def test_an_import_does_not_keep_the_log_of_an_earlier_check(self):
+        """A file whose check failed can still be submitted."""
+        row = self._other_row_4934(1, Voornaam="Csv", Achternaam="Earlier", Inschrijfdataum=today())
+        doc = self._make_import_doc([row], create_volunteer_records=0, create_user_accounts=0)
+        doc.db_set("error_log", "of an earlier check")
+        with self._row_outcomes_4934({row["Lidnr"]: frappe.ValidationError("another error")}):
+            process_import_background(doc.name)
+        stored = frappe.db.get_value("Mijnrood CSV Import", doc.name, "error_log")
+        self.assertIn("another error", stored)
+        self.assertNotIn("earlier check", stored)
