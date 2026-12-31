@@ -202,7 +202,7 @@ def generate_unique_description(base_description: str, custom_suffix: str = "") 
 def unusable_start_date(value) -> str:
     """Why no subscription can be started on this date, or "" when it can.
 
-    Mollie refuses such a date at the create, and here the create comes after the cancel. The form must be exactly
+    Mollie may refuse a past date, and the create comes after the cancel. The form must be exactly
     YYYY-MM-DD, because the value is sent as it is.
     """
     if not value:
