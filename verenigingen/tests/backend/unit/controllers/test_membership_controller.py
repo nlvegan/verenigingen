@@ -176,50 +176,6 @@ class TestMembershipController(EnhancedTestCase):
             expected_renewal_date = add_days(today(), 1)
             self.assertEqual(getdate(membership.renewal_date), getdate(expected_renewal_date))
 
-    def test_create_dues_schedule_method(self):
-        """Test dues schedule creation from membership"""
-        # Create member with membership
-        test_data = (
-            self.builder.with_member()
-            .with_membership(membership_type=self.test_env["membership_types"][0].name)
-            .build()
-        )
-
-        test_data["member"]
-        test_data["membership"]
-
-        # Test dues schedule creation
-        # This would test the actual dues schedule creation logic
-        # Implementation uses the new dues schedule system
-
-    def test_sync_payment_details_from_dues_schedule(self):
-        """Test payment details sync from dues schedule"""
-        # Create member with membership and dues schedule
-        test_data = (
-            self.builder.with_member()
-            .with_membership(membership_type=self.test_env["membership_types"][0].name)
-            .build()
-        )
-
-        test_data["membership"]
-
-        # Test payment sync
-        # This would test syncing payment status from dues schedule
-
-    def test_cancel_dues_schedule_method(self):
-        """Test dues schedule cancellation"""
-        # Create member with active membership
-        test_data = (
-            self.builder.with_member()
-            .with_membership(membership_type=self.test_env["membership_types"][0].name, status="Active")
-            .build()
-        )
-
-        test_data["membership"]
-
-        # Test cancellation
-        # This would test the dues schedule cancellation logic
-
     def test_on_cancel_with_minimum_period(self):
         """Test membership cancellation respects minimum period"""
         # Create membership with minimum period enforced
@@ -305,58 +261,6 @@ class TestMembershipController(EnhancedTestCase):
         self.assertIn("status", details)
         self.assertIn("start_date", details)
         self.assertIn("renewal_date", details)
-
-    def test_renewal_notification_scheduling(self):
-        """Test scheduling of renewal notifications"""
-        # Create membership near expiry
-        test_data = (
-            self.builder.with_member()
-            .with_membership(
-                membership_type=self.test_env["membership_types"][0].name,
-                start_date=add_days(today(), -335),  # Expires in 30 days
-                renewal_date=add_days(today(), 30),
-            )
-            .build()
-        )
-
-        test_data["membership"]
-
-        # Test notification scheduling
-        # This would test the notification scheduling logic
-
-    def test_payment_status_sync(self):
-        """Test payment status synchronization"""
-        test_data = (
-            self.builder.with_member()
-            .with_membership(membership_type=self.test_env["membership_types"][0].name)
-            .build()
-        )
-
-        test_data["membership"]
-
-        # Test various payment status scenarios
-        payment_statuses = ["Paid", "Overdue", "Failed", "Pending"]
-
-        for status in payment_statuses:
-            # This would test payment status sync logic
-            pass
-
-    def test_membership_type_change(self):
-        """Test changing membership type"""
-        test_data = (
-            self.builder.with_member()
-            .with_membership(membership_type=self.test_env["membership_types"][0].name)
-            .build()
-        )
-
-        membership = test_data["membership"]
-
-        # Try to change to different type
-        new_type = self.test_env["membership_types"][1]  # Student type
-        membership.membership_type = new_type.name
-
-        # This would test the membership type change logic
-        # Including pro-rating, fee adjustments, etc.
 
     def test_concurrent_membership_validation(self):
         """Test validation of concurrent memberships"""
@@ -581,16 +485,3 @@ class TestMembershipController(EnhancedTestCase):
             if membership.docstatus == 1:
                 membership.cancel()
                 self.track_doc("Membership", membership.name)
-
-    def test_regenerate_pending_invoices(self):
-        """Test regeneration of pending invoices"""
-        test_data = (
-            self.builder.with_member()
-            .with_membership(membership_type=self.test_env["membership_types"][0].name)
-            .build()
-        )
-
-        test_data["membership"]
-
-        # This would test invoice regeneration logic
-        # Implementation depends on ERPNext integration
