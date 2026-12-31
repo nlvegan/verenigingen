@@ -134,6 +134,103 @@ describe('mollie_dashboard.html (#3596)', () => {
 	});
 });
 
+describe('mollie_dashboard.html: a part that could not be fetched (#4797)', () => {
+	const COMPLETE = {
+		balances: { available: 100, pending: 7 },
+		revenue_metrics: { this_week: 1, this_month: 2, this_quarter: 3 },
+		recent_settlements: [{ date: '2026-12-01', reference: 'ref', amount: '5', status: 'paidout' }],
+		settlement_metrics: { next_settlement: null, open_settlement: null },
+		reconciliation_status: { percentage: 50, reconciled: 1, total: 2 },
+		errors: {}
+	};
+	const text = (id) => document.getElementById(id).textContent;
+	const show = (...answers) => {
+		const { fns } = load(DASHBOARD, ['displayDashboard']);
+		answers.forEach((data) => fns.displayDashboard(data));
+	};
+
+	test('nothing that is missing is shown as an amount, and each reason is text', () => {
+		show(COMPLETE, {
+			balances: { available: null, pending: null },
+			revenue_metrics: { this_week: null, this_month: null, this_quarter: null },
+			recent_settlements: null,
+			settlement_metrics: { next_settlement: null, open_settlement: null },
+			reconciliation_status: { percentage: null, reconciled: null, total: null },
+			errors: {
+				balances: IMG,
+				revenue_metrics: SVG,
+				recent_settlements: 'e3',
+				next_settlement: 'e4',
+				reconciliation_status: 'e5'
+			}
+		});
+		for (const id of [
+			'current-balance',
+			'pending-balance',
+			'week-revenue',
+			'month-revenue',
+			'quarter-revenue',
+			'settlements-table',
+			'reconciliation-progress',
+			'next-payout-amount',
+			'next-payout-status'
+		]) {
+			expect([id, text(id)]).toEqual([id, 'Not available']);
+		}
+		expect(text('reconciled-count') + text('total-count')).toBe('??');
+		const bar = document.getElementById('reconciliation-progress');
+		expect([bar.style.width, bar.classList.contains('bg-secondary')]).toEqual(['100%', true]);
+		expect(text('next-payout-date')).toBe('-');
+		const box = document.getElementById('dashboard-incomplete');
+		expect(box.style.display).toBe('block');
+		expectNoInjection(box);
+		expect([...box.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+			`Balance: ${IMG}`,
+			`Revenue: ${SVG}`,
+			'Recent settlements: e3',
+			'Next payout: e4',
+			'Payment success rate: e5'
+		]);
+	});
+
+	test('a reason that several parts share is given once', () => {
+		show({ ...COMPLETE, errors: { revenue_metrics: 'down', balances: 'other', reconciliation_status: 'down' } });
+		const items = document.querySelectorAll('#dashboard-incomplete li');
+		expect([...items].map((li) => li.textContent)).toEqual([
+			'Balance: other',
+			'Revenue, Payment success rate: down'
+		]);
+	});
+
+	test('a part this page does not show gives no notice', () => {
+		show({ ...COMPLETE, errors: { open_settlement: 'down' } });
+		expect(document.getElementById('dashboard-incomplete').style.display).toBe('none');
+		expect(text('next-payout-status')).toBe('Accumulating');
+	});
+
+	test('without the balance there is no expected amount and no "No balance"', () => {
+		show({ ...COMPLETE, balances: { available: null, pending: null }, errors: { balances: 'down' } });
+		expect(text('next-payout-amount')).toBe('Not available');
+		expect(text('next-payout-status')).toBe('Not available');
+		expect(text('week-revenue')).toBe('€1.00');
+	});
+
+	test('control: a complete answer has no notice, also after an incomplete one, and zero stays zero', () => {
+		const noRate = { percentage: null, reconciled: null, total: null };
+		show({ ...COMPLETE, reconciliation_status: noRate, errors: { balances: 'down' } }, COMPLETE);
+		const bar = document.getElementById('reconciliation-progress');
+		expect([bar.style.width, bar.classList.contains('bg-secondary')]).toEqual(['50%', false]);
+		expect(document.getElementById('dashboard-incomplete').style.display).toBe('none');
+		expect(text('next-payout-amount')).toBe('€107.00');
+		expect(text('reconciliation-progress')).toBe('50%');
+
+		show({ ...COMPLETE, balances: { available: 0, pending: 0 }, recent_settlements: [] });
+		expect(text('current-balance')).toBe('€0.00');
+		expect(text('next-payout-status')).toBe('No balance');
+		expect(text('settlements-table')).toBe('No recent settlements');
+	});
+});
+
 describe('mollie_dues_payment_processor.html (#3596)', () => {
 	test('payments table: id attribute and processed-record name are inert', () => {
 		const { fns } = load(DUES, ['renderPaymentsTable']);

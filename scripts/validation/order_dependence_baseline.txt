@@ -416,6 +416,7 @@ COMMIT_EXEMPT tests/payment/test_rolled_back_batch_unlocks_invoices_3055.py::1  
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_consent_permlevel_2480.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_mandate_direct_edit_3699.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_sepa_rollback_manager.py::2  # order-dep-exempt
+COMMIT_EXEMPT tests/payment/test_settlement_job_overlap_4816.py::2  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_shipped_template_context_2018_2020.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/payment/test_termination_stops_mollie_subscription_4861.py::3  # order-dep-exempt
 COMMIT_EXEMPT tests/repositories/test_dues_schedule_repository.py::3  # order-dep-exempt
@@ -436,6 +437,7 @@ COMMIT_EXEMPT tests/security/test_unlinked_member_home_page_2207.py::1  # order-
 COMMIT_EXEMPT tests/sepa/test_batch_processing_service_happy_path.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_cross_batch_invoice_1222.py::5  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_dd_batch_pipeline_coverage.py::1  # order-dep-exempt
+COMMIT_EXEMPT tests/sepa/test_no_second_debit_4741.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_bank_reconciliation_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_batch_processor_returns_coverage.py::1  # order-dep-exempt
 COMMIT_EXEMPT tests/sepa/test_sepa_mandate_retry_report_coverage.py::1  # order-dep-exempt
