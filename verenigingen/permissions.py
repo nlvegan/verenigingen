@@ -614,13 +614,15 @@ def has_member_permission(doc, user=None, ptype=None):
                     as_dict=True,
                 )
 
+                # Asked of the chapter check itself, not of the request's document rule: that rule
+                # also lets a board READ an executed request of a member who has left, and reading
+                # that request must not bring the Member record back.
                 if is_read_like and termination_requests:
-                    for req in termination_requests:
-                        if has_membership_termination_request_permission(req.name, user, "read"):
-                            frappe.logger().debug(
-                                f"User {user} has termination request access for member {member_name}"
-                            )
-                            return True
+                    if _check_chapter_board_access(user, member_name):
+                        frappe.logger().debug(
+                            f"User {user} has termination request access for member {member_name}"
+                        )
+                        return True
             else:
                 frappe.logger().debug(f"User {user} is not an active board member in any chapter")
 
@@ -1957,14 +1959,20 @@ def get_termination_permission_query(user):
     escaped_chapters = [frappe.db.escape(chapter) for chapter in user_chapters]
     chapter_filter = " OR ".join([f"cm.parent = {chapter}" for chapter in escaped_chapters])
 
-    return f"""EXISTS (
+    # Executing a termination disables the Chapter Member row the filter above reads, so an executed
+    # request is also shown to the board of a chapter recorded on it, where the member belonged when the
+    # request was made (read only: has_membership_termination_request_permission asks the same
+    # condition, for "read" alone).
+    from verenigingen.services.termination.executed_request_read_scope import executed_request_condition
+
+    return f"""(EXISTS (
         SELECT 1 FROM `tabMember` m
         JOIN `tabChapter Member` cm ON cm.member = m.name
         WHERE m.name = `tabMembership Termination Request`.member
         AND cm.enabled = 1
         AND cm.status = 'Active'
         AND ({chapter_filter})
-    )"""
+    ) OR {executed_request_condition(user_chapters)})"""
 
 
 def has_membership_termination_request_permission(doc, user=None, ptype=None):
@@ -2002,6 +2010,8 @@ def has_membership_termination_request_permission(doc, user=None, ptype=None):
     if Roles.CHAPTER_BOARD_MEMBER in user_roles:
         try:
             has_access = _check_chapter_board_access(user, termination_member)
+            if not has_access and ptype == "read":
+                has_access = _seat_reads_executed_termination_request(doc, user)
             frappe.logger().debug(
                 f"Chapter board access for user {user} to termination member {termination_member}: {has_access}"
             )
@@ -2013,6 +2023,18 @@ def has_membership_termination_request_permission(doc, user=None, ptype=None):
     # No access for other roles
     frappe.logger().debug(f"User {user} has no appropriate role for Membership Termination Request access")
     return False
+
+
+def _seat_reads_executed_termination_request(doc, user):
+    """Whether `user` holds an active seat on a chapter recorded on this EXECUTED request (where the
+    member belonged when it was made): the condition get_termination_permission_query adds to the list,
+    asked for one stored request. Read only, and of the request only: asked for "read" and nothing else."""
+    from verenigingen.services.chapter.chapter_utils import get_active_seat_chapters
+    from verenigingen.services.termination.executed_request_read_scope import is_executed_request_of_chapters
+
+    request_name = doc if isinstance(doc, str) else doc.name
+    seat_chapters = get_active_seat_chapters(get_member_name_for_board_access(user))
+    return is_executed_request_of_chapters(request_name, seat_chapters)
 
 
 def get_user_chapter_board_positions(user_member):
