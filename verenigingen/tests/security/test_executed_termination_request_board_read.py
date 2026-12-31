@@ -201,12 +201,12 @@ class TestExecutedTerminationRequestBoardRead(MemberOwnershipProbeMixin, Enhance
         for persona in ("x_basic", "x_admin"):
             user = self.users[persona]
             with self.subTest(persona=persona):
-                self.assertFalse(
-                    frappe.has_permission("Member", "read", doc=frappe.get_doc("Member", self.left), user=user)
-                )
                 with self.set_user(user):
                     listed = frappe.get_list("Member", pluck="name", limit_page_length=0)
                 self.assertNotIn(self.left, listed)
+                self.assertFalse(
+                    frappe.has_permission("Member", "read", doc=frappe.get_doc("Member", self.left), user=user)
+                )
                 # Control: a member still in X is readable, so the refusal above is the rule.
                 self.assertTrue(
                     frappe.has_permission(
