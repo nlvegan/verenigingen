@@ -43,6 +43,7 @@ from frappe import _
 from verenigingen.services.infrastructure.base_service import StatelessService
 from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, rollback_to_savepoint
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 from verenigingen.verenigingen_payments.utils.sepa_sandbox import get_sandbox
 
 
@@ -488,6 +489,8 @@ class SEPAUploadGuard(StatelessService):
             # returning any UploadCheckResult here answers a question it can no longer see.
             raise
         except Exception as e:
+            # A result would hide the job timeout from the caller, who then goes on past the limit (#4732).
+            reraise_if_job_timeout(e)
             rollback_to_savepoint(savepoint)
 
             # Check if this is a DB integrity error (pymysql.IntegrityError, etc.)
