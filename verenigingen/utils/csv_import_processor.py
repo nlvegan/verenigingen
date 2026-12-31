@@ -31,6 +31,7 @@ from frappe.utils import get_datetime, now
 from verenigingen.utils.flag_restore import restored_flags
 from verenigingen.utils.security.api_security_framework import OperationType, critical_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
+from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
 
 def import_run_lock_name(doctype: str, import_doc_name: str) -> str:
@@ -283,6 +284,7 @@ class CSVImportBackgroundProcessor:
                             # outer handler marks the import Failed.
                             raise
                         except Exception as e:
+                            reraise_if_job_timeout(e)
                             skipped_count += 1
                             error_msg = f"Row {row.get('row_number', '?')}: {str(e)}"
                             error_log.append(error_msg)
