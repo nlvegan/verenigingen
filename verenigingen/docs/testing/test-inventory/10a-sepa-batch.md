@@ -53,8 +53,7 @@ its called helpers, not independently collectible test methods.
 - **`test_sepa_invoice_validation.py` is HAPPY-skewed and partly tautological.**
   Several methods assert values the factory just set (e.g. mandate.status,
   invoice.currency, grand_total after a manual rate set) rather than exercising
-  batch validation logic; `test_sepa_invoice_creditor_identifier_compliance`
-  guards on `hasattr` (no-op if absent) and `test_sepa_invoice_collection_date_
+  batch validation logic; `test_sepa_invoice_collection_date_
   compliance` computes a weekday but ends without a final assertion.
 - `test_bank_integration_boundaries.py` was deleted (#2531): it never ran in CI, 9 of its 12
   methods failed when enabled, and the IBAN/corrupted-file checks moved into

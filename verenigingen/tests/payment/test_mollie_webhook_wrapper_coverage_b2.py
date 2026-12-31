@@ -411,8 +411,9 @@ class TestMissingPaymentHistoryCallerPropagation(WrapperBase):
         # "error", which is not what this test is checking.
         state.payment_history_missing = entry
 
+        paid_for_the_donation = {"status": "paid", "amount": {"value": "25.00", "currency": "EUR"}}
         with patch.object(
-            self.service, "_fetch_payment_from_mollie", return_value={"status": "paid"}
+            self.service, "_fetch_payment_from_mollie", return_value=paid_for_the_donation
         ), self.assertNoErrorLog():
             result = self.service._handle_partial_processing(self.pid, {}, state, 0.0)
 

@@ -47,7 +47,7 @@ class TestReturnMarksRowAndUsage4005(EnhancedTestCase):
         for row in batch.invoices:
             mandate = frappe.db.get_value("SEPA Mandate", {"mandate_id": row.mandate_reference}, "name")
             create_mandate_usage_record(mandate, "Sales Invoice", row.invoice, row.amount, "FRST")
-        batch.sepa_file_generated = 1
+        batch.db_set("sepa_file_generated", 1)
         batch.save()
         batch.submit()
         self.assertEqual(batch_processing_service.mark_batch_invoices_as_paid(batch), 2)
@@ -277,7 +277,7 @@ class TestReturnMarksRowAndUsage4005(EnhancedTestCase):
             batch_processing_service,
         )
 
-        single.sepa_file_generated = 1
+        single.db_set("sepa_file_generated", 1)
         single.save()
         single.submit()
         self.assertEqual(batch_processing_service.mark_batch_invoices_as_paid(single), 1)

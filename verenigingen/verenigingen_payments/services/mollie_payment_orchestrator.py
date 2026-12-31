@@ -18,13 +18,17 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
 
 import frappe
-from frappe.utils import getdate
+from frappe.utils import getdate, strip_html
 
 from verenigingen.services.billing.invoice_matcher import InvoiceMatchResult, find_matching_invoice
 from verenigingen.services.customer_group_resolver import resolve_non_group_customer_group
 from verenigingen.utils.member_scalar_reads import get_member_values
 from verenigingen.utils.settings_utils import resolve_company
-from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS, reraise_if_connection_lost
+from verenigingen.utils.transaction_errors import (
+    NON_RESUMABLE_DB_ERRORS,
+    insert_and_submit_atomically,
+    reraise_if_connection_lost,
+)
 from verenigingen.verenigingen_payments.utils.invoice_candidates import (
     log_ambiguous_refusal,
     unambiguous_invoice,
@@ -1149,12 +1153,14 @@ class MolliePaymentOrchestrator:
             if invoice_name:
                 result.actions_taken.append(f"Reusing existing orphan Sales Invoice: {invoice_name}")
             else:
+                problems = []
                 invoice_name = self._create_orphan_invoice(
                     payment_id=payment_id,
                     customer=orphan_customer,
                     amount=payment_amount,
                     payment_date=payment_date,
                     payment_description=getattr(payment, "description", None),
+                    problems=problems,
                 )
 
             if invoice_name:
@@ -1163,7 +1169,7 @@ class MolliePaymentOrchestrator:
                     result.actions_taken.append(f"Created orphan Sales Invoice: {invoice_name}")
             else:
                 result.status = "error"
-                result.error = "Failed to create orphan invoice"
+                result.error = ": ".join(["Failed to create orphan invoice", *problems])
                 return result
 
             # Create Bank Transaction (status was fetched once, up front)
@@ -1214,6 +1220,7 @@ class MolliePaymentOrchestrator:
             # reporting it as a normal result lets the caller carry on and count work that is gone.
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
             result.status = "error"
             result.error = str(e)
             frappe.log_error(
@@ -1294,8 +1301,12 @@ class MolliePaymentOrchestrator:
         amount: float,
         payment_date: date,
         payment_description: Optional[str] = None,
+        problems: Optional[List[str]] = None,
     ) -> Optional[str]:
-        """Create a Sales Invoice for an orphaned payment."""
+        """Create a Sales Invoice for an orphaned payment.
+
+        On a failure nothing stays behind, None is returned and the reason is added to ``problems`` (#5022).
+        """
         try:
             from verenigingen.e_boekhouden.utils.invoice_helpers import ensure_fiscal_year_exists
             from verenigingen.utils.invoice_price_list import get_selling_price_list_for_currency
@@ -1376,8 +1387,8 @@ class MolliePaymentOrchestrator:
             )
 
             # Security: System creates orphan invoice for unmatched payment during authenticated webhook - enables financial reconciliation
-            invoice.insert(ignore_permissions=True)
-            invoice.submit()
+            invoice.flags.ignore_permissions = True
+            insert_and_submit_atomically(invoice)
 
             return invoice.name
 
@@ -1386,6 +1397,9 @@ class MolliePaymentOrchestrator:
             # reporting it as a normal result lets the caller carry on and count work that is gone.
             raise
         except Exception as e:
+            reraise_if_connection_lost(e)
+            if problems is not None:
+                problems.append(strip_html(str(e)))
             frappe.log_error(
                 title="Orphan Invoice Creation Error",
                 message=f"Failed to create orphan invoice for {payment_id}: {e}",

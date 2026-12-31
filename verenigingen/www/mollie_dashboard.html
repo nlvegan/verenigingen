@@ -161,14 +161,15 @@ const PART_LABELS = {
     reconciliation_status: 'Payment success rate'
 };
 
-function showIncomplete(errors) {
+function showIncomplete(errors, unreachable) {
     const box = document.getElementById('dashboard-incomplete');
     const labelsByReason = new Map();
     Object.keys(PART_LABELS).filter(part => errors && part in errors).forEach(part => {
         labelsByReason.set(errors[part], [...(labelsByReason.get(errors[part]) || []), PART_LABELS[part]]);
     });
     box.style.display = labelsByReason.size ? 'block' : 'none';
-    box.innerHTML = '<strong>Not everything could be fetched from Mollie.</strong><ul class="mb-0">' +
+    const heading = unreachable ? 'Mollie could not be reached.' : 'Not everything could be fetched from Mollie.';
+    box.innerHTML = `<strong>${heading}</strong><ul class="mb-0">` +
         [...labelsByReason].map(([reason, labels]) => `<li>${labels.join(', ')}: ${esc(reason)}</li>`).join('') + '</ul>';
 }
 
@@ -186,14 +187,19 @@ function unwrapOperationResult(response) {
 
 frappe.ready(function() {
     loadDashboard();
-
-    // Refresh every 30 seconds
-    setInterval(loadDashboard, 30000);
 });
 
 function loadDashboard() {
     frappe.call({
         method: 'verenigingen.verenigingen_payments.dashboards.financial_dashboard.get_dashboard_data',
+        // Runs first, however the load ended (`error` is only called for a 417). The next load is
+        // planned here and not with setInterval, so loads cannot pile up on a slow server (#4824).
+        always: function(r) {
+            setTimeout(loadDashboard, 30000);
+            if (!r || !r.message) {
+                showError('Failed to load dashboard. A new attempt follows in 30 seconds.');
+            }
+        },
         callback: function(r) {
             // Unwrap OperationResult format
             var data = unwrapOperationResult(r.message);
@@ -202,9 +208,6 @@ function loadDashboard() {
             } else {
                 showError(data ? data.error : 'Unknown error');
             }
-        },
-        error: function(err) {
-            showError('Failed to load dashboard: ' + err.message);
         }
     });
 }
@@ -215,7 +218,7 @@ function displayDashboard(data) {
     document.getElementById('dashboard-error').style.display = 'none';
 
     const errors = data.errors || {};
-    showIncomplete(errors);
+    showIncomplete(errors, data.mollie_unreachable);
 
     // Update balances
     if (data.balances) {

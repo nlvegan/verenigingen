@@ -38,7 +38,7 @@ ALLOWED = {
     ),
     "verenigingen_payments/ing_checkout/utils/webhook_security.py::authenticate_webhook": (
         1,
-        "its only caller, _maybe_finalize_payment_plan, has @restores_session_user",
+        "its callers, handle_payment, handle_direct_debit and handle_mandate, have @restores_session_user",
     ),
     "verenigingen_payments/mollie/utils/webhook_security.py::authenticate_mollie_webhook": (
         1,
@@ -123,7 +123,7 @@ class TestNoOwnUserSwitch4955(unittest.TestCase):
     def test_the_callers_that_the_list_names_restore_the_session(self):
         """The two functions that check a webhook leave the switch to their caller."""
         for name, expected in (
-            ("authenticate_webhook", {"_maybe_finalize_payment_plan"}),
+            ("authenticate_webhook", {"handle_payment", "handle_direct_debit", "handle_mandate"}),
             ("authenticate_mollie_webhook", {"handle_payment_webhook", "mollie_subscription_webhook"}),
         ):
             with self.subTest(function=name):

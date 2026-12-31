@@ -42,6 +42,14 @@ from verenigingen.verenigingen_payments.utils.sepa_constants import (
     batch_submitted_sql_condition,
 )
 from verenigingen.verenigingen_payments.utils.sepa_end_to_end_id import invoice_name_from_end_to_end_id
+from verenigingen.verenigingen_payments.utils.sepa_file_rows import (
+    DOUBTFUL,
+    NOT_CHECKED,
+    NOT_IN_FILE,
+    check_rows_against_file,
+    not_checked_message,
+    why_not_booked,
+)
 from verenigingen.verenigingen_payments.utils.shared.money import safe_decimal
 
 #: Confidence for a Mollie settlement the bank description does NOT name (#547).
@@ -2360,6 +2368,8 @@ class PaymentReconciliationManager:
             frappe.throw(_("Direct Debit Batch {0} has no invoices to reconcile").format(batch_name))
 
         payment_entries = []
+        not_checked = []
+        verdicts = check_rows_against_file(batch, batch.invoices)
         for row in batch.invoices:
             # F2: only book rows that were actually collected at the bank.
             if (row.status or "Pending") not in self.COLLECTED_BATCH_ROW_STATUSES:
@@ -2368,6 +2378,14 @@ class PaymentReconciliationManager:
             # F3: idempotency guard — skip if a submitted Payment Entry already
             # references this invoice, so re-running does not duplicate the PE.
             if self._invoice_has_submitted_payment_entry(row.invoice):
+                continue
+
+            # #4900: a wrong booking that staff cancelled leaves the row Successful.
+            verdict = verdicts[row.name]
+            if verdict in (NOT_IN_FILE, DOUBTFUL):
+                self._add_comment_without_failing(
+                    bank_trans, why_not_booked(batch_name, row.invoice, verdict)
+                )
                 continue
 
             payment_entry = payment_entry_service.create_payment_entry_from_invoice(
@@ -2382,7 +2400,11 @@ class PaymentReconciliationManager:
                 allow_draft_on_permission_failure=True,  # Graceful degradation
             )
             payment_entries.append(payment_entry)
+            if verdict == NOT_CHECKED:
+                not_checked.append(row.invoice)
 
+        if not_checked:
+            self._add_comment_without_failing(bank_trans, not_checked_message(batch_name, not_checked))
         return payment_entries
 
     def _invoice_has_submitted_payment_entry(self, invoice_name):
@@ -3488,7 +3510,12 @@ def parse_pain002_file(file_content, strict=False):
         Returns an empty list when the document contains no transaction blocks
         (so callers can iterate safely instead of crashing on None).
     """
-    import xml.etree.ElementTree as ET
+    from verenigingen.utils.secure_xml import (
+        MAX_SEPA_RETURN_SIZE_BYTES,
+        XMLSecurityError,
+        XMLSizeError,
+        parse_xml_safely,
+    )
 
     def localname(tag):
         # Strip the namespace prefix ({urn:...}TxSts -> TxSts) so the parser is
@@ -3517,10 +3544,22 @@ def parse_pain002_file(file_content, strict=False):
                     return code
         return None
 
+    # The file comes from outside the app, so it is read with the guarded reader and the
+    # size limit of the other return-file route (plain XML only, no declared entities).
     try:
-        root = ET.fromstring(file_content)
-    except ET.ParseError as e:
+        root = parse_xml_safely(
+            file_content,
+            max_size=MAX_SEPA_RETURN_SIZE_BYTES,
+            source_description="pain.002 return file",
+        )
+    except (XMLSecurityError, ValueError) as e:
         _log_error_with_traceback("SEPA Return File Parsing", f"Failed to parse pain.002 file: {str(e)}")
+        if strict and isinstance(e, XMLSizeError):
+            frappe.throw(
+                _("The return file is larger than the maximum of {0} MB").format(
+                    MAX_SEPA_RETURN_SIZE_BYTES // (1024 * 1024)
+                )
+            )
         if strict:
             frappe.throw(_("The return file is not a valid pain.002 XML document"))
         return []

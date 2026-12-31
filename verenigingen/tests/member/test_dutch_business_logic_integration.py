@@ -31,7 +31,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.core.doctype.user.user import User
-from frappe.utils import add_days, add_years, flt, getdate, now_datetime, today
+from frappe.utils import add_years, flt, getdate, now_datetime, today
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.fixtures.test_data_factory import ensure_membership_type_exists
@@ -82,11 +82,6 @@ class TestDutchPostalCodeValidation(EnhancedTestCase):
                 # Real validation should accept valid codes
                 self.assertIsNotNone(member.name)
                 self.assertEqual(address.pincode, postal_code)
-
-                # Test real normalization business logic if it exists
-                if hasattr(address, "normalized_pincode"):
-                    expected_normalized = postal_code.replace(" ", "").upper()
-                    self.assertEqual(address.normalized_pincode, expected_normalized)
 
     def test_invalid_dutch_postal_codes_real_validation(self):
         """Test that system accepts various postal code formats (no validation)"""
@@ -288,27 +283,6 @@ class TestDutchNameHandling(EnhancedTestCase):
                 self.assertEqual((member.middle_name or "").lower(), middle_name.lower())
                 # Stored last_name starts with the supplied literal (+ uniq suffix)
                 self.assertTrue(stored_last.startswith(last_name))
-
-    def test_sorting_name_generation_real_logic(self):
-        """Test sorting name generation with real Dutch business logic"""
-
-        sorting_cases = [
-            # (first, middle, last, expected_sorting_name)
-            ("Jan", "van", "Berg", "Berg, Jan van"),
-            ("Marie", "de", "Wit", "Wit, Marie de"),
-            ("Piet", "van der", "Meer", "Meer, Piet van der"),
-            ("Anna", "", "Bakker", "Bakker, Anna"),
-        ]
-
-        for first_name, middle_name, last_name, expected_sorting in sorting_cases:
-            with self.subTest(first=first_name, middle=middle_name, last=last_name):
-                member = self.create_test_member(
-                    first_name=first_name, middle_name=middle_name, last_name=last_name
-                )
-
-                # Test real sorting name logic if implemented
-                if hasattr(member, "sorting_name"):
-                    self.assertEqual(member.sorting_name, expected_sorting)
 
     def test_name_search_real_functionality(self):
         """Test name search with real Dutch name handling"""
@@ -550,33 +524,6 @@ class TestDutchMembershipLifecycle(EnhancedTestCase):
 class TestDutchDataPrivacyCompliance(EnhancedTestCase):
     """Test Dutch data privacy compliance with real business rules"""
 
-    def test_gdpr_data_retention_real_rules(self):
-        """Test GDPR data retention with real Dutch compliance rules"""
-
-        # Create terminated member
-        member = self.create_test_member(first_name="GDPR", last_name="RetentionTest", status="Quit")
-
-        member.termination_date = add_days(today(), -400)  # Terminated over 1 year ago
-        member.save()
-
-        # Test real data retention business logic
-        # This would test actual anonymization or deletion rules
-        if hasattr(member, "anonymize_personal_data"):
-            member.anonymize_personal_data()
-            member.reload()
-
-            # Verify real anonymization logic
-            self.assertNotEqual(member.email, "gdpr@retentiontest.test")
-
-        # Test data export functionality (GDPR right to data portability)
-        if hasattr(member, "export_personal_data"):
-            export_data = member.export_personal_data()
-
-            # Should include all personal data (real compliance)
-            self.assertIn("personal_info", export_data)
-            self.assertIn("membership_history", export_data)
-            self.assertIn("payment_history", export_data)
-
     def test_data_minimization_real_principle(self):
         """Test data minimization principle with real validation"""
 
@@ -706,8 +653,6 @@ class TestDutchFinancialCompliance(EnhancedTestCase):
 
             # Real tax compliance validation
             self.assertIsNotNone(donation.name)
-            if hasattr(donation, "anbi_declaration_generated"):
-                self.assertTrue(donation.anbi_declaration_generated)
 
     def test_financial_reporting_real_compliance(self):
         """Test financial reporting with real Dutch compliance"""
@@ -747,11 +692,6 @@ class TestDutchFinancialCompliance(EnhancedTestCase):
         dues_schedule.dues_rate = 100.0
         with server_context(DUES_SCHEDULE_SKIP_MINIMUM_VALIDATION, subject=ANY_DOCUMENT):  # Skip template validation for test
             dues_schedule.save()
-
-        # Test financial data aggregation (real business logic)
-        if hasattr(dues_schedule, "get_annual_revenue"):
-            annual_revenue = dues_schedule.get_annual_revenue(current_year)
-            self.assertIsInstance(annual_revenue, (int, float))
 
         # Test compliance reporting functionality
         if frappe.db.exists("DocType", "Annual Financial Report"):
