@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import frappe
 import requests
+from frappe.utils import add_days, today
 from mollie.api.client import Client
 from requests.adapters import HTTPAdapter
 
@@ -66,6 +67,8 @@ class _Mollie:
         if len(parts) == 2:
             return 200, {"resource": "customer", "id": customer_id}
         if parts[2] == "mandates":
+            if method != "POST":
+                return 200, {"resource": "mandate", "id": parts[3], "status": "valid", "method": "directdebit"}
             self.posts.append(("mandate", customer_id))
             return 201, {"resource": "mandate", "id": "mdt_new", "status": "valid", "method": "directdebit"}
         subscriptions = self.subscriptions[customer_id]
@@ -94,6 +97,7 @@ class _Mollie:
             "interval": "1 month",
             "description": "Dues",
             "mandateId": "mdt_1",
+            "nextPaymentDate": "2020-01-01",
             "_links": {"customer": {"href": f"https://api.mollie.com/v2/customers/{customer_id}"}},
             "createdAt": "2026-01-01T00:00:00+00:00",
             "metadata": {},
@@ -136,7 +140,7 @@ class TestMollieRecreateOnce(EnhancedTestCase):
             "customer_id": customer_id,
             "subscription_id": subscription_id,
             "planned_amount": 9,
-            "planned_next_invoice_date": "2027-02-01",
+            "planned_next_invoice_date": add_days(today(), 30),
             "current_interval": "1 month",
             "current_mandate_id": "mdt_1",
             "mandate_valid": True,
@@ -234,6 +238,72 @@ class TestMollieRecreateOnce(EnhancedTestCase):
                 self.assertEqual((self.mollie.deletes, self.mollie.posts), (0, []))
                 self.assertEqual(row["status"], "error", row)
 
+    def test_a_start_date_that_would_be_refused_cancels_nothing(self):
+        user = self._user_once("Verenigingen Treasurer")
+        for date, said in (
+            ("2020-01-01", "The next invoice date 2020-01-01 is in the past."),
+            (add_days(today(), -1), "is in the past."),
+            ("", "There is no next invoice date."),
+            (None, "There is no next invoice date."),
+            ("31-12-2099", "'31-12-2099' is not a date"),
+            ("2099-1-5", "'2099-1-5' is not a date"),
+            ("2099-02-30", "'2099-02-30' is not a date"),
+            (20990105, "'20990105' is not a date"),
+        ):
+            with self.subTest(date=date):
+                customer_id, old = self.mollie.customer()
+                (row,) = self._recreate(user, {**self._row(customer_id, old), "planned_next_invoice_date": date})
+                self.assertEqual(self.mollie.running(customer_id), [old])
+                self.assertEqual((self.mollie.deletes, self.mollie.posts), (0, []))
+                self.assertEqual(row["status"], "error", row)
+                self.assertIn(said, row["error"])
+                self.assertIn("Fill in a date from today on.", row["error"])
+
+    def test_today_and_a_later_date_are_used(self):
+        user = self._user_once("Verenigingen Treasurer")
+        for date in (today(), add_days(today(), 45)):
+            with self.subTest(date=date):
+                customer_id, old = self.mollie.customer()
+                (row,) = self._recreate(user, {**self._row(customer_id, old), "planned_next_invoice_date": date})
+                self.assertEqual(row["status"], "success", row)
+                self.assertEqual(row["next_invoice_date"], date)
+
+    def test_the_file_check_reports_the_date_before_the_run(self):
+        """The current next date of the fake subscription is overdue, as it often is."""
+        user = self._user_once("Verenigingen Treasurer")
+        customer_id, old = self.mollie.customer()
+        later = add_days(today(), 10)
+        for column, field, expected in (
+            ("", "", "The next invoice date 2020-01-01 is in the past."),
+            ("2020-02-02", "", "The next invoice date 2020-02-02 is in the past."),
+            (later, "2020-03-03", "The next invoice date 2020-03-03 is in the past."),
+            (later, "", None),
+            ("2020-02-02", today(), None),
+        ):
+            with self.subTest(column=column, field=field):
+                text = f"customer_id,subscription_id,next_payment_date\n{customer_id},{old},{column}\n"
+                with self.as_user(user):
+                    (row,) = recreation.parse_and_validate_csv(text, field)["results"]
+                if expected:
+                    self.assertEqual(row["status"], "error", row)
+                    self.assertIn(expected, row["error"])
+                else:
+                    self.assertNotEqual(row["status"], "error", row)
+                    self.assertFalse(row.get("error"), row)
+        self.assertEqual((self.mollie.deletes, self.mollie.posts), (0, []))
+
+    def test_an_amount_that_is_not_a_number_refuses_its_row_only(self):
+        user = self._user_once("Verenigingen Treasurer")
+        for amount in ("NaN", float("nan"), "Infinity", "-Infinity", "sNaN"):
+            with self.subTest(amount=amount):
+                bad, old_bad = self.mollie.customer()
+                good, old_good = self.mollie.customer()
+                first, second = self._recreate(
+                    user, {**self._row(bad, old_bad), "planned_amount": amount}, self._row(good, old_good)
+                )
+                self.assertEqual((first["status"], second["status"]), ("error", "success"), first)
+                self.assertEqual(self.mollie.running(bad), [old_bad])
+
     def test_a_cancel_without_any_answer_does_not_claim_that_nothing_changed(self):
         customer_id, old = self.mollie.customer()
         self.mollie.lose_cancel_answers = 99
@@ -254,7 +324,11 @@ class TestMollieRecreateOnce(EnhancedTestCase):
             row["error"],
             "It is not certain that this run cancelled the old subscription, so no new one was made",
         )
-        self.assertIn("Check at Mollie", row["details"])
+        self.assertEqual(
+            row["details"],
+            "Mollie does not have it, or it has ended: before this run, or by this run when the first answer "
+            "got lost. Check at Mollie before creating a subscription by hand.",
+        )
 
     def test_the_other_creates_say_what_they_created(self):
         """The same cause: the answer after a create asked for the test mode in a way that refuses a Treasurer."""

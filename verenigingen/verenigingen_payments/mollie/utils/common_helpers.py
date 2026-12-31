@@ -325,6 +325,10 @@ def validate_mollie_amount(amount: Any, min_amount: Union[Decimal, float, str] =
         else:
             raw_decimal = Decimal(str(amount))
 
+        # NaN quantizes without complaint and then breaks the comparisons below
+        if not raw_decimal.is_finite():
+            raise ValueError(amount)
+
         # Quantize to 2 decimal places with proper rounding
         amount_decimal = raw_decimal.quantize(DECIMAL_PLACES, rounding=ROUND_HALF_UP)
 

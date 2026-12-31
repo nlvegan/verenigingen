@@ -199,6 +199,25 @@ def generate_unique_description(base_description: str, custom_suffix: str = "") 
     return f"{base_description} (updated {timestamp})"
 
 
+def unusable_start_date(value) -> str:
+    """Why no subscription can be started on this date, or "" when it can.
+
+    Mollie refuses such a date at the create, and here the create comes after the cancel. The form must be exactly
+    YYYY-MM-DD, because the value is sent as it is.
+    """
+    if not value:
+        return _("There is no next invoice date. Fill in a date from today on.")
+    try:
+        date = datetime.strptime(str(value), "%Y-%m-%d")
+    except ValueError:
+        date = None
+    if not date or date.strftime("%Y-%m-%d") != value:
+        return _("'{0}' is not a date written as YYYY-MM-DD. Fill in a date from today on.").format(value)
+    if date.date() < getdate():
+        return _("The next invoice date {0} is in the past. Fill in a date from today on.").format(value)
+    return ""
+
+
 def retry_api_call(func, max_attempts: int = 3, backoff_factor: float = 2.0):
     """
     Retry API call with exponential backoff.
@@ -455,10 +474,16 @@ def parse_and_validate_csv(
                 errors.append(f"Cannot recreate {current_status} subscription")
                 status = "error"
 
+            # The date the run would send, after the defaults above
+            date_problem = unusable_start_date(planned_date)
+            if date_problem:
+                status = "error"
+
             validation_results.append(
                 {
                     "customer_id": row["customer_id"],
                     "subscription_id": row["subscription_id"],
+                    "error": date_problem,
                     "status": status,
                     "warnings": warnings,
                     "current_amount": current_amount,
@@ -544,7 +569,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                 continue
 
             amount = sub_data.get("planned_amount")
-            start_date = sub_data["planned_next_invoice_date"]
+            start_date = sub_data.get("planned_next_invoice_date")
             interval = sub_data.get("current_interval")
             # Use planned description (which includes CSV override if provided)
             description = sanitize_description(
@@ -570,13 +595,16 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
             # What the create would refuse is refused now: after the cancel the member would have none
             try:
                 check_subscription_terms(amount, interval)
+                problem = unusable_start_date(start_date)
             except ValueError as e:
+                problem = str(e)
+            if problem:
                 results.append(
                     {
                         "customer_id": customer_id,
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
-                        "error": str(e),
+                        "error": problem,
                         "details": "No new subscription could be made with these terms, so the old one was not cancelled.",
                     }
                 )
@@ -657,7 +685,7 @@ def recreate_subscriptions(subscriptions_data: str, description_suffix: str = ""
                         "old_subscription_id": old_subscription_id,
                         "status": "error",
                         "error": "It is not certain that this run cancelled the old subscription, so no new one was made",
-                        "details": "Mollie does not have it or it had ended already. Check at Mollie before creating a subscription by hand.",
+                        "details": "Mollie does not have it, or it has ended: before this run, or by this run when the first answer got lost. Check at Mollie before creating a subscription by hand.",
                     }
                 )
                 continue
