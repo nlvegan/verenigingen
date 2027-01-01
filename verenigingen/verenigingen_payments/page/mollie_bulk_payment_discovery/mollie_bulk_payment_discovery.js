@@ -99,14 +99,12 @@ function run_discovery(page) {
 		max_members: $('#max_members').val() ? parseInt($('#max_members').val(), 10) : null
 	};
 
-	frappe.dom.freeze(__('Discovering payments...'));
-
-	frappe.call({
+	call_server({
 		method: 'verenigingen.verenigingen_payments.page.mollie_bulk_payment_discovery.mollie_bulk_payment_discovery.run_discovery',
 		args: filters,
+		freeze_message: __('Discovering payments...'),
+		no_answer: __('Failed to run discovery. Check error log for details.'),
 		callback(r) {
-			frappe.dom.unfreeze();
-
 			if (r.message && r.message.success) {
 				render_results(page, r.message.data, filters);
 			} else {
@@ -116,14 +114,18 @@ function run_discovery(page) {
 					indicator: 'red'
 				});
 			}
-		},
-		error(r) {
-			frappe.dom.unfreeze();
-			frappe.msgprint({
-				title: __('Error'),
-				message: __('Failed to run discovery. Check error log for details.'),
-				indicator: 'red'
-			});
+		}
+	});
+}
+
+// Frappe itself releases the page after every answer. After a deadlock or an expired session it shows its
+// own message and does not call `error`, so releasing the page there would leave it frozen (#4948).
+function call_server({ no_answer, ...opts }) {
+	frappe.call({
+		...opts,
+		freeze: true,
+		error() {
+			frappe.msgprint({ title: __('Error'), message: no_answer, indicator: 'red' });
 		}
 	});
 }
@@ -434,36 +436,62 @@ function format_processable(value) {
 
 function process_single_payment(payment_id, page) {
 	frappe.confirm(__('Process payment {0}?', [esc(payment_id)]), () => {
-		frappe.dom.freeze(__('Processing payment...'));
-
-		frappe.call({
+		call_server({
 			method: 'verenigingen.verenigingen_payments.page.mollie_bulk_payment_discovery.mollie_bulk_payment_discovery.process_payment',
 			args: {
 				payment_id
 			},
+			freeze_message: __('Processing payment...'),
+			no_answer: __(
+				'No answer from the server. The payment can already be booked. Use "Run Discovery" to see if it is left.'
+			),
 			callback(r) {
-				frappe.dom.unfreeze();
-
 				if (r.message && r.message.success) {
 					frappe.msgprint({
 						title: __('Success'),
-						message: __('Payment processed successfully'),
+						message: with_messages(__('Payment processed successfully'), r.message.data || {}),
 						indicator: 'green'
 					});
-					// Refresh the results
-					run_discovery(page);
+					// Refresh the results, once Frappe has released the page
+					setTimeout(() => run_discovery(page));
 				} else {
-					frappe.msgprint({
-						title: __('Processing Failed'),
-						message: esc(
-							(r.message && (r.message.error || (r.message.data && r.message.data.error))) ||
-								'Unknown error'
-						),
-						indicator: 'red'
-					});
+					show_single_failure(r.message || {});
 				}
 			}
 		});
+	});
+}
+
+// Every skipped payment has a reason, under one of two names
+function skip_reason(data) {
+	const reason = data.skipped_reason || data.message;
+	const status = data.payment_status || (/status '([^']+)'/.exec(reason) || [])[1];
+	if (status && status !== 'paid') {
+		return __('Mollie has not received the money for this payment (status: {0}).', [status]);
+	}
+	return reason || __('The server gave no reason.');
+}
+
+function show_single_failure(answer) {
+	const data = answer.data || {};
+	const skipped = data.status === 'skipped';
+	const error = skipped ? skip_reason(data) : answer.error || data.error;
+	if (!data.booked) {
+		frappe.msgprint({
+			title: skipped ? __('Payment Skipped') : __('Processing Failed'),
+			message: with_messages(error || 'Unknown error', data),
+			indicator: skipped ? 'orange' : 'red'
+		});
+		return;
+	}
+	// A donation can be booked while a later step failed; another process can have booked it too
+	const name = data.payment_entry || data.bank_transaction;
+	const booked = name ? __('This payment is booked: {0}.', [esc(name)]) : __('This payment is booked.');
+	const rest = with_messages(error, data);
+	frappe.msgprint({
+		title: __('Payment Is Booked'),
+		message: `<p>${booked}</p>${rest ? `<p>${rest}</p>` : ''}`,
+		indicator: 'orange'
 	});
 }
 
@@ -485,16 +513,16 @@ function process_bulk_payments(page) {
 			[payment_ids.length]
 		),
 		() => {
-			frappe.dom.freeze(__('Processing {0} payments...', [payment_ids.length]));
-
-			frappe.call({
+			call_server({
 				method: 'verenigingen.verenigingen_payments.page.mollie_bulk_payment_discovery.mollie_bulk_payment_discovery.process_bulk_payments',
 				args: {
 					payment_ids
 				},
+				freeze_message: __('Processing {0} payments...', [payment_ids.length]),
+				no_answer: __(
+					'No answer from the server. Some payments can already be booked. Use "Run Discovery" to see which ones are left.'
+				),
 				callback(r) {
-					frappe.dom.unfreeze();
-
 					if (r.message && r.message.success) {
 						const data = r.message.data;
 						render_bulk_results(data);
@@ -508,16 +536,6 @@ function process_bulk_payments(page) {
 							indicator: 'red'
 						});
 					}
-				},
-				error(r) {
-					frappe.dom.unfreeze();
-					frappe.msgprint({
-						title: __('Error'),
-						message: __(
-							'No answer from the server. Some payments can already be booked. Use "Run Discovery" to see which ones are left.'
-						),
-						indicator: 'red'
-					});
 				}
 			});
 		}
@@ -580,7 +598,12 @@ function render_bulk_results(data) {
 			not_tried: __('Not tried')
 		};
 		const rows = data.details.map((detail) => {
-			const reason = detail.status === 'error' ? detail.error || detail.message || __('Unknown error') : '';
+			let reason = '';
+			if (detail.status === 'error') {
+				reason = detail.error || detail.message || __('Unknown error');
+			} else if (detail.status === 'skipped') {
+				reason = skip_reason(detail);
+			}
 			return `
 				<tr>
 					<td>${esc(labels[detail.status] || detail.status)}</td>
