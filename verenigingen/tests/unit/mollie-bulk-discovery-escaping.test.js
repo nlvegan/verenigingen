@@ -38,7 +38,7 @@ const ESCAPE_MAP = {
 };
 
 function load() {
-	const sinks = { html: {}, msgprint: [], confirm: [], response: null };
+	const sinks = { html: {}, msgprint: [], confirm: [], response: null, frozen: false };
 	// One recorder per selector so the summary and table sinks can be told apart.
 	const recorders = {};
 	const recorder = (sel) => {
@@ -72,7 +72,14 @@ function load() {
 		msgprint: (opts) => sinks.msgprint.push(opts),
 		// The server answers with sinks.response; the page's own callback runs for real.
 		call: (opts) => (sinks.no_answer ? opts.error({}) : opts.callback({ message: sinks.response })),
-		dom: { freeze: () => {}, unfreeze: () => {} },
+		dom: {
+			freeze: () => {
+				sinks.frozen = true;
+			},
+			unfreeze: () => {
+				sinks.frozen = false;
+			}
+		},
 		confirm: (message, action) => {
 			sinks.confirm.push(message);
 			action();
@@ -337,6 +344,72 @@ describe('render_bulk_results says what is booked, what failed and what was not 
 		const p = page();
 		p.processable_payment_ids = ['tr_1'];
 		fns.process_bulk_payments(p);
+		expect(sinks.msgprint[0].message).toContain('can already be booked');
+		expect(sinks.msgprint[0].message).toContain('Run Discovery');
+	});
+});
+
+describe('the answer for one payment (#4944)', () => {
+	function process(data, success = false) {
+		const { fns, sinks } = load();
+		sinks.response = { success, data };
+		fns.process_single_payment('tr_1', page());
+		return { shown: sinks.msgprint[0], box: parse(sinks.msgprint[0].message) };
+	}
+
+	test('a booked payment with an error says both, and names the booking', () => {
+		const { shown, box } = process({ status: 'error', booked: true, error: SVG, bank_transaction: IMG });
+		expectNoInjection(box);
+		expect(box.textContent).toContain('This payment is booked');
+		expect(box.textContent).toContain(IMG);
+		expect(box.textContent).toContain(SVG);
+		expect(shown.title).toBe('Payment Is Booked');
+		expect(shown.indicator).toBe('orange');
+	});
+
+	test('without a name of the booking no name is shown', () => {
+		const { box } = process({ status: 'error', booked: true, error: 'history failed' });
+		expect(box.textContent).toBe('This payment is booked.history failed');
+	});
+
+	test('a payment that was already processed is booked, without an unknown error', () => {
+		const { box } = process({ status: 'already_processed', booked: true, payment_entry: 'PE-1', error: null });
+		expect(box.textContent).toBe('This payment is booked: PE-1.');
+	});
+
+	test('a payment that is not booked shows only the error', () => {
+		const { shown, box } = process({ status: 'error', booked: false, error: 'deadlock' });
+		expect(box.textContent).toBe('deadlock');
+		expect(shown.title).toBe('Processing Failed');
+		expect(shown.indicator).toBe('red');
+	});
+
+	test('messages of the payment are under the text, for each kind of answer', () => {
+		const messages = ['check this', SVG];
+		const text = `check this ${SVG}`;
+		const cases = [
+			[{ status: 'success', booked: true, messages }, true, `Payment processed successfully ${text}`],
+			[{ status: 'error', booked: false, error: 'no', messages }, false, `no ${text}`],
+			[{ status: 'error', booked: true, error: 'no', messages }, false, `This payment is booked.no ${text}`],
+			[{ status: 'already_processed', booked: true, messages }, false, `This payment is booked.${text}`]
+		];
+		cases.forEach(([data, success, expected]) => {
+			const { box } = process(data, success);
+			expectNoInjection(box);
+			expect(box.textContent).toBe(expected);
+		});
+	});
+
+	test('a success stays a success', () => {
+		const { shown } = process({ status: 'success', booked: true }, true);
+		expect(shown.message).toBe('Payment processed successfully');
+	});
+
+	test('without an answer the page is not frozen, and the payment can be booked', () => {
+		const { fns, sinks } = load();
+		sinks.no_answer = true;
+		fns.process_single_payment('tr_1', page());
+		expect(sinks.frozen).toBe(false);
 		expect(sinks.msgprint[0].message).toContain('can already be booked');
 		expect(sinks.msgprint[0].message).toContain('Run Discovery');
 	});
