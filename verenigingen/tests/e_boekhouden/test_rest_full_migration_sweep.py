@@ -20,8 +20,6 @@ This file targets the residual, deterministic, DB-testable logic:
   - _get_or_create_temporary_diff_account : the PRIORITY 1 / PRIORITY 2 lookup
     branches that the full suite never hits (the canonical test company only
     owns an *Asset* Temporary account, so only PRIORITY 3 is otherwise covered).
-  - debug_single_mutation : pins a confirmed production bug (reads a settings
-    field that does not exist) so it stays visible until fixed.
 
 Run with:
     bench --site test_site_1 run-tests --app verenigingen \
@@ -34,7 +32,6 @@ import frappe
 
 from verenigingen.e_boekhouden.utils.eboekhouden_rest_full_migration import (
     _get_or_create_temporary_diff_account,
-    debug_single_mutation,
 )
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
 from verenigingen.tests.support.sepa_test_company import get_eur_test_company
@@ -114,43 +111,6 @@ class TestTemporaryDiffAccountResolution(EnhancedTestCase):
         self.assertEqual(frappe.db.get_value("Account", result, "company"), self.company)
         # PRIORITY 3 fallback emits the root-annotated message.
         self.assertTrue(any("Using existing temporary account (root:" in m for m in debug))
-
-
-# ---------------------------------------------------------------------------
-# debug_single_mutation: confirmed production bug
-# ---------------------------------------------------------------------------
-class TestDebugSingleMutationCompanyField(EnhancedTestCase):
-    """Regression guard for a fixed bug.
-
-    debug_single_mutation used to read ``settings.company``, but the
-    E-Boekhouden Settings DocType has no ``company`` field -- the field is
-    ``default_company`` (used correctly everywhere else in this module, e.g.
-    line 196 / 2905 / 3468). The resulting AttributeError was swallowed by the
-    outer ``except``, so debug_single_mutation ALWAYS returned
-    ``{"success": False, "error": "...has no attribute 'company'"}`` and never
-    inspected the cached mutation. Fixed to ``settings.default_company``.
-    """
-
-    def test_does_not_crash_on_settings_company_field(self):
-        """The helper must read a real settings field, so the result never
-        carries the swallowed AttributeError signature."""
-        result = debug_single_mutation(123)
-        self.assertIsInstance(result, dict)
-        self.assertNotIn("has no attribute 'company'", str(result.get("error", "")))
-
-    def test_progresses_past_settings_to_downstream_logic(self):
-        """With the field fixed, the function reaches the cost-center / mutation-
-        cache logic -- any failure is now a legitimate downstream reason, not the
-        settings AttributeError."""
-        result = debug_single_mutation(123)
-        # No cached mutation 123 on the test site, so success is False, but the
-        # error must be a downstream one (cost center / cache / not-in-cache),
-        # proving the settings lookup itself succeeded.
-        if not result["success"]:
-            self.assertRegex(
-                str(result.get("error", "")),
-                r"cost center|mutations cached|not in cache",
-            )
 
 
 if __name__ == "__main__":

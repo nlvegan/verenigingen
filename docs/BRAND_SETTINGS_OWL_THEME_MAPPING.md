@@ -153,21 +153,6 @@ If changes don't appear, force rebuild CSS:
 frappe.call("verenigingen.verenigingen.doctype.brand_settings.brand_settings.force_rebuild_css")
 ```
 
-## Testing the Sync
-
-Use the built-in test function to verify the integration:
-```python
-# From Frappe Console
-result = frappe.call("verenigingen.verenigingen.doctype.brand_settings.brand_settings.test_owl_theme_integration")
-frappe.utils.pretty_print(result)
-```
-
-This will report:
-- ✅ Owl Theme detection status
-- ✅ Sync functionality
-- ✅ Color synchronization verification
-- ✅ Auto-sync trigger test
-
 ## Common Scenarios
 
 ### Scenario 1: Dark Navbar with White Text

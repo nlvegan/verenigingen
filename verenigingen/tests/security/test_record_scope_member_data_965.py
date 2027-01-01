@@ -434,14 +434,6 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
             request_id=request.name,
         )
 
-    def test_diagnose_stuck_schedule(self):
-        schedule = self._seed_schedule()
-        self._assert_scoped_965(
-            "verenigingen.api.fix_stuck_dues_schedule.diagnose_stuck_schedule",
-            self.victim.name,
-            schedule_name=schedule.name,
-        )
-
     def test_fix_stuck_schedule(self):
         schedule = self._seed_schedule()
         self._assert_scoped_965(
@@ -743,8 +735,6 @@ class TestRecordScopeMemberData965(RecordScopeBase965):
                 request.name,
                 {},
             ),
-            ("verenigingen.api.fix_stuck_dues_schedule.diagnose_stuck_schedule", "schedule_name",
-             schedule.name, {}),
             ("verenigingen.api.fix_stuck_dues_schedule.fix_stuck_schedule", "schedule_name",
              schedule.name, {"force": 0}),
             ("verenigingen.utils.donation_history_manager.get_donor_summary", "donor_name", donor.name, {}),

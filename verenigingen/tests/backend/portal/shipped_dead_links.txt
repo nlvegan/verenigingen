@@ -14,7 +14,6 @@
 
 /expense_claim
 /expense_claim_new
-/fix_account_types
 /install_email_templates
 /member_dashboard
 /membership_fee_adjustment

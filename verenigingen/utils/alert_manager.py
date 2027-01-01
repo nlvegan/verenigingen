@@ -25,7 +25,6 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
-    development_only_api,
     high_security_api,
     standard_api,
 )
@@ -483,41 +482,6 @@ def run_daily_checks() -> OperationResult[Dict[str, Any]]:
             _("Unable to complete daily alert checks. Please contact support."),
             errors=[str(e)],
             context={"operation": "run_daily_checks", "params": {}},
-        )
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_alert_system() -> OperationResult[Dict[str, Any]]:
-    """Test the alert system with a sample alert
-
-    Returns:
-        OperationResult[Dict[str, Any]]: Result with test alert status
-    """
-    try:
-        alert_manager = AlertManager()
-        alert_doc = alert_manager.send_alert(
-            alert_type="TEST_ALERT",
-            severity="LOW",
-            message="Test alert to verify email notifications are working",
-            details={"test": True, "timestamp": now()},
-        )
-
-        return OperationResult.ok(
-            {
-                "test_alert_sent": True,
-                "alert_name": alert_doc.name if alert_doc else None,
-                "timestamp": now(),
-            },
-            message="Test alert sent successfully",
-        )
-
-    except Exception as e:
-        frappe.log_error(f"Test alert failed: {str(e)}\n{traceback.format_exc()}", "Test Alert System Error")
-        return OperationResult.fail(
-            _("Test alert failed. Please check error logs."),
-            errors=[str(e)],
-            context={"operation": "test_alert_system", "params": {}},
         )
 
 

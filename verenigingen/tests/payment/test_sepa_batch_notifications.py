@@ -16,8 +16,8 @@ that is the outbound-email boundary. We patch it so that:
   notification function produced.
 
 All recipient resolution (``get_financial_admin_emails``), batch-state
-mutation (``handle_automated_batch_validation``), URL building, and the
-``test_notification_system`` endpoint run real production code against real
+mutation (``handle_automated_batch_validation``), and URL
+building run real production code against real
 Direct Debit Batch documents built by the test factory. No business logic is
 mocked.
 
@@ -41,7 +41,7 @@ class _SendCapture:
 
     Returns a successful OperationResult-like object so callers that inspect
     ``.success`` don't blow up. The production functions ignore the return
-    value, but test_notification_system relies only on not raising.
+    value.
     """
 
     def __init__(self):
@@ -271,26 +271,3 @@ class TestHandleAutomatedBatchValidation(EnhancedTestCase):
             fields=["content"],
         )
         self.assertTrue(any("validation passed" in (c["content"] or "").lower() for c in comments))
-
-
-class TestNotificationSystemEndpoint(EnhancedTestCase):
-    """test_notification_system whitelisted endpoint.
-
-    Guarded by @require_sepa_permission(ADMIN, BATCH_VALIDATE); Administrator
-    passes the gate. The email send boundary is mocked so no real mail goes out
-    but the endpoint's success/recipient bookkeeping is exercised for real.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.capture, self.patcher = _patch_send()
-        self.addCleanup(self.patcher.stop)
-
-    def test_endpoint_reports_success_and_recipients(self):
-        result = notif.test_notification_system()
-        self.assertTrue(result["success"])
-        self.assertIn("recipients", result)
-        self.assertEqual(len(result["recipients"]), len(notif.get_financial_admin_emails()))
-        # The send boundary was invoked once with the test notification key.
-        self.assertEqual(len(self.capture.calls), 1)
-        self.assertEqual(self.capture.last["kwargs"]["notification_key"], "email_template_test")

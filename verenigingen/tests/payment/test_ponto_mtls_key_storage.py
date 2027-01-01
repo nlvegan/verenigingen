@@ -400,26 +400,6 @@ class TestReadersUseTheProtectedStore(_PontoKeyTestBase):
         finally:
             service.__del__()
 
-    def test_debug_page_reports_the_key_as_configured_without_returning_it(self):
-        from unittest.mock import patch
-
-        import requests
-
-        from verenigingen.templates.pages import ponto_api_debug
-        from verenigingen.verenigingen_payments.ponto.utils.token_manager import PontoTokenManager
-
-        response = MagicMock(ok=True)
-        response.json.return_value = {"data": {}}
-        # Both stubs sit at the network edge: no token request and no API call leave the host.
-        with patch.object(PontoTokenManager, "get_valid_token", return_value="stub-token"), patch.object(
-            requests.Session, "get", return_value=response
-        ) as transport:
-            result = ponto_api_debug.test_mtls_connection()
-        self.assertTrue(transport.called, "the transport stub was not hit")
-        self.assertTrue(result["private_key_configured"])
-        self.assertTrue(result["client_mtls_active"], "debug probe could not build the mTLS client")
-        self.assertNotIn(self.key_pem, json.dumps(result, default=str))
-
 
 class TestMigrationPatch(_PontoKeyTestBase):
     """Existing stored values move to protected storage once, without being logged."""

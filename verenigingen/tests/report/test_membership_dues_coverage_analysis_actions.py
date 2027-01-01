@@ -22,7 +22,6 @@ Scope notes (verified against the production code, 2026-07-16):
     as a private File, returning ``{"file_url", "message"}``. (It previously called
     ``make_xlsx(..., file_name=...)`` -- an invalid kwarg -- and always raised
     TypeError; fixed 2026-07-16.)
-  * ``debug_coverage_fields`` is a dev-only diagnostic, left uncovered (low value).
 """
 
 import io

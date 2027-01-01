@@ -19,13 +19,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
-from verenigingen.utils.error_handling import log_error
 from verenigingen.utils.performance_dashboard import PerformanceMetrics
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    high_security_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.verenigingen_payments.utils.sepa_constants import batch_submitted_sql_condition
 from verenigingen.verenigingen_payments.utils.sepa_memory_optimizer import SEPAMemoryMonitor
 
@@ -788,49 +783,6 @@ def get_system_alerts() -> List[Dict[str, Any]]:
         List of active alerts
     """
     return _sepa_dashboard.get_system_alerts()
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def record_sepa_operation(
-    operation_type: str,
-    execution_time_ms: float,
-    success: bool = True,
-    record_count: int = 0,
-    error_message: str = None,
-) -> Dict[str, Any]:
-    """
-    Record SEPA operation for monitoring
-
-    Args:
-        operation_type: Type of operation
-        execution_time_ms: Execution time in milliseconds
-        success: Whether operation succeeded
-        record_count: Number of records processed
-        error_message: Error message if failed
-
-    Returns:
-        Success confirmation
-    """
-    try:
-        _sepa_dashboard.record_sepa_operation(
-            operation_type=operation_type,
-            execution_time_ms=float(execution_time_ms),
-            success=bool(success),
-            record_count=int(record_count),
-            error_message=error_message,
-        )
-
-        return {"success": True, "message": "Operation recorded successfully"}
-
-    except Exception as e:
-        log_error(
-            e,
-            context={"operation_type": operation_type, "execution_time_ms": execution_time_ms},
-            module="sepa_monitoring_dashboard",
-        )
-
-        return {"success": False, "error": str(e)}
 
 
 # Helper function for integration with existing SEPA operations

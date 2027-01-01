@@ -64,7 +64,6 @@ from verenigingen.utils.operation_result import OperationResult
 from verenigingen.utils.security.api_security_framework import (
     OperationType,
     critical_api,
-    high_security_api,
     standard_api,
     utility_api,
 )
@@ -211,37 +210,6 @@ def update_auto_creation_settings(
 
 
 @frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
-def test_customer_eligibility(customer_name: str, amount) -> OperationResult[Dict[str, Any]]:
-    """
-    Test if a customer would be eligible for donor auto-creation
-
-    Args:
-        customer_name: Customer to test
-        amount: Donation amount to test
-
-    Returns:
-        OperationResult: Eligibility test results
-    """
-    from verenigingen.services.member.donor.donor_auto_creation import test_auto_creation_conditions
-
-    try:
-        result = test_auto_creation_conditions(customer_name, flt(amount))
-        return OperationResult.ok(result, message=_("Customer eligibility test completed"))
-
-    except Exception as e:
-        frappe.log_error(
-            f"Error testing customer eligibility: {str(e)}\n{traceback.format_exc()}",
-            "Customer Eligibility Test Error",
-        )
-        return OperationResult.fail(
-            _("Failed to test customer eligibility"),
-            errors=[str(e)],
-            context={"operation": "test_customer_eligibility", "customer_name": customer_name},
-        )
-
-
-@frappe.whitelist()
 @standard_api(operation_type=OperationType.REPORTING)
 def get_donations_gl_accounts() -> OperationResult[Dict[str, Any]]:
     """
@@ -312,113 +280,6 @@ def get_customer_groups() -> OperationResult[Dict[str, Any]]:
             _("Failed to retrieve customer groups"),
             errors=[str(e)],
             context={"operation": "get_customer_groups"},
-        )
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.MEMBER_DATA)
-def simulate_auto_creation(
-    customer_name: str, amount, donations_account=None
-) -> OperationResult[Dict[str, Any]]:
-    """
-    Simulate donor auto-creation without actually creating records
-
-    Args:
-        customer_name: Customer to simulate for
-        amount: Donation amount
-        donations_account: GL account to use (optional)
-
-    Returns:
-        OperationResult: Simulation results
-    """
-    from verenigingen.services.member.donor.donor_auto_creation import (
-        has_existing_donor,
-        is_customer_group_eligible,
-    )
-
-    try:
-        settings = frappe.get_single("Verenigingen Settings")
-
-        # Use provided account or settings account
-        account = donations_account or settings.donations_gl_account
-
-        simulation = {
-            "would_create": False,
-            "customer_data": {},
-            "donor_data": {},
-            "conditions": {},
-            "messages": [],
-        }
-
-        # Check if customer exists
-        if not frappe.db.exists("Customer", customer_name):
-            simulation["conditions"]["customer_exists"] = False
-            simulation["messages"].append(f"Customer '{customer_name}' does not exist")
-            return OperationResult.ok(simulation, message=_("Simulation completed - customer not found"))
-
-        customer_doc = frappe.get_doc("Customer", customer_name)
-        simulation["customer_data"] = {
-            "name": customer_doc.name,
-            "customer_name": customer_doc.customer_name,
-            "customer_group": customer_doc.customer_group,
-            "email_id": customer_doc.email_id,
-        }
-
-        # Check all conditions
-        simulation["conditions"]["auto_creation_enabled"] = bool(settings.auto_create_donors)
-        if not settings.auto_create_donors:
-            simulation["messages"].append("Auto-creation is disabled")
-            return OperationResult.ok(simulation, message=_("Simulation completed - auto-creation disabled"))
-
-        simulation["conditions"]["donations_account_configured"] = bool(account)
-        if not account:
-            simulation["messages"].append("No donations GL account configured")
-            return OperationResult.ok(
-                simulation, message=_("Simulation completed - no donations account configured")
-            )
-
-        simulation["conditions"]["customer_group_eligible"] = is_customer_group_eligible(
-            customer_doc.customer_group, settings
-        )
-        if not simulation["conditions"]["customer_group_eligible"]:
-            simulation["messages"].append(f"Customer group '{customer_doc.customer_group}' not eligible")
-            return OperationResult.ok(
-                simulation, message=_("Simulation completed - customer group not eligible")
-            )
-
-        simulation["conditions"]["amount_sufficient"] = flt(amount) >= flt(settings.minimum_donation_amount)
-        if not simulation["conditions"]["amount_sufficient"]:
-            simulation["messages"].append(f"Amount {amount} below minimum {settings.minimum_donation_amount}")
-            return OperationResult.ok(simulation, message=_("Simulation completed - amount below minimum"))
-
-        simulation["conditions"]["donor_already_exists"] = has_existing_donor(customer_name)
-        if simulation["conditions"]["donor_already_exists"]:
-            simulation["messages"].append("Donor already exists for this customer")
-            return OperationResult.ok(simulation, message=_("Simulation completed - donor already exists"))
-
-        # All conditions met - simulate donor creation
-        simulation["would_create"] = True
-        simulation["donor_data"] = {
-            "donor_name": customer_doc.customer_name,
-            "donor_type": "Organization" if customer_doc.customer_type == "Company" else "Individual",
-            "donor_email": customer_doc.email_id,
-            "customer": customer_doc.name,
-            "creation_trigger_amount": flt(amount),
-            "customer_sync_status": "Auto-Created",
-        }
-        simulation["messages"].append("All conditions met - donor would be created")
-
-        return OperationResult.ok(simulation, message=_("Simulation completed - donor would be created"))
-
-    except Exception as e:
-        frappe.log_error(
-            f"Error in donor creation simulation: {str(e)}\n{traceback.format_exc()}",
-            "Auto-Creation Simulation Error",
-        )
-        return OperationResult.fail(
-            _("Failed to simulate donor creation"),
-            errors=[str(e)],
-            context={"operation": "simulate_auto_creation", "customer_name": customer_name},
         )
 
 

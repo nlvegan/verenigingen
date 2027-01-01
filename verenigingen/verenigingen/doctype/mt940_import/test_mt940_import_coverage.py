@@ -15,10 +15,9 @@
 #   - create_mollie_bulk_import(): the defensive branches that throw before any
 #     external call (no company, missing bank account, strategy normalization)
 #
-# The debug_import / debug_duplicates endpoints and the live Mollie bulk
-# importer success path are intentionally NOT covered here: they require either
-# a live Mollie API or back UI "debug" buttons, and the no-mock rule forbids
-# faking the boundary. They are covered (sandbox) or flagged in the sibling file.
+# The live Mollie bulk importer success path is intentionally NOT covered here: it
+# requires a live Mollie API, and the no-mock rule forbids faking the boundary. It is
+# covered (sandbox) or flagged in the sibling file.
 
 import frappe
 from frappe.utils import add_days, getdate, today

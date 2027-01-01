@@ -15,8 +15,6 @@ or run the maintenance whitelists end-to-end:
     and the no-op-when-unchanged branch.
   * ``validate_expense_approver_setup`` -- the approvers-without-role and
     inactive-approver diagnostic branches.
-  * ``fix_expense_approver_issues`` -- the admin maintenance whitelist that
-    reassigns approvers and grants the Expense Approver role (entirely uncovered).
 
 Real integration only: every Employee / User / Volunteer is a real tracked
 document, and assertions check the persisted DB state (Employee.expense_approver,
@@ -267,74 +265,4 @@ class TestValidateExpenseApproverSetupBranches(_NativeHelperFixtureMixin, Enhanc
         self.assertTrue(
             any("inactive approvers" in i and i[0].isdigit() for i in result["issues"]),
             f"expected an interpolated inactive-approver issue in: {result['issues']!r}",
-        )
-
-
-# ---------------------------------------------------------------------------
-# fix_expense_approver_issues -- admin maintenance whitelist (uncovered)
-# ---------------------------------------------------------------------------
-class TestFixExpenseApproverIssues(_NativeHelperFixtureMixin, EnhancedTestCase):
-    def setUp(self):
-        super().setUp()
-        self.member = self.create_test_member(first_name="FixAprv", last_name="Test")
-        self.volunteer = self.create_test_volunteer(member_name=self.member.name)
-
-    def test_fix_assigns_approver_to_employee_without_one(self):
-        """The 'employees_without_approvers' fix branch finds the volunteer for the
-        bare Employee and writes a computed approver. Assert the Employee row is
-        no longer approver-less after the fix."""
-        from verenigingen.services.volunteer.native_expense_helpers import (
-            fix_expense_approver_issues,
-        )
-
-        emp = self._make_employee(expense_approver=None)
-        # #1682: seating refreshes the approver of every linked Employee at once, so the
-        # seat is made BEFORE the Employee is linked; the bare Employee this branch
-        # exists for is then what a seat made ahead of the link leaves behind.
-        self._seat_financial_approver_for(self.volunteer)
-        self._link_volunteer_employee(self.volunteer, emp.name)
-        self.assertFalse(frappe.db.get_value("Employee", emp.name, "expense_approver"))
-
-        with self.assertNoErrorLog():
-            result = fix_expense_approver_issues()
-
-        self.assertTrue(result["success"])
-        self.assertGreaterEqual(result["fixed"], 1)
-        self.assertTrue(
-            frappe.db.get_value("Employee", emp.name, "expense_approver"),
-            "the bare Employee should have been assigned an approver by the fix",
-        )
-
-    def test_fix_grants_expense_approver_role(self):
-        """The 'approvers_without_role' fix branch appends the Expense Approver
-        role to the approver user via secure_document_operation. Assert the real
-        Has Role row now exists."""
-        from verenigingen.services.volunteer.native_expense_helpers import (
-            fix_expense_approver_issues,
-        )
-
-        roleless = self._make_approver_user(name_hint="grantrole")
-        emp = self._make_employee(expense_approver=roleless.name)
-        self._link_volunteer_employee(self.volunteer, emp.name)
-        # The Employee insert auto-granted the role; revoke it so the fix's
-        # role-grant branch has work to do.
-        self._revoke_expense_approver_role(roleless.name)
-
-        self.assertFalse(
-            frappe.db.exists(
-                "Has Role",
-                {"parent": roleless.name, "parenttype": "User", "role": "Expense Approver"},
-            )
-        )
-
-        with self.assertNoErrorLog():
-            result = fix_expense_approver_issues()
-
-        self.assertTrue(result["success"])
-        self.assertTrue(
-            frappe.db.exists(
-                "Has Role",
-                {"parent": roleless.name, "parenttype": "User", "role": "Expense Approver"},
-            ),
-            "the fix must grant the Expense Approver role to the role-less approver",
         )

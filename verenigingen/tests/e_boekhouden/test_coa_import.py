@@ -22,7 +22,6 @@ from verenigingen.e_boekhouden.utils.eboekhouden_coa_import import (
     discover_missing_bank_accounts,
     extract_bank_info_from_account_name,
     find_bank_accounts_in_coa,
-    fix_bank_account_mappings,
     generate_dutch_iban,
     generate_iban_if_possible,
     get_or_create_bank,
@@ -505,22 +504,6 @@ class TestFindAndDiscoverBankAccounts(_BankFlowBase):
         # Re-running discovery must no longer report it missing.
         again = discover_missing_bank_accounts(company=self.company)
         self.assertNotIn(self.bank_gl_account, [m["account"] for m in again["missing_bank_accounts"]])
-
-
-class TestFixBankAccountMappings(_BankFlowBase):
-    def test_fixes_non_bank_account_type(self):
-        # Seed a Receivable GL account and map a Bank Account to it (wrong type),
-        # then assert fix_bank_account_mappings flips it to type 'Bank'.
-        recv_name = self._insert_account("BankFlow Recv", "Receivable", "Asset")
-        self._insert_bank_account_mapped_to(recv_name, "BankFlow Mismatch BA")
-        self.assertEqual(frappe.db.get_value("Account", recv_name, "account_type"), "Receivable")
-
-        result = fix_bank_account_mappings(company=self.company)
-        self.assertTrue(result["success"])
-        # The Receivable account must have been switched to Bank.
-        self.assertEqual(frappe.db.get_value("Account", recv_name, "account_type"), "Bank")
-        fixed_accounts = [f["account"] for f in result["fixed_accounts"]]
-        self.assertIn(recv_name, fixed_accounts)
 
 
 class TestCleanupDuplicateBankAccounts(_BankFlowBase):

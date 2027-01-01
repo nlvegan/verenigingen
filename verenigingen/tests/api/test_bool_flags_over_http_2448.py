@@ -48,7 +48,6 @@ FIXED = {
     "verenigingen.services.billing.invoice_management:bulk_generate_dues_invoices": ["dry_run"],
     "verenigingen.services.billing.invoice_management:get_dues_schedules_summary": ["include_orphaned"],
     "verenigingen.services.billing.invoice_management:cleanup_orphaned_schedules": ["dry_run"],
-    "verenigingen.services.billing.invoice_management:cleanup_orphaned_member_references": ["dry_run"],
     "verenigingen.services.billing.invoice_management:cleanup_orphaned_membership_data": ["dry_run"],
     "verenigingen.e_boekhouden.services.account_hierarchy_service:reorganize_account_hierarchy": ["dry_run"],
     "verenigingen.e_boekhouden.services.account_hierarchy_service:reclassify_accounts_by_group_mappings": [
@@ -227,7 +226,7 @@ class TestEveryUnsafeFlagIsAnnotated(VereningingenTestCase):
                 self.assertIn(param, hints, (target, param))
                 self.assertIs(hints[param].annotation, bool, (target, param))  # a string annotation is skipped by Frappe
                 checked += 1
-        self.assertEqual(checked, 14)  # the 14 parameters the census listed that still exist; guards a silently shrunk table
+        self.assertEqual(checked, 13)  # the 13 parameters the census listed that still exist; guards a silently shrunk table
 
 
 class TestAnnotationCoercesOverHttp(CommittedLoginUsersMixin, VereningingenTestCase):

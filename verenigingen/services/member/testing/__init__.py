@@ -3,6 +3,5 @@ Member Testing Services - Testing and debugging utilities for member functionali
 
 Contains testing and debugging tools:
 - Member functionality testing utilities
-- Member debugging and diagnostic tools
 - Development and QA support functions
 """

@@ -6,8 +6,6 @@ Handles creation and linking of User accounts for Employees created from Volunte
 
 import frappe
 
-from verenigingen.utils.security.api_security_framework import OperationType, critical_api
-
 
 def safe_log_error(message, title=None):
     """Helper to log errors; the message is kept in full (#1138), the title is never empty."""
@@ -308,55 +306,6 @@ def create_employee_for_approved_volunteer(volunteer_doc):
     except Exception as e:
         safe_log_error(f"Error creating employee for approved volunteer {volunteer_doc.name}: {str(e)}")
         return None
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.ADMIN)
-def fix_existing_employee_user_links():
-    """Fix existing employees without user_id links"""
-    try:
-        # Get all employees created from volunteers
-        employees_without_users = frappe.db.sql(
-            """
-            SELECT
-                e.name as employee_id,
-                e.personal_email,
-                e.company_email,
-                v.name as volunteer_id,
-                v.email as volunteer_email,
-                v.volunteer_name
-            FROM `tabEmployee` e
-            LEFT JOIN `tabVolunteer` v ON v.employee_id = e.name
-            WHERE (e.user_id IS NULL OR e.user_id = '')
-            AND v.name IS NOT NULL
-        """,
-            as_dict=True,
-        )
-
-        fixed_count = 0
-        errors = []
-
-        for record in employees_without_users:
-            try:
-                fixed, error = _fix_one_employee_link(record)
-            except Exception as e:
-                errors.append(f"Error processing employee {record.employee_id}: {str(e)}")
-                continue
-            if error:
-                errors.append(error)
-            elif fixed:
-                fixed_count += 1
-
-        return {
-            "success": True,
-            "fixed_count": fixed_count,
-            "total_processed": len(employees_without_users),
-            "errors": errors,
-        }
-
-    except Exception as e:
-        frappe.log_error(f"Error fixing employee user links: {str(e)}")
-        return {"success": False, "error": str(e)}
 
 
 def _fix_one_employee_link(record):

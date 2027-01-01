@@ -762,8 +762,13 @@ class WholeTreeTotalsTest(unittest.TestCase):
         # `schedule._ignore_permissions = True` (that attribute has no effect any more) and
         # enters `server_context(DUES_SCHEDULE_IGNORE_PERMISSIONS)` instead. The enforcer does
         # not read server_context as a bypass; the test still relaxes the same check.
-        self.assertEqual(242, len(self.findings), "finding count moved")
-        self.assertEqual(214, len(tqe.counts_of(self.findings)), "key count moved")
+        # 242 -> 239 findings, 214 -> 211 keys (dead-code removal of the unused debug/test
+        # endpoints): the two DATABASE MOCK keys of TestRunTerminationDiagnostics (a whole
+        # test class that only exercised run_termination_diagnostics) and the PERMISSION BYPASS
+        # key of TestClassifierWhitelistedAPIs._strip_admin_roles went with the tests that
+        # exercised the deleted functions. Their baseline lines went with them; none was added.
+        self.assertEqual(239, len(self.findings), "finding count moved")
+        self.assertEqual(211, len(tqe.counts_of(self.findings)), "key count moved")
 
     def test_findings_are_keyed_to_a_named_scope(self):
         """A key of '<module>' is legitimate but should stay rare; a flood of them

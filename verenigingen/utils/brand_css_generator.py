@@ -7,11 +7,7 @@ import os
 
 import frappe
 
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    standard_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, standard_api
 
 
 def is_light_color(hex_color):
@@ -680,48 +676,3 @@ try:
         ensure_brand_css_exists()
 except Exception:
     pass  # Ignore errors during import
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def debug_member_user_link():
-    """Debug Member-User link for troubleshooting"""
-    member_name = "Assoc-Member-2025-07-0030"
-
-    try:
-        member = frappe.get_doc("Member", member_name)
-        result = {
-            "member_name": member.full_name,
-            "member_email": member.email,
-            "user_field_value": member.user,
-            "user_field_type": str(type(member.user)),
-            "user_field_empty": not member.user,
-        }
-
-        if member.user:
-            # Check if the user record exists
-            user_exists = frappe.db.exists("User", member.user)
-            result["user_record_exists"] = user_exists
-
-            if user_exists:
-                user_doc = frappe.get_doc("User", member.user)
-                result["user_email"] = user_doc.email
-                result["user_enabled"] = user_doc.enabled
-            else:
-                result["error"] = "User record does not exist in database"
-        else:
-            result["message"] = "No user linked to this member"
-
-            # Check if there's a user with the same email
-            if member.email:
-                users_with_email = frappe.get_all(
-                    "User", filters={"email": member.email}, fields=["name", "email", "enabled"]
-                )
-                result["users_with_same_email"] = users_with_email
-
-        return result
-
-    except Exception as e:
-        import traceback
-
-        return {"error": str(e), "traceback": traceback.format_exc()}

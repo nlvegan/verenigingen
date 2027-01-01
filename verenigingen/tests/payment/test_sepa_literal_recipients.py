@@ -205,25 +205,22 @@ class TestBatchSendersSkipWithoutRecipients(EnhancedTestCase):
         notif.send_batch_warning_notification(batch, issue)
         notif.send_daily_batch_summary({"processed": 1}, {"total_invoices": 1})
         notif.send_system_error_notification("boom")
-        return notif.test_notification_system()
 
     def test_no_sender_mails_nobody(self):
         sender = MagicMock()
         with patch("verenigingen.services.communication.email_service.EmailService.send_templated_email", sender):
             with patch.object(notif, "get_financial_admin_emails", return_value=[]):
-                result = self._run_all()
+                self._run_all()
         self.assertEqual(sender.call_count, 0)
-        self.assertFalse(result["success"])
 
     def test_control_senders_do_mail_a_resolved_recipient(self):
         sender = MagicMock(return_value=OperationResult.ok({}))  # a real "queued" result (#2178)
         with patch("verenigingen.services.communication.email_service.EmailService.send_templated_email", sender):
             with patch.object(notif, "get_financial_admin_emails", return_value=["fin-2002@example.org"]):
-                result = self._run_all()
-        self.assertEqual(sender.call_count, 5)
+                self._run_all()
+        self.assertEqual(sender.call_count, 4)
         for call in sender.call_args_list:
             self.assertEqual(call.kwargs["recipients"], ["fin-2002@example.org"])
-        self.assertTrue(result["success"])
 
 
 class TestBalanceMonitorEmergency(EnhancedTestCase):

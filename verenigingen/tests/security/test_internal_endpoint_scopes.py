@@ -264,7 +264,7 @@ class TestInternalEndpointScopes(EnhancedTestCase):
         errors_before = frappe.db.count("Error Log")
         try:
             try:
-                self._last_return_scopes = frappe.handler.execute_cmd(cmd)
+                frappe.handler.execute_cmd(cmd)
                 kind, text = "ok", ""
             except Exception as exc:
                 kind, text = type(exc).__name__, str(exc)
@@ -378,30 +378,6 @@ class TestInternalEndpointScopes(EnhancedTestCase):
 
     def test_op_11_e_boekhouden_dashboard_refresh_dashboard_data(self):
         self._check_operation_scopes(11)
-
-    # ------------------------------------------------------------------ a caller of a gated operation
-
-    def test_the_owl_theme_self_test_does_not_report_a_refused_sync_as_success(self):
-        """``test_owl_theme_integration`` calls the gated sync inside a try block: a refusal must show up
-        as a failure of the self-test, never as a successful sync."""
-        cmd = f"{PKG}.verenigingen.doctype.brand_settings.brand_settings.test_owl_theme_integration"
-        p = self._all_personas_scopes()
-        with ExitStack() as stack:
-            # Mock justified: Infrastructure - the self-test may commit; the test transaction is rolled back instead
-            stack.enter_context(patch("frappe.db.commit"))
-            self._last_return_scopes = None
-            seat_result = self._dispatch_scopes(p.admin_seat, cmd, {})
-            seat_report = self._last_return_scopes
-            self._last_return_scopes = None
-            staff_result = self._dispatch_scopes(p.staff, cmd, {})
-            staff_report = self._last_return_scopes
-        self.assertEqual(seat_result[0], "ok", seat_result)
-        self.assertFalse(seat_report["overall_success"], seat_report)
-        self.assertIn("not permitted", seat_report.get("error", ""), seat_report)
-        self.assertNotIn("sync_functionality", seat_report)
-        self.assertEqual(staff_result[0], "ok", staff_result)
-        self.assertIn("sync_functionality", staff_report, "control: the sync ran for staff")
-        self.assertNotIn("not permitted", str(staff_report.get("error", "")))
 
     # ------------------------------------------------------------------ the one shared predicate
 

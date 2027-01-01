@@ -18,32 +18,19 @@ Targets (verenigingen/verenigingen_payments/mollie/api/monitoring_api.py):
   - get_error_recovery_status
   - reset_circuit_breakers (admin)
   - process_recovery_queues (admin: all-queues + named-queue + unknown-queue throw)
-  - run_health_check / clear_performance_data / test_error_recovery (dev-only)
   - _get_recovery_performance_metrics
   - _calculate_recovery_system_health (excellent/good/fair/poor + exception path)
 """
-
-from unittest.mock import patch
 
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.utils.security.types import EnvironmentLevel
 from verenigingen.verenigingen_payments.mollie.api import monitoring_api
 from verenigingen.verenigingen_payments.mollie.utils.error_recovery import (
     CircuitBreakerState,
     error_recovery,
 )
-
-# Where the security framework detects the deployment environment. A fresh CI
-# site reports PRODUCTION (no developer_mode), which makes the @development_only_api
-# endpoints (run_health_check / clear_performance_data / test_error_recovery) raise
-# before their logic runs. Forcing DEVELOPMENT at this environment boundary lets the
-# dev-only endpoint logic be exercised on any site, exactly as on a developer_mode
-# dev box — without mocking any business logic.
-_ENV_DETECT = "verenigingen.utils.security.environment_validator.EnvironmentValidator.get_current_environment"
-
 
 class TestRecoverySystemHealthCalc(EnhancedTestCase):
     """_calculate_recovery_system_health — pure scoring logic."""
@@ -206,18 +193,14 @@ class TestProcessRecoveryQueues(EnhancedTestCase):
 
 
 class TestHealthAndPerformanceEndpoints(EnhancedTestCase):
-    """The read endpoints + dev-only utilities all return well-formed payloads."""
+    """The read endpoints all return well-formed payloads."""
 
     def setUp(self):
         super().setUp()
-        # Force DEVELOPMENT so @development_only_api endpoints are reachable on CI.
-        self._env_patch = patch(_ENV_DETECT, return_value=EnvironmentLevel.DEVELOPMENT)
-        self._env_patch.start()
-        self.addCleanup(self._env_patch.stop)
         # performance_monitor.metrics is a process-global singleton list shared
         # across the whole suite. Snapshot and clear it so each test starts from a
-        # known-empty state: otherwise a stray entry left by a sibling test (e.g.
-        # the clear_performance_data sentinel) poisons get_overall_health, which
+        # known-empty state: otherwise a stray entry left by a sibling test poisons
+        # get_overall_health, which
         # iterates the list expecting real metric objects with a .timestamp.
         from verenigingen.verenigingen_payments.mollie.utils.monitoring import performance_monitor
 
@@ -228,7 +211,6 @@ class TestHealthAndPerformanceEndpoints(EnhancedTestCase):
     def tearDown(self):
         self._perf_monitor.metrics.clear()
         self._perf_monitor.metrics.extend(self._saved_metrics)
-        self._env_patch.stop()
         super().tearDown()
 
     def test_get_integration_health_shape(self):
@@ -327,32 +309,3 @@ class TestHealthAndPerformanceEndpoints(EnhancedTestCase):
                 result["summary"]["total_services"],
                 result["summary"]["healthy"] + result["summary"]["unhealthy"],
             )
-
-    def test_run_health_check_returns_overall_status(self):
-        with self.set_user("Administrator"):
-            result = monitoring_api.run_health_check()
-            self.assertIn("overall_status", result)
-            self.assertIn("summary", result)
-
-    def test_clear_performance_data_empties_metrics(self):
-        with self.set_user("Administrator"):
-            from verenigingen.verenigingen_payments.mollie.utils.monitoring import performance_monitor
-
-            performance_monitor.metrics.append("sentinel")
-            result = monitoring_api.clear_performance_data()
-            self.assertEqual(result["status"], "success")
-            self.assertEqual(len(performance_monitor.metrics), 0, "metrics list should be cleared")
-
-    def test_error_recovery_self_test_all_passed(self):
-        """Regression: the retry sub-test referenced error_recovery.RetryConfig,
-        but RetryConfig is a module-level class (not an instance attribute), so it
-        raised AttributeError and the retry_mechanism self-test always reported
-        'failed' / all_passed=False. After importing RetryConfig at module scope
-        all three sub-tests pass."""
-        with self.set_user("Administrator"):
-            result = monitoring_api.test_error_recovery()
-            # The endpoint exercises retry, circuit-breaker and workflow creation
-            self.assertTrue(result["all_passed"], result.get("tests_run"))
-            test_names = {t["test"] for t in result["tests_run"]}
-            self.assertEqual(test_names, {"retry_mechanism", "circuit_breaker", "recovery_workflow"})
-            self.assertTrue(all(t["status"] == "passed" for t in result["tests_run"]))

@@ -47,7 +47,6 @@ POST /api/method/verenigingen.<module_path>.<function_name>
 - [Volunteer Application](#volunteer-application)
 - [Volunteer Skills](#volunteer-skills)
 - [Team Management](#team-management)
-- [Team Admin Utilities](#team-admin-utilities)
 - [Expense Claim Queries](#expense-claim-queries)
 - [Email Template Manager](#email-template-manager)
 - [Membership Email Templates](#membership-email-templates)
@@ -172,7 +171,6 @@ Admin-only endpoints for reviewing and processing membership applications.
 | `get_suspension_preview(member_name)` | Login | `@high_security_api(MEMBER_DATA)` | Returns preview of suspension impact |
 | `bulk_suspend_members(members, suspension_reason, ...)` | Login | -- | Suspends multiple members at once |
 | `get_suspension_status_safe(member_name)` | Guest | `@standard_api(MEMBER_DATA)` | Safe public suspension status check |
-| `test_bank_details_debug()` | Login | -- | Debug endpoint for bank details |
 
 ---
 
@@ -407,10 +405,8 @@ Member-facing payment dashboard endpoints. All require login.
 |---|---|---|---|
 | `get_auto_creation_dashboard()` | Login | `@standard_api(REPORTING)` | Returns auto-creation dashboard data |
 | `update_auto_creation_settings(...)` | Login | -- | Updates donor auto-creation settings |
-| `test_customer_eligibility(customer_name, amount)` | Login | `@high_security_api(MEMBER_DATA)` | Tests whether a customer is eligible for auto-creation |
 | `get_donations_gl_accounts()` | Login | `@standard_api(REPORTING)` | Returns GL accounts used for donations |
 | `get_customer_groups()` | Login | `@standard_api(REPORTING)` | Returns available customer groups |
-| `simulate_auto_creation(customer_name, amount, donations_account)` | Login | `@high_security_api(MEMBER_DATA)` | Simulates auto-creation without persisting |
 | `check_test_accounts()` | Login | -- | Checks test account configuration |
 | `bulk_process_pending_payments(...)` | Login | -- | Processes pending payments in bulk |
 
@@ -528,7 +524,6 @@ Note: `daily_batch_optimization()` is a scheduled task (not whitelisted), called
 
 | Endpoint | Auth | Security Decorator | Description |
 |---|---|---|---|
-| `test_notification_system()` | Login | -- | Tests the SEPA batch notification system |
 
 ---
 
@@ -631,14 +626,6 @@ Note: `daily_batch_optimization()` is a scheduled task (not whitelisted), called
 
 ---
 
-## Team Admin Utilities
-
-**Module:** `vereinigingen.api.team_admin_utilities`
-
-Note: This module is listed in `whitelist_files.txt` but contains no `@frappe.whitelist()` endpoints itself (helper functions only).
-
----
-
 ## Expense Claim Queries
 
 **Module:** `vereinigingen.api.expense_claim_queries`
@@ -659,7 +646,6 @@ Note: This module is listed in `whitelist_files.txt` but contains no `@frappe.wh
 |---|---|---|---|
 | `create_comprehensive_email_templates()` | Login | -- | Creates the missing standard email templates; never modifies existing ones |
 | `reset_stock_email_templates()` | Admin | critical | Explicit reset: restores stock content of all standard email templates |
-| `test_email_template(template_name, test_context)` | Login | -- | Tests rendering of an email template |
 
 Note: `send_template_email()` and `get_email_template()` are internal helper functions (not whitelisted).
 

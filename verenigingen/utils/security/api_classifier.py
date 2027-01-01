@@ -11,19 +11,16 @@ import importlib
 import inspect
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import frappe
-from frappe import _
 
-from verenigingen.utils.constants import Roles
 from verenigingen.utils.security.api_security_framework import (
     APISecurityFramework,
     OperationType,
     SecurityLevel,
-    development_only_api,
     get_security_framework,
 )
 from verenigingen.utils.security.audit_logging import AuditSeverity, get_audit_logger
@@ -793,79 +790,6 @@ def get_api_classifier() -> APIClassifier:
     if _api_classifier is None:
         _api_classifier = APIClassifier()
     return _api_classifier
-
-
-# API endpoints for classification and migration
-@frappe.whitelist()
-@development_only_api()
-def classify_all_api_endpoints():
-    """API endpoint to classify all endpoints"""
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Only System Managers can perform API classification"), frappe.PermissionError)
-
-    try:
-        classifier = get_api_classifier()
-        endpoints = classifier.classify_all_endpoints()
-
-        return {
-            "success": True,
-            "total_endpoints": len(endpoints),
-            "endpoints": [asdict(endpoint) for endpoint in endpoints],
-        }
-
-    except Exception as e:
-        frappe.log_error(f"API classification failed: {str(e)}")
-        return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
-@development_only_api()
-def generate_migration_report():
-    """Generate comprehensive migration report"""
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Only System Managers can generate migration reports"), frappe.PermissionError)
-
-    try:
-        classifier = get_api_classifier()
-        report = classifier.generate_migration_report()
-
-        return {"success": True, "report": report}
-
-    except Exception as e:
-        frappe.log_error(f"Migration report generation failed: {str(e)}")
-        return {"success": False, "error": str(e)}
-
-
-@frappe.whitelist()
-@development_only_api()
-def get_implementation_code(module_path: str, function_name: str):
-    """Get implementation code for securing a specific endpoint"""
-    if Roles.SYSTEM_MANAGER not in frappe.get_roles():
-        frappe.throw(_("Only System Managers can generate implementation code"), frappe.PermissionError)
-
-    try:
-        classifier = get_api_classifier()
-
-        # Find the endpoint
-        if not classifier.classified_endpoints:
-            classifier.classify_all_endpoints()
-
-        endpoint = None
-        for e in classifier.classified_endpoints:
-            if e.module_path == module_path and e.function_name == function_name:
-                endpoint = e
-                break
-
-        if not endpoint:
-            return {"success": False, "error": "Endpoint not found"}
-
-        implementation_code = classifier.generate_implementation_code(endpoint)
-
-        return {"success": True, "endpoint": asdict(endpoint), "implementation_code": implementation_code}
-
-    except Exception as e:
-        frappe.log_error(f"Implementation code generation failed: {str(e)}")
-        return {"success": False, "error": str(e)}
 
 
 def setup_api_classifier():

@@ -200,9 +200,6 @@ bench --site dev.veganisme.net execute verenigingen.utils.alert_manager.run_hour
 
 # Run daily checks manually
 bench --site dev.veganisme.net execute verenigingen.utils.alert_manager.run_daily_checks
-
-# Test alert system
-bench --site dev.veganisme.net execute verenigingen.utils.alert_manager.test_alert_system
 ```
 
 ### System Health Commands

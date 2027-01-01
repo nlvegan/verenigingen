@@ -13,45 +13,10 @@ import frappe
 from verenigingen.e_boekhouden.services.account_diagnostics_service import (
     AccountDiagnosticsService,
     check_tax_accounts as new_check_tax_accounts,
-    diagnose_account_structure as new_diagnose_account_structure,
     find_misplaced_accounts as new_find_misplaced_accounts,
 )
-from verenigingen.e_boekhouden.services.account_organization_service import (
-    AccountOrganizationService,
-    organize_balance_sheet_accounts as new_organize_balance_sheet_accounts,
-)
-from verenigingen.utils.security.api_security_framework import OperationType, critical_api, high_security_api
-
-
-# Backward compatibility wrappers
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def fix_balance_sheet_account_parents():
-    """
-    DEPRECATED: Use AccountOrganizationService.organize_balance_sheet_accounts() instead.
-
-    Maintained for backward compatibility only.
-    """
-    frappe.logger().warning(
-        "fix_balance_sheet_account_parents() is deprecated. "
-        "Use AccountOrganizationService.organize_balance_sheet_accounts() instead."
-    )
-    return new_organize_balance_sheet_accounts()
-
-
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
-def diagnose_account_structure():
-    """
-    DEPRECATED: Use AccountDiagnosticsService.diagnose_account_structure() instead.
-
-    Maintained for backward compatibility only.
-    """
-    frappe.logger().warning(
-        "diagnose_account_structure() is deprecated. "
-        "Use AccountDiagnosticsService.diagnose_account_structure() instead."
-    )
-    return new_diagnose_account_structure()
+from verenigingen.e_boekhouden.services.account_organization_service import AccountOrganizationService
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 
 
 @frappe.whitelist()
@@ -68,23 +33,6 @@ def check_tax_accounts():
     return new_check_tax_accounts()
 
 
-@frappe.whitelist()
-@high_security_api(operation_type=OperationType.FINANCIAL)
-def fix_tax_group_parents():
-    """
-    DEPRECATED: This function is no longer needed.
-    Use AccountOrganizationService.organize_balance_sheet_accounts() instead,
-    which handles tax groups automatically.
-
-    Maintained for backward compatibility only.
-    """
-    frappe.logger().warning(
-        "fix_tax_group_parents() is deprecated. "
-        "Use AccountOrganizationService.organize_balance_sheet_accounts() instead."
-    )
-    return new_organize_balance_sheet_accounts()
-
-
 # Legacy function stubs for old code that might still reference them
 def analyze_account_hierarchy(accounts_data):
     """
@@ -96,20 +44,6 @@ def analyze_account_hierarchy(accounts_data):
         "Use AccountDiagnosticsService for account analysis."
     )
     return set()  # Return empty set for backward compatibility
-
-
-@frappe.whitelist()
-@critical_api(operation_type=OperationType.FINANCIAL)
-def fix_account_groups():
-    """
-    DEPRECATED: This function is no longer needed.
-    Use AccountOrganizationService.organize_balance_sheet_accounts() instead.
-    """
-    frappe.logger().warning(
-        "fix_account_groups() is deprecated. "
-        "Use AccountOrganizationService.organize_balance_sheet_accounts() instead."
-    )
-    return {"success": False, "error": "This function is deprecated. Use AccountOrganizationService instead."}
 
 
 @frappe.whitelist()

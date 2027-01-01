@@ -6,7 +6,6 @@ Covers the pure / DB-only account helpers of the migration controller
 * ``do_clear_existing_accounts`` (no-company / empty / dry-run / real-delete-with-GL / delete-failure)
 * ``get_account_type_recommendations`` (show_all branches / classification / code-less skip / empty)
 * ``cleanup_chart_of_accounts`` (module-level delegate, default safe path)
-* ``test_group_mappings`` (settings -> parse_account_group_mappings count)
 
 No business logic is mocked: every method is exercised against real DB rows.
 A dedicated company is used wherever accounts are deleted/created so the shared
@@ -310,64 +309,3 @@ class TestMigrationControllerAccounts(EnhancedTestCase):
         # Fresh company, no eBoekhouden accounts -> nothing deleted (proves
         # delete_all=False scoped to flagged accounts, not the whole CoA).
         self.assertEqual(result["results"]["accounts_deleted"], 0)
-
-    # ------------------------------------------------------- test_group_mappings
-    def test_group_mappings_counts_structured_table(self):
-        """test_group_mappings returns the count of configured group mappings.
-
-        Configures group_type_mappings on the E-Boekhouden Settings Single (via
-        db writes, never .save() - api_token is mandatory) and asserts the count
-        and field-exists flags returned by the whitelisted method.
-        """
-        settings_name = "E-Boekhouden Settings"
-        meta = frappe.get_meta(settings_name)
-        if not meta.has_field("group_type_mappings"):
-            self.skipTest("group_type_mappings field not present on settings")
-
-        # Snapshot existing rows so we restore them after the test.
-        existing = frappe.get_all(
-            "E-Boekhouden Group Type Mapping",
-            filters={"parent": settings_name, "parenttype": settings_name},
-            fields=["group_code", "group_name", "root_type", "account_type"],
-            order_by="idx",
-        )
-
-        def _set_rows(rows):
-            frappe.db.delete(
-                "E-Boekhouden Group Type Mapping",
-                {"parent": settings_name, "parenttype": settings_name},
-            )
-            for idx, r in enumerate(rows, start=1):
-                child = frappe.new_doc("E-Boekhouden Group Type Mapping")
-                child.parent = settings_name
-                child.parenttype = settings_name
-                child.parentfield = "group_type_mappings"
-                child.idx = idx
-                child.group_code = r["group_code"]
-                child.group_name = r["group_name"]
-                child.root_type = r["root_type"]
-                if r.get("account_type"):
-                    child.account_type = r["account_type"]
-                child.insert()
-            frappe.db.commit()
-            frappe.clear_document_cache(settings_name, settings_name)
-
-        try:
-            rows = [
-                {"group_code": "TST001", "group_name": "Test Vaste activa", "root_type": "Asset"},
-                {"group_code": "TST002", "group_name": "Test Schulden", "root_type": "Liability"},
-                {"group_code": "TST003", "group_name": "Test Omzet", "root_type": "Income"},
-            ]
-            _set_rows(rows)
-
-            doc = self._make_migration()
-            result = doc.test_group_mappings()
-
-            self.assertTrue(result["success"])
-            self.assertEqual(result["mappings_count"], len(rows))
-            self.assertTrue(result["balance_sheet_field_exists"])
-            self.assertTrue(result["pl_field_exists"])
-            # The parsed mapping carries the structured root_type per group code.
-            self.assertEqual(result["mappings"]["TST001"]["root_type"], "Asset")
-        finally:
-            _set_rows(existing)

@@ -235,14 +235,6 @@ frappe.call("verenigingen.utils.brand_css_generator.check_brand_settings_and_gen
 bench --site dev.veganisme.net clear-cache
 ```
 
-### Test Owl Theme Integration
-
-```python
-# From Frappe Console
-result = frappe.call("verenigingen.verenigingen.doctype.brand_settings.brand_settings.test_owl_theme_integration")
-frappe.utils.pretty_print(result)
-```
-
 ---
 
 ## Color Selection Best Practices

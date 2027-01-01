@@ -15,7 +15,6 @@ ensure_role_survives_profile_resync``) and its rollout to the call sites
 found by the class sweep that grep'd for ``append("roles"`` across the app:
 
 - verenigingen/utils/team_role_profile_hooks.py::_sync_team_lead_role
-- verenigingen/services/volunteer/native_expense_helpers.py::fix_expense_approver_issues
 - verenigingen/setup/public_document_creator_setup.py::assign_public_creator_roles
 - verenigingen/services/member/account/member_role_service.py::_assign_individual_member_roles
 - verenigingen/services/member/account/account_creation_manager.py::assign_roles_and_profile
@@ -37,7 +36,6 @@ test_department_hierarchy.py) rather than here.
 import frappe
 
 from verenigingen.tests.fixtures.enhanced_test_factory import EnhancedTestCase
-from verenigingen.tests.support.sepa_test_company import get_eur_test_company
 from verenigingen.utils.constants import Roles
 from verenigingen.utils.user_role_grant import ensure_role_survives_profile_resync
 
@@ -138,40 +136,6 @@ class TestUserRoleGrant(EnhancedTestCase):
         team_doc.save(ignore_permissions=True)
         return team_doc
 
-    def _make_employee_with_expense_approver(self, email):
-        """A real Employee whose expense_approver is `email`, so
-        validate_expense_approver_setup() genuinely flags it (rather than
-        mocking that DB-query helper, which the repo's test-quality gate
-        blocks as a business-logic mock -- and rightly so, since it would
-        stop testing whether the real query even finds the row).
-
-        expense_approver is set via db_set AFTER insert, deliberately
-        bypassing Employee's own on_update hook
-        (hrms.overrides.employee_master.update_approver_role, which calls
-        User.add_roles("Expense Approver") and would otherwise grant the
-        role through a completely different path, defeating the point of
-        this test). This also matches the real scenario
-        fix_expense_approver_issues() exists for: an expense_approver
-        reference written by a path that never ran that hook (bulk import,
-        a patch, or a direct SQL update)."""
-        company = get_eur_test_company()
-        emp = frappe.get_doc(
-            {
-                "doctype": "Employee",
-                "first_name": f"RoleGrantEmp{frappe.generate_hash(length=5)}",
-                "gender": "Other",
-                "date_of_birth": "1990-01-01",
-                "date_of_joining": "2020-01-01",
-                "status": "Active",
-                "company": company,
-                "user_id": email,
-            }
-        )
-        emp.insert(ignore_permissions=True)
-        emp.db_set("expense_approver", email, update_modified=False)  # ast-skip: ERPNext HR field
-        self._track_test_document("Employee", emp.name, priority=2)
-        return emp
-
     # ------------------------------------------------------------- core helper
     def test_plain_append_save_is_silently_defeated_by_role_profile(self):
         """The bug #1195 reports, reproduced directly against frappe core.
@@ -258,18 +222,6 @@ class TestUserRoleGrant(EnhancedTestCase):
         _sync_team_lead_role(email)
 
         self.assertIn("Team Lead", frappe.get_roles(email))
-
-    # ------------------------------------------------- native_expense_helpers
-    def test_fix_expense_approver_issues_survives_role_profile(self):
-        from verenigingen.services.volunteer import native_expense_helpers as neh
-
-        email = self._make_user_with_role_profile(prefix="native-expense-helpers-test")
-        self._make_employee_with_expense_approver(email)
-
-        result = neh.fix_expense_approver_issues()
-
-        self.assertGreaterEqual(result["fixed"], 1)
-        self.assertIn(Roles.EXPENSE_APPROVER, frappe.get_roles(email))
 
     # --------------------------------------------- public_document_creator_setup
     def test_assign_public_creator_roles_survives_role_profile(self):

@@ -324,35 +324,7 @@ class TestDonorAutoCreation(VereningingenTestCase):
         self.assertGreaterEqual(stats['auto_created_count'], 1)
         self.assertGreaterEqual(stats['total_trigger_amount'], 75.0)
         self.assertIsInstance(stats['recent_creations'], list)
-        
-    def test_test_auto_creation_conditions_api(self):
-        """Test the test_auto_creation_conditions API endpoint"""  
-        from verenigingen.services.member.donor.donor_auto_creation import test_auto_creation_conditions
-        
-        # Create test customer
-        customer = self.create_test_customer(
-            customer_name="Conditions Test Customer",
-            customer_group="General"
-        )
-        
-        # Test conditions that should pass
-        result = test_auto_creation_conditions(customer.name, 50.0)
-        
-        self.assertTrue(result['would_create'])
-        self.assertTrue(result['conditions']['auto_creation_enabled'])
-        self.assertTrue(result['conditions']['donations_account_configured'])
-        self.assertTrue(result['conditions']['customer_exists'])
-        self.assertTrue(result['conditions']['customer_group_eligible'])
-        self.assertTrue(result['conditions']['amount_sufficient'])
-        self.assertFalse(result['conditions']['donor_already_exists'])
-        
-        # Test conditions that should fail (amount too low)
-        result_fail = test_auto_creation_conditions(customer.name, 5.0)
-        
-        self.assertFalse(result_fail['would_create'])
-        self.assertFalse(result_fail['conditions']['amount_sufficient'])
-        self.assertEqual(result_fail['conditions']['failure_reason'], "Amount 5.0 below minimum 10.0")
-        
+
     def test_customer_sync_after_auto_creation(self):
         """Test that customer sync works properly after auto-creation"""
         # Create customer and trigger auto-creation

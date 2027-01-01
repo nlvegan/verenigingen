@@ -9,11 +9,7 @@ import frappe
 from verenigingen.utils.api_response import APIResponse, api_response_handler
 from verenigingen.utils.error_handling import cache_with_ttl
 from verenigingen.utils.secure_operations import secure_document_operation
-from verenigingen.utils.security.api_security_framework import (
-    OperationType,
-    development_only_api,
-    high_security_api,
-)
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.security.permission_existence_guard import permission_allowed_without_oracle
 
 
@@ -221,42 +217,3 @@ def format_member_address(member_name: str):
         }
 
     return _cached_address_payload(member.primary_address)
-
-
-@frappe.whitelist()
-@development_only_api()
-def test_address_formatting():
-    """Test the address formatting with sample data"""
-    try:
-        # CORRECTED SECURE VERSION: Check Address read permissions explicitly
-        if not frappe.has_permission("Address", "read", "Foppe Haan-Personal"):
-            return {"error": "Access denied to test address - insufficient permissions"}
-
-        # Get test address
-        address_doc = frappe.get_doc("Address", "Foppe Haan-Personal")
-
-        dutch_format = format_dutch_address(address_doc)
-        international_format = format_international_address(address_doc)
-        single_line = format_address_single_line(address_doc)
-        auto_format = format_address_for_country(address_doc)
-
-        return {
-            "success": True,
-            "address_data": {
-                "address_line1": address_doc.address_line1,
-                "address_line2": address_doc.address_line2,
-                "city": address_doc.city,
-                "state": address_doc.state,
-                "country": address_doc.country,
-                "pincode": address_doc.pincode,
-            },
-            "formats": {
-                "dutch": dutch_format,
-                "international": international_format,
-                "single_line": single_line,
-                "auto_detect": auto_format,
-            },
-        }
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}

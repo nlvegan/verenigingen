@@ -782,15 +782,6 @@ class TestEntryPointsRefuseVisibly(_PollBase):
         self.assertFalse(result["is_authorized"])
         self.assertIn("mTLS", result["error"])
 
-    def test_debug_page_probe_reports_the_refusal(self):
-        from verenigingen.templates.pages import ponto_api_debug
-
-        self._break_the_key()
-        with transport_edge() as edge:
-            result = ponto_api_debug.test_mtls_connection()
-        self.assertEqual(edge.call_count, 0)
-        self.assertFalse(result["success"])
-
     def test_webhook_transaction_import_job_fails_visibly(self):
         """import_new_transactions turns any failure into an Error Log row plus a failure dict."""
         from verenigingen.verenigingen_payments.ponto.api import webhook_handlers

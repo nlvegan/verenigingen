@@ -12,7 +12,7 @@ import requests
 from frappe import _
 from frappe.utils import now_datetime
 
-from verenigingen.utils.security.api_security_framework import OperationType, high_security_api, standard_api
+from verenigingen.utils.security.api_security_framework import OperationType, high_security_api
 from verenigingen.utils.transaction_errors import NON_RESUMABLE_DB_ERRORS
 
 from ..clients.balances_client import BalancesClient
@@ -990,13 +990,6 @@ def get_financial_report(period: str = "month"):
     """Get financial report for specified period"""
     dashboard = FinancialDashboard()
     return dashboard.get_financial_report(period)
-
-
-@frappe.whitelist()
-@standard_api(operation_type=OperationType.UTILITY)
-def test_dashboard_api():
-    """Simple test endpoint to verify API whitelist is working"""
-    return {"success": True, "message": "Dashboard API is working", "timestamp": frappe.utils.now()}
 
 
 # Debug endpoints removed for security - use proper logging instead

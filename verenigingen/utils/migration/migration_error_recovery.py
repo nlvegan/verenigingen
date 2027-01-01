@@ -14,7 +14,6 @@ from functools import wraps
 import frappe
 from frappe.utils import add_days, now_datetime
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
 from verenigingen.utils.service_error_handler import loggable_context
 from verenigingen.verenigingen_payments.core.resilience.job_timeout import reraise_if_job_timeout
 
@@ -389,16 +388,3 @@ class MigrationErrorRecovery:
             )
 
         return recommendations
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def get_migration_recovery_report(migration_name: str):
-    """Get recovery report for a migration"""
-    migration_doc = frappe.get_doc("E-Boekhouden Migration", migration_name)
-    recovery = MigrationErrorRecovery(migration_doc)
-
-    # Load error data
-    # ... (load from files)
-
-    return recovery.create_recovery_report()

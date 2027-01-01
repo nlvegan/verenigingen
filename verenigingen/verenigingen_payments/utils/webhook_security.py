@@ -9,7 +9,6 @@ from typing import Optional
 
 import frappe
 
-from verenigingen.utils.security.api_security_framework import OperationType, development_only_api
 from verenigingen.utils.security.constant_time import safe_compare_digest
 from verenigingen.verenigingen_payments.utils.shared.responses import compute_hmac_signature
 from verenigingen.verenigingen_payments.utils.webhook_ack import log_error_once
@@ -181,39 +180,3 @@ def log_webhook_security_event(event_type: str, details: dict):
     except Exception as e:
         # Don't let logging errors break webhook processing
         frappe.logger().error(f"Failed to log webhook security event: {str(e)}")
-
-
-@frappe.whitelist()
-@development_only_api(operation_type=OperationType.UTILITY)
-def test_webhook_signature_verification():
-    """Test function to verify webhook signature verification works correctly"""
-    try:
-        # This is a test function - only works in development
-        if not frappe.conf.get("developer_mode"):
-            return {"error": "Test function only available in developer mode"}
-
-        # Sample test payload and signature
-        test_payload = '{"id": "sub_test", "status": "active"}'
-        settings = frappe.get_single("Mollie Settings")
-        webhook_secret = settings.get_webhook_secret()
-
-        if not webhook_secret:
-            return {"error": "Webhook secret not configured"}
-
-        # Create test signature
-        test_signature = compute_hmac_signature(webhook_secret, test_payload)
-
-        test_signature_header = f"sha256={test_signature}"
-
-        # Test verification
-        is_valid = verify_mollie_webhook_signature(test_payload, test_signature_header)
-
-        return {
-            "success": True,
-            "signature_valid": is_valid,
-            "test_signature": test_signature_header[:30] + "...",
-            "webhook_secret_configured": bool(webhook_secret),
-        }
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
